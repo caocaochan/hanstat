@@ -433,16 +433,15 @@ impl Engine {
         let found = super::split::find(&chars, ends);
         let mut split: Vec<Group> = Vec::new();
         for f in found {
-            let n = f.word.chars().count();
-            let l = self.lookup(&f.word);
-            for g in l.groups.iter().filter(|g| g.matched == n) {
+            let l = self.lookup_exact_zh(&f.word);
+            for g in l {
                 if split
                     .iter()
                     .any(|s| s.headword == g.headword && s.reading == g.reading)
                 {
                     continue;
                 }
-                let mut g = g.clone();
+                let mut g = g;
                 g.matched = f.span;
                 g.gap = f.gap;
                 split.push(g);
@@ -452,9 +451,7 @@ impl Engine {
         // the whole form.
         let mut doubled: Vec<Group> = Vec::new();
         if let Some(d) = super::split::doubled(&chars, ends) {
-            let l = self.lookup(&d.word);
-            for g in l.groups.iter().filter(|g| g.matched == 2) {
-                let mut g = g.clone();
+            for mut g in self.lookup_exact_zh(&d.word) {
                 g.matched = super::split::DOUBLED;
                 g.picked = Some(d.picked);
                 doubled.push(g);
@@ -484,7 +481,22 @@ impl Engine {
         Arc::new(l)
     }
 
+    /// Look up an exact-length Chinese word (e.g. a `split::find` or doubled candidate)
+    /// without probing shorter prefixes. Returns empty immediately when no dictionary
+    /// contains the exact word, skipping grouping, frequency lookups, and glossary decoding.
+    pub fn lookup_exact_zh(&mut self, word: &str) -> Vec<Group> {
+        let chars: Vec<char> = word.chars().collect();
+        if chars.is_empty() || chars.len() > self.longest {
+            return Vec::new();
+        }
+        self.lookup_uncached_min(&chars, chars.len()).groups
+    }
+
     fn lookup_uncached(&mut self, chars: &[char]) -> Lookup {
+        self.lookup_uncached_min(chars, 1)
+    }
+
+    fn lookup_uncached_min(&mut self, chars: &[char], min_len: usize) -> Lookup {
         let text: String = chars.iter().collect();
         let folded: Vec<char> = crate::script::fold_t2s(&text).chars().collect();
         let mut variants: Vec<(&[char], bool)> = vec![(chars, false)];
@@ -497,7 +509,7 @@ impl Engine {
         let mut seen: HashMap<(usize, u64), ()> = HashMap::new();
         let mut buf = Vec::new();
         let mut q = String::new();
-        for len in (1..=chars.len()).rev() {
+        for len in (min_len.max(1)..=chars.len()).rev() {
             for &(v, is_fold) in &variants {
                 q.clear();
                 q.extend(&v[..len]);
@@ -518,6 +530,12 @@ impl Engine {
                     }
                 }
             }
+        }
+        if found.is_empty() {
+            return Lookup {
+                text,
+                groups: Vec::new(),
+            };
         }
         // Group by (headword, reading); readings differing only in spacing
         // (pinyin: "huàshé tiānzú", "huàshétiānzú") are one.

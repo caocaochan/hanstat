@@ -18,14 +18,14 @@ use crate::dict_popup::{
 };
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::mascot::{
-    CustomMascotLine, MascotState, add_custom_line_blocking, delete_custom_line, load_custom_lines,
-    play_goal_met_chime, render_mascot_overlay,
+    CustomMascotLine, MascotOverlayView, add_custom_line_blocking, delete_custom_line,
+    load_custom_lines, play_goal_met_chime,
 };
 use crate::motion;
 use crate::quote_export::{QuoteAspect, QuoteOptions, save_book_report_png, save_quote_card_png};
 use crate::reader_state::{
     BookmarksStore, BottomBarConfig, ContentsTab, PageSlice, ReaderSessionTimer, SearchHit,
-    WordHighlightMode, paginate_chapter, search_book,
+    WordHighlightMode, paginate_chapter,
 };
 use crate::stats_engine::{
     ComputedPlan, FullBookAnalysis, InputsDigest, LibraryVocabStats, analyze_book_full,
@@ -40,7 +40,7 @@ use crate::sync_backend::{
 use crate::text_input::TextInput;
 use crate::theme::{YeduTheme, hex, with_alpha};
 use crate::tts_engine::TtsController;
-use crate::views::{book, gallery, home, library, modals, reader};
+use crate::views::{book, home, library, modals, reader};
 use gpui::{
     AnimationExt, AnyElement, Context, CursorStyle, Decorations, Div, Entity, ExternalPaths,
     FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -63,7 +63,6 @@ pub enum Route {
     Library,
     Book,
     Reader,
-    Gallery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +116,21 @@ pub enum BookTab {
     Characters,
     Sections,
     Suggestions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordKnownState {
+    Unknown,
+    RemovableKnown,
+    FromAnki(hanstat::anki::Status),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupAnkiState {
+    CanAdd,
+    Adding,
+    Added,
+    Duplicate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +211,7 @@ pub enum SettingsPage {
     Reading,
     Reader,
     Dictionary,
+    Anki,
     Audio,
     Analysis,
     Path,
@@ -444,6 +459,8 @@ enum BatchJob {
     },
 }
 
+type ReaderPagesKey = (String, usize, ReaderLayoutMode, i32, i32, u32, u32, u32);
+
 pub struct YeduApp {
     pub focus_handle: FocusHandle,
     pub store: YeduStore,
@@ -518,6 +535,9 @@ pub struct YeduApp {
     pub reader_search_open: bool,
     pub reader_search_input: Entity<TextInput>,
     pub reader_search_hits: Vec<SearchHit>,
+    pub reader_search_seq: u64,
+    pub book_open_gen: u64,
+    pub reader_scroll_list: Option<((String, usize, usize), gpui::ListState)>,
     pub reader_stats_open: bool,
     pub reader_tts_open: bool,
     pub reader_word_highlights: WordHighlightMode,
@@ -528,10 +548,10 @@ pub struct YeduApp {
     pub bookmarks: BookmarksStore,
     pub bottom_bar: BottomBarConfig,
     pub reader_timer: ReaderSessionTimer,
-    pub reader_pages_cache_key: String,
-    pub reader_pages_cache: Vec<PageSlice>,
-    pub vn_slides_cache_key: String,
-    pub vn_slides_cache: Vec<crate::vn::VnSlide>,
+    pub reader_pages_cache_key: Option<ReaderPagesKey>,
+    pub reader_pages_cache: Arc<Vec<PageSlice>>,
+    pub vn_slides_cache_key: Option<(String, usize, crate::vn::VnGrouping, bool)>,
+    pub vn_slides_cache: Arc<Vec<crate::vn::VnSlide>>,
     pub vn_reveal_start: Option<Instant>,
     pub vn_card_hidden: bool,
     pub vn_backlog_open: bool,
@@ -542,6 +562,7 @@ pub struct YeduApp {
     pub reader_translation_seq: u64,
     pub reader_revealed_spoilers: HashSet<(usize, usize)>,
     pub dict_engine: DictPopupEngine,
+    pub dict_popup_view: Entity<crate::views::reader::DictPopupOverlay>,
     pub active_lookup: Option<ActiveLookup>,
     pub popup_children: Vec<ActiveLookup>,
     pub popup_collapsed_overrides: std::collections::HashMap<String, bool>,
@@ -549,12 +570,30 @@ pub struct YeduApp {
     pub popup_show_all_groups: bool,
     pub popup_dismissed_at: Instant,
     pub popup_dwell_seq: u64,
+    pub popup_lookup_seq: u64,
+    pub popup_hovered: bool,
+    pub popup_last_text_pos: Option<gpui::Point<gpui::Pixels>>,
+    pub popup_auto_hide_seq: u64,
+    pub popup_auto_hide_armed: bool,
+    pub popup_scan_seq: u64,
+    pub dict_scan_delay_input: Entity<TextInput>,
+    pub dict_hide_delay_input: Entity<TextInput>,
+    pub rp_percent_input: Entity<TextInput>,
+    pub rp_min_count_input: Entity<TextInput>,
+    pub aa_font_size_input: Entity<TextInput>,
+    pub aa_popup_size_input: Entity<TextInput>,
+    pub aa_line_height_input: Entity<TextInput>,
+    pub aa_margins_input: Entity<TextInput>,
+    pub settings_scroll: gpui::ScrollHandle,
+    pub vocab_recompute_seq: u64,
     pub popup_unlisted_typed: std::collections::HashMap<String, (String, String)>,
     pub popup_unlisted_word: String,
     pub popup_unlisted_reading_input: Entity<TextInput>,
     pub popup_unlisted_def_input: Entity<TextInput>,
-    pub popup_anki_dups: HashSet<String>,
-    pub popup_anki_checked: HashSet<String>,
+    pub popup_anki_dups: HashSet<(bool, String)>,
+    pub popup_anki_checked: HashSet<(bool, String)>,
+    pub popup_anki_adding: HashSet<(bool, String)>,
+    pub popup_anki_added: HashSet<(bool, String)>,
     pub popup_anki_dup_seq: u64,
     pub anki_card_korean: bool,
     pub anki_decks_cache: Vec<String>,
@@ -572,6 +611,7 @@ pub struct YeduApp {
     pub chart_hovered_running_book: Option<usize>,
     pub popup_resize_drag: Option<PopupResizeDrag>,
     pub reader_fonts: Vec<crate::fonts::ReaderFontFamily>,
+    pub reader_fonts_scanned: bool,
     pub reader_font_dropdown: Option<crate::fonts::ReaderFontSlot>,
     pub custom_themes: Vec<crate::theme::CustomThemeSpec>,
     pub custom_theme_draft: crate::theme::CustomThemeSpec,
@@ -590,6 +630,8 @@ pub struct YeduApp {
     pub vocab_korean: bool,
     pub anki_connect_status: Option<String>,
     pub anki_info: Option<hanstat::anki::CollectionInfo>,
+    pub anki_error: Option<String>,
+    pub anki_path_input: Entity<TextInput>,
     pub fold_trad_simp: bool,
     pub goal_draft_mins: u32,
     pub goal_draft_chars: u64,
@@ -613,6 +655,7 @@ pub struct YeduApp {
     pub capturing_shortcut: Option<String>,
     pub style_rater: Option<hanstat::style::Rater>,
     pub style_rater_status: Option<String>,
+    pub style_recompute_at: Instant,
     pub reader_prefs: crate::reader_state::ReaderPrefs,
     pub sync_tab: SyncTab,
     pub lan_server: Option<LanSyncServer>,
@@ -657,12 +700,8 @@ pub struct YeduApp {
     pub quote_preview: Option<(Arc<RenderImage>, f32, f32)>,
     pub quote_preview_key: String,
 
-    // UI Gallery interactive demo state
-    pub gallery_seg: usize,
-    pub gallery_toggle: bool,
-
     // Mascot & Goal Celebration state
-    pub mascot: MascotState,
+    pub mascot_view: Entity<MascotOverlayView>,
     pub mascot_custom_lines: Vec<CustomMascotLine>,
     pub mascot_line_input: Entity<TextInput>,
     pub mascot_line_synth: bool,
@@ -671,6 +710,7 @@ pub struct YeduApp {
     pub goal_was_met: bool,
     pub goal_celebrate_until: Option<Instant>,
     pub last_saved_bounds: Option<(i32, i32, i32, i32, bool)>,
+    pub window_bounds_save_seq: u64,
     pub pending_initial_maximize_until: Option<Instant>,
     pub _window_bounds_sub: Option<Subscription>,
 
@@ -682,20 +722,28 @@ impl YeduApp {
     pub fn new(initial_route: Route, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let store = YeduStore::load();
-        let (plan_settings, _) = plan_core::Settings::load();
+        let plan_settings = store.plan_settings.clone();
         let dark_mode = !matches!(store.settings.theme, SavedTheme::Light);
         let library_korean = store.settings.library_korean;
         let goal_draft_mins = store.summary.goal.map(|g| g.minutes).unwrap_or(30);
         let goal_draft_chars = store.summary.goal.map(|g| g.chars).unwrap_or(0);
         let reader_prefs = crate::reader_state::ReaderPrefs::load();
-        let anki_info = {
-            let (anki_s, _) = hanstat::anki::Settings::load();
-            anki_s
-                .collection
-                .as_deref()
-                .and_then(|p| hanstat::anki::Collection::open(p).ok())
-                .map(|c| (*c.info).clone())
-        };
+        // Loaded asynchronously after window open so Anki SQLite delta-copy (~450 ms) never blocks startup.
+        let anki_info = None;
+        let init_anki_path = hanstat::anki::Settings::load()
+            .0
+            .collection
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let anki_path_input = cx.new(|cx| {
+            let mut t = TextInput::new(
+                "Path to collection.anki2 or Anki profile folder…",
+                Some(Icon::FolderOpen),
+                cx,
+            );
+            t.set_value(init_anki_path);
+            t
+        });
         let azure_key_input =
             cx.new(|cx| TextInput::new("Paste Azure Speech subscription key…", None, cx));
         let local_instruct_input =
@@ -715,8 +763,7 @@ impl YeduApp {
             t
         });
         let add_word_input = cx.new(|cx| TextInput::new("Add a word or name…", None, cx));
-        let lib_new_col_input =
-            cx.new(|cx| TextInput::new("Column name (e.g. Genre, Notes)…", None, cx));
+        let lib_new_col_input = cx.new(|cx| TextInput::new("New column (e.g. Genre)…", None, cx));
         let lib_cell_input = cx.new(|cx| TextInput::new("Value…", None, cx));
         let mascot_line_input = cx.new(|cx| {
             TextInput::new(
@@ -749,7 +796,21 @@ impl YeduApp {
                 },
             )
         });
-        let dict_engine = DictPopupEngine::load();
+        let dict_engine = DictPopupEngine::new_deferred();
+        let dict_freq_sort = dict_engine.config.freq_sort.clone();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::dict_popup::load_dict_engine_blocking(dict_freq_sort.as_deref())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.dict_engine.install_loaded(loaded);
+                cx.notify();
+            });
+        })
+        .detach();
         let parent_for_atags = cx.entity().downgrade();
         let init_tags = dict_engine.config.anki.chinese.tags.clone();
         let anki_tags_input = cx.new(|cx| {
@@ -775,6 +836,7 @@ impl YeduApp {
                     let _ = parent_for_aurl.update(cx, |app, cx| {
                         app.dict_engine.config.anki.url = s;
                         app.dict_engine.save_config();
+                        app.invalidate_popup_anki_cache();
                         cx.notify();
                     });
                 });
@@ -790,11 +852,159 @@ impl YeduApp {
                     let _ = parent_for_akey.update(cx, |app, cx| {
                         app.dict_engine.config.anki.key = s;
                         app.dict_engine.save_config();
+                        app.invalidate_popup_anki_cache();
                         cx.notify();
                     });
                 },
             );
             t.value = init_akey;
+            t
+        });
+        let parent_for_scan = cx.entity().downgrade();
+        let init_scan_ms = dict_engine.config.scan_delay_ms.to_string();
+        let dict_scan_delay_input = cx.new(|cx| {
+            let mut t = TextInput::new("250", None, cx).on_change(move |v, _, cx| {
+                if let Ok(ms) = v.trim().parse::<u32>() {
+                    let clamped = ms.min(2000);
+                    let _ = parent_for_scan.update(cx, |app, cx| {
+                        app.dict_engine.config.scan_delay_ms = clamped;
+                        app.dict_engine.save_config();
+                        cx.notify();
+                    });
+                }
+            });
+            t.set_value(init_scan_ms);
+            t
+        });
+        let parent_for_hide = cx.entity().downgrade();
+        let init_hide_ms = dict_engine.config.hide_delay_ms.to_string();
+        let dict_hide_delay_input = cx.new(|cx| {
+            let mut t = TextInput::new("0", None, cx).on_change(move |v, _, cx| {
+                if let Ok(ms) = v.trim().parse::<u32>() {
+                    let clamped = ms.min(5000);
+                    let _ = parent_for_hide.update(cx, |app, cx| {
+                        app.dict_engine.config.hide_delay_ms = clamped;
+                        app.dict_engine.save_config();
+                        cx.notify();
+                    });
+                }
+            });
+            t.set_value(init_hide_ms);
+            t
+        });
+        let parent_for_rpp = cx.entity().downgrade();
+        let init_rp_pct = plan_settings.read_percent.to_string();
+        let rp_percent_input = cx.new(|cx| {
+            let mut t = TextInput::new("50", None, cx).on_change(move |v, _, cx| {
+                if let Ok(pct) = v.trim().parse::<u8>() {
+                    let clamped = pct.clamp(1, 100);
+                    let _ = parent_for_rpp.update(cx, |app, cx| {
+                        if app.plan_settings.read_percent != clamped {
+                            app.plan_settings.read_percent = clamped;
+                            let _ = app.plan_settings.save();
+                            app.trigger_library_recompute(cx);
+                        }
+                    });
+                }
+            });
+            t.set_value(init_rp_pct);
+            t
+        });
+        let parent_for_rpm = cx.entity().downgrade();
+        let init_rp_min = plan_settings.read_min_count.to_string();
+        let rp_min_count_input = cx.new(|cx| {
+            let mut t = TextInput::new("3", None, cx).on_change(move |v, _, cx| {
+                if let Ok(min_c) = v.trim().parse::<u32>() {
+                    let clamped = min_c.clamp(1, 999);
+                    let _ = parent_for_rpm.update(cx, |app, cx| {
+                        if app.plan_settings.read_min_count != clamped {
+                            app.plan_settings.read_min_count = clamped;
+                            let _ = app.plan_settings.save();
+                            app.trigger_library_recompute(cx);
+                        }
+                    });
+                }
+            });
+            t.set_value(init_rp_min);
+            t
+        });
+        let parent_for_aafs = cx.entity().downgrade();
+        let init_aa_fs = format!("{:.0}", reader_prefs.size.clamp(12.0, 40.0));
+        let aa_font_size_input = cx.new(|cx| {
+            let mut t = TextInput::new("22", None, cx).on_change(move |v, _, cx| {
+                if let Ok(fs) = v.trim().parse::<f32>()
+                    && (12.0..=40.0).contains(&fs)
+                {
+                    let _ = parent_for_aafs.update(cx, |app, cx| {
+                        app.reader_font_size = fs;
+                        app.save_reader_prefs();
+                        app.active_lookup = None;
+                        cx.notify();
+                    });
+                }
+            });
+            t.set_value(init_aa_fs);
+            t
+        });
+        let parent_for_aapop = cx.entity().downgrade();
+        let init_aa_pop = format!(
+            "{:.0}",
+            dict_engine
+                .config
+                .font_size
+                .unwrap_or(13.0)
+                .clamp(10.0, 26.0)
+        );
+        let aa_popup_size_input = cx.new(|cx| {
+            let mut t = TextInput::new("13", None, cx).on_change(move |v, _, cx| {
+                if let Ok(fs) = v.trim().parse::<f32>()
+                    && (10.0..=26.0).contains(&fs)
+                {
+                    let _ = parent_for_aapop.update(cx, |app, cx| {
+                        app.dict_engine.config.font_size = Some(fs);
+                        app.dict_engine.save_config();
+                        app.notify_dict_popup(cx);
+                        cx.notify();
+                    });
+                }
+            });
+            t.set_value(init_aa_pop);
+            t
+        });
+        let parent_for_aalh = cx.entity().downgrade();
+        let init_aa_lh = format!("{:.1}", reader_prefs.line_spacing.clamp(1.2, 2.6));
+        let aa_line_height_input = cx.new(|cx| {
+            let mut t = TextInput::new("1.8", None, cx).on_change(move |v, _, cx| {
+                if let Ok(lh) = v.trim().parse::<f32>()
+                    && (1.2..=2.6).contains(&lh)
+                {
+                    let _ = parent_for_aalh.update(cx, |app, cx| {
+                        app.reader_line_height = (lh * 10.0).round() / 10.0;
+                        app.save_reader_prefs();
+                        app.active_lookup = None;
+                        cx.notify();
+                    });
+                }
+            });
+            t.set_value(init_aa_lh);
+            t
+        });
+        let parent_for_aam = cx.entity().downgrade();
+        let init_aa_m = format!("{:.1}", reader_prefs.margins.clamp(0.6, 1.6));
+        let aa_margins_input = cx.new(|cx| {
+            let mut t = TextInput::new("1.0", None, cx).on_change(move |v, _, cx| {
+                if let Ok(m) = v.trim().parse::<f32>()
+                    && (0.6..=1.6).contains(&m)
+                {
+                    let _ = parent_for_aam.update(cx, |app, cx| {
+                        app.reader_prefs.margins = (m * 10.0).round() / 10.0;
+                        app.save_reader_prefs();
+                        app.active_lookup = None;
+                        cx.notify();
+                    });
+                }
+            });
+            t.set_value(init_aa_m);
             t
         });
         let mascot_custom_lines = load_custom_lines();
@@ -869,13 +1079,7 @@ impl YeduApp {
                 move |q, _, cx| {
                     let query = q.to_owned();
                     let _ = parent_for_reader_search.update(cx, |app, cx| {
-                        app.reader_search_hits = app
-                            .store
-                            .open_book
-                            .as_ref()
-                            .map(|b| search_book(b, &query))
-                            .unwrap_or_default();
-                        cx.notify();
+                        app.schedule_reader_search(query, cx);
                     });
                 },
             )
@@ -904,8 +1108,22 @@ impl YeduApp {
                 },
             )
         });
-        let mut reader_fonts = crate::fonts::scan_reader_fonts(cx);
-        crate::fonts::ensure_prefs_fonts_loaded(&reader_prefs, &mut reader_fonts, cx);
+        // Start instantly with bundled font; scan all system CJK fonts in parallel off-thread.
+        let reader_fonts = crate::fonts::initial_bundled_fonts();
+        cx.spawn(async move |this, cx| {
+            let scanned = cx
+                .background_executor()
+                .spawn(async { crate::fonts::scan_disk_cjk_fonts_bg() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let mut fams = crate::fonts::finalize_scanned_fonts(scanned, cx);
+                crate::fonts::ensure_prefs_fonts_loaded(&app.reader_prefs, &mut fams, cx);
+                app.reader_fonts = fams;
+                app.reader_fonts_scanned = true;
+                cx.notify();
+            });
+        })
+        .detach();
         let custom_theme_draft = crate::theme::CustomThemeSpec::default();
         let parent_for_ct = cx.entity().downgrade();
         let custom_theme_name_input = cx.new(|cx| {
@@ -935,7 +1153,44 @@ impl YeduApp {
             })
         });
 
-        // Background 8 FPS sprite ticker (no-op when mascot is hidden)
+        // Load TTS config (Azure DPAPI key + Qwen model check) and saved bookmarks/passages
+        // asynchronously off the UI thread so startup never blocks on Credential Manager or disk.
+        cx.spawn(async move |this, cx| {
+            let (tts_cfg, bookmarks) = cx
+                .background_executor()
+                .spawn(async move {
+                    (
+                        crate::tts_engine::TtsConfig::load(),
+                        crate::reader_state::BookmarksStore::load(),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.tts_pause_for_popup = tts_cfg.pause_for_popup;
+                app.tts.apply_loaded_config(tts_cfg);
+                if app.bookmarks.bookmarks.is_empty() && app.bookmarks.passages.is_empty() {
+                    app.bookmarks = bookmarks;
+                } else {
+                    for (k, v) in bookmarks.bookmarks {
+                        app.bookmarks.bookmarks.entry(k).or_insert(v);
+                    }
+                    for (k, v) in bookmarks.passages {
+                        app.bookmarks.passages.entry(k).or_insert(v);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+
+        let parent_for_mascot = cx.entity().downgrade();
+        let mascot_view = cx.new(|_| MascotOverlayView::new(parent_for_mascot));
+        let parent_for_popup = cx.entity().downgrade();
+        let dict_popup_view =
+            cx.new(|_| crate::views::reader::DictPopupOverlay::new(parent_for_popup));
+
+        // Background 8 FPS sprite ticker: mascot ticks ONLY notify `mascot_view` so the
+        // full `YeduApp` tree does not re-render 8 times per second.
         cx.spawn(async move |this, cx| {
             let mut subtick: u8 = 0;
             loop {
@@ -947,7 +1202,12 @@ impl YeduApp {
                 let keep_going = this
                     .update(cx, |app, cx| {
                         let mut changed = false;
-                        let cheering = app.mascot.cheer_until.is_some_and(|u| Instant::now() < u);
+                        let cheering = app
+                            .mascot_view
+                            .read(cx)
+                            .state
+                            .cheer_until
+                            .is_some_and(|u| Instant::now() < u);
                         let celebrating =
                             app.goal_celebrate_until.is_some_and(|u| Instant::now() < u);
                         let in_settings = app.active_modal == Some(ActiveModal::Settings);
@@ -957,22 +1217,26 @@ impl YeduApp {
                                 || app.store.settings.mascot_in_reader
                                 || cheering);
                         if visible || celebrating {
-                            app.mascot.tick();
-                            changed = true;
+                            app.mascot_view.update(cx, |mv, cx| {
+                                mv.state.tick();
+                                cx.notify();
+                            });
+                            if celebrating {
+                                changed = true;
+                            }
                         }
                         if app.route == Route::Reader {
                             let active = app.tts.is_playing();
-                            if active != app.reader_tts_playing || app.tts.is_active() {
+                            if active != app.reader_tts_playing || active {
                                 app.reader_tts_playing = active;
                                 changed = true;
                             }
-                            // VN typewriter reveal tick
+                            // VN typewriter reveal tick (fallback cleanup if timer stopped)
                             if app.reader_layout == ReaderLayoutMode::VisualNovel
                                 && app.vn_reveal_start.is_some()
+                                && !app.vn_is_revealing()
                             {
-                                if !app.vn_is_revealing() {
-                                    app.vn_reveal_start = None;
-                                }
+                                app.vn_reveal_start = None;
                                 changed = true;
                             }
                             // VN continuous Read Aloud auto-follow when `voice_on_step` is off
@@ -1002,17 +1266,30 @@ impl YeduApp {
                                     || app.reader_stats_open
                                     || app.reader_tts_open;
                                 let idle_mins = rs::with(|st| st.settings.idle_mins);
+                                let prev_secs = app.reader_timer.active_secs as u64;
+                                let prev_paused =
+                                    app.reader_timer.paused || app.reader_timer.idle_paused;
                                 app.reader_timer.tick(
                                     menus,
                                     app.reader_peek_return.is_some(),
                                     idle_mins,
                                 );
-                                changed = true;
+                                let cur_secs = app.reader_timer.active_secs as u64;
+                                let cur_paused =
+                                    app.reader_timer.paused || app.reader_timer.idle_paused;
+                                // Only repaint Reader when pause state or displayed session time changes.
+                                let time_display_changed = cur_secs != prev_secs
+                                    && (app.reader_stats_open
+                                        || (app.bottom_bar.session_time
+                                            && (cur_secs < 60 || cur_secs / 60 != prev_secs / 60)));
+                                if cur_paused != prev_paused || time_display_changed {
+                                    changed = true;
+                                }
                             }
                             if app.poll_style_rater(cx) {
                                 changed = true;
                             }
-                            if app.check_goal_celebration() {
+                            if app.check_goal_celebration(cx) {
                                 changed = true;
                             }
                             if let Some((_, ref entry, until)) = app.pending_book_undo
@@ -1038,6 +1315,13 @@ impl YeduApp {
             }
         })
         .detach();
+
+        // Pre-warm Jieba segmenter off the UI thread so the first Chinese hover never stalls.
+        cx.background_executor()
+            .spawn(async {
+                crate::reader_state::prewarm_reader_jieba();
+            })
+            .detach();
 
         let du_traditional = store.settings.duchinese.traditional;
         let parent_for_unlisted_r = cx.entity().downgrade();
@@ -1139,20 +1423,23 @@ impl YeduApp {
             reader_search_open: false,
             reader_search_input,
             reader_search_hits: Vec::new(),
+            reader_search_seq: 0,
+            book_open_gen: 0,
+            reader_scroll_list: None,
             reader_stats_open: false,
             reader_tts_open: false,
             reader_word_highlights,
             reader_peek_return: None,
             reader_tts_playing: false,
             tts_pause_for_popup: true,
-            tts: TtsController::new(),
-            bookmarks: BookmarksStore::load(),
+            tts: TtsController::new_deferred(),
+            bookmarks: BookmarksStore::default(),
             bottom_bar,
             reader_timer: ReaderSessionTimer::new(),
-            reader_pages_cache_key: String::new(),
-            reader_pages_cache: Vec::new(),
-            vn_slides_cache_key: String::new(),
-            vn_slides_cache: Vec::new(),
+            reader_pages_cache_key: None,
+            reader_pages_cache: Arc::new(Vec::new()),
+            vn_slides_cache_key: None,
+            vn_slides_cache: Arc::new(Vec::new()),
             vn_reveal_start: None,
             vn_card_hidden: false,
             vn_backlog_open: false,
@@ -1163,6 +1450,7 @@ impl YeduApp {
             reader_translation_seq: 0,
             reader_revealed_spoilers: HashSet::new(),
             dict_engine,
+            dict_popup_view,
             active_lookup: None,
             popup_children: Vec::new(),
             popup_collapsed_overrides: std::collections::HashMap::new(),
@@ -1170,12 +1458,30 @@ impl YeduApp {
             popup_show_all_groups: false,
             popup_dismissed_at: Instant::now() - Duration::from_secs(10),
             popup_dwell_seq: 0,
+            popup_lookup_seq: 0,
+            popup_hovered: false,
+            popup_last_text_pos: None,
+            popup_auto_hide_seq: 0,
+            popup_auto_hide_armed: false,
+            popup_scan_seq: 0,
+            dict_scan_delay_input,
+            dict_hide_delay_input,
+            rp_percent_input,
+            rp_min_count_input,
+            aa_font_size_input,
+            aa_popup_size_input,
+            aa_line_height_input,
+            aa_margins_input,
+            settings_scroll: gpui::ScrollHandle::new(),
+            vocab_recompute_seq: 0,
             popup_unlisted_typed: std::collections::HashMap::new(),
             popup_unlisted_word: String::new(),
             popup_unlisted_reading_input,
             popup_unlisted_def_input,
             popup_anki_dups: HashSet::new(),
             popup_anki_checked: HashSet::new(),
+            popup_anki_adding: HashSet::new(),
+            popup_anki_added: HashSet::new(),
             popup_anki_dup_seq: 0,
             anki_card_korean: false,
             anki_decks_cache: Vec::new(),
@@ -1193,6 +1499,7 @@ impl YeduApp {
             chart_hovered_running_book: None,
             popup_resize_drag: None,
             reader_fonts,
+            reader_fonts_scanned: false,
             reader_font_dropdown: None,
             custom_themes,
             custom_theme_draft,
@@ -1209,6 +1516,8 @@ impl YeduApp {
             vocab_korean: library_korean,
             anki_connect_status: None,
             anki_info,
+            anki_error: None,
+            anki_path_input,
             fold_trad_simp: true,
             goal_draft_mins,
             goal_draft_chars,
@@ -1232,6 +1541,7 @@ impl YeduApp {
             capturing_shortcut: None,
             style_rater: None,
             style_rater_status: None,
+            style_recompute_at: Instant::now() - Duration::from_secs(10),
             reader_prefs,
             sync_tab: SyncTab::AndroidLan,
             lan_server: None,
@@ -1275,9 +1585,7 @@ impl YeduApp {
             quote_aspect: QuoteAspect::Square,
             quote_preview: None,
             quote_preview_key: String::new(),
-            gallery_seg: 0,
-            gallery_toggle: true,
-            mascot: MascotState::new(),
+            mascot_view,
             mascot_custom_lines,
             mascot_line_input,
             mascot_line_synth: true,
@@ -1286,14 +1594,135 @@ impl YeduApp {
             goal_was_met,
             goal_celebrate_until: None,
             last_saved_bounds: None,
+            window_bounds_save_seq: 0,
             pending_initial_maximize_until: None,
             _window_bounds_sub: None,
             toast: None,
         };
+        app.load_missing_covers_async(cx);
+        app.load_anki_info_async(cx);
         app.trigger_library_recompute(cx);
         app.startup_updates_and_whats_new(cx);
-        app.init_lan_sync_background();
+        app.init_lan_sync_async(cx);
         app
+    }
+
+    /// Decode missing book covers off the UI thread (priority Home covers first, then remaining in parallel).
+    pub fn load_missing_covers_async(&mut self, cx: &mut Context<Self>) {
+        let missing = self.store.missing_cover_ids();
+        if missing.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let split = missing.len().min(12);
+            let (first_batch, rest) = missing.split_at(split);
+            let first_ids = first_batch.to_vec();
+            let rest_ids = rest.to_vec();
+            let decoded_first = cx
+                .background_executor()
+                .spawn(async move { crate::store::decode_covers_parallel(&first_ids) })
+                .await;
+            if !decoded_first.is_empty() {
+                let _ = this.update(cx, |app, cx| {
+                    for (id, asset) in decoded_first {
+                        app.store.covers.entry(id).or_insert(asset);
+                    }
+                    cx.notify();
+                });
+            }
+            for chunk in rest_ids.chunks(24) {
+                let ids = chunk.to_vec();
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move { crate::store::decode_covers_parallel(&ids) })
+                    .await;
+                if !decoded.is_empty() {
+                    let ok = this
+                        .update(cx, |app, cx| {
+                            for (id, asset) in decoded {
+                                app.store.covers.entry(id).or_insert(asset);
+                            }
+                            cx.notify();
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Load Anki collection metadata off the UI thread so delta-copy/SQLite open never blocks startup or clicks.
+    pub fn load_anki_info_async(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res: (
+                Option<hanstat::anki::CollectionInfo>,
+                Option<String>,
+                String,
+            ) = cx
+                .background_executor()
+                .spawn(async {
+                    let (anki_s, _) = hanstat::anki::Settings::load();
+                    let path_str = anki_s
+                        .collection
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    let Some(col_path) = anki_s.collection.as_deref() else {
+                        return (None, None, path_str);
+                    };
+                    if !anki_s.enabled {
+                        return (None, None, path_str);
+                    }
+                    match hanstat::anki::Collection::open(col_path) {
+                        Ok(c) => (Some((*c.info).clone()), None, path_str),
+                        Err(e) => (None, Some(e), path_str),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let (info, err, path_str) = res;
+                app.anki_info = info;
+                app.anki_error = err;
+                if !path_str.is_empty() && app.anki_path_input.read(cx).value.trim().is_empty() {
+                    app.anki_path_input.update(cx, |inp, cx| {
+                        inp.set_value(path_str);
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Initialize LAN sync (interface scan, TLS cert/peers, persistent server) off the UI thread.
+    pub fn init_lan_sync_async(&mut self, cx: &mut Context<Self>) {
+        if self.lan_server.is_some() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async { LanSyncServer::start_background() })
+                .await;
+            let _ = this.update(cx, |app, _| {
+                if app.lan_server.is_none() {
+                    match res {
+                        Ok(srv) => {
+                            app.lan_error = None;
+                            app.lan_server = Some(srv);
+                        }
+                        Err(e) => {
+                            app.lan_error = Some(e);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Observe native move/resize/maximize/restore events so user-chosen window geometry
@@ -1308,7 +1737,7 @@ impl YeduApp {
             self.pending_initial_maximize_until = Some(Instant::now() + Duration::from_millis(600));
         }
         let sub = cx.observe_window_bounds(window, |this, window, cx| {
-            this.record_window_bounds(window);
+            this.record_window_bounds(window, cx);
             cx.notify();
         });
         self._window_bounds_sub = Some(sub);
@@ -1316,7 +1745,7 @@ impl YeduApp {
             .detach();
     }
 
-    pub fn record_window_bounds(&mut self, window: &Window) {
+    pub fn record_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
         let snap = crate::store::window_bounds_snapshot(window);
         if snap.2 < 300 || snap.3 < 240 {
             return;
@@ -1334,7 +1763,22 @@ impl YeduApp {
         }
         if self.last_saved_bounds != Some(snap) {
             self.last_saved_bounds = Some(snap);
-            crate::store::persist_window_bounds(window);
+            if let Some(saved) = crate::store::compute_window_bounds(window) {
+                self.window_bounds_save_seq = self.window_bounds_save_seq.wrapping_add(1);
+                let seq = self.window_bounds_save_seq;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let still_latest = this
+                        .read_with(cx, |app, _| app.window_bounds_save_seq == seq)
+                        .unwrap_or(false);
+                    if still_latest {
+                        crate::store::save_window_geometry(saved);
+                    }
+                })
+                .detach();
+            }
         }
     }
 
@@ -1348,6 +1792,7 @@ impl YeduApp {
         }
     }
 
+    #[allow(dead_code)]
     pub fn init_lan_sync_background(&mut self) {
         if self.lan_server.is_some() {
             return;
@@ -1364,11 +1809,22 @@ impl YeduApp {
     }
 
     pub fn poll_lan_sync(&mut self, cx: &mut Context<Self>) -> bool {
-        let reader_state = self.lan_reader_state();
-        let outcome = match self.lan_server.as_mut() {
-            Some(srv) => srv.poll(&mut self.store, &reader_state),
-            None => return false,
+        let Some(mut srv) = self.lan_server.take() else {
+            return false;
         };
+        let layout = self.reader_layout;
+        let theme_id = &self.reader_theme_id;
+        let font_size = self.reader_font_size;
+        let line_height = self.reader_line_height;
+        let prefs = &self.reader_prefs;
+        let outcome = srv.poll(&mut self.store, || LanReaderState {
+            layout,
+            theme_id: theme_id.clone(),
+            font_size,
+            line_height,
+            prefs: prefs.clone(),
+        });
+        self.lan_server = Some(srv);
         if !outcome.changed {
             return false;
         }
@@ -1421,7 +1877,7 @@ impl YeduApp {
                 prefs_dirty = true;
             }
             if prefs_dirty {
-                self.reader_pages_cache_key.clear();
+                self.reader_pages_cache_key = None;
                 self.save_reader_prefs();
             }
         }
@@ -1472,6 +1928,7 @@ impl YeduApp {
         self.lib_stats_gen = self.lib_stats_gen.wrapping_add(1);
         let run_gen = self.lib_stats_gen;
         self.lib_stats_loading = true;
+        self.load_missing_covers_async(cx);
 
         let korean = self.library_korean;
         let entries = if korean {
@@ -1503,7 +1960,7 @@ impl YeduApp {
             let (stats, plan, know_zh, know_ko, counts_zh, counts_ko, fresh_names) = cx
                 .background_executor()
                 .spawn(async move {
-                    let (stats, plan) = compute_library_stats_and_plan(
+                    let (stats, plan, active_k, active_counts) = compute_library_stats_and_plan(
                         entries,
                         korean,
                         settings,
@@ -1512,25 +1969,40 @@ impl YeduApp {
                         marked_read,
                         plan_settings,
                     );
-                    let (k_zh, _) =
-                        crate::stats_engine::load_combined_knowledge(&known_for_reader, false);
-                    let (k_ko, _) =
-                        crate::stats_engine::load_combined_knowledge(&known_for_reader, true);
                     let hist_path = hanstat::history::History::path();
-                    let zh_paths: Vec<std::path::PathBuf> = all_books_for_counts
+                    let other_ko = !korean;
+                    let other_paths: Vec<std::path::PathBuf> = all_books_for_counts
                         .iter()
-                        .filter(|(_, ko)| !*ko)
+                        .filter(|(_, ko)| *ko == other_ko)
                         .map(|(id, _)| hanstat::profile::path_in(&hist_path, id))
                         .collect();
-                    let ko_paths: Vec<std::path::PathBuf> = all_books_for_counts
-                        .iter()
-                        .filter(|(_, ko)| *ko)
-                        .map(|(id, _)| hanstat::profile::path_in(&hist_path, id))
-                        .collect();
-                    let c_zh =
-                        std::sync::Arc::new(crate::dict_popup::WordCounts::of_profiles(&zh_paths));
-                    let c_ko =
-                        std::sync::Arc::new(crate::dict_popup::WordCounts::of_profiles(&ko_paths));
+                    let (other_k, other_counts) = if other_paths.is_empty() {
+                        (
+                            std::sync::Arc::new(hanstat::anki::Knowledge::empty(!other_ko)),
+                            crate::dict_popup::WordCounts::default(),
+                        )
+                    } else {
+                        let (ok, _) = crate::stats_engine::load_combined_knowledge(
+                            &known_for_reader,
+                            other_ko,
+                        );
+                        (ok, crate::dict_popup::WordCounts::of_profiles(&other_paths))
+                    };
+                    let (k_zh, k_ko, c_zh, c_ko) = if korean {
+                        (
+                            other_k,
+                            active_k,
+                            std::sync::Arc::new(other_counts),
+                            std::sync::Arc::new(active_counts),
+                        )
+                    } else {
+                        (
+                            active_k,
+                            other_k,
+                            std::sync::Arc::new(active_counts),
+                            std::sync::Arc::new(other_counts),
+                        )
+                    };
                     let names: HashSet<String> = hanstat::load_user_dict().0.into_iter().collect();
                     (stats, plan, k_zh, k_ko, c_zh, c_ko, names)
                 })
@@ -1763,6 +2235,7 @@ impl YeduApp {
         let known_settings = self.store.known.clone();
         cx.spawn(async move |this, cx| {
             let mut added = 0usize;
+            let mut last_rebuild = Instant::now() - Duration::from_secs(1);
             for job in jobs {
                 let BatchJob::Import { path } = job else {
                     continue;
@@ -1775,15 +2248,22 @@ impl YeduApp {
                     .await;
                 if let Ok((_, entry)) = res {
                     added += 1;
+                    let do_rebuild = last_rebuild.elapsed() >= Duration::from_millis(500);
+                    if do_rebuild {
+                        last_rebuild = Instant::now();
+                    }
                     let _ = this.update(cx, |app, cx| {
                         let _ = app.store.history.record(entry, false);
-                        app.store.rebuild_books_from_history();
+                        if do_rebuild {
+                            app.store.rebuild_books_from_history();
+                        }
                         cx.notify();
                     });
                 }
             }
             if added > 0 {
                 let _ = this.update(cx, |app, cx| {
+                    app.store.rebuild_books_from_history();
                     app.trigger_library_recompute(cx);
                     app.push_toast(format!("Imported & analysed {added} book(s)"), cx);
                 });
@@ -1822,6 +2302,7 @@ impl YeduApp {
 
         cx.spawn(async move |this, cx| {
             let mut updated_any = false;
+            let mut last_rebuild = Instant::now() - Duration::from_secs(1);
             let mut failed = 0usize;
             for (idx, job) in jobs.into_iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
@@ -1911,6 +2392,10 @@ impl YeduApp {
                     Some((entry, is_import)) => {
                         updated_any = true;
                         let eid = entry.id.clone();
+                        let do_rebuild = last_rebuild.elapsed() >= Duration::from_millis(500);
+                        if do_rebuild {
+                            last_rebuild = Instant::now();
+                        }
                         let _ = this.update(cx, |app, cx| {
                             if is_import {
                                 let _ = app.store.history.record(entry, false);
@@ -1918,7 +2403,9 @@ impl YeduApp {
                                 let _ = app.store.history.refresh(entry);
                             }
                             app.store.covers.remove(&eid);
-                            app.store.rebuild_books_from_history();
+                            if do_rebuild {
+                                app.store.rebuild_books_from_history();
+                            }
                             cx.notify();
                         });
                     }
@@ -1939,6 +2426,7 @@ impl YeduApp {
                     app.batch_status = None;
                 }
                 if updated_any {
+                    app.store.rebuild_books_from_history();
                     app.trigger_library_recompute(cx);
                 }
                 if !cancelled && failed > 0 && label != "Updating the Library" {
@@ -2002,10 +2490,7 @@ impl YeduApp {
             std::sync::Arc::make_mut(&mut a.knowledge).add_listed([word], "Known".to_owned());
         }
         crate::reader_state::invalidate_word_mark_cache();
-        self.trigger_library_recompute(cx);
-        if self.full_analysis.is_some() {
-            self.trigger_book_analysis(cx);
-        }
+        self.schedule_vocab_recompute(self.full_analysis.is_some(), cx);
         self.push_toast(format!("Marked “{word}” known"), cx);
     }
 
@@ -2021,13 +2506,14 @@ impl YeduApp {
             if !words.iter().any(|w| w == word) {
                 words.push(word.to_owned());
                 let _ = hanstat::save_user_dict(&words);
+                crate::views::vocab_modal::invalidate_user_dict_cache();
             }
         }
         self.user_names.insert(word.to_owned());
         self.auto_refresh_done_key = None;
         crate::reader_state::invalidate_word_mark_cache();
         if let Some(a) = &mut self.full_analysis {
-            a.suggestions.retain(|c| c.word != word);
+            std::sync::Arc::make_mut(&mut a.suggestions).retain(|c| c.word != word);
         }
         self.push_toast(
             format!("Added “{word}” to Names & terms — re-analysing…"),
@@ -2045,11 +2531,33 @@ impl YeduApp {
             && let Some(slot) = a.included.get_mut(idx)
         {
             *slot = !*slot;
-            let entry = rebuild_book_report(a, &self.store.settings, &self.store.known);
-            let _ = self.store.history.refresh(entry);
-            self.store.rebuild_books_from_history();
-            self.trigger_library_recompute(cx);
+            let mut analysis_clone = a.clone();
+            let settings = self.store.settings.clone();
+            let known = self.store.known.clone();
+            self.book_analysis_gen = self.book_analysis_gen.wrapping_add(1);
+            let run_gen = self.book_analysis_gen;
+            self.book_analyzing = true;
             cx.notify();
+            cx.spawn(async move |this, cx| {
+                let (updated, entry) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let entry = rebuild_book_report(&mut analysis_clone, &settings, &known);
+                        (analysis_clone, entry)
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.book_analysis_gen == run_gen {
+                        app.book_analyzing = false;
+                        let _ = app.store.history.refresh(entry);
+                        app.store.rebuild_books_from_history();
+                        app.full_analysis = Some(updated);
+                        app.trigger_library_recompute(cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -2064,14 +2572,6 @@ impl YeduApp {
             .or_else(|| self.store.open_book.as_ref().map(|b| b.title.clone()))
             .unwrap_or_else(|| "Book Analysis".to_owned());
         let default_name = format!("{title}-analysis.png");
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("PNG Image", &["png"])
-            .save_file()
-        else {
-            return;
-        };
-
         let cov = a.report.anki.as_ref();
         let diff_label = cov.map(|k| k.difficulty.label()).unwrap_or("Unrated");
         let known_pct = cov.map(|k| k.running_words.percent()).unwrap_or(0.0);
@@ -2113,22 +2613,44 @@ impl YeduApp {
                 break;
             }
         }
+        let words_total = a.report.words_total;
+        let words_unique = a.report.words_unique as u64;
+        let han_unique = a.report.han_unique as u64;
 
-        match save_book_report_png(
-            &path,
-            &title,
-            diff_label,
-            known_pct,
-            a.report.words_total,
-            a.report.words_unique as u64,
-            a.report.han_unique as u64,
-            words_98,
-            &segments,
-            &th,
-        ) {
-            Ok(()) => self.push_toast(format!("Saved PNG report to {}", path.display()), cx),
-            Err(e) => self.push_toast(e, cx),
-        }
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("PNG Image", &["png"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let disp = path.display().to_string();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    save_book_report_png(
+                        &path,
+                        &title,
+                        diff_label,
+                        known_pct,
+                        words_total,
+                        words_unique,
+                        han_unique,
+                        words_98,
+                        &segments,
+                        &th,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Saved PNG report to {disp}"), cx),
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn open_quote_modal(
@@ -2166,26 +2688,43 @@ impl YeduApp {
 
     pub fn save_quote_card_dialog(&mut self, cx: &mut Context<Self>) {
         let default_name = format!("{}-quote.png", self.quote_book_title);
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("PNG Image", &["png"])
-            .save_file()
-        {
-            let rth = crate::theme::resolve_reader_theme(&self.quote_theme_id, &self.custom_themes);
-            let opts = self.quote_options(cx);
-            match save_quote_card_png(
-                &path,
-                &self.quote_text,
-                &self.quote_book_title,
-                &self.quote_chapter_label,
-                self.quote_aspect,
-                &opts,
-                &rth,
-            ) {
-                Ok(()) => self.push_toast(format!("Saved quote card to {}", path.display()), cx),
-                Err(e) => self.push_toast(e, cx),
-            }
-        }
+        let rth = crate::theme::resolve_reader_theme(&self.quote_theme_id, &self.custom_themes);
+        let opts = self.quote_options(cx);
+        let quote_text = self.quote_text.clone();
+        let book_title = self.quote_book_title.clone();
+        let ch_label = self.quote_chapter_label.clone();
+        let aspect = self.quote_aspect;
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("PNG Image", &["png"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let disp = path.display().to_string();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    save_quote_card_png(
+                        &path,
+                        &quote_text,
+                        &book_title,
+                        &ch_label,
+                        aspect,
+                        &opts,
+                        &rth,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Saved quote card to {disp}"), cx),
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn open_sync_modal(&mut self, tab: SyncTab, cx: &mut Context<Self>) {
@@ -2895,127 +3434,135 @@ impl YeduApp {
     }
 
     pub fn import_hbook_dialog(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("夜读 Audio Package (.hbook)", &["hbook", "zip"])
-            .pick_file()
-        else {
-            return;
-        };
-        let Ok(file) = std::fs::File::open(&path) else {
-            self.push_toast("Cannot open selected .hbook file", cx);
-            return;
-        };
-        let Ok(mut archive) = zip::ZipArchive::new(file) else {
-            self.push_toast("Not a valid .hbook archive", cx);
-            return;
-        };
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("夜读 Audio Package (.hbook)", &["hbook", "zip"])
+                .pick_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let extracted = cx
+                .background_executor()
+                .spawn(async move {
+                    let file = std::fs::File::open(&path)
+                        .map_err(|_| "Cannot open selected .hbook file".to_owned())?;
+                    let mut archive = zip::ZipArchive::new(file)
+                        .map_err(|_| "Not a valid .hbook archive".to_owned())?;
+                    let manifest: Option<serde_json::Value> =
+                        archive.by_name("manifest.json").ok().and_then(|mut entry| {
+                            let mut raw = String::new();
+                            std::io::Read::read_to_string(&mut entry, &mut raw).ok()?;
+                            serde_json::from_str(&raw).ok()
+                        });
+                    let manifest_book_id = manifest
+                        .as_ref()
+                        .and_then(|m| m.get("book_id"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    let manifest_filename = manifest
+                        .as_ref()
+                        .and_then(|m| m.get("filename"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
 
-        // Read canonical `.hbook` manifest.json if present (real packages store book bytes at `"book"`).
-        let manifest: Option<serde_json::Value> =
-            archive.by_name("manifest.json").ok().and_then(|mut entry| {
-                let mut raw = String::new();
-                std::io::Read::read_to_string(&mut entry, &mut raw).ok()?;
-                serde_json::from_str(&raw).ok()
-            });
-        let manifest_book_id = manifest
-            .as_ref()
-            .and_then(|m| m.get("book_id"))
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
-        let manifest_filename = manifest
-            .as_ref()
-            .and_then(|m| m.get("filename"))
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
-
-        let mut book_bytes = Vec::new();
-        if let Ok(mut entry) = archive.by_name("book") {
-            let _ = std::io::Read::read_to_end(&mut entry, &mut book_bytes);
-        }
-        if book_bytes.is_empty() {
-            for i in 0..archive.len() {
-                if let Ok(mut entry) = archive.by_index(i)
-                    && entry
-                        .name()
-                        .is_ok_and(|n| n.to_ascii_lowercase().ends_with(".epub"))
-                {
-                    let _ = std::io::Read::read_to_end(&mut entry, &mut book_bytes);
-                    break;
-                }
-            }
-        }
-        if book_bytes.is_empty() {
-            self.push_toast("No book file found inside .hbook package", cx);
-            return;
-        }
-
-        // Extract cached read-aloud audio clips (`*.opus`, `*.mp3`, `imported-voice.json`, `native/`)
-        // into the canonical TTS cache folder for `book_id` so imported narration works immediately.
-        let mut extracted_clips = 0usize;
-        if let Some(ref bid) = manifest_book_id
-            && !bid.is_empty()
-            && bid.chars().all(|c| c.is_ascii_hexdigit())
-        {
-            let tts_dir = hanstat::models::cache_dir().join("tts").join(bid);
-            let _ = std::fs::create_dir_all(&tts_dir);
-            for i in 0..archive.len() {
-                let Ok(mut entry) = archive.by_index(i) else {
-                    continue;
-                };
-                let Ok(name) = entry.name() else {
-                    continue;
-                };
-                let name = name.into_owned();
-                if name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
-                    continue;
-                }
-                let is_audio = name.ends_with(".opus")
-                    || name.ends_with(".mp3")
-                    || name == "imported-voice.json"
-                    || name.starts_with("native/");
-                if is_audio {
-                    let target = tts_dir.join(&name);
-                    if let Some(parent) = target.parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                    let mut book_bytes = Vec::new();
+                    if let Ok(mut entry) = archive.by_name("book") {
+                        let _ = std::io::Read::read_to_end(&mut entry, &mut book_bytes);
                     }
-                    let mut buf = Vec::new();
-                    if std::io::Read::read_to_end(&mut entry, &mut buf).is_ok()
-                        && std::fs::write(&target, &buf).is_ok()
+                    if book_bytes.is_empty() {
+                        for i in 0..archive.len() {
+                            if let Ok(mut entry) = archive.by_index(i)
+                                && entry
+                                    .name()
+                                    .is_ok_and(|n| n.to_ascii_lowercase().ends_with(".epub"))
+                            {
+                                let _ = std::io::Read::read_to_end(&mut entry, &mut book_bytes);
+                                break;
+                            }
+                        }
+                    }
+                    if book_bytes.is_empty() {
+                        return Err("No book file found inside .hbook package".to_owned());
+                    }
+
+                    let mut extracted_clips = 0usize;
+                    if let Some(ref bid) = manifest_book_id
+                        && !bid.is_empty()
+                        && bid.chars().all(|c| c.is_ascii_hexdigit())
                     {
-                        extracted_clips += 1;
+                        let tts_dir = hanstat::models::cache_dir().join("tts").join(bid);
+                        let _ = std::fs::create_dir_all(&tts_dir);
+                        for i in 0..archive.len() {
+                            let Ok(mut entry) = archive.by_index(i) else {
+                                continue;
+                            };
+                            let Ok(name) = entry.name() else {
+                                continue;
+                            };
+                            let name = name.into_owned();
+                            if name.contains("..")
+                                || name.starts_with('/')
+                                || name.starts_with('\\')
+                            {
+                                continue;
+                            }
+                            let is_audio = name.ends_with(".opus")
+                                || name.ends_with(".mp3")
+                                || name == "imported-voice.json"
+                                || name.starts_with("native/");
+                            if is_audio {
+                                let target = tts_dir.join(&name);
+                                if let Some(parent) = target.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                let mut buf = Vec::new();
+                                if std::io::Read::read_to_end(&mut entry, &mut buf).is_ok()
+                                    && std::fs::write(&target, &buf).is_ok()
+                                {
+                                    extracted_clips += 1;
+                                }
+                            }
+                        }
                     }
-                }
-            }
-        }
 
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("imported");
-        let file_name = manifest_filename
-            .filter(|n| !n.contains(['/', '\\']) && !n.is_empty())
-            .unwrap_or_else(|| format!("{stem}.epub"));
-        let dest_dir = hanstat::models::app_dir().join("books");
-        let _ = std::fs::create_dir_all(&dest_dir);
-        let dest = dest_dir.join(&file_name);
-        if let Err(e) = std::fs::write(&dest, &book_bytes) {
-            self.push_toast(format!("Failed extracting .hbook: {e}"), cx);
-            return;
-        }
-        self.active_modal = None;
-        match self.store.open_book_from_path(&dest, None, Some(stem)) {
-            Ok(()) => {
-                self.trigger_book_analysis(cx);
-                self.navigate(Route::Reader, cx);
-                let msg = if extracted_clips > 0 {
-                    format!("Imported .hbook “{stem}” with {extracted_clips} audio files")
-                } else {
-                    format!("Imported .hbook “{stem}”")
-                };
-                self.push_toast(msg, cx);
-            }
-            Err(e) => self.push_toast(e, cx),
-        }
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("imported")
+                        .to_owned();
+                    let file_name = manifest_filename
+                        .filter(|n| !n.contains(['/', '\\']) && !n.is_empty())
+                        .unwrap_or_else(|| format!("{stem}.epub"));
+                    let dest_dir = hanstat::models::app_dir().join("books");
+                    let _ = std::fs::create_dir_all(&dest_dir);
+                    let dest = dest_dir.join(&file_name);
+                    std::fs::write(&dest, &book_bytes)
+                        .map_err(|e| format!("Failed extracting .hbook: {e}"))?;
+                    let (open, cover) =
+                        crate::store::load_open_book_blocking(&dest, None, Some(&stem), true)?;
+                    Ok((open, cover, stem, extracted_clips))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match extracted {
+                Ok((open, cover, stem, extracted_clips)) => {
+                    app.active_modal = None;
+                    app.store.install_open_book(open, cover);
+                    app.spawn_hydrate_unloaded_chapters(cx);
+                    app.trigger_book_analysis(cx);
+                    app.navigate(Route::Reader, cx);
+                    let msg = if extracted_clips > 0 {
+                        format!("Imported .hbook “{stem}” with {extracted_clips} audio files")
+                    } else {
+                        format!("Imported .hbook “{stem}”")
+                    };
+                    app.push_toast(msg, cx);
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn export_book_words_csv(&mut self, cx: &mut Context<Self>) {
@@ -3023,17 +3570,31 @@ impl YeduApp {
             return;
         };
         let default_name = format!("{}-words.csv", a.report.title.as_deref().unwrap_or("book"));
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("CSV", &["csv"])
-            .save_file()
-        {
-            let csv = hanstat::analyze::freq_csv(&a.report.word_freq, "word");
-            match std::fs::write(&path, csv) {
-                Ok(()) => self.push_toast(format!("Saved {}", path.display()), cx),
-                Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
-            }
-        }
+        let report = std::sync::Arc::clone(&a.report);
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("CSV", &["csv"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let disp = path.display().to_string();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let csv = hanstat::analyze::freq_csv(&report.word_freq, "word");
+                    std::fs::write(&path, csv)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Saved {disp}"), cx),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub fn export_book_chars_csv(&mut self, cx: &mut Context<Self>) {
@@ -3041,23 +3602,36 @@ impl YeduApp {
             return;
         };
         let default_name = format!("{}-chars.csv", a.report.title.as_deref().unwrap_or("book"));
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("CSV", &["csv"])
-            .save_file()
-        {
-            let pairs: Vec<(String, u32)> = a
-                .report
-                .char_freq
-                .iter()
-                .map(|(c, n)| (c.to_string(), *n))
-                .collect();
-            let csv = hanstat::analyze::freq_csv(&pairs, "char");
-            match std::fs::write(&path, csv) {
-                Ok(()) => self.push_toast(format!("Saved {}", path.display()), cx),
-                Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
-            }
-        }
+        let report = std::sync::Arc::clone(&a.report);
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("CSV", &["csv"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let disp = path.display().to_string();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let pairs: Vec<(String, u32)> = report
+                        .char_freq
+                        .iter()
+                        .map(|(c, n)| (c.to_string(), *n))
+                        .collect();
+                    let csv = hanstat::analyze::freq_csv(&pairs, "char");
+                    std::fs::write(&path, csv)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Saved {disp}"), cx),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub fn export_book_json(&mut self, cx: &mut Context<Self>) {
@@ -3068,19 +3642,32 @@ impl YeduApp {
             "{}-report.json",
             a.report.title.as_deref().unwrap_or("book")
         );
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("JSON", &["json"])
-            .save_file()
-        {
-            match serde_json::to_string_pretty(&a.report) {
-                Ok(json) => match std::fs::write(&path, json) {
-                    Ok(()) => self.push_toast(format!("Saved {}", path.display()), cx),
-                    Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
-                },
-                Err(e) => self.push_toast(format!("Serialize failed: {e}"), cx),
-            }
-        }
+        let report = std::sync::Arc::clone(&a.report);
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("JSON", &["json"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let disp = path.display().to_string();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let json = serde_json::to_string_pretty(&*report)
+                        .map_err(|e| format!("Serialize failed: {e}"))?;
+                    std::fs::write(&path, json).map_err(|e| format!("Export failed: {e}"))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Saved {disp}"), cx),
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn export_book_unknown_txt(&mut self, cx: &mut Context<Self>) {
@@ -3091,23 +3678,35 @@ impl YeduApp {
             "{}-unknown-words.txt",
             a.report.title.as_deref().unwrap_or("book")
         );
-        let words: Vec<&str> = a
+        let words: Vec<String> = a
             .report
             .word_freq
             .iter()
             .filter(|(w, _)| !a.knowledge.word(w).is_known())
-            .map(|(w, _)| w.as_str())
+            .map(|(w, _)| w.clone())
             .collect();
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("Text file", &["txt"])
-            .save_file()
-        {
-            match std::fs::write(&path, words.join("\n")) {
-                Ok(()) => self.push_toast(format!("Exported {} unknown words", words.len()), cx),
-                Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
-            }
-        }
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("Text file", &["txt"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let count = words.len();
+            let body = words.join("\n");
+            let res = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(&path, body) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Exported {count} unknown words"), cx),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub fn copy_book_unique_words(&mut self, cx: &mut Context<Self>) {
@@ -3120,17 +3719,59 @@ impl YeduApp {
         self.push_toast(format!("Copied {n} unique words to clipboard"), cx);
     }
 
+    /// Resolve how `word` is currently known (for Reader popup buttons & hotkey).
+    pub fn word_known_state(&self, word: &str, korean: bool) -> WordKnownState {
+        let knowledge = if korean {
+            self.reader_knowledge_ko.as_deref()
+        } else {
+            self.reader_knowledge_zh.as_deref()
+        }
+        .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
+
+        let status = knowledge
+            .map(|k| k.word(word))
+            .unwrap_or(hanstat::anki::Status::NotInAnki);
+        if matches!(
+            status,
+            hanstat::anki::Status::Young | hanstat::anki::Status::Mature
+        ) {
+            return WordKnownState::FromAnki(status);
+        }
+        if status == hanstat::anki::Status::Listed {
+            return WordKnownState::RemovableKnown;
+        }
+        if korean {
+            if self.store.known.korean.marked.iter().any(|w| w == word) {
+                return WordKnownState::RemovableKnown;
+            }
+        } else {
+            let fold = self.fold_trad_simp;
+            let target = hanstat::anki::fold(word, fold);
+            if self
+                .store
+                .known
+                .marked
+                .iter()
+                .any(|w| hanstat::anki::fold(w, fold) == target)
+                || self.store.known.knows(word, fold)
+            {
+                return WordKnownState::RemovableKnown;
+            }
+        }
+        WordKnownState::Unknown
+    }
+
     pub fn mark_word_unknown(&mut self, word: &str, korean: bool, cx: &mut Context<Self>) {
         if korean {
+            let was_marked = self.store.known.korean.marked.iter().any(|w| w == word);
             self.store.known.korean.marked.retain(|w| w != word);
-            if !self.store.known.korean.unknown.iter().any(|w| w == word) {
+            if !was_marked && !self.store.known.korean.unknown.iter().any(|w| w == word) {
                 self.store.known.korean.unknown.push(word.to_owned());
             }
         } else {
-            self.store.known.marked.retain(|w| w != word);
-            if !self.store.known.unknown.iter().any(|w| w == word) {
-                self.store.known.unknown.push(word.to_owned());
-            }
+            self.store
+                .known
+                .set_known_by_hand(word, false, self.fold_trad_simp);
         }
         let _ = self.store.known.save();
         let folded = if korean {
@@ -3153,7 +3794,7 @@ impl YeduApp {
             k.words.remove(&folded);
         }
         crate::reader_state::invalidate_word_mark_cache();
-        self.trigger_library_recompute(cx);
+        self.schedule_vocab_recompute(false, cx);
         self.push_toast(format!("Marked “{word}” unknown"), cx);
     }
 
@@ -3172,6 +3813,7 @@ impl YeduApp {
             if !words.iter().any(|x| x == w) {
                 words.push(w.to_owned());
                 let _ = hanstat::save_user_dict(&words);
+                crate::views::vocab_modal::invalidate_user_dict_cache();
             }
         }
         self.user_names.insert(w.to_owned());
@@ -3197,16 +3839,28 @@ impl YeduApp {
         cx: &mut Context<Self>,
     ) {
         let default_name = format!("{book_title}-study-list.txt");
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("Text file", &["txt"])
-            .save_file()
-        {
-            match std::fs::write(&path, words.join("\n")) {
-                Ok(()) => self.push_toast(format!("Saved {} study words", words.len()), cx),
-                Err(e) => self.push_toast(format!("Save failed: {e}"), cx),
-            }
-        }
+        let count = words.len();
+        let body = words.join("\n");
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("Text file", &["txt"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let res = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(&path, body) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Saved {count} study words"), cx),
+                Err(e) => app.push_toast(format!("Save failed: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub fn theme(&self) -> YeduTheme {
@@ -3229,7 +3883,7 @@ impl YeduApp {
         let book_id = open.id.clone();
         let title = open.title.clone();
         let korean = open.korean;
-        let total_chars: u64 = open.chapters.iter().map(|c| c.char_count as u64).sum();
+        let total_chars: u64 = open.book_total_chars();
         let now = crate::store::now_unix();
         let start = now.saturating_sub(secs.round() as u64);
 
@@ -3268,6 +3922,56 @@ impl YeduApp {
         self.store.refresh_reading_summary();
     }
 
+    pub fn invalidate_popup_anki_cache(&mut self) {
+        self.popup_anki_dups.clear();
+        self.popup_anki_checked.clear();
+        self.popup_anki_dup_seq = self.popup_anki_dup_seq.wrapping_add(1);
+    }
+
+    /// Resolve the popup Add-to-Anki button state for `word` (`g.book_word` / `g.headword`).
+    pub fn popup_anki_state(&self, word: &str, headword: &str, korean: bool) -> PopupAnkiState {
+        let key = (korean, word.to_owned());
+        if self.popup_anki_adding.contains(&key) {
+            return PopupAnkiState::Adding;
+        }
+        if self.popup_anki_added.contains(&key) {
+            return PopupAnkiState::Added;
+        }
+        if self.popup_anki_dups.contains(&key) {
+            return PopupAnkiState::Duplicate;
+        }
+        let knowledge = if korean {
+            self.reader_knowledge_ko.as_deref()
+        } else {
+            self.reader_knowledge_zh.as_deref()
+        }
+        .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
+        let in_local_anki = knowledge.is_some_and(|k| {
+            let is_card = |s: hanstat::anki::Status| {
+                matches!(
+                    s,
+                    hanstat::anki::Status::New
+                        | hanstat::anki::Status::Learning
+                        | hanstat::anki::Status::Young
+                        | hanstat::anki::Status::Mature
+                )
+            };
+            is_card(k.word(word)) || (headword != word && is_card(k.word(headword)))
+        });
+        if in_local_anki {
+            let check_all = self
+                .dict_engine
+                .config
+                .anki
+                .profile(korean)
+                .check_all_models;
+            if check_all || !self.popup_anki_checked.contains(&key) {
+                return PopupAnkiState::Duplicate;
+            }
+        }
+        PopupAnkiState::CanAdd
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn anki_connect_add_lookup(
         &mut self,
@@ -3279,21 +3983,39 @@ impl YeduApp {
         korean: bool,
         cx: &mut Context<Self>,
     ) {
+        let key = (korean, word.clone());
+        if self.popup_anki_adding.contains(&key) {
+            return;
+        }
+        self.popup_anki_adding.insert(key.clone());
+        self.notify_dict_popup(cx);
         self.push_toast(format!("Sending “{word}” to Anki…"), cx);
         cx.spawn(async move |this, cx| {
-            let w_dup = word.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move {
                     add_to_anki_blocking(&word, &reading, &gloss, &sentence, &book_title, korean)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(msg) => {
-                    app.popup_anki_dups.insert(w_dup);
-                    app.push_toast(msg, cx);
+            let _ = this.update(cx, |app, cx| {
+                app.popup_anki_adding.remove(&key);
+                match res {
+                    Ok(msg) => {
+                        app.popup_anki_added.insert(key.clone());
+                        app.popup_anki_dups.insert(key.clone());
+                        app.popup_anki_checked.insert(key);
+                        app.notify_dict_popup(cx);
+                        app.push_toast(msg, cx);
+                    }
+                    Err(e) => {
+                        if e.to_ascii_lowercase().contains("duplicate") {
+                            app.popup_anki_dups.insert(key.clone());
+                            app.popup_anki_checked.insert(key);
+                        }
+                        app.notify_dict_popup(cx);
+                        app.push_toast(format!("AnkiConnect: {e}"), cx);
+                    }
                 }
-                Err(e) => app.push_toast(format!("AnkiConnect: {e}"), cx),
             });
         })
         .detach();
@@ -3301,16 +4023,16 @@ impl YeduApp {
 
     pub fn check_lookup_duplicates(
         &mut self,
-        words: Vec<String>,
+        items: Vec<(String, String)>,
         korean: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.dict_engine.config.anki.enabled || words.is_empty() {
+        if !self.dict_engine.config.anki.enabled || items.is_empty() {
             return;
         }
-        let unchecked: Vec<String> = words
+        let unchecked: Vec<(String, String)> = items
             .into_iter()
-            .filter(|w| !self.popup_anki_checked.contains(w))
+            .filter(|(w, _)| !self.popup_anki_checked.contains(&(korean, w.clone())))
             .collect();
         if unchecked.is_empty() {
             return;
@@ -3330,22 +4052,24 @@ impl YeduApp {
             if !still_current {
                 return;
             }
-            let words_for_check = unchecked.clone();
-            let dups = cx
+            let items_for_check = unchecked.clone();
+            let res = cx
                 .background_executor()
                 .spawn(async move {
-                    check_anki_duplicates_blocking(&anki_cfg, &words_for_check, korean)
+                    check_anki_duplicates_blocking(&anki_cfg, &items_for_check, korean)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                for w in unchecked {
-                    app.popup_anki_checked.insert(w);
-                }
-                if !dups.is_empty() {
-                    for d in dups {
-                        app.popup_anki_dups.insert(d);
+                // Only cache checked words when AnkiConnect actually answered; if Anki
+                // isn't running yet, leave unchecked so we retry once Anki opens.
+                if let Ok(dups) = res {
+                    for (w, _) in unchecked {
+                        app.popup_anki_checked.insert((korean, w));
                     }
-                    cx.notify();
+                    for d in dups {
+                        app.popup_anki_dups.insert((korean, d));
+                    }
+                    app.notify_dict_popup(cx);
                 }
             });
         })
@@ -3418,6 +4142,7 @@ impl YeduApp {
                             {
                                 *val = s;
                                 app.dict_engine.save_config();
+                                app.invalidate_popup_anki_cache();
                                 cx.notify();
                             }
                         });
@@ -3464,6 +4189,7 @@ impl YeduApp {
         let key = self.dict_engine.config.anki.key.clone();
         self.dict_engine.config.anki.profile_mut(ko).model = model.clone();
         self.dict_engine.save_config();
+        self.invalidate_popup_anki_cache();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -3487,6 +4213,7 @@ impl YeduApp {
                         })
                         .collect();
                     app.dict_engine.save_config();
+                    app.invalidate_popup_anki_cache();
                     app.sync_anki_card_inputs(cx);
                     app.anki_fields_open = true;
                     app.push_toast("Loaded note type fields", cx);
@@ -3497,16 +4224,199 @@ impl YeduApp {
         .detach();
     }
 
+    pub fn notify_dict_popup(&self, cx: &mut Context<Self>) {
+        self.dict_popup_view.update(cx, |_, cx| cx.notify());
+    }
+
     pub fn close_all_popups(&mut self) -> bool {
         let had = self.active_lookup.take().is_some() || !self.popup_children.is_empty();
         self.popup_children.clear();
         self.popup_open_folds.clear();
         self.popup_show_all_groups = false;
+        self.popup_hovered = false;
+        self.popup_auto_hide_armed = false;
+        self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
+        self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
         self.popup_dwell_seq = self.popup_dwell_seq.wrapping_add(1);
         if had {
             self.tts.set_popup_pause(false);
         }
         had
+    }
+
+    /// Record that the pointer is currently over a text character in the Reader,
+    /// cancelling any pending auto-hide countdown.
+    pub fn note_pointer_on_text(&mut self, pos: gpui::Point<gpui::Pixels>) {
+        self.popup_last_text_pos = Some(pos);
+        if self.popup_auto_hide_armed {
+            self.popup_auto_hide_armed = false;
+            self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
+        }
+    }
+
+    /// Track pointer enter/leave on the popup dictionary overlay for auto-hide.
+    pub fn set_popup_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.popup_hovered = hovered;
+        if hovered {
+            if self.popup_auto_hide_armed {
+                self.popup_auto_hide_armed = false;
+                self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
+            }
+        } else if self.dict_engine.config.auto_hide && self.active_lookup.is_some() {
+            self.schedule_popup_auto_hide(None, cx);
+        }
+    }
+
+    /// Start the auto-hide countdown when the pointer moves off text and is not over the popup.
+    pub fn schedule_popup_auto_hide(
+        &mut self,
+        mouse_pos: Option<gpui::Point<gpui::Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dict_engine.config.auto_hide
+            || self.active_lookup.is_none()
+            || self.popup_hovered
+            || self.popup_resize_drag.is_some()
+        {
+            return;
+        }
+        if let Some(pos) = mouse_pos
+            && self.popup_last_text_pos == Some(pos)
+        {
+            return;
+        }
+        if self.popup_auto_hide_armed {
+            return;
+        }
+        self.popup_auto_hide_armed = true;
+        self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
+        let seq = self.popup_auto_hide_seq;
+        // Minimum 25ms allows same-tick bubble handlers on ReaderParagraph / VerticalPageElement
+        // to call `note_pointer_on_text` and cancel if the pointer actually landed on text.
+        let delay_ms = u64::from(self.dict_engine.config.hide_delay_ms).max(25);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.popup_auto_hide_seq == seq
+                    && app.popup_auto_hide_armed
+                    && app.dict_engine.config.auto_hide
+                    && !app.popup_hovered
+                    && app.popup_resize_drag.is_none()
+                    && app.active_lookup.is_some()
+                {
+                    app.close_all_popups();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Either trigger a hover lookup immediately (modifier key held or 0 ms scan delay)
+    /// or wait `scan_delay_ms` when Lookup key is set to `No key`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule_or_trigger_reader_hover_lookup(
+        &mut self,
+        chapter_idx: usize,
+        para_idx: usize,
+        byte_idx: usize,
+        text: &str,
+        fallback_bounds: gpui::Bounds<gpui::Pixels>,
+        typeset_for_rect: Option<(
+            std::sync::Arc<crate::typography::TypesetParagraph>,
+            gpui::Bounds<gpui::Pixels>,
+        )>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dict_engine.config.lookup_key == crate::dict_popup::LookupModifier::None
+            && self.dict_engine.config.scan_delay_ms > 0
+        {
+            if let Some(cur) = &self.active_lookup
+                && cur.chapter_idx == chapter_idx
+                && cur.para_idx == para_idx
+                && cur.byte_start == byte_idx
+            {
+                return;
+            }
+            self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
+            let seq = self.popup_scan_seq;
+            let delay_ms = u64::from(self.dict_engine.config.scan_delay_ms);
+            let text_owned = text.to_owned();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay_ms))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.popup_scan_seq == seq && app.route == Route::Reader {
+                        app.trigger_reader_hover_lookup(
+                            chapter_idx,
+                            para_idx,
+                            byte_idx,
+                            &text_owned,
+                            fallback_bounds,
+                            typeset_for_rect,
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        self.trigger_reader_hover_lookup(
+            chapter_idx,
+            para_idx,
+            byte_idx,
+            text,
+            fallback_bounds,
+            typeset_for_rect,
+            cx,
+        );
+    }
+
+    pub fn sync_numeric_inputs(&self, cx: &mut Context<Self>) {
+        let scan_s = self.dict_engine.config.scan_delay_ms.to_string();
+        self.dict_scan_delay_input.update(cx, |i, cx| {
+            i.set_value(scan_s);
+            cx.notify();
+        });
+        let hide_s = self.dict_engine.config.hide_delay_ms.to_string();
+        self.dict_hide_delay_input.update(cx, |i, cx| {
+            i.set_value(hide_s);
+            cx.notify();
+        });
+        let rpp_s = self.plan_settings.read_percent.to_string();
+        self.rp_percent_input.update(cx, |i, cx| {
+            i.set_value(rpp_s);
+            cx.notify();
+        });
+        let rpm_s = self.plan_settings.read_min_count.to_string();
+        self.rp_min_count_input.update(cx, |i, cx| {
+            i.set_value(rpm_s);
+            cx.notify();
+        });
+        let fs_s = format!("{:.0}", self.reader_font_size);
+        self.aa_font_size_input.update(cx, |i, cx| {
+            i.set_value(fs_s);
+            cx.notify();
+        });
+        let pop_s = format!("{:.0}", self.dict_engine.config.font_size.unwrap_or(13.0));
+        self.aa_popup_size_input.update(cx, |i, cx| {
+            i.set_value(pop_s);
+            cx.notify();
+        });
+        let lh_s = format!("{:.1}", self.reader_line_height);
+        self.aa_line_height_input.update(cx, |i, cx| {
+            i.set_value(lh_s);
+            cx.notify();
+        });
+        let m_s = format!("{:.1}", self.reader_prefs.margins);
+        self.aa_margins_input.update(cx, |i, cx| {
+            i.set_value(m_s);
+            cx.notify();
+        });
     }
 
     pub fn sync_unlisted_inputs(&mut self, cx: &mut Context<Self>) {
@@ -3538,8 +4448,239 @@ impl YeduApp {
         });
     }
 
-    pub fn set_root_lookup(&mut self, lookup: ActiveLookup, korean: bool, cx: &mut Context<Self>) {
-        let dup_words: Vec<String> = lookup.groups.iter().map(|g| g.book_word.clone()).collect();
+    pub fn schedule_vocab_recompute(&mut self, also_book: bool, cx: &mut Context<Self>) {
+        // When marking words inside the Reader, debounce heavy full library+book
+        // recomputation so rapid clicks never spawn overlapping background storms.
+        if self.route != Route::Reader {
+            self.trigger_library_recompute(cx);
+            if also_book && self.full_analysis.is_some() {
+                self.trigger_book_analysis(cx);
+            }
+            return;
+        }
+        self.vocab_recompute_seq = self.vocab_recompute_seq.wrapping_add(1);
+        let seq = self.vocab_recompute_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2500))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.vocab_recompute_seq == seq {
+                    app.trigger_library_recompute(cx);
+                    if also_book && app.full_analysis.is_some() {
+                        app.trigger_book_analysis(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn build_lookup_meta(
+        &self,
+        groups: &[PopupGroup],
+        korean: bool,
+    ) -> Vec<crate::dict_popup::PopupGroupMeta> {
+        let book_counts = self.book_word_counts.as_deref();
+        let lib_counts = if korean {
+            self.lib_word_counts_ko.as_deref()
+        } else {
+            self.lib_word_counts_zh.as_deref()
+        };
+        let show_counts = self.dict_engine.config.show_counts;
+        let show_lookups = self.dict_engine.config.show_lookups;
+        groups
+            .iter()
+            .map(|g| {
+                let counts_line = show_counts
+                    .then(|| {
+                        let in_book = book_counts.and_then(|c| c.get(&g.headword)).map(|c| c.0);
+                        let in_lib = lib_counts.and_then(|c| c.get(&g.headword));
+                        crate::dict_popup::counts_line(in_book, in_lib)
+                    })
+                    .flatten();
+                let lookup_stats = show_lookups
+                    .then(|| rs::lookup_of(&g.book_word, korean))
+                    .flatten()
+                    .map(|l| (l.count, l.first, l.last));
+                crate::dict_popup::PopupGroupMeta {
+                    counts_line,
+                    lookup_stats,
+                }
+            })
+            .collect()
+    }
+
+    /// Expand/collapse a dictionary section inside a popup, lazily parsing its
+    /// `GlossLine`s on first expand so collapsed dictionaries cost zero parse time on hover.
+    pub fn toggle_popup_dict_collapsed(
+        &mut self,
+        level: usize,
+        gi: usize,
+        ei: usize,
+        dict_title: &str,
+        next_collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.popup_collapsed_overrides
+            .insert(dict_title.to_owned(), next_collapsed);
+        if !next_collapsed {
+            let lookup_opt = if level == 0 {
+                self.active_lookup.as_mut()
+            } else {
+                self.popup_children.get_mut(level - 1)
+            };
+            if let Some(lookup) = lookup_opt
+                && let Some(group) = lookup.groups.get_mut(gi)
+                && let Some(entry) = group.entries.get_mut(ei)
+            {
+                self.dict_engine.ensure_entry_lines(entry);
+            }
+        }
+        self.notify_dict_popup(cx);
+    }
+
+    /// Trigger a Reader hover lookup: instant O(1) synchronous on cache hit, or
+    /// coalesced off-thread lookup on cache miss so hovering never blocks the UI thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trigger_reader_hover_lookup(
+        &mut self,
+        chapter_idx: usize,
+        para_idx: usize,
+        byte_idx: usize,
+        text: &str,
+        fallback_bounds: gpui::Bounds<gpui::Pixels>,
+        typeset_for_rect: Option<(
+            std::sync::Arc<crate::typography::TypesetParagraph>,
+            gpui::Bounds<gpui::Pixels>,
+        )>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.popup_resize_drag.is_some() {
+            return;
+        }
+        if let Some(cur) = &self.active_lookup
+            && cur.chapter_idx == chapter_idx
+            && cur.para_idx == para_idx
+            && cur.byte_start == byte_idx
+        {
+            return;
+        }
+        let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
+        let word_len = crate::reader_state::segmented_word_len_at(text, byte_idx, is_ko);
+
+        if let Some(hit) = self.dict_engine.lookup_cache_get(text, byte_idx, word_len) {
+            self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
+            if let Some((ranges, groups)) = hit {
+                let word_bounds = typeset_for_rect
+                    .as_ref()
+                    .and_then(|(ts, b)| {
+                        ranges
+                            .first()
+                            .and_then(|r| ts.highlight_rects(*b, r).into_iter().next())
+                    })
+                    .unwrap_or(fallback_bounds);
+                self.set_root_lookup(
+                    ActiveLookup {
+                        chapter_idx,
+                        para_idx,
+                        byte_start: byte_idx,
+                        highlight_byte_ranges: ranges,
+                        word_bounds,
+                        groups,
+                        meta: Vec::new(),
+                    },
+                    is_ko,
+                    cx,
+                );
+            }
+            return;
+        }
+
+        let Some(slice) = text.get(byte_idx..) else {
+            return;
+        };
+        let cache_prefix: String = slice.chars().take(16).collect();
+        let slice_owned: String = slice.chars().take(32).collect();
+        let shared = self.dict_engine.shared_inner();
+        self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
+        let seq = self.popup_lookup_seq;
+        cx.spawn(async move |this, cx| {
+            let rel = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::dict_popup::lookup_slice_with_inner(&shared, &slice_owned, word_len)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.dict_engine
+                    .lookup_cache_put((cache_prefix, word_len), rel.clone());
+                if app.popup_lookup_seq != seq || app.route != Route::Reader {
+                    return;
+                }
+                if let Some((rel_ranges, groups_arc)) = rel {
+                    let ranges: Vec<std::ops::Range<usize>> = rel_ranges
+                        .into_iter()
+                        .map(|r| (r.start + byte_idx)..(r.end + byte_idx))
+                        .collect();
+                    let word_bounds = typeset_for_rect
+                        .as_ref()
+                        .and_then(|(ts, b)| {
+                            ranges
+                                .first()
+                                .and_then(|r| ts.highlight_rects(*b, r).into_iter().next())
+                        })
+                        .unwrap_or(fallback_bounds);
+                    app.set_root_lookup(
+                        ActiveLookup {
+                            chapter_idx,
+                            para_idx,
+                            byte_start: byte_idx,
+                            highlight_byte_ranges: ranges,
+                            word_bounds,
+                            groups: (*groups_arc).clone(),
+                            meta: Vec::new(),
+                        },
+                        is_ko,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_root_lookup(
+        &mut self,
+        mut lookup: ActiveLookup,
+        korean: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.popup_collapsed_overrides.is_empty() {
+            for g in &mut lookup.groups {
+                for e in &mut g.entries {
+                    if !e.lines_loaded
+                        && self.popup_collapsed_overrides.get(&e.dict_title) == Some(&false)
+                    {
+                        self.dict_engine.ensure_entry_lines(e);
+                    }
+                }
+            }
+        }
+        lookup.meta = self.build_lookup_meta(&lookup.groups, korean);
+        let dup_items: Vec<(String, String)> = lookup
+            .groups
+            .iter()
+            .map(|g| {
+                let reading = g
+                    .reading_tones
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (g.book_word.clone(), reading)
+            })
+            .collect();
         let dwell_word = lookup.groups.first().map(|g| g.book_word.clone());
         let dwell_book = self.store.open_book.as_ref().map(|b| b.id.clone());
 
@@ -3549,7 +4690,7 @@ impl YeduApp {
         self.popup_show_all_groups = false;
         self.active_lookup = Some(lookup);
         self.sync_unlisted_inputs(cx);
-        self.check_lookup_duplicates(dup_words, korean, cx);
+        self.check_lookup_duplicates(dup_items, korean, cx);
 
         // Count a lookup after 1.0s dwell (matching legacy `popup.rs::DWELL`), so gliding
         // quickly over words doesn't inflate lookup counters.
@@ -3561,12 +4702,21 @@ impl YeduApp {
                 let _ = this.update(cx, |app, cx| {
                     if app.popup_dwell_seq == seq && app.active_lookup.is_some() {
                         rs::looked_up(&w, &bid, crate::store::now_unix(), korean);
-                        cx.notify();
+                        if let Some(groups) =
+                            app.active_lookup.as_ref().map(|cur| cur.groups.clone())
+                        {
+                            let updated = app.build_lookup_meta(&groups, korean);
+                            if let Some(ref mut cur) = app.active_lookup {
+                                cur.meta = updated;
+                            }
+                        }
+                        app.notify_dict_popup(cx);
                     }
                 });
             })
             .detach();
         }
+        self.notify_dict_popup(cx);
         cx.notify();
     }
 
@@ -3602,7 +4752,19 @@ impl YeduApp {
             return;
         }
         let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
-        let dup_words: Vec<String> = groups.iter().map(|g| g.book_word.clone()).collect();
+        let dup_items: Vec<(String, String)> = groups
+            .iter()
+            .map(|g| {
+                let reading = g
+                    .reading_tones
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (g.book_word.clone(), reading)
+            })
+            .collect();
+        let meta = self.build_lookup_meta(&groups, is_ko);
         let child = ActiveLookup {
             chapter_idx: parent_level + 1,
             para_idx: source_text.len(),
@@ -3610,12 +4772,13 @@ impl YeduApp {
             highlight_byte_ranges: ranges,
             word_bounds: gpui::Bounds::new(anchor_pos, gpui::size(gpui::px(24.0), gpui::px(20.0))),
             groups,
+            meta,
         };
         self.popup_children.truncate(child_idx);
         self.popup_children.push(child);
         self.sync_unlisted_inputs(cx);
-        self.check_lookup_duplicates(dup_words, is_ko, cx);
-        cx.notify();
+        self.check_lookup_duplicates(dup_items, is_ko, cx);
+        self.notify_dict_popup(cx);
     }
 
     pub fn lookup_book_word(&mut self, word: String, cx: &mut Context<Self>) {
@@ -3860,26 +5023,31 @@ impl YeduApp {
     }
 
     pub fn import_yomitan_zip_dialog(&mut self, cx: &mut Context<Self>) {
-        if let Some(zip_path) = rfd::FileDialog::new()
-            .add_filter("Yomitan Dictionary (.zip)", &["zip"])
-            .pick_file()
-        {
-            self.push_toast("Importing Yomitan dictionary…", cx);
-            cx.spawn(async move |this, cx| {
-                let res = cx
-                    .background_executor()
-                    .spawn(async move { import_yomitan_zip_blocking(&zip_path) })
-                    .await;
-                let _ = this.update(cx, |app, cx| match res {
-                    Ok(msg) => {
-                        app.dict_engine.reload();
-                        app.push_toast(msg, cx);
-                    }
-                    Err(e) => app.push_toast(format!("Import failed: {e}"), cx),
-                });
-            })
-            .detach();
-        }
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("Yomitan Dictionary (.zip)", &["zip"])
+                .pick_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let zip_path = handle.path().to_path_buf();
+            let _ = this.update(cx, |app, cx| {
+                app.push_toast("Importing Yomitan dictionary…", cx);
+            });
+            let res = cx
+                .background_executor()
+                .spawn(async move { import_yomitan_zip_blocking(&zip_path) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(msg) => {
+                    app.dict_engine.reload();
+                    app.push_toast(msg, cx);
+                }
+                Err(e) => app.push_toast(format!("Import failed: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub fn test_anki_connect(&mut self, cx: &mut Context<Self>) {
@@ -3909,46 +5077,60 @@ impl YeduApp {
     }
 
     pub fn import_word_list_dialog(&mut self, cx: &mut Context<Self>) {
-        let Some(paths) = rfd::FileDialog::new()
-            .add_filter("Word lists (TXT, CSV)", &["txt", "csv"])
-            .pick_files()
-        else {
-            return;
-        };
-        let mut total_words = 0usize;
-        let mut imported_files = 0usize;
-        for path in paths {
-            let res = if self.vocab_korean {
-                hanstat::known::read_korean_list(&path)
-            } else {
-                hanstat::known::read_word_list(&path)
+        let ko = self.vocab_korean;
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("Word lists (TXT, CSV)", &["txt", "csv"])
+                .pick_files()
+                .await;
+            let Some(handles) = picked else {
+                return;
             };
-            match res {
-                Ok(wl) => {
-                    total_words += wl.words.len();
-                    imported_files += 1;
-                    let target = if self.vocab_korean {
-                        &mut self.store.known.korean.lists
-                    } else {
-                        &mut self.store.known.lists
-                    };
-                    target.retain(|l| l.path != wl.path);
-                    target.push(wl);
+            let paths: Vec<std::path::PathBuf> = handles
+                .into_iter()
+                .map(|h| h.path().to_path_buf())
+                .collect();
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut lists = Vec::with_capacity(paths.len());
+                    for path in paths {
+                        let wl = if ko {
+                            hanstat::known::read_korean_list(&path)?
+                        } else {
+                            hanstat::known::read_word_list(&path)?
+                        };
+                        lists.push(wl);
+                    }
+                    Ok::<_, String>(lists)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match parsed {
+                Ok(lists) if !lists.is_empty() => {
+                    let imported_files = lists.len();
+                    let mut total_words = 0usize;
+                    for wl in lists {
+                        total_words += wl.words.len();
+                        let target = if ko {
+                            &mut app.store.known.korean.lists
+                        } else {
+                            &mut app.store.known.lists
+                        };
+                        target.retain(|l| l.path != wl.path);
+                        target.push(wl);
+                    }
+                    let _ = app.store.known.save();
+                    app.trigger_library_recompute(cx);
+                    app.push_toast(
+                        format!("Imported {total_words} words from {imported_files} list(s)"),
+                        cx,
+                    );
                 }
-                Err(e) => {
-                    self.push_toast(e, cx);
-                    return;
-                }
-            }
-        }
-        if imported_files > 0 {
-            let _ = self.store.known.save();
-            self.trigger_library_recompute(cx);
-            self.push_toast(
-                format!("Imported {total_words} words from {imported_files} list(s)"),
-                cx,
-            );
-        }
+                Ok(_) => {}
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn open_folder_in_os(path: &std::path::Path) {
@@ -4176,7 +5358,11 @@ impl YeduApp {
             }
             if rated_n > 0 {
                 let _ = style_store.save();
-                self.trigger_library_recompute(cx);
+                crate::views::modals::invalidate_style_store_cache();
+                if pending == 0 || self.style_recompute_at.elapsed() >= Duration::from_secs(3) {
+                    self.style_recompute_at = Instant::now();
+                    self.trigger_library_recompute(cx);
+                }
             }
             changed = true;
         }
@@ -4252,7 +5438,7 @@ impl YeduApp {
         self.push_toast("Removed custom mascot line", cx);
     }
 
-    pub fn check_goal_celebration(&mut self) -> bool {
+    pub fn check_goal_celebration(&mut self, cx: &mut Context<Self>) -> bool {
         let now_met = if let Some(goal) = self.store.summary.goal {
             let today = self
                 .store
@@ -4280,8 +5466,11 @@ impl YeduApp {
             if sound {
                 play_goal_met_chime();
             }
-            self.mascot
-                .trigger_cheer("今日阅读目标达成！太棒啦！".to_owned());
+            self.mascot_view.update(cx, |mv, cx| {
+                mv.state
+                    .trigger_cheer("今日阅读目标达成！太棒啦！".to_owned());
+                cx.notify();
+            });
             return true;
         } else if !now_met {
             self.goal_was_met = false;
@@ -4301,12 +5490,7 @@ impl YeduApp {
     }
 
     pub fn reload_anki_info(&mut self, cx: &mut Context<Self>) {
-        let (anki_s, _) = hanstat::anki::Settings::load();
-        self.anki_info = anki_s
-            .collection
-            .as_deref()
-            .and_then(|p| hanstat::anki::Collection::open(p).ok())
-            .map(|c| (*c.info).clone());
+        self.load_anki_info_async(cx);
         self.trigger_library_recompute(cx);
     }
 
@@ -4324,18 +5508,94 @@ impl YeduApp {
         cx.notify();
     }
 
-    pub fn browse_anki_collection(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Anki Collection (collection.anki2)", &["anki2"])
-            .pick_file()
-        {
-            let (mut anki_s, _) = hanstat::anki::Settings::load();
-            anki_s.collection = Some(path);
-            anki_s.enabled = true;
-            let _ = anki_s.save();
-            self.reload_anki_info(cx);
-            self.push_toast("Anki collection connected", cx);
+    /// Resolve and apply a user-supplied Anki `collection.anki2` path (or Anki profile/base folder).
+    pub fn set_anki_collection_path(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let trimmed = raw.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            self.clear_anki_collection_path(cx);
+            return;
         }
+        let candidate = std::path::PathBuf::from(trimmed);
+        let resolved = if candidate.is_file() {
+            Some(candidate)
+        } else if candidate.is_dir() {
+            let direct = candidate.join("collection.anki2");
+            if direct.is_file() {
+                Some(direct)
+            } else {
+                // If the user pointed at a custom Anki base folder (e.g. portable Anki2/),
+                // look for a profile subfolder containing `collection.anki2`.
+                std::fs::read_dir(&candidate).ok().and_then(|rd| {
+                    let mut found: Vec<std::path::PathBuf> = rd
+                        .flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .map(|e| e.path().join("collection.anki2"))
+                        .filter(|p| p.is_file())
+                        .collect();
+                    found.sort();
+                    found.into_iter().next()
+                })
+            }
+        } else {
+            None
+        };
+
+        let Some(path) = resolved else {
+            let msg = format!("No collection.anki2 found at “{trimmed}”");
+            self.anki_error = Some(msg.clone());
+            self.push_toast(msg, cx);
+            return;
+        };
+
+        let (mut anki_s, _) = hanstat::anki::Settings::load();
+        anki_s.collection = Some(path.clone());
+        anki_s.enabled = true;
+        let _ = anki_s.save();
+        crate::views::vocab_modal::invalidate_anki_view_cache();
+        self.anki_error = None;
+        let disp = path.display().to_string();
+        self.anki_path_input.update(cx, |inp, cx| {
+            inp.set_value(disp);
+            cx.notify();
+        });
+        self.reload_anki_info(cx);
+        self.push_toast("Anki collection path updated", cx);
+    }
+
+    pub fn clear_anki_collection_path(&mut self, cx: &mut Context<Self>) {
+        let (mut anki_s, _) = hanstat::anki::Settings::load();
+        anki_s.collection = None;
+        anki_s.enabled = false;
+        let _ = anki_s.save();
+        crate::views::vocab_modal::invalidate_anki_view_cache();
+        self.anki_info = None;
+        self.anki_error = None;
+        self.anki_path_input.update(cx, |inp, cx| {
+            inp.set_value("");
+            cx.notify();
+        });
+        self.trigger_library_recompute(cx);
+        self.push_toast(
+            "Disconnected Anki (using built-in lists & manual tracking)",
+            cx,
+        );
+    }
+
+    pub fn browse_anki_collection(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("Anki Collection (collection.anki2)", &["anki2"])
+                .pick_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let _ = this.update(cx, |app, cx| {
+                app.set_anki_collection_path(&path.to_string_lossy(), cx);
+            });
+        })
+        .detach();
     }
 
     pub fn export_user_dict_dialog(&mut self, cx: &mut Context<Self>) {
@@ -4344,20 +5604,33 @@ impl YeduApp {
         } else {
             hanstat::load_user_dict().0
         };
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(if self.vocab_korean {
-                "korean-names.txt"
-            } else {
-                "names-and-terms.txt"
-            })
-            .add_filter("Text file", &["txt"])
-            .save_file()
-        {
-            match std::fs::write(&path, words.join("\n")) {
-                Ok(()) => self.push_toast(format!("Exported {} names", words.len()), cx),
-                Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
-            }
-        }
+        let default_name = if self.vocab_korean {
+            "korean-names.txt"
+        } else {
+            "names-and-terms.txt"
+        };
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(default_name)
+                .add_filter("Text file", &["txt"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let count = words.len();
+            let body = words.join("\n");
+            let res = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(&path, body) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Exported {count} names"), cx),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub fn start_reader_tts_from_para(&mut self, start_para: usize, cx: &mut Context<Self>) {
@@ -4649,20 +5922,38 @@ impl YeduApp {
             return;
         };
         let default_name = format!("{}.hbook", open.title);
-        if let Some(dest) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("夜读 Audio Package (.hbook)", &["hbook"])
-            .save_file()
-        {
-            match crate::tts_engine::export_hbook_package(&book_path, &open.id, include_book, &dest)
-            {
-                Ok(n) => self.push_toast(
-                    format!("Exported .hbook with {n} audio clips to {}", dest.display()),
+        let open_id = open.id.clone();
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("夜读 Audio Package (.hbook)", &["hbook"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let dest = handle.path().to_path_buf();
+            let dest_disp = dest.display().to_string();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::tts_engine::export_hbook_package(
+                        &book_path,
+                        &open_id,
+                        include_book,
+                        &dest,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(n) => app.push_toast(
+                    format!("Exported .hbook with {n} audio clips to {dest_disp}"),
                     cx,
                 ),
-                Err(e) => self.push_toast(e, cx),
-            }
-        }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -4883,8 +6174,22 @@ impl YeduApp {
             (crate::fonts::ReaderFontSlot::Kai, _) => self.reader_prefs.kai = chosen,
         }
         self.save_reader_prefs();
-        self.reader_pages_cache_key.clear();
+        self.reader_pages_cache_key = None;
         self.reader_font_dropdown = None;
+        cx.notify();
+    }
+
+    pub fn set_reader_body_weight(
+        &mut self,
+        family_name: String,
+        weight: Option<u16>,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = crate::fonts::ensure_reader_font_loaded(&mut self.reader_fonts, &family_name, cx);
+        self.reader_prefs.set_body_weight(&family_name, weight);
+        self.save_reader_prefs();
+        self.active_lookup = None;
+        self.reader_pages_cache_key = None;
         cx.notify();
     }
 
@@ -4947,7 +6252,80 @@ impl YeduApp {
         let _ = rs::save();
     }
 
+    /// Debounced, background-thread `Ctrl+F` in-book search so typing never stalls the UI thread.
+    pub fn schedule_reader_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.reader_search_seq = self.reader_search_seq.wrapping_add(1);
+        let seq = self.reader_search_seq;
+        if query.trim().is_empty() {
+            self.reader_search_hits.clear();
+            cx.notify();
+            return;
+        }
+        let Some(chapters) = self
+            .store
+            .open_book
+            .as_ref()
+            .map(|b| Arc::clone(&b.chapters))
+        else {
+            self.reader_search_hits.clear();
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let still_current = this
+                .read_with(cx, |app, _| app.reader_search_seq == seq)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+            let hits = cx
+                .background_executor()
+                .spawn(async move { crate::reader_state::search_chapters(&chapters, &query) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.reader_search_seq == seq {
+                    app.reader_search_hits = hits;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Decode missing embedded images for chapter `ch_idx` on a background thread
+    /// so opening books and turning to illustrated chapters never block the UI thread.
+    pub fn ensure_chapter_images_async(&mut self, ch_idx: usize, cx: &mut Context<Self>) {
+        let Some((book_id, epub, paths)) = self.store.open_book.as_ref().and_then(|b| {
+            b.missing_chapter_image_paths(ch_idx)
+                .map(|(epub, paths)| (b.id.clone(), epub, paths))
+        }) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let decoded = cx
+                .background_executor()
+                .spawn(async move { crate::store::decode_chapter_images_blocking(&epub, &paths) })
+                .await;
+            if decoded.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |app, cx| {
+                if let Some(ob) = &mut app.store.open_book
+                    && ob.id == book_id
+                {
+                    ob.insert_decoded_images(decoded);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn jump_reader_chapter(&mut self, chapter: usize, is_peek: bool, cx: &mut Context<Self>) {
+        let mut need_imgs: Option<usize> = None;
         if let Some(b) = &mut self.store.open_book {
             let clamped = chapter.min(b.chapters.len().saturating_sub(1));
             if clamped != b.current_chapter || !is_peek {
@@ -4959,9 +6337,9 @@ impl YeduApp {
                 b.current_chapter = clamped;
                 b.current_page = 0;
                 b.pending_restore_offset = None;
-                b.ensure_chapter_images(clamped);
-                self.reader_pages_cache_key.clear();
-                self.vn_slides_cache_key.clear();
+                need_imgs = Some(clamped);
+                self.reader_pages_cache_key = None;
+                self.vn_slides_cache_key = None;
                 self.vn_reveal_start = None;
                 self.vn_card_hidden = false;
                 self.reader_turn_epoch += 1;
@@ -4976,6 +6354,9 @@ impl YeduApp {
                 cx.notify();
             }
         }
+        if let Some(ch) = need_imgs {
+            self.ensure_chapter_images_async(ch, cx);
+        }
     }
 
     pub fn open_book_in_reader(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -4983,42 +6364,138 @@ impl YeduApp {
         self.tts.clear_error();
         self.reader_tts_playing = false;
         self.flush_reading_session();
-        match self.store.open_book_by_id(id) {
-            Ok(()) => {
-                self.reader_pages_cache_key.clear();
-                self.vn_slides_cache_key.clear();
-                self.vn_reveal_start = None;
-                self.vn_card_hidden = false;
-                self.close_reader_overlays();
-                self.reader_peek_return = None;
-                self.dismiss_reader_translation();
-                self.reader_revealed_spoilers.clear();
-                self.reader_search_hits.clear();
-                self.reader_timer.reset();
-                // Load this book's word counts immediately from its cached profile so
-                // "N× in this book · M× in B books" appears in the popup right away.
-                let hist_path = hanstat::history::History::path();
-                let prof_path = hanstat::profile::path_in(&hist_path, id);
-                self.book_word_counts =
-                    crate::dict_popup::WordCounts::of_single(&prof_path).map(std::sync::Arc::new);
-                if self.full_analysis.as_ref().is_none_or(|a| a.id != id) {
-                    self.trigger_book_analysis(cx);
-                }
-                self.navigate(Route::Reader, cx);
+        // Fast path: if this exact book is already open in memory, switch straight to Reader!
+        if let Some(cur_ch) = self
+            .store
+            .open_book
+            .as_ref()
+            .filter(|b| b.id == id)
+            .map(|b| b.current_chapter)
+        {
+            self.reader_pages_cache_key = None;
+            self.vn_slides_cache_key = None;
+            self.vn_reveal_start = None;
+            self.vn_card_hidden = false;
+            self.close_reader_overlays();
+            self.reader_peek_return = None;
+            self.dismiss_reader_translation();
+            self.reader_timer.reset();
+            self.ensure_chapter_images_async(cur_ch, cx);
+            if self.full_analysis.as_ref().is_none_or(|a| a.id != id) {
+                self.trigger_book_analysis(cx);
             }
-            Err(e) => self.push_toast(e, cx),
+            self.navigate(Route::Reader, cx);
+            return;
         }
+        let (path, rid, title) = match self.store.resolve_book_open_target(id) {
+            Ok(t) => t,
+            Err(e) => {
+                self.push_toast(e, cx);
+                return;
+            }
+        };
+        let need_cover = !self.store.covers.contains_key(&rid);
+        self.book_open_gen = self.book_open_gen.wrapping_add(1);
+        let run_gen = self.book_open_gen;
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let book_res = crate::store::load_open_book_blocking(
+                        &path,
+                        Some(&rid),
+                        Some(&title),
+                        need_cover,
+                    );
+                    let hist_path = hanstat::history::History::path();
+                    let prof_path = hanstat::profile::path_in(&hist_path, &rid);
+                    let word_counts = crate::dict_popup::WordCounts::of_single(&prof_path)
+                        .map(std::sync::Arc::new);
+                    (book_res, word_counts, rid)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.book_open_gen != run_gen {
+                    return;
+                }
+                let (book_res, word_counts, rid) = loaded;
+                match book_res {
+                    Ok((open, cover)) => {
+                        let ch_idx = open.current_chapter;
+                        app.store.install_open_book(open, cover);
+                        app.reader_pages_cache_key = None;
+                        app.vn_slides_cache_key = None;
+                        app.vn_reveal_start = None;
+                        app.vn_card_hidden = false;
+                        app.close_reader_overlays();
+                        app.reader_peek_return = None;
+                        app.dismiss_reader_translation();
+                        app.reader_revealed_spoilers.clear();
+                        app.reader_search_hits.clear();
+                        app.reader_timer.reset();
+                        app.book_word_counts = word_counts;
+                        app.ensure_chapter_images_async(ch_idx, cx);
+                        app.spawn_hydrate_unloaded_chapters(cx);
+                        if app.full_analysis.as_ref().is_none_or(|a| a.id != rid) {
+                            app.trigger_book_analysis(cx);
+                        }
+                        app.navigate(Route::Reader, cx);
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn open_book_in_analysis(&mut self, id: &str, cx: &mut Context<Self>) {
-        match self.store.open_book_by_id(id) {
-            Ok(()) => {
-                self.book_tab = BookTab::Overview;
-                self.navigate(Route::Book, cx);
+        if self.store.open_book.as_ref().is_some_and(|b| b.id == id) {
+            self.book_tab = BookTab::Overview;
+            self.navigate(Route::Book, cx);
+            if self.full_analysis.as_ref().is_none_or(|a| a.id != id) {
                 self.trigger_book_analysis(cx);
             }
-            Err(e) => self.push_toast(e, cx),
+            return;
         }
+        let (path, rid, title) = match self.store.resolve_book_open_target(id) {
+            Ok(t) => t,
+            Err(e) => {
+                self.push_toast(e, cx);
+                return;
+            }
+        };
+        let need_cover = !self.store.covers.contains_key(&rid);
+        self.book_open_gen = self.book_open_gen.wrapping_add(1);
+        let run_gen = self.book_open_gen;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::store::load_open_book_blocking(
+                        &path,
+                        Some(&rid),
+                        Some(&title),
+                        need_cover,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.book_open_gen != run_gen {
+                    return;
+                }
+                match res {
+                    Ok((open, cover)) => {
+                        app.store.install_open_book(open, cover);
+                        app.spawn_hydrate_unloaded_chapters(cx);
+                        app.book_tab = BookTab::Overview;
+                        app.navigate(Route::Book, cx);
+                        app.trigger_book_analysis(cx);
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn handle_dropped_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
@@ -5043,23 +6520,36 @@ impl YeduApp {
                     })
                     .collect();
                 let extra_n = extra.len();
-                match self.store.open_book_from_path(&path, None, None) {
-                    Ok(()) => {
-                        self.book_tab = BookTab::Overview;
-                        self.navigate(Route::Book, cx);
-                        self.trigger_book_analysis(cx);
-                        if !extra.is_empty() {
-                            self.enqueue_import_paths(extra, cx);
-                            self.push_toast(
-                                format!("Opened first book & queued {extra_n} more for analysis…"),
-                                cx,
-                            );
-                        } else {
-                            self.push_toast("Dropped book opened — analysing…", cx);
+                cx.spawn(async move |this, cx| {
+                    let loaded = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::store::load_open_book_blocking(&path, None, None, true)
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| match loaded {
+                        Ok((open, cover)) => {
+                            app.store.install_open_book(open, cover);
+                            app.spawn_hydrate_unloaded_chapters(cx);
+                            app.book_tab = BookTab::Overview;
+                            app.navigate(Route::Book, cx);
+                            app.trigger_book_analysis(cx);
+                            if !extra.is_empty() {
+                                app.enqueue_import_paths(extra, cx);
+                                app.push_toast(
+                                    format!(
+                                        "Opened first book & queued {extra_n} more for analysis…"
+                                    ),
+                                    cx,
+                                );
+                            } else {
+                                app.push_toast("Dropped book opened — analysing…", cx);
+                            }
                         }
-                    }
-                    Err(e) => self.push_toast(e, cx),
-                }
+                        Err(e) => app.push_toast(e, cx),
+                    });
+                })
+                .detach();
             }
             "zip" => {
                 self.push_toast("Importing dropped Yomitan dictionary…", cx);
@@ -5128,39 +6618,99 @@ impl YeduApp {
 
     pub fn pick_and_open_book(&mut self, cx: &mut Context<Self>) {
         self.open_menu = None;
-        if let Some(mut paths) = rfd::FileDialog::new()
-            .add_filter("Books (EPUB, TXT)", &["epub", "txt"])
-            .pick_files()
-            && !paths.is_empty()
-        {
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("Books (EPUB, TXT)", &["epub", "txt"])
+                .pick_files()
+                .await;
+            let Some(handles) = picked else {
+                return;
+            };
+            let mut paths: Vec<std::path::PathBuf> = handles
+                .into_iter()
+                .map(|h| h.path().to_path_buf())
+                .collect();
+            if paths.is_empty() {
+                return;
+            }
             let first = paths.remove(0);
             let extra_n = paths.len();
-            match self.store.open_book_from_path(&first, None, None) {
-                Ok(()) => {
-                    self.book_tab = BookTab::Overview;
-                    self.navigate(Route::Book, cx);
-                    self.trigger_book_analysis(cx);
+            let loaded = cx
+                .background_executor()
+                .spawn(
+                    async move { crate::store::load_open_book_blocking(&first, None, None, true) },
+                )
+                .await;
+            let _ = this.update(cx, |app, cx| match loaded {
+                Ok((open, cover)) => {
+                    app.store.install_open_book(open, cover);
+                    app.spawn_hydrate_unloaded_chapters(cx);
+                    app.book_tab = BookTab::Overview;
+                    app.navigate(Route::Book, cx);
+                    app.trigger_book_analysis(cx);
                     if !paths.is_empty() {
-                        self.enqueue_import_paths(paths, cx);
-                        self.push_toast(
+                        app.enqueue_import_paths(paths, cx);
+                        app.push_toast(
                             format!("Opened first book & queued {extra_n} more for analysis…"),
                             cx,
                         );
                     } else {
-                        self.push_toast("Book opened — analysing…", cx);
+                        app.push_toast("Book opened — analysing…", cx);
                     }
                 }
-                Err(e) => self.push_toast(e, cx),
-            }
-        }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Background-hydrate any lazy EPUB chapter stubs remaining after initial fast book open
+    /// so full-book char counts, TOC, and Ctrl+F search become complete without stalling open.
+    pub fn spawn_hydrate_unloaded_chapters(&self, cx: &mut Context<Self>) {
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let Some((epub, korean, targets)) = open.unloaded_chapter_targets() else {
+            return;
+        };
+        let book_id = open.id.clone();
+        cx.spawn(async move |this, cx| {
+            let hydrated = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::store::hydrate_unloaded_chapters_blocking(&epub, korean, targets)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(ob) = &mut app.store.open_book
+                    && ob.id == book_id
+                {
+                    ob.apply_hydrated_chapters(hydrated);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Recompute paginated slices for the active chapter whenever viewport,
     /// layout, font size, line height, or chapter changes.
     pub fn ensure_reader_pages(&mut self, viewport: gpui::Size<gpui::Pixels>) {
+        if let Some(open) = &mut self.store.open_book {
+            let ch_idx = open
+                .current_chapter
+                .min(open.chapters.len().saturating_sub(1));
+            if open.ensure_chapter_loaded(ch_idx) {
+                self.reader_pages_cache_key = None;
+                self.vn_slides_cache_key = None;
+            }
+        }
         let Some(open) = &self.store.open_book else {
-            self.reader_pages_cache.clear();
-            self.reader_pages_cache_key.clear();
+            if !self.reader_pages_cache.is_empty() {
+                self.reader_pages_cache = Arc::new(Vec::new());
+            }
+            self.reader_pages_cache_key = None;
             return;
         };
         let ch_idx = open
@@ -5186,23 +6736,44 @@ impl YeduApp {
         // Bucket dimensions by 8px so slight resize jitter doesn't thrash
         let wb = (content_w / 8.0).round() as i32;
         let hb = (content_h / 8.0).round() as i32;
-        let key = format!(
-            "{}|{ch_idx}|{:?}|{wb}|{hb}|{:.1}|{:.2}|{:.2}",
-            open.id, self.reader_layout, self.reader_font_size, self.reader_line_height, mscale
-        );
-        if self.reader_pages_cache_key == key && !self.reader_pages_cache.is_empty() {
+        let fs10 = (self.reader_font_size * 10.0).round() as u32;
+        let lh100 = (self.reader_line_height * 100.0).round() as u32;
+        let ms100 = (mscale * 100.0).round() as u32;
+        if let Some((ref id, c, lay, kw, kh, kfs, klh, kms)) = self.reader_pages_cache_key
+            && id == &open.id
+            && c == ch_idx
+            && lay == self.reader_layout
+            && kw == wb
+            && kh == hb
+            && kfs == fs10
+            && klh == lh100
+            && kms == ms100
+            && !self.reader_pages_cache.is_empty()
+        {
+            return;
+        }
+        if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
             return;
         }
         let chapter = &open.chapters[ch_idx];
-        self.reader_pages_cache = paginate_chapter(
+        self.reader_pages_cache = Arc::new(paginate_chapter(
             chapter,
             open.korean,
             content_w,
             content_h,
             self.reader_font_size,
             self.reader_line_height,
-        );
-        self.reader_pages_cache_key = key;
+        ));
+        self.reader_pages_cache_key = Some((
+            open.id.clone(),
+            ch_idx,
+            self.reader_layout,
+            wb,
+            hb,
+            fs10,
+            lh100,
+            ms100,
+        ));
 
         // Resolve saved character offset (`LeftAt.offset`) into the exact page index
         // for paginated layouts (works across font-size changes & pre-GPUI/Android places).
@@ -5228,8 +6799,10 @@ impl YeduApp {
     /// Ensure cached VN slides match the active book, chapter, and VN slicing options.
     pub fn ensure_vn_slides(&mut self) {
         let Some(open) = &self.store.open_book else {
-            self.vn_slides_cache.clear();
-            self.vn_slides_cache_key.clear();
+            if !self.vn_slides_cache.is_empty() {
+                self.vn_slides_cache = Arc::new(Vec::new());
+            }
+            self.vn_slides_cache_key = None;
             return;
         };
         if open.chapters.is_empty() {
@@ -5237,14 +6810,22 @@ impl YeduApp {
         }
         let ch_idx = open.current_chapter.min(open.chapters.len() - 1);
         let vn = &self.reader_prefs.vn;
-        let key = format!(
-            "{}|{}|{:?}|{}",
-            open.id, ch_idx, vn.grouping, vn.keep_dialogue
+        let hit = matches!(
+            &self.vn_slides_cache_key,
+            Some((id, c, grp, kd))
+                if id == &open.id
+                    && *c == ch_idx
+                    && *grp == vn.grouping
+                    && *kd == vn.keep_dialogue
         );
-        if self.vn_slides_cache_key != key || self.vn_slides_cache.is_empty() {
-            self.vn_slides_cache =
-                crate::vn::build_vn_slides(&open.chapters[ch_idx], open.korean, vn);
-            self.vn_slides_cache_key = key;
+        if !hit || self.vn_slides_cache.is_empty() {
+            self.vn_slides_cache = Arc::new(crate::vn::build_vn_slides(
+                &open.chapters[ch_idx],
+                open.korean,
+                vn,
+            ));
+            self.vn_slides_cache_key =
+                Some((open.id.clone(), ch_idx, vn.grouping, vn.keep_dialogue));
         }
         if let Some(open) = &mut self.store.open_book
             && let Some(char_off) = open.pending_restore_offset.take()
@@ -5527,7 +7108,7 @@ impl YeduApp {
             .and_then(|b| self.vn_slides_cache.get(b.current_page))
             .and_then(|s| s.para_idx())
             .unwrap_or(0);
-        self.vn_slides_cache_key.clear();
+        self.vn_slides_cache_key = None;
         self.ensure_vn_slides();
         let target = crate::vn::slide_for_para(&self.vn_slides_cache, cur_para);
         if let Some(b) = &mut self.store.open_book {
@@ -5631,10 +7212,10 @@ impl YeduApp {
                     b.current_chapter = ch_idx + 1;
                     b.current_page = 0;
                     b.pending_restore_offset = None;
-                    b.ensure_chapter_images(ch_idx + 1);
                 }
-                self.reader_pages_cache_key.clear();
-                self.vn_slides_cache_key.clear();
+                self.ensure_chapter_images_async(ch_idx + 1, cx);
+                self.reader_pages_cache_key = None;
+                self.vn_slides_cache_key = None;
                 self.save_reading_position();
                 self.vn_reveal_start = None;
                 self.reader_turn_epoch += 1;
@@ -5648,10 +7229,10 @@ impl YeduApp {
                 b.current_chapter = ch_idx - 1;
                 b.current_page = usize::MAX;
                 b.pending_restore_offset = None;
-                b.ensure_chapter_images(ch_idx - 1);
             }
-            self.reader_pages_cache_key.clear();
-            self.vn_slides_cache_key.clear();
+            self.ensure_chapter_images_async(ch_idx - 1, cx);
+            self.reader_pages_cache_key = None;
+            self.vn_slides_cache_key = None;
             self.vn_reveal_start = None;
             self.reader_turn_epoch += 1;
             self.close_all_popups();
@@ -5662,6 +7243,7 @@ impl YeduApp {
 
     #[allow(dead_code)]
     pub fn step_reader_chapter(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let mut need_imgs: Option<usize> = None;
         if let Some(b) = &mut self.store.open_book {
             let max = b.chapters.len().saturating_sub(1);
             let next = (b.current_chapter as isize + delta).clamp(0, max as isize) as usize;
@@ -5676,7 +7258,7 @@ impl YeduApp {
                     self.reader_timer.add_chars(ch_chars);
                 }
                 b.current_chapter = next;
-                b.ensure_chapter_images(next);
+                need_imgs = Some(next);
                 self.reader_turn_epoch += 1;
                 self.active_lookup = None;
                 self.popup_children.clear();
@@ -5691,12 +7273,18 @@ impl YeduApp {
                 cx.notify();
             }
         }
+        if let Some(ch) = need_imgs {
+            self.ensure_chapter_images_async(ch, cx);
+        }
     }
 
     pub fn open_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.settings_page = page;
+        self.settings_scroll
+            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
         self.sync_anki_card_inputs(cx);
+        self.sync_numeric_inputs(cx);
         self.active_modal = Some(ActiveModal::Settings);
         self.modal_epoch += 1;
         cx.notify();
@@ -5718,7 +7306,7 @@ impl YeduApp {
         cx.notify();
     }
 
-    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = &ev.keystroke.modifiers;
         let cmd = mods.control || mods.platform;
@@ -5747,6 +7335,13 @@ impl YeduApp {
                 self.capturing_shortcut = None;
                 self.push_toast(format!("Shortcut updated to {combo}"), cx);
             }
+            return;
+        }
+
+        // When a child `TextInput` has focus, let non-command keystrokes (other than Escape)
+        // propagate untouched so OS IMEs (Pinyin, Hangul, Kana) and `EntityInputHandler`
+        // receive them without triggering single-letter app shortcuts.
+        if !self.focus_handle.is_focused(window) && !cmd && key != "escape" {
             return;
         }
 
@@ -5846,6 +7441,7 @@ impl YeduApp {
         {
             self.close_reader_overlays();
             self.reader_search_open = true;
+            self.reader_search_input.read(cx).focus(window);
             cx.notify();
             return;
         }
@@ -5970,9 +7566,25 @@ impl YeduApp {
                     .active_lookup
                     .as_ref()
                     .and_then(|l| l.groups.first())
-                    .map(|g| g.headword.clone())
+                    .map(|g| g.book_word.clone())
                 {
-                    self.mark_word_known(&word, cx);
+                    let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
+                    match self.word_known_state(&word, is_ko) {
+                        WordKnownState::FromAnki(st) => {
+                            self.push_toast(
+                                format!("“{word}” is already known in Anki ({})", st.label()),
+                                cx,
+                            );
+                        }
+                        WordKnownState::RemovableKnown => {
+                            self.mark_word_unknown(&word, is_ko, cx);
+                            self.notify_dict_popup(cx);
+                        }
+                        WordKnownState::Unknown => {
+                            self.mark_word_known(&word, cx);
+                            self.notify_dict_popup(cx);
+                        }
+                    }
                 }
             } else if !cmd {
                 if in_vn {
@@ -6078,7 +7690,7 @@ impl YeduApp {
                 let nx = (drag.start_pos[0] + dx / room_x).clamp(0.0, 1.0);
                 let ny = (drag.start_pos[1] + dy / room_y).clamp(0.0, 1.0);
                 self.store.settings.mascot_pos = Some([nx, ny]);
-                cx.notify();
+                self.mascot_view.update(cx, |_, cx| cx.notify());
             }
         }
     }
@@ -6088,10 +7700,13 @@ impl YeduApp {
             if drag.moved {
                 let _ = self.store.settings.save();
             } else {
-                self.mascot
-                    .on_click_for(&self.store.settings, &self.mascot_custom_lines);
+                let settings = self.store.settings.clone();
+                let custom_lines = self.mascot_custom_lines.clone();
+                self.mascot_view.update(cx, |mv, cx| {
+                    mv.state.on_click_for(&settings, &custom_lines);
+                    cx.notify();
+                });
             }
-            cx.notify();
         }
     }
 
@@ -6625,18 +8240,6 @@ impl YeduApp {
                             this.open_sync_modal(SyncTab::AndroidLan, cx);
                         })),
                     )
-                    .child(
-                        menu_row(
-                            "m-help-gallery",
-                            "UI Design Gallery",
-                            Some(Icon::Sun),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.navigate(Route::Gallery, cx);
-                        })),
-                    )
                     .child(divider_h(&th))
                     .child(
                         menu_row(
@@ -7025,16 +8628,8 @@ impl YeduApp {
                     })
                     .child(
                         div()
-                            .id("status-gallery-chip")
-                            .px(px(7.0))
-                            .py(px(1.5))
-                            .rounded(px(5.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(th.hover_fill).text_color(th.text))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.navigate(Route::Gallery, cx);
-                            }))
-                            .child("GPUI Preview"),
+                            .text_color(th.muted)
+                            .child(format!("v{}", hanstat::update::version_string())),
                     ),
             )
     }
@@ -7057,7 +8652,6 @@ impl Render for YeduApp {
             Route::Library => library::render_library(self, window, cx).into_any_element(),
             Route::Book => book::render_book(self, window, cx),
             Route::Reader => reader::render_reader(self, window, cx).into_any_element(),
-            Route::Gallery => gallery::render_gallery(self, cx).into_any_element(),
         };
 
         let mut shell = div()
@@ -7131,23 +8725,8 @@ impl Render for YeduApp {
         }
 
         let mascot_above_settings = self.active_modal == Some(ActiveModal::Settings);
-        let mascot_th = if in_reader && !mascot_above_settings {
-            let rth =
-                crate::theme::resolve_reader_theme(&self.reader_theme_id, &self.custom_themes);
-            YeduTheme::for_reader_theme(&rth, self.store.settings.text_scale())
-        } else {
-            th
-        };
         let mascot_el = if self.active_modal.is_none() || mascot_above_settings {
-            render_mascot_overlay(
-                &mut self.mascot,
-                &self.store.settings,
-                in_reader && !mascot_above_settings,
-                self.reduce_motion,
-                window,
-                &mascot_th,
-                cx,
-            )
+            Some(self.mascot_view.clone())
         } else {
             None
         };

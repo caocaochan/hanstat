@@ -7,8 +7,8 @@
 //! - Slide-in Contents Drawer (`Chapters | Bookmarks | Passages`) & live Reading Stats popover
 
 use crate::app::{
-    PopupResizeDrag, ReaderContextMenu, ReaderLayoutMode, ReaderSelection, ReaderTranslation,
-    Route, YeduApp,
+    PopupAnkiState, PopupResizeDrag, ReaderContextMenu, ReaderLayoutMode, ReaderSelection,
+    ReaderTranslation, Route, WordKnownState, YeduApp,
 };
 use crate::charts::progress_ring;
 use crate::components::{
@@ -16,14 +16,14 @@ use crate::components::{
 };
 use crate::dict_popup::{ActiveLookup, LookupModifier};
 use crate::fonts::{
-    ReaderFontSlot, active_reader_font, chosen_slot_font_name, default_font_for_slot,
+    ReaderFontSlot, active_body_slot, active_reader_font, active_reader_weight,
+    chosen_slot_font_name, default_font_for_slot, weight_name,
 };
 use crate::gloss::{GlossLine, GlossPill, GlossSpan, GlossTone};
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::motion;
 use crate::reader_state::{
     ContentsTab, PageItem, PageSlice, WordHighlightMode, WordMark, compute_word_marks,
-    segmented_word_len_at,
 };
 use crate::store::{fmt_duration, fmt_int};
 use crate::theme::{READER_THEMES, ReaderTheme, YeduTheme, hex, resolve_reader_theme, with_alpha};
@@ -45,6 +45,117 @@ use hanstat::reading_stats as rs;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+struct VCellBase {
+    para_idx: usize,
+    byte_off: Option<usize>,
+    ch: char,
+    mark: Option<Status>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct VerticalCacheKey {
+    book_id: String,
+    ch_idx: usize,
+    col_chars: usize,
+    highlight_mode: u8,
+    korean: bool,
+    knowledge_len: usize,
+    user_names_len: usize,
+    word_mark_rev: u64,
+}
+
+type VerticalColsCacheEntry = (VerticalCacheKey, Arc<Vec<Vec<VCellBase>>>);
+
+thread_local! {
+    static VERTICAL_COLS_CACHE: std::cell::RefCell<Option<VerticalColsCacheEntry>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cached_vertical_columns(
+    book_id: &str,
+    ch_idx: usize,
+    chapter: &crate::store::ChapterView,
+    col_chars: usize,
+    knowledge: Option<&hanstat::anki::Knowledge>,
+    user_names: &std::collections::HashSet<String>,
+    highlight_mode: WordHighlightMode,
+    korean: bool,
+) -> Arc<Vec<Vec<VCellBase>>> {
+    let mode_u8 = match highlight_mode {
+        WordHighlightMode::Off => 0,
+        WordHighlightMode::UnknownOnly => 1,
+        WordHighlightMode::ByAnkiStatus => 2,
+    };
+    let key = VerticalCacheKey {
+        book_id: book_id.to_owned(),
+        ch_idx,
+        col_chars,
+        highlight_mode: mode_u8,
+        korean,
+        knowledge_len: knowledge.map_or(0, |k| k.words.len()),
+        user_names_len: user_names.len(),
+        word_mark_rev: crate::reader_state::word_mark_cache_rev(),
+    };
+    if let Some(hit) = VERTICAL_COLS_CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| Arc::clone(v))
+    }) {
+        return hit;
+    }
+
+    let mut all_columns: Vec<Vec<VCellBase>> = Vec::new();
+    for (p_idx, para) in chapter.paragraphs.iter().enumerate() {
+        let marks = if let Some(k) = knowledge {
+            compute_word_marks(para, k, user_names, highlight_mode, korean)
+        } else {
+            Arc::new(Vec::new())
+        };
+        let mut buf: Vec<VCellBase> = Vec::with_capacity(para.chars().count() + 2);
+        buf.push(VCellBase {
+            para_idx: p_idx,
+            byte_off: None,
+            ch: '　',
+            mark: None,
+        });
+        buf.push(VCellBase {
+            para_idx: p_idx,
+            byte_off: None,
+            ch: '　',
+            mark: None,
+        });
+        let mut mark_cursor = 0usize;
+        for (boff, ch) in para.char_indices() {
+            while mark_cursor < marks.len() && marks[mark_cursor].byte_range.end <= boff {
+                mark_cursor += 1;
+            }
+            let mark = marks
+                .get(mark_cursor)
+                .filter(|m| boff >= m.byte_range.start && boff < m.byte_range.end)
+                .map(|m| m.status);
+            buf.push(VCellBase {
+                para_idx: p_idx,
+                byte_off: Some(boff),
+                ch,
+                mark,
+            });
+        }
+        let chars_only: Vec<char> = buf.iter().map(|c| c.ch).collect();
+        for range in split_vertical_ranges(&chars_only, col_chars) {
+            all_columns.push(buf[range].to_vec());
+        }
+    }
+
+    let arc = Arc::new(all_columns);
+    VERTICAL_COLS_CACHE.with(|c| {
+        *c.borrow_mut() = Some((key, Arc::clone(&arc)));
+    });
+    arc
+}
 
 pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>) -> Div {
     let rth_owned = resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
@@ -104,7 +215,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         .current_chapter
         .min(open.chapters.len().saturating_sub(1));
     let total_chapters = open.chapters.len().max(1);
-    let pages: Vec<PageSlice> = app.reader_pages_cache.clone();
+    let pages = Arc::clone(&app.reader_pages_cache);
 
     let total_pages = match app.reader_layout {
         ReaderLayoutMode::VisualNovel => app.vn_slides_cache.len().max(1),
@@ -112,11 +223,26 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             let vh = f32::from(viewport.height).max(520.0);
             let col_chars =
                 (((vh - 180.0) / (app.reader_font_size * 1.12)).floor() as usize).clamp(14, 48);
-            let cols: usize = open.chapters[ch_idx]
-                .paragraphs
-                .iter()
-                .map(|p| (p.chars().count() + 2).div_ceil(col_chars).max(1))
-                .sum();
+            let knowledge =
+                app.full_analysis
+                    .as_ref()
+                    .map(|a| a.knowledge.as_ref())
+                    .or(if open.korean {
+                        app.reader_knowledge_ko.as_deref()
+                    } else {
+                        app.reader_knowledge_zh.as_deref()
+                    });
+            let cols = cached_vertical_columns(
+                &open.id,
+                ch_idx,
+                &open.chapters[ch_idx],
+                col_chars,
+                knowledge,
+                &app.user_names,
+                app.reader_word_highlights,
+                open.korean,
+            )
+            .len();
             let cols_per_page = (((f32::from(viewport.width) - 180.0).min(1160.0))
                 / (app.reader_font_size * 1.72))
                 .floor()
@@ -146,16 +272,8 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     let chapter = &open.chapters[ch_idx];
     let is_bookmarked = app.bookmarks.is_bookmarked(&open.id, ch_idx);
 
-    let book_total_chars: u64 = open
-        .chapters
-        .iter()
-        .map(|c| c.char_count as u64)
-        .sum::<u64>()
-        .max(1);
-    let chars_before_chapter: u64 = open.chapters[..ch_idx]
-        .iter()
-        .map(|c| c.char_count as u64)
-        .sum();
+    let book_total_chars: u64 = open.book_total_chars().max(1);
+    let chars_before_chapter: u64 = open.chars_before_chapter(ch_idx);
     let ch_total_chars: u64 = match app.reader_layout {
         ReaderLayoutMode::VisualNovel => app
             .vn_slides_cache
@@ -225,11 +343,28 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         &app_th,
         cx,
     );
+    let scroll_list_state = if app.reader_layout == ReaderLayoutMode::ContinuousScroll {
+        let item_count = chapter.blocks.len() + 2; // 0: chapter title, 1..=N: blocks, N+1: prev/next footer
+        let key = (open.id.clone(), ch_idx, item_count);
+        let needs_new = app
+            .reader_scroll_list
+            .as_ref()
+            .is_none_or(|(k, _)| *k != key);
+        if needs_new {
+            let state = gpui::ListState::new(item_count, gpui::ListAlignment::Top, px(360.0));
+            app.reader_scroll_list = Some((key, state));
+        }
+        app.reader_scroll_list.as_ref().map(|(_, s)| s.clone())
+    } else {
+        None
+    };
+
     let stage = render_stage(
         app,
         &open,
         chapter,
         &pages,
+        scroll_list_state,
         ch_idx,
         total_chapters,
         page_idx,
@@ -269,12 +404,21 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         .bg(rth.desk())
         .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
             let Some(drag) = this.popup_resize_drag else {
+                if this.dict_engine.config.auto_hide && this.active_lookup.is_some() {
+                    this.schedule_popup_auto_hide(Some(ev.position), cx);
+                }
+                if this.dict_engine.config.lookup_key == crate::dict_popup::LookupModifier::None
+                    && this.dict_engine.config.scan_delay_ms > 0
+                    && this.popup_last_text_pos != Some(ev.position)
+                {
+                    this.popup_scan_seq = this.popup_scan_seq.wrapping_add(1);
+                }
                 return;
             };
             if ev.pressed_button != Some(MouseButton::Left) {
                 this.popup_resize_drag = None;
                 this.dict_engine.save_config();
-                cx.notify();
+                this.notify_dict_popup(cx);
                 return;
             }
             let dx = f32::from(ev.position.x - drag.start_mouse.x);
@@ -291,21 +435,17 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 drag.start_size[1]
             };
             this.dict_engine.config.popup_size = Some([new_w.round(), new_h.round()]);
-            cx.notify();
+            this.notify_dict_popup(cx);
         }))
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                let mut changed = false;
                 if this.popup_resize_drag.take().is_some() {
                     this.dict_engine.save_config();
-                    changed = true;
+                    this.notify_dict_popup(cx);
                 }
                 if this.reader_selecting {
                     this.reader_selecting = false;
-                    changed = true;
-                }
-                if changed {
                     cx.notify();
                 }
             }),
@@ -382,6 +522,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     if app.reader_aa_open {
         root = root.child(render_aa_popover(
             app,
+            window,
             window.viewport_size(),
             rth,
             &app_th,
@@ -424,30 +565,8 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         ));
     }
 
-    if let Some(lookup) = app.active_lookup.clone() {
-        root = root.child(render_lookup_popup(
-            app,
-            0,
-            &lookup,
-            &open,
-            window.viewport_size(),
-            rth,
-            &app_th,
-            cx,
-        ));
-    }
-
-    for (ci, child_lookup) in app.popup_children.iter().cloned().enumerate() {
-        root = root.child(render_lookup_popup(
-            app,
-            ci + 1,
-            &child_lookup,
-            &open,
-            window.viewport_size(),
-            rth,
-            &app_th,
-            cx,
-        ));
+    if app.active_lookup.is_some() {
+        root = root.child(app.dict_popup_view.clone());
     }
 
     root
@@ -687,10 +806,13 @@ fn render_reader_bar(
                         app.reader_search_open,
                     )
                     .tooltip(tip("Search text inside this book (Ctrl+F)", app_th.dark))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, win, cx| {
                         let next = !this.reader_search_open;
                         this.close_reader_overlays();
                         this.reader_search_open = next;
+                        if next {
+                            this.reader_search_input.read(cx).focus(win);
+                        }
                         cx.notify();
                     })),
                 )
@@ -798,6 +920,9 @@ fn render_reader_bar(
                             let next = !this.reader_aa_open;
                             this.close_reader_overlays();
                             this.reader_aa_open = next;
+                            if next {
+                                this.sync_numeric_inputs(cx);
+                            }
                             cx.notify();
                         })),
                 )
@@ -1085,7 +1210,7 @@ fn render_reader_footer(
                     app_th.mauve,
                     app_th.pink,
                 ];
-                let shift = app.mascot.frame % palette.len();
+                let shift = app.mascot_view.read(cx).state.frame % palette.len();
                 let mut bar = div().w_full().h(px(3.5)).flex();
                 for i in 0..palette.len() {
                     let c = palette[(i + shift) % palette.len()];
@@ -1138,6 +1263,7 @@ fn render_stage(
     open: &crate::store::OpenBook,
     chapter: &crate::store::ChapterView,
     pages: &[PageSlice],
+    scroll_list_state: Option<gpui::ListState>,
     ch_idx: usize,
     total_chapters: usize,
     page_idx: usize,
@@ -1159,6 +1285,8 @@ fn render_stage(
         &app.reader_fonts,
         open.korean,
     ));
+    let reader_weight =
+        FontWeight(active_reader_weight(&app.reader_prefs, &app.reader_fonts, open.korean) as f32);
     let typo_opts = TypographyOpts {
         korean: open.korean,
         squeeze_punct: app.reader_prefs.squeeze_punct,
@@ -1204,7 +1332,7 @@ fn render_stage(
         let word_marks = if let Some(k) = &knowledge {
             compute_word_marks(&rendered, k, user_names, highlight_mode, open.korean)
         } else {
-            Vec::new()
+            Arc::new(Vec::new())
         };
         let tts_sent = app.tts.current_sentence();
         let tts_sent_range = tts_sent.and_then(|(p, r)| {
@@ -1227,6 +1355,7 @@ fn render_stage(
             para_idx: idx,
             text: rendered,
             font_family: reader_font.clone(),
+            font_weight: reader_weight,
             font_size: px(font_size),
             line_height: px(line_h),
             first_line_indent,
@@ -1503,87 +1632,321 @@ fn render_stage(
                 .child(body)
         }
         ReaderLayoutMode::ContinuousScroll => {
-            let mut body = div()
-                .id(("reader-scroll-body", ch_idx))
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(pad_single))
-                .py(px(28.0))
-                .flex()
-                .flex_col()
-                .gap(px(para_gap));
-            let mut bi = 0usize;
-            for slice in pages {
-                for item in &slice.items {
-                    body = body.child(render_page_item(bi, item, 660.0));
-                    bi += 1;
-                }
-            }
-            body = body.child(
-                div()
-                    .pt(px(22.0))
-                    .mt(px(10.0))
-                    .border_t_1()
-                    .border_color(rth.border())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .id("scroll-prev-ch")
-                            .px(px(12.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(with_alpha(rth.muted(), 0.12))
-                            .border_1()
-                            .border_color(rth.border())
-                            .text_size(gpui::rems(12.5 / 16.0))
-                            .text_color(if ch_idx > 0 { rth.text() } else { rth.muted() })
-                            .when(ch_idx > 0, |d| {
-                                d.cursor(CursorStyle::PointingHand).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.step_reader_page(-1, cx);
-                                    },
-                                ))
-                            })
-                            .child("← Previous chapter"),
-                    )
-                    .child(
-                        div()
-                            .id("scroll-next-ch")
-                            .px(px(12.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(if ch_idx + 1 < total_chapters {
-                                with_alpha(rth.accent(), 0.18)
-                            } else {
-                                with_alpha(rth.muted(), 0.12)
-                            })
-                            .border_1()
-                            .border_color(if ch_idx + 1 < total_chapters {
-                                rth.accent()
-                            } else {
-                                rth.border()
-                            })
-                            .text_size(gpui::rems(12.5 / 16.0))
+            // Virtualized variable-height list: only constructs & typesets the visible paragraphs + 360px overscan.
+            let list_state = scroll_list_state.unwrap_or_else(|| {
+                gpui::ListState::new(
+                    chapter.blocks.len() + 2,
+                    gpui::ListAlignment::Top,
+                    px(360.0),
+                )
+            });
+            let chapters_arc = Arc::clone(&open.chapters);
+            let images_arc = Arc::clone(&open.images);
+            let is_korean = open.korean;
+            let ch_label = chapter.label.clone();
+            let block_count = chapter.blocks.len();
+            let rth_c = *rth;
+            let reader_font_c = reader_font.clone();
+            let entity_c = entity.clone();
+            let knowledge_c = knowledge.clone();
+            let user_names_c = app.user_names.clone();
+            let active_lookup_c = active_lookup.clone();
+            let active_selection_c = active_selection.clone();
+            let revealed_spoilers_c = app.reader_revealed_spoilers.clone();
+            let tts_sent_c = app.tts.current_sentence();
+            let tts_para_c = app.tts.current_para();
+            let vp_h = f32::from(viewport.height);
+            let list_el = gpui::list(list_state, move |ix, _win, _cx| {
+                let item_el: AnyElement = if ix == 0 {
+                    div()
+                        .pt(px(28.0))
+                        .pb(px(10.0))
+                        .mb(px(para_gap))
+                        .border_b_1()
+                        .border_color(rth_c.border())
+                        .font_family(reader_font_c.clone())
+                        .text_size(px(font_size + 4.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth_c.text())
+                        .child(ch_label.clone())
+                        .into_any_element()
+                } else if ix <= block_count {
+                    let blk = &chapters_arc[ch_idx].blocks[ix - 1];
+                    match blk {
+                        crate::store::ChapterBlock::Heading { text, .. } => div()
+                            .pt(px(6.0))
+                            .pb(px(2.0 + para_gap))
+                            .font_family(reader_font_c.clone())
+                            .text_size(px(font_size + 3.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if ch_idx + 1 < total_chapters {
-                                rth.accent()
+                            .text_color(rth_c.text())
+                            .child(text.clone())
+                            .into_any_element(),
+                        crate::store::ChapterBlock::Rule => div()
+                            .w_full()
+                            .py(px(6.0))
+                            .pb(px(6.0 + para_gap))
+                            .flex()
+                            .justify_center()
+                            .child(div().w(px(140.0)).h(px(1.0)).bg(rth_c.border()))
+                            .into_any_element(),
+                        crate::store::ChapterBlock::Image { path, fit_page } => {
+                            if let Some((render_img, iw, ih)) = images_arc.get(path) {
+                                let cap_w = if *fit_page { 660.0 } else { 660.0 * 0.85 };
+                                let cap_h = (vp_h - 210.0).clamp(240.0, 620.0);
+                                let scale = (cap_w / (*iw).max(1.0))
+                                    .min(cap_h / (*ih).max(1.0))
+                                    .min(1.0);
+                                let dw = (*iw * scale).max(60.0);
+                                let dh = (*ih * scale).max(40.0);
+                                div()
+                                    .w_full()
+                                    .py(px(6.0))
+                                    .pb(px(6.0 + para_gap))
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .rounded(px(8.0))
+                                            .overflow_hidden()
+                                            .border_1()
+                                            .border_color(rth_c.border())
+                                            .child(img(render_img.clone()).w(px(dw)).h(px(dh))),
+                                    )
+                                    .into_any_element()
                             } else {
-                                rth.muted()
-                            })
-                            .when(ch_idx + 1 < total_chapters, |d| {
-                                d.cursor(CursorStyle::PointingHand).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.step_reader_page(1, cx);
-                                    },
-                                ))
-                            })
-                            .child("Next chapter →"),
-                    ),
-            );
+                                div().h(px(para_gap)).into_any_element()
+                            }
+                        }
+                        crate::store::ChapterBlock::Paragraph {
+                            para_idx,
+                            uncounted,
+                            spoiler,
+                        } => {
+                            let p_idx = *para_idx;
+                            let text = chapters_arc[ch_idx]
+                                .paragraphs
+                                .get(p_idx)
+                                .map(String::as_str)
+                                .unwrap_or("");
+                            if *spoiler {
+                                let revealed = revealed_spoilers_c.contains(&(ch_idx, p_idx));
+                                let ent_sp = entity_c.clone();
+                                let trans_size = (font_size * 0.80).clamp(13.5, 19.5);
+                                let mut box_d = div()
+                                    .id(("spoiler-sc", ix))
+                                    .w_full()
+                                    .mb(px(para_gap))
+                                    .px(px(12.0))
+                                    .py(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(with_alpha(
+                                        rth_c.muted(),
+                                        if rth_c.dark { 0.14 } else { 0.10 },
+                                    ))
+                                    .border_1()
+                                    .border_color(rth_c.border())
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(move |_, _, cx| {
+                                        ent_sp.update(cx, |this, cx| {
+                                            if !this
+                                                .reader_revealed_spoilers
+                                                .remove(&(ch_idx, p_idx))
+                                            {
+                                                this.reader_revealed_spoilers
+                                                    .insert((ch_idx, p_idx));
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .text_size(px(trans_size))
+                                    .text_color(if revealed {
+                                        rth_c.subtle()
+                                    } else {
+                                        rth_c.muted()
+                                    });
+                                box_d = box_d.child(if revealed {
+                                    text.to_owned()
+                                } else {
+                                    "Click to reveal translation".to_owned()
+                                });
+                                box_d.into_any_element()
+                            } else {
+                                let rendered = SharedString::from(text.to_owned());
+                                let first_line_indent =
+                                    if !is_korean { font_size * 2.0 } else { 0.0 };
+                                let highlights = active_lookup_c
+                                    .as_ref()
+                                    .filter(|a| a.chapter_idx == ch_idx && a.para_idx == p_idx)
+                                    .map(|a| a.highlight_byte_ranges.clone())
+                                    .unwrap_or_default();
+                                let selection_range = active_selection_c
+                                    .as_ref()
+                                    .filter(|s| s.chapter_idx == ch_idx && s.para_idx == p_idx)
+                                    .map(ReaderSelection::byte_range)
+                                    .filter(|r| r.start < r.end);
+                                let word_marks = if let Some(k) = &knowledge_c {
+                                    compute_word_marks(
+                                        &rendered,
+                                        k,
+                                        &user_names_c,
+                                        highlight_mode,
+                                        is_korean,
+                                    )
+                                } else {
+                                    Arc::new(Vec::new())
+                                };
+                                let tts_sent_range = tts_sent_c.as_ref().and_then(|(p, r)| {
+                                    if *p != p_idx {
+                                        return None;
+                                    }
+                                    let a = r.start.min(rendered.len());
+                                    let b = r.end.min(rendered.len());
+                                    (a < b
+                                        && rendered.is_char_boundary(a)
+                                        && rendered.is_char_boundary(b))
+                                    .then_some(a..b)
+                                });
+                                let tts_bg =
+                                    if tts_sent_range.is_none() && tts_para_c == Some(p_idx) {
+                                        Some(with_alpha(hex(rth_c.cyan), 0.20))
+                                    } else {
+                                        None
+                                    };
+                                let para_el = ReaderParagraph {
+                                    entity: entity_c.clone(),
+                                    chapter_idx: ch_idx,
+                                    para_idx: p_idx,
+                                    text: rendered,
+                                    font_family: reader_font_c.clone(),
+                                    font_weight: reader_weight,
+                                    font_size: px(font_size),
+                                    line_height: px(line_h),
+                                    first_line_indent,
+                                    typo_opts,
+                                    ink: rth_c.ink(),
+                                    highlight_bg: with_alpha(
+                                        hex(rth_c.yellow),
+                                        if rth_c.dark { 0.30 } else { 0.38 },
+                                    ),
+                                    selection_bg: with_alpha(
+                                        rth_c.accent(),
+                                        if rth_c.dark { 0.34 } else { 0.26 },
+                                    ),
+                                    selection_range,
+                                    tts_sent_bg: with_alpha(
+                                        hex(rth_c.cyan),
+                                        if rth_c.dark { 0.28 } else { 0.32 },
+                                    ),
+                                    tts_sent_range,
+                                    word_colors: [
+                                        with_alpha(hex(rth_c.words[0]), 0.72),
+                                        with_alpha(hex(rth_c.words[1]), 0.72),
+                                        with_alpha(hex(rth_c.words[2]), 0.78),
+                                        with_alpha(hex(rth_c.words[3]), 0.68),
+                                        with_alpha(hex(rth_c.words[4]), 0.55),
+                                    ],
+                                    tts_bg,
+                                    highlights,
+                                    word_marks,
+                                    modifier,
+                                };
+                                let mut wrap = div().w_full().pb(px(para_gap));
+                                if *uncounted {
+                                    wrap = wrap
+                                        .opacity(0.68)
+                                        .pl(px(10.0))
+                                        .border_l_2()
+                                        .border_color(rth_c.border());
+                                }
+                                wrap.child(para_el).into_any_element()
+                            }
+                        }
+                    }
+                } else {
+                    let ent_prev = entity_c.clone();
+                    let ent_next = entity_c.clone();
+                    div()
+                        .pt(px(22.0))
+                        .pb(px(28.0))
+                        .mt(px(10.0))
+                        .border_t_1()
+                        .border_color(rth_c.border())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("scroll-prev-ch")
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(with_alpha(rth_c.muted(), 0.12))
+                                .border_1()
+                                .border_color(rth_c.border())
+                                .text_size(gpui::rems(12.5 / 16.0))
+                                .text_color(if ch_idx > 0 {
+                                    rth_c.text()
+                                } else {
+                                    rth_c.muted()
+                                })
+                                .when(ch_idx > 0, |d| {
+                                    d.cursor(CursorStyle::PointingHand)
+                                        .on_click(move |_, _, cx| {
+                                            ent_prev.update(cx, |this, cx| {
+                                                this.step_reader_page(-1, cx);
+                                            });
+                                        })
+                                })
+                                .child("← Previous chapter"),
+                        )
+                        .child(
+                            div()
+                                .id("scroll-next-ch")
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(if ch_idx + 1 < total_chapters {
+                                    with_alpha(rth_c.accent(), 0.18)
+                                } else {
+                                    with_alpha(rth_c.muted(), 0.12)
+                                })
+                                .border_1()
+                                .border_color(if ch_idx + 1 < total_chapters {
+                                    rth_c.accent()
+                                } else {
+                                    rth_c.border()
+                                })
+                                .text_size(gpui::rems(12.5 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if ch_idx + 1 < total_chapters {
+                                    rth_c.accent()
+                                } else {
+                                    rth_c.muted()
+                                })
+                                .when(ch_idx + 1 < total_chapters, |d| {
+                                    d.cursor(CursorStyle::PointingHand)
+                                        .on_click(move |_, _, cx| {
+                                            ent_next.update(cx, |this, cx| {
+                                                this.step_reader_page(1, cx);
+                                            });
+                                        })
+                                })
+                                .child("Next chapter →"),
+                        )
+                        .into_any_element()
+                };
+                div()
+                    .w_full()
+                    .px(px(pad_single))
+                    .child(item_el)
+                    .into_any_element()
+            })
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .size_full();
+
             div()
                 .w(px(780.0))
                 .max_w_full()
@@ -1596,7 +1959,7 @@ fn render_stage(
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .child(body)
+                .child(list_el)
         }
         ReaderLayoutMode::TwoPageSpread => {
             let mut left_col = div()
@@ -1661,196 +2024,45 @@ fn render_stage(
                 / (font_size * 1.72))
                 .floor()
                 .max(6.0) as usize;
-            struct VCell {
-                para_idx: usize,
-                byte_off: Option<usize>,
-                ch: char,
-                mark: Option<Status>,
-                highlighted: bool,
-            }
-            let mut all_columns: Vec<Vec<VCell>> = Vec::new();
-            for (p_idx, para) in chapter.paragraphs.iter().enumerate() {
-                let marks = if let Some(k) = &knowledge {
-                    compute_word_marks(para, k, user_names, highlight_mode, open.korean)
-                } else {
-                    Vec::new()
-                };
-                let hl_ranges = active_lookup
-                    .as_ref()
-                    .filter(|a| a.chapter_idx == ch_idx && a.para_idx == p_idx)
-                    .map(|a| a.highlight_byte_ranges.as_slice())
-                    .unwrap_or(&[]);
-                let mut buf: Vec<VCell> = vec![
-                    VCell {
-                        para_idx: p_idx,
-                        byte_off: None,
-                        ch: '　',
-                        mark: None,
-                        highlighted: false,
-                    },
-                    VCell {
-                        para_idx: p_idx,
-                        byte_off: None,
-                        ch: '　',
-                        mark: None,
-                        highlighted: false,
-                    },
-                ];
-                for (boff, ch) in para.char_indices() {
-                    let mark = marks
-                        .iter()
-                        .find(|m| boff >= m.byte_range.start && boff < m.byte_range.end)
-                        .map(|m| m.status);
-                    let highlighted = hl_ranges.iter().any(|r| boff >= r.start && boff < r.end);
-                    buf.push(VCell {
-                        para_idx: p_idx,
-                        byte_off: Some(boff),
-                        ch,
-                        mark,
-                        highlighted,
-                    });
-                }
-                let chars_only: Vec<char> = buf.iter().map(|c| c.ch).collect();
-                for range in split_vertical_ranges(&chars_only, col_chars) {
-                    all_columns.push(
-                        buf[range]
-                            .iter()
-                            .map(|c| VCell {
-                                para_idx: c.para_idx,
-                                byte_off: c.byte_off,
-                                ch: c.ch,
-                                mark: c.mark,
-                                highlighted: c.highlighted,
-                            })
-                            .collect(),
-                    );
-                }
-            }
+            let all_columns = cached_vertical_columns(
+                &open.id,
+                ch_idx,
+                chapter,
+                col_chars,
+                knowledge.as_deref(),
+                user_names,
+                highlight_mode,
+                open.korean,
+            );
             let start_col = page_idx * cols_per_page;
             let end_col = (start_col + cols_per_page).min(all_columns.len());
-            let page_cols = if start_col < all_columns.len() {
-                &all_columns[start_col..end_col]
-            } else {
-                &[]
-            };
-
-            let mut row = div()
-                .flex_1()
-                .min_h_0()
-                .px(px(40.0))
-                .py(px(22.0))
-                .flex()
-                .flex_row_reverse()
-                .items_start()
-                .gap(px(font_size * 0.70))
-                .overflow_hidden();
-
             let hl_bg = with_alpha(hex(rth.yellow), if rth.dark { 0.30 } else { 0.38 });
-            for (ci, col) in page_cols.iter().enumerate() {
-                let mut col_div = div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(2.0))
-                    .font_family(reader_font.clone())
-                    .text_size(px(font_size))
-                    .line_height(px(font_size * 1.08))
-                    .text_color(rth.ink());
-                for (ri, cell) in col.iter().enumerate() {
-                    let mapped = vertical_punct(cell.ch);
-                    let p_idx = cell.para_idx;
-                    let boff = cell.byte_off;
-                    let mark_col = cell.mark.map(|st| match st {
-                        Status::NotInAnki => with_alpha(hex(rth.words[0]), 0.75),
-                        Status::New => with_alpha(hex(rth.words[1]), 0.75),
-                        Status::Learning => with_alpha(hex(rth.words[2]), 0.80),
-                        Status::Young => with_alpha(hex(rth.words[3]), 0.70),
-                        Status::Mature | Status::Listed => with_alpha(hex(rth.words[4]), 0.55),
-                    });
-                    let cell_div = div()
-                        .id(("vcell", ci * 100 + ri))
-                        .px(px(2.0))
-                        .rounded(px(3.0))
-                        .when(cell.highlighted, |d| d.bg(hl_bg))
-                        .when_some(mark_col, |d, mc| d.border_r_2().border_color(mc))
-                        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                            if this.popup_resize_drag.is_some()
-                                || !this.dict_engine.modifier.is_held(&ev.modifiers)
-                            {
-                                return;
-                            }
-                            let Some(byte_idx) = boff else {
-                                return;
-                            };
-                            if let Some(cur) = &this.active_lookup
-                                && cur.chapter_idx == ch_idx
-                                && cur.para_idx == p_idx
-                                && cur.byte_start == byte_idx
-                            {
-                                return;
-                            }
-                            let Some(text) = this
-                                .store
-                                .open_book
-                                .as_ref()
-                                .and_then(|b| b.chapters.get(ch_idx))
-                                .and_then(|c| c.paragraphs.get(p_idx))
-                                .cloned()
-                            else {
-                                return;
-                            };
-                            let is_ko = this.store.open_book.as_ref().is_some_and(|b| b.korean);
-                            let word_len = segmented_word_len_at(&text, byte_idx, is_ko);
-                            if let Some((ranges, groups)) = this
-                                .dict_engine
-                                .lookup_in_paragraph(&text, byte_idx, word_len)
-                            {
-                                this.set_root_lookup(
-                                    ActiveLookup {
-                                        chapter_idx: ch_idx,
-                                        para_idx: p_idx,
-                                        byte_start: byte_idx,
-                                        highlight_byte_ranges: ranges,
-                                        word_bounds: Bounds::new(
-                                            point(ev.position.x, ev.position.y),
-                                            size(px(font_size), px(font_size * 1.2)),
-                                        ),
-                                        groups,
-                                    },
-                                    is_ko,
-                                    cx,
-                                );
-                            }
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                let para_text = this
-                                    .store
-                                    .open_book
-                                    .as_ref()
-                                    .and_then(|b| b.chapters.get(ch_idx))
-                                    .and_then(|c| c.paragraphs.get(p_idx))
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let (sent, ctx_opt) = sentence_and_context_at(&para_text, boff);
-                                if !sent.is_empty() {
-                                    this.reader_context_menu = Some(ReaderContextMenu {
-                                        position: ev.position,
-                                        para_idx: p_idx,
-                                        text: sent,
-                                        context: ctx_opt,
-                                    });
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                        .child(mapped.to_string());
-                    col_div = col_div.child(cell_div);
-                }
-                row = row.child(col_div);
-            }
+            let active_hl = active_lookup
+                .as_ref()
+                .filter(|a| a.chapter_idx == ch_idx)
+                .map(|a| (a.para_idx, a.highlight_byte_ranges.clone()));
+            let word_colors = [
+                hex(rth.words[0]),
+                hex(rth.words[1]),
+                hex(rth.words[2]),
+                hex(rth.words[3]),
+                hex(rth.words[4]),
+            ];
+            let vert_el = VerticalPageElement {
+                entity: cx.entity().clone(),
+                chapter_idx: ch_idx,
+                all_columns,
+                col_range: start_col..end_col,
+                font_family: reader_font.clone(),
+                font_weight: reader_weight,
+                font_size: px(font_size),
+                korean: open.korean,
+                ink: rth.ink(),
+                hl_bg,
+                word_colors,
+                active_hl,
+                modifier: app.dict_engine.modifier,
+            };
 
             div()
                 .w_full()
@@ -1875,7 +2087,7 @@ fn render_stage(
                         .child("竖排 · Vertical (← next · → prev)")
                         .child(chapter.label.clone()),
                 )
-                .child(row)
+                .child(div().flex_1().min_h_0().w_full().child(vert_el))
         }
         ReaderLayoutMode::VisualNovel => {
             let vn = &app.reader_prefs.vn;
@@ -2131,6 +2343,8 @@ fn render_stage(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.vn_jump_slide(g_idx, cx);
                                     }))
+                                    .font_family(reader_font.clone())
+                                    .font_weight(reader_weight)
                                     .text_size(px((app.reader_font_size * 0.84).clamp(13.0, 20.0)))
                                     .line_height(px(
                                         (app.reader_font_size * 0.84 * 1.45).clamp(19.0, 30.0)
@@ -2575,6 +2789,454 @@ fn vertical_punct(ch: char) -> char {
     }
 }
 
+#[derive(Clone)]
+struct VertGlyphData {
+    width: f32,
+    ascent: f32,
+    descent: f32,
+    glyphs: Vec<(gpui::FontId, gpui::GlyphId, f32, f32, bool)>,
+}
+
+type VertGlyphKey = (char, SharedString, u32, u16, bool);
+
+thread_local! {
+    static VERTICAL_GLYPH_CACHE: std::cell::RefCell<std::collections::HashMap<VertGlyphKey, VertGlyphData>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn ensure_vertical_glyphs_cached(
+    cols: &[Vec<VCellBase>],
+    font_family: &SharedString,
+    font_weight: FontWeight,
+    font_size: Pixels,
+    korean: bool,
+    window: &mut Window,
+) {
+    let fs_key = (f32::from(font_size) * 10.0).round() as u32;
+    let fw_key = font_weight.0.round() as u16;
+    let mut missing: Vec<char> = Vec::new();
+    let mut missing_set: std::collections::HashSet<char> = std::collections::HashSet::new();
+    VERTICAL_GLYPH_CACHE.with(|c| {
+        let map = c.borrow();
+        for col in cols {
+            for cell in col {
+                let ch = vertical_punct(cell.ch);
+                let key = (ch, font_family.clone(), fs_key, fw_key, korean);
+                if !map.contains_key(&key) && missing_set.insert(ch) {
+                    missing.push(ch);
+                }
+            }
+        }
+    });
+    if missing.is_empty() {
+        return;
+    }
+
+    let mut f = font(font_family.clone());
+    f.weight = font_weight;
+    f.fallbacks = Some(crate::icons::cjk_sans_fallbacks(korean));
+
+    // Batch-shape all unseen unique characters in one `shape_line` call.
+    let batch: String = missing.iter().copied().collect();
+    let run = gpui::TextRun {
+        len: batch.len(),
+        font: f,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped =
+        window
+            .text_system()
+            .shape_line(SharedString::from(batch.clone()), font_size, &[run], None);
+    let ascent = f32::from(shaped.ascent);
+    let descent = f32::from(shaped.descent);
+
+    let mut byte_starts: Vec<(usize, char)> = Vec::with_capacity(missing.len());
+    for (bi, ch) in batch.char_indices() {
+        byte_starts.push((bi, ch));
+    }
+    type VertGlyphRun = (gpui::FontId, gpui::GlyphId, f32, f32, bool);
+    let mut per_char: Vec<(f32, f32, Vec<VertGlyphRun>)> =
+        vec![(f32::INFINITY, 0.0, Vec::new()); byte_starts.len()];
+    let mut ci = 0usize;
+    for r in &shaped.runs {
+        for g in &r.glyphs {
+            while ci + 1 < byte_starts.len() && byte_starts[ci + 1].0 <= g.index {
+                ci += 1;
+            }
+            if ci < per_char.len() {
+                let gx = f32::from(g.position.x);
+                let gy = f32::from(g.position.y);
+                let entry = &mut per_char[ci];
+                if gx < entry.0 {
+                    entry.0 = gx;
+                }
+                entry.2.push((r.font_id, g.id, gx, gy, g.is_emoji));
+            }
+        }
+    }
+    let total_w = f32::from(shaped.width);
+    for i in 0..per_char.len() {
+        let start_x = if per_char[i].0.is_finite() {
+            per_char[i].0
+        } else {
+            0.0
+        };
+        let next_x = if i + 1 < per_char.len() && per_char[i + 1].0.is_finite() {
+            per_char[i + 1].0
+        } else {
+            total_w
+        };
+        per_char[i].1 = (next_x - start_x).max(f32::from(font_size) * 0.5);
+        for g in &mut per_char[i].2 {
+            g.2 -= start_x;
+        }
+    }
+
+    VERTICAL_GLYPH_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() + missing.len() > 8192 {
+            map.clear();
+        }
+        for (i, &(_, ch)) in byte_starts.iter().enumerate() {
+            let (_, width, glyphs) = std::mem::replace(&mut per_char[i], (0.0, 0.0, Vec::new()));
+            map.insert(
+                (ch, font_family.clone(), fs_key, fw_key, korean),
+                VertGlyphData {
+                    width,
+                    ascent,
+                    descent,
+                    glyphs,
+                },
+            );
+        }
+    });
+}
+
+/// Custom single-element renderer for Vertical (`vertical-rl`) reader pages.
+/// Paints all columns directly from cached glyph runs and performs O(1) coordinate hit-testing
+/// instead of spawning ~900 individual character `div`s and ~1,800 mouse listeners per frame.
+struct VerticalPageElement {
+    entity: Entity<YeduApp>,
+    chapter_idx: usize,
+    all_columns: Arc<Vec<Vec<VCellBase>>>,
+    col_range: Range<usize>,
+    font_family: SharedString,
+    font_weight: FontWeight,
+    font_size: Pixels,
+    korean: bool,
+    ink: Hsla,
+    hl_bg: Hsla,
+    word_colors: [Hsla; 5],
+    active_hl: Option<(usize, Vec<Range<usize>>)>,
+    modifier: LookupModifier,
+}
+
+impl VerticalPageElement {
+    const PAD_X: f32 = 40.0;
+    const PAD_Y: f32 = 22.0;
+
+    fn cell_metrics(font_size: f32) -> (f32, f32, f32, f32) {
+        let cell_w = font_size + 4.0;
+        let cell_h = font_size * 1.08;
+        let row_step = cell_h + 2.0;
+        let col_gap = font_size * 0.70;
+        (cell_w, cell_h, row_step, col_gap)
+    }
+
+    fn hit_test(
+        all_columns: &[Vec<VCellBase>],
+        col_range: &Range<usize>,
+        bounds: Bounds<Pixels>,
+        pos: gpui::Point<Pixels>,
+        font_size: f32,
+    ) -> Option<(VCellBase, Bounds<Pixels>)> {
+        if col_range.start >= all_columns.len() {
+            return None;
+        }
+        let cols = &all_columns[col_range.start..col_range.end.min(all_columns.len())];
+        let (cell_w, cell_h, row_step, col_gap) = Self::cell_metrics(font_size);
+        let col_step = cell_w + col_gap;
+        let right_edge = f32::from(bounds.right()) - Self::PAD_X;
+        let top_edge = f32::from(bounds.origin.y) + Self::PAD_Y;
+        let dx = right_edge - f32::from(pos.x);
+        let dy = f32::from(pos.y) - top_edge;
+        if dx < 0.0 || dy < 0.0 {
+            return None;
+        }
+        let ci = (dx / col_step).floor() as usize;
+        let in_col_x = dx - (ci as f32) * col_step;
+        if in_col_x > cell_w {
+            return None;
+        }
+        let ri = (dy / row_step).floor() as usize;
+        let col = cols.get(ci)?;
+        let cell = col.get(ri)?.clone();
+        let x = right_edge - (ci as f32 + 1.0) * cell_w - (ci as f32) * col_gap;
+        let y = top_edge + (ri as f32) * row_step;
+        let rect = Bounds::new(point(px(x), px(y)), size(px(cell_w), px(cell_h)));
+        Some((cell, rect))
+    }
+}
+
+impl IntoElement for VerticalPageElement {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for VerticalPageElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(ElementId::Name(SharedString::from("reader-vertical-page")))
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = gpui::relative(1.0).into();
+        style.size.height = gpui::relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _req: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        let cols = if self.col_range.start < self.all_columns.len() {
+            &self.all_columns[self.col_range.start..self.col_range.end.min(self.all_columns.len())]
+        } else {
+            &[]
+        };
+        ensure_vertical_glyphs_cached(
+            cols,
+            &self.font_family,
+            self.font_weight,
+            self.font_size,
+            self.korean,
+            window,
+        );
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _req: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let cols = if self.col_range.start < self.all_columns.len() {
+            &self.all_columns[self.col_range.start..self.col_range.end.min(self.all_columns.len())]
+        } else {
+            &[]
+        };
+        let fs = f32::from(self.font_size);
+        let fs_key = (fs * 10.0).round() as u32;
+        let fw_key = self.font_weight.0.round() as u16;
+        let (cell_w, cell_h, row_step, col_gap) = Self::cell_metrics(fs);
+        let right_edge = f32::from(bounds.right()) - Self::PAD_X;
+        let top_edge = f32::from(bounds.origin.y) + Self::PAD_Y;
+
+        VERTICAL_GLYPH_CACHE.with(|c| {
+            let map = c.borrow();
+            for (ci, col) in cols.iter().enumerate() {
+                let col_x = right_edge - (ci as f32 + 1.0) * cell_w - (ci as f32) * col_gap;
+                if col_x + cell_w < f32::from(bounds.origin.x) {
+                    break;
+                }
+                for (ri, cell) in col.iter().enumerate() {
+                    let y = top_edge + (ri as f32) * row_step;
+                    if y > f32::from(bounds.bottom()) {
+                        break;
+                    }
+                    let is_highlighted = self
+                        .active_hl
+                        .as_ref()
+                        .filter(|(p, _)| *p == cell.para_idx)
+                        .and_then(|(_, ranges)| {
+                            cell.byte_off
+                                .map(|b| ranges.iter().any(|r| b >= r.start && b < r.end))
+                        })
+                        .unwrap_or(false);
+                    if is_highlighted {
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(point(px(col_x), px(y)), size(px(cell_w), px(cell_h))),
+                                self.hl_bg,
+                            )
+                            .corner_radii(px(3.0)),
+                        );
+                    }
+                    if let Some(st) = cell.mark {
+                        let mc = match st {
+                            Status::NotInAnki => with_alpha(self.word_colors[0], 0.75),
+                            Status::New => with_alpha(self.word_colors[1], 0.75),
+                            Status::Learning => with_alpha(self.word_colors[2], 0.80),
+                            Status::Young => with_alpha(self.word_colors[3], 0.70),
+                            Status::Mature | Status::Listed => {
+                                with_alpha(self.word_colors[4], 0.55)
+                            }
+                        };
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(col_x + cell_w - 2.0), px(y)),
+                                size(px(2.0), px(cell_h)),
+                            ),
+                            mc,
+                        ));
+                    }
+                    let mapped = vertical_punct(cell.ch);
+                    let key = (
+                        mapped,
+                        self.font_family.clone(),
+                        fs_key,
+                        fw_key,
+                        self.korean,
+                    );
+                    if let Some(gd) = map.get(&key) {
+                        let pad_top = (cell_h - gd.ascent - gd.descent) * 0.5;
+                        let baseline_y = y + pad_top + gd.ascent;
+                        let gx_base = col_x + ((cell_w - gd.width) * 0.5).max(0.0);
+                        for &(font_id, glyph_id, rx, ry, is_emoji) in &gd.glyphs {
+                            let pt = point(px(gx_base + rx), px(baseline_y + ry));
+                            if is_emoji {
+                                let _ = window.paint_emoji(pt, font_id, glyph_id, self.font_size);
+                            } else {
+                                let _ = window.paint_glyph(
+                                    pt,
+                                    font_id,
+                                    glyph_id,
+                                    self.font_size,
+                                    self.ink,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // Two O(1) window mouse listeners total instead of ~1,800 per-cell listeners.
+        let hb_hover = hitbox.clone();
+        let ent_hover = self.entity.clone();
+        let cols_hover = Arc::clone(&self.all_columns);
+        let range_hover = self.col_range.clone();
+        let ch_idx = self.chapter_idx;
+        let modifier = self.modifier;
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+            if phase != gpui::DispatchPhase::Bubble || !hb_hover.is_hovered(window) {
+                return;
+            }
+            let watch_auto_hide = {
+                let app_r = ent_hover.read(cx);
+                app_r.dict_engine.config.auto_hide && app_r.active_lookup.is_some()
+            };
+            if !modifier.is_held(&ev.modifiers) && !watch_auto_hide {
+                return;
+            }
+            let Some((cell, cell_rect)) =
+                Self::hit_test(&cols_hover, &range_hover, bounds, ev.position, fs)
+            else {
+                return;
+            };
+            let Some(byte_idx) = cell.byte_off else {
+                return;
+            };
+            let p_idx = cell.para_idx;
+            let mod_held = modifier.is_held(&ev.modifiers);
+            ent_hover.update(cx, |this, cx| {
+                this.note_pointer_on_text(ev.position);
+                if !mod_held || this.popup_resize_drag.is_some() {
+                    return;
+                }
+                if let Some(cur) = &this.active_lookup
+                    && cur.chapter_idx == ch_idx
+                    && cur.para_idx == p_idx
+                    && cur.byte_start == byte_idx
+                {
+                    return;
+                }
+                let Some(text) = this
+                    .store
+                    .open_book
+                    .as_ref()
+                    .and_then(|b| b.chapters.get(ch_idx))
+                    .and_then(|c| c.paragraphs.get(p_idx))
+                    .cloned()
+                else {
+                    return;
+                };
+                this.schedule_or_trigger_reader_hover_lookup(
+                    ch_idx, p_idx, byte_idx, &text, cell_rect, None, cx,
+                );
+            });
+        });
+
+        let hb_rc = hitbox.clone();
+        let ent_rc = self.entity.clone();
+        let cols_rc = Arc::clone(&self.all_columns);
+        let range_rc = self.col_range.clone();
+        window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+            if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Right {
+                return;
+            }
+            if !hb_rc.is_hovered(window) {
+                return;
+            }
+            let Some((cell, _)) = Self::hit_test(&cols_rc, &range_rc, bounds, ev.position, fs)
+            else {
+                return;
+            };
+            let p_idx = cell.para_idx;
+            let boff = cell.byte_off;
+            let pos = ev.position;
+            ent_rc.update(cx, |this, cx| {
+                let para_text = this
+                    .store
+                    .open_book
+                    .as_ref()
+                    .and_then(|b| b.chapters.get(ch_idx))
+                    .and_then(|c| c.paragraphs.get(p_idx))
+                    .cloned()
+                    .unwrap_or_default();
+                let (sent, ctx_opt) = sentence_and_context_at(&para_text, boff);
+                if !sent.is_empty() {
+                    this.reader_context_menu = Some(ReaderContextMenu {
+                        position: pos,
+                        para_idx: p_idx,
+                        text: sent,
+                        context: ctx_opt,
+                    });
+                    cx.notify();
+                }
+            });
+        });
+    }
+}
+
 /// Custom GPUI paragraph element powered by our CLREQ/KLREQ print-grade East Asian
 /// typography engine (`crate::typography`), with exact character-level Shift-hover lookup,
 /// word-status underlines, drag text selection, and right-click context menu.
@@ -2584,6 +3246,7 @@ struct ReaderParagraph {
     para_idx: usize,
     text: SharedString,
     font_family: SharedString,
+    font_weight: FontWeight,
     font_size: Pixels,
     line_height: Pixels,
     first_line_indent: f32,
@@ -2597,7 +3260,7 @@ struct ReaderParagraph {
     word_colors: [Hsla; 5],
     tts_bg: Option<Hsla>,
     highlights: Vec<Range<usize>>,
-    word_marks: Vec<WordMark>,
+    word_marks: Arc<Vec<WordMark>>,
     modifier: LookupModifier,
 }
 
@@ -2637,6 +3300,7 @@ impl Element for ReaderParagraph {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let text = self.text.clone();
         let font_family = self.font_family.clone();
+        let font_weight = self.font_weight;
         let font_size = self.font_size;
         let line_height = self.line_height;
         let indent = self.first_line_indent;
@@ -2658,6 +3322,7 @@ impl Element for ReaderParagraph {
                 .max(px(80.0));
 
                 let mut f = font(font_family.clone());
+                f.weight = font_weight;
                 f.fallbacks = Some(crate::icons::cjk_sans_fallbacks(opts.korean));
                 let ts = typeset_paragraph_cached(
                     &text,
@@ -2688,6 +3353,7 @@ impl Element for ReaderParagraph {
     ) -> Self::PrepaintState {
         let wrap_w = f32::from(bounds.size.width.max(px(80.0)));
         let mut f = font(self.font_family.clone());
+        f.weight = self.font_weight;
         f.fallbacks = Some(crate::icons::cjk_sans_fallbacks(self.typo_opts.korean));
         let typeset = typeset_paragraph_cached(
             &self.text,
@@ -2722,7 +3388,7 @@ impl Element for ReaderParagraph {
         let typeset = prepaint.typeset.clone();
 
         // Word-status crisp rounded underlines (unknown / Anki status)
-        for mark in &self.word_marks {
+        for mark in self.word_marks.iter() {
             let col = match mark.status {
                 Status::NotInAnki => with_alpha(self.word_colors[0], 0.88),
                 Status::New => with_alpha(self.word_colors[1], 0.85),
@@ -2777,6 +3443,16 @@ impl Element for ReaderParagraph {
             if phase != gpui::DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                 return;
             }
+            let watch_auto_hide = {
+                let app_r = entity.read(cx);
+                app_r.dict_engine.config.auto_hide && app_r.active_lookup.is_some()
+            };
+            if ev.pressed_button != Some(MouseButton::Left)
+                && !modifier.is_held(&ev.modifiers)
+                && !watch_auto_hide
+            {
+                return;
+            }
             let local = point(
                 ev.position.x - bounds.origin.x,
                 ev.position.y - bounds.origin.y,
@@ -2811,47 +3487,24 @@ impl Element for ReaderParagraph {
                 return;
             }
 
-            if !modifier.is_held(&ev.modifiers) {
-                return;
-            }
-
+            let mod_held = modifier.is_held(&ev.modifiers);
             entity.update(cx, |app, cx| {
-                if app.popup_resize_drag.is_some() {
+                app.note_pointer_on_text(ev.position);
+                if !mod_held {
                     return;
                 }
-                if let Some(cur) = &app.active_lookup
-                    && cur.chapter_idx == chapter_idx
-                    && cur.para_idx == para_idx
-                    && cur.byte_start == byte_idx
-                {
-                    return;
-                }
-                let is_ko = app.store.open_book.as_ref().is_some_and(|b| b.korean);
-                let word_len = segmented_word_len_at(&text, byte_idx, is_ko);
-                if let Some((ranges, groups)) = app
-                    .dict_engine
-                    .lookup_in_paragraph(&text, byte_idx, word_len)
-                {
-                    let word_bounds = ranges
-                        .first()
-                        .and_then(|r| ts_for_move.highlight_rects(bounds, r).into_iter().next())
-                        .unwrap_or(Bounds::new(
-                            point(ev.position.x, ev.position.y),
-                            size(font_size, line_height),
-                        ));
-                    app.set_root_lookup(
-                        ActiveLookup {
-                            chapter_idx,
-                            para_idx,
-                            byte_start: byte_idx,
-                            highlight_byte_ranges: ranges,
-                            word_bounds,
-                            groups,
-                        },
-                        is_ko,
-                        cx,
-                    );
-                }
+                app.schedule_or_trigger_reader_hover_lookup(
+                    chapter_idx,
+                    para_idx,
+                    byte_idx,
+                    &text,
+                    Bounds::new(
+                        point(ev.position.x, ev.position.y),
+                        size(font_size, line_height),
+                    ),
+                    Some((Arc::clone(&ts_for_move), bounds)),
+                    cx,
+                );
             });
         });
 
@@ -2869,39 +3522,15 @@ impl Element for ReaderParagraph {
                 return;
             };
             entity_mod.update(cx, |app, cx| {
-                if app.popup_resize_drag.is_some() {
-                    return;
-                }
-                if let Some(cur) = &app.active_lookup
-                    && cur.chapter_idx == chapter_idx
-                    && cur.para_idx == para_idx
-                    && cur.byte_start == byte_idx
-                {
-                    return;
-                }
-                let is_ko = app.store.open_book.as_ref().is_some_and(|b| b.korean);
-                let word_len = segmented_word_len_at(&text_for_mod, byte_idx, is_ko);
-                if let Some((ranges, groups)) =
-                    app.dict_engine
-                        .lookup_in_paragraph(&text_for_mod, byte_idx, word_len)
-                {
-                    let word_bounds = ranges
-                        .first()
-                        .and_then(|r| ts_for_mod.highlight_rects(bounds, r).into_iter().next())
-                        .unwrap_or(Bounds::new(mouse_pos, size(font_size, line_height)));
-                    app.set_root_lookup(
-                        ActiveLookup {
-                            chapter_idx,
-                            para_idx,
-                            byte_start: byte_idx,
-                            highlight_byte_ranges: ranges,
-                            word_bounds,
-                            groups,
-                        },
-                        is_ko,
-                        cx,
-                    );
-                }
+                app.trigger_reader_hover_lookup(
+                    chapter_idx,
+                    para_idx,
+                    byte_idx,
+                    &text_for_mod,
+                    Bounds::new(mouse_pos, size(font_size, line_height)),
+                    Some((Arc::clone(&ts_for_mod), bounds)),
+                    cx,
+                );
             });
         });
 
@@ -3024,63 +3653,84 @@ fn render_contents_drawer(
     let tab = app.reader_contents_tab;
     let book_id = open.id.clone();
 
-    let mut list_inner = div().w_full().p(px(10.0)).flex().flex_col().gap(px(4.0));
-
-    match tab {
-        ContentsTab::Chapters => {
-            for (i, toc_item) in open.toc.iter().enumerate() {
+    let list: AnyElement = if tab == ContentsTab::Chapters {
+        // Virtualized TOC: renders only visible rows even for 3,000-chapter web novels.
+        let toc_arc = Arc::clone(&open.toc);
+        let toc_len = toc_arc.len();
+        let ent = cx.entity().clone();
+        let accent = rth.accent();
+        let text_col = rth.text();
+        let bar_col = rth.bar();
+        let hover_col = with_alpha(rth.muted(), 0.14);
+        gpui::uniform_list("reader-toc-chapters", toc_len, move |range, _win, _cx| {
+            let mut rows = Vec::with_capacity(range.len());
+            for i in range {
+                let toc_item = &toc_arc[i];
                 let target_ch = toc_item.spine;
                 let selected = target_ch == active_ch;
                 let bg = if selected {
-                    with_alpha(rth.accent(), 0.16)
+                    with_alpha(accent, 0.16)
                 } else {
-                    with_alpha(rth.bar(), 0.0)
+                    with_alpha(bar_col, 0.0)
                 };
-                let hover = with_alpha(rth.muted(), 0.14);
                 let indent = (toc_item.depth.min(4) as f32) * 14.0;
-                list_inner = list_inner.child(
-                    div()
-                        .id(("toc-row", i))
-                        .flex_none()
-                        .w_full()
-                        .pl(px(10.0 + indent))
-                        .pr(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(7.0))
-                        .bg(bg)
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.jump_reader_chapter(target_ch, false, cx);
-                            this.reader_contents_open = false;
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w_full()
-                                .text_size(gpui::rems(13.0 / 16.0))
-                                .line_height(px(19.0))
-                                .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if selected { rth.accent() } else { rth.text() })
-                                .truncate()
-                                .child(toc_item.label.clone()),
-                        ),
+                let ent_click = ent.clone();
+                rows.push(
+                    div().w_full().px(px(10.0)).py(px(2.0)).child(
+                        div()
+                            .id(("toc-row", i))
+                            .w_full()
+                            .pl(px(10.0 + indent))
+                            .pr(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(7.0))
+                            .bg(bg)
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_col))
+                            .on_click(move |_, _, cx| {
+                                ent_click.update(cx, |this, cx| {
+                                    this.jump_reader_chapter(target_ch, false, cx);
+                                    this.reader_contents_open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(gpui::rems(13.0 / 16.0))
+                                    .line_height(px(19.0))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if selected { accent } else { text_col })
+                                    .truncate()
+                                    .child(toc_item.label.clone()),
+                            ),
+                    ),
                 );
             }
-        }
-        ContentsTab::Bookmarks => {
-            let items = app
-                .bookmarks
-                .bookmarks
-                .get(&open.id)
-                .cloned()
-                .unwrap_or_default();
-            if items.is_empty() {
-                list_inner = list_inner.child(
+            rows
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .py(px(8.0))
+        .into_any_element()
+    } else {
+        let mut list_inner = div().w_full().p(px(10.0)).flex().flex_col().gap(px(4.0));
+        match tab {
+            ContentsTab::Chapters => unreachable!(),
+            ContentsTab::Bookmarks => {
+                let items = app
+                    .bookmarks
+                    .bookmarks
+                    .get(&open.id)
+                    .cloned()
+                    .unwrap_or_default();
+                if items.is_empty() {
+                    list_inner = list_inner.child(
                     div()
                         .flex_none()
                         .p(px(16.0))
@@ -3088,60 +3738,60 @@ fn render_contents_drawer(
                         .text_color(rth.muted())
                         .child("No bookmarks yet. Click the bookmark icon in the reader toolbar to save your place."),
                 );
-            } else {
-                for (i, bm) in items.iter().enumerate() {
-                    let target = bm.chapter;
-                    list_inner = list_inner.child(
-                        div()
-                            .id(("bm-row", i))
-                            .flex_none()
-                            .w_full()
-                            .p(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(with_alpha(rth.page(), 0.55))
-                            .border_1()
-                            .border_color(rth.border())
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.jump_reader_chapter(target, true, cx);
-                                this.reader_contents_open = false;
-                                cx.notify();
-                            }))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_size(gpui::rems(12.5 / 16.0))
-                                    .line_height(px(18.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rth.accent())
-                                    .truncate()
-                                    .child(bm.chapter_label.clone()),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_size(gpui::rems(12.0 / 16.0))
-                                    .line_height(px(17.0))
-                                    .text_color(rth.subtle())
-                                    .truncate()
-                                    .child(bm.excerpt.clone()),
-                            ),
-                    );
+                } else {
+                    for (i, bm) in items.iter().enumerate() {
+                        let target = bm.chapter;
+                        list_inner = list_inner.child(
+                            div()
+                                .id(("bm-row", i))
+                                .flex_none()
+                                .w_full()
+                                .p(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(with_alpha(rth.page(), 0.55))
+                                .border_1()
+                                .border_color(rth.border())
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.jump_reader_chapter(target, true, cx);
+                                    this.reader_contents_open = false;
+                                    cx.notify();
+                                }))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(gpui::rems(12.5 / 16.0))
+                                        .line_height(px(18.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rth.accent())
+                                        .truncate()
+                                        .child(bm.chapter_label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .line_height(px(17.0))
+                                        .text_color(rth.subtle())
+                                        .truncate()
+                                        .child(bm.excerpt.clone()),
+                                ),
+                        );
+                    }
                 }
             }
-        }
-        ContentsTab::Passages => {
-            let items = app
-                .bookmarks
-                .passages
-                .get(&open.id)
-                .cloned()
-                .unwrap_or_default();
-            if items.is_empty() {
-                list_inner = list_inner.child(
+            ContentsTab::Passages => {
+                let items = app
+                    .bookmarks
+                    .passages
+                    .get(&open.id)
+                    .cloned()
+                    .unwrap_or_default();
+                if items.is_empty() {
+                    list_inner = list_inner.child(
                     div()
                         .flex_none()
                         .p(px(16.0))
@@ -3149,74 +3799,75 @@ fn render_contents_drawer(
                         .text_color(rth.muted())
                         .child("No saved passages yet. Hold Shift over a word and click the bookmark button in the popup to save its passage."),
                 );
-            } else {
-                for (i, ps) in items.iter().enumerate() {
-                    let target = ps.chapter;
-                    let bid_del = book_id.clone();
-                    list_inner = list_inner.child(
-                        div()
-                            .id(("ps-row", i))
-                            .flex_none()
-                            .w_full()
-                            .p(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(with_alpha(rth.page(), 0.55))
-                            .border_1()
-                            .border_color(rth.border())
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .id(("ps-jump", i))
-                                            .cursor(CursorStyle::PointingHand)
-                                            .text_size(gpui::rems(11.5 / 16.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rth.accent())
-                                            .truncate()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.jump_reader_chapter(target, true, cx);
-                                                this.reader_contents_open = false;
-                                                cx.notify();
-                                            }))
-                                            .child(ps.chapter_label.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("ps-del", i))
-                                            .cursor(CursorStyle::PointingHand)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.bookmarks.remove_passage(&bid_del, i);
-                                                cx.notify();
-                                            }))
-                                            .child(icon(Icon::Trash, 12.5, false, rth.muted())),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(12.5 / 16.0))
-                                    .line_height(px(18.0))
-                                    .text_color(rth.text())
-                                    .child(ps.excerpt.clone()),
-                            ),
-                    );
+                } else {
+                    for (i, ps) in items.iter().enumerate() {
+                        let target = ps.chapter;
+                        let bid_del = book_id.clone();
+                        list_inner = list_inner.child(
+                            div()
+                                .id(("ps-row", i))
+                                .flex_none()
+                                .w_full()
+                                .p(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(with_alpha(rth.page(), 0.55))
+                                .border_1()
+                                .border_color(rth.border())
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .id(("ps-jump", i))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .text_size(gpui::rems(11.5 / 16.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rth.accent())
+                                                .truncate()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.jump_reader_chapter(target, true, cx);
+                                                    this.reader_contents_open = false;
+                                                    cx.notify();
+                                                }))
+                                                .child(ps.chapter_label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("ps-del", i))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.bookmarks.remove_passage(&bid_del, i);
+                                                    cx.notify();
+                                                }))
+                                                .child(icon(Icon::Trash, 12.5, false, rth.muted())),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(12.5 / 16.0))
+                                        .line_height(px(18.0))
+                                        .text_color(rth.text())
+                                        .child(ps.excerpt.clone()),
+                                ),
+                        );
+                    }
                 }
             }
         }
-    }
-
-    let list = div()
-        .id("reader-toc-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scroll()
-        .child(list_inner);
+        div()
+            .id("reader-toc-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .child(list_inner)
+            .into_any_element()
+    };
 
     div()
         .id("reader-drawer")
@@ -3383,6 +4034,9 @@ fn render_search_popover(
 
     div()
         .id("reader-search-pop")
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .absolute()
         .top(px(52.0))
         .right(px(14.0))
@@ -3931,14 +4585,32 @@ fn render_stats_popover(
         .with_animation("stats-pop", motion::snappy(reduce), |el, t| el.opacity(t))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_aa_popover(
     app: &YeduApp,
+    window: &Window,
     viewport: gpui::Size<Pixels>,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
     reduce: bool,
     cx: &mut Context<YeduApp>,
 ) -> impl IntoElement {
+    let aa_fs_el = app.aa_font_size_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(app_th, window, cx)
+            .into_any_element()
+    });
+    let aa_pop_el = app.aa_popup_size_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(app_th, window, cx)
+            .into_any_element()
+    });
+    let aa_lh_el = app.aa_line_height_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(app_th, window, cx)
+            .into_any_element()
+    });
+    let aa_m_el = app.aa_margins_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(app_th, window, cx)
+            .into_any_element()
+    });
     let r_track = || {
         div()
             .p(px(3.0))
@@ -4593,101 +5265,29 @@ fn render_aa_popover(
                     div()
                         .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.text())
-                        .child(format!("Text size · {:.0} px", app.reader_font_size)),
+                        .child("Text size (px)"),
                 )
                 .child(
                     div()
                         .flex()
-                        .gap(px(6.0))
+                        .items_center()
+                        .gap(px(5.0))
                         .child(
-                            r_step("rfont-dec", "A−").on_click(cx.listener(|this, _, _, cx| {
+                            r_step("rfont-dec", "−").on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_font_size = (this.reader_font_size - 2.0).max(12.0);
                                 this.save_reader_prefs();
                                 this.active_lookup = None;
+                                this.sync_numeric_inputs(cx);
                                 cx.notify();
                             })),
                         )
-                        .child(r_step("rfont-inc", "A+").on_click(cx.listener(
-                            |this, _, _, cx| {
+                        .child(div().w(px(50.0)).child(aa_fs_el))
+                        .child(
+                            r_step("rfont-inc", "+").on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_font_size = (this.reader_font_size + 2.0).min(40.0);
                                 this.save_reader_prefs();
                                 this.active_lookup = None;
-                                cx.notify();
-                            },
-                        ))),
-                ),
-        )
-        .child({
-            let pop_fs = app
-                .dict_engine
-                .config
-                .font_size
-                .unwrap_or(13.0)
-                .clamp(10.0, 26.0);
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(gpui::rems(12.5 / 16.0))
-                        .text_color(rth.text())
-                        .child(format!("Popup text · {:.0} px", pop_fs)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .child(
-                            r_step("pfont-dec", "A−").on_click(cx.listener(|this, _, _, cx| {
-                                let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
-                                this.dict_engine.config.font_size = Some((cur - 1.0).max(10.0));
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            })),
-                        )
-                        .child(r_step("pfont-inc", "A+").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
-                                this.dict_engine.config.font_size = Some((cur + 1.0).min(26.0));
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            },
-                        ))),
-                )
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(gpui::rems(12.5 / 16.0))
-                        .text_color(rth.text())
-                        .child(format!("Line spacing · {:.1}×", app.reader_line_height)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .child(
-                            r_step("rline-dec", "−").on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_line_height =
-                                    ((this.reader_line_height - 0.1).max(1.2) * 10.0).round()
-                                        / 10.0;
-                                this.save_reader_prefs();
-                                this.active_lookup = None;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            r_step("rline-inc", "+").on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_line_height =
-                                    ((this.reader_line_height + 0.1).min(2.6) * 10.0).round()
-                                        / 10.0;
-                                this.save_reader_prefs();
-                                this.active_lookup = None;
+                                this.sync_numeric_inputs(cx);
                                 cx.notify();
                             })),
                         ),
@@ -4702,12 +5302,93 @@ fn render_aa_popover(
                     div()
                         .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.text())
-                        .child(format!("Margins · {:.1}×", app.reader_prefs.margins)),
+                        .child("Popup text (px)"),
                 )
                 .child(
                     div()
                         .flex()
-                        .gap(px(6.0))
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            r_step("pfont-dec", "−").on_click(cx.listener(|this, _, _, cx| {
+                                let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
+                                this.dict_engine.config.font_size = Some((cur - 1.0).max(10.0));
+                                this.dict_engine.save_config();
+                                this.sync_numeric_inputs(cx);
+                                this.notify_dict_popup(cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(div().w(px(50.0)).child(aa_pop_el))
+                        .child(
+                            r_step("pfont-inc", "+").on_click(cx.listener(|this, _, _, cx| {
+                                let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
+                                this.dict_engine.config.font_size = Some((cur + 1.0).min(26.0));
+                                this.dict_engine.save_config();
+                                this.sync_numeric_inputs(cx);
+                                this.notify_dict_popup(cx);
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(gpui::rems(12.5 / 16.0))
+                        .text_color(rth.text())
+                        .child("Line spacing (×)"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            r_step("rline-dec", "−").on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_line_height =
+                                    ((this.reader_line_height - 0.1).max(1.2) * 10.0).round()
+                                        / 10.0;
+                                this.save_reader_prefs();
+                                this.active_lookup = None;
+                                this.sync_numeric_inputs(cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(div().w(px(50.0)).child(aa_lh_el))
+                        .child(
+                            r_step("rline-inc", "+").on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_line_height =
+                                    ((this.reader_line_height + 0.1).min(2.6) * 10.0).round()
+                                        / 10.0;
+                                this.save_reader_prefs();
+                                this.active_lookup = None;
+                                this.sync_numeric_inputs(cx);
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(gpui::rems(12.5 / 16.0))
+                        .text_color(rth.text())
+                        .child("Margins (×)"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
                         .child(
                             r_step("rmarg-dec", "−").on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_prefs.margins =
@@ -4715,9 +5396,11 @@ fn render_aa_popover(
                                         / 10.0;
                                 this.save_reader_prefs();
                                 this.active_lookup = None;
+                                this.sync_numeric_inputs(cx);
                                 cx.notify();
                             })),
                         )
+                        .child(div().w(px(50.0)).child(aa_m_el))
                         .child(
                             r_step("rmarg-inc", "+").on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_prefs.margins =
@@ -4725,6 +5408,7 @@ fn render_aa_popover(
                                         / 10.0;
                                 this.save_reader_prefs();
                                 this.active_lookup = None;
+                                this.sync_numeric_inputs(cx);
                                 cx.notify();
                             })),
                         ),
@@ -4758,7 +5442,7 @@ fn render_aa_popover(
                                         if this.reader_prefs.sans_default {
                                             this.reader_prefs.sans_default = false;
                                             this.save_reader_prefs();
-                                            this.reader_pages_cache_key.clear();
+                                            this.reader_pages_cache_key = None;
                                             cx.notify();
                                         }
                                     })),
@@ -4771,7 +5455,7 @@ fn render_aa_popover(
                                         if !this.reader_prefs.sans_default {
                                             this.reader_prefs.sans_default = true;
                                             this.save_reader_prefs();
-                                            this.reader_pages_cache_key.clear();
+                                            this.reader_pages_cache_key = None;
                                             cx.notify();
                                         }
                                     })),
@@ -4996,6 +5680,189 @@ fn render_aa_popover(
 
                 font_section = font_section.child(row_wrap);
             }
+
+            // Body weight selector — strictly exposes only real upright weights
+            // present in the currently selected body font.
+            let body_slot = active_body_slot(&app.reader_prefs);
+            let body_font_name =
+                chosen_slot_font_name(&app.reader_prefs, &app.reader_fonts, body_slot, korean_book);
+            let body_fam = app
+                .reader_fonts
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(&body_font_name));
+            let real_weights: Vec<u16> = body_fam
+                .map(|f| f.available_weights().to_vec())
+                .unwrap_or_default();
+            let saved_weight = app.reader_prefs.body_weight_for(&body_font_name);
+            let default_weight = body_fam.map_or(400, |f| f.default_weight());
+            let effective_weight = body_fam
+                .map(|f| f.resolve_weight(saved_weight))
+                .unwrap_or_else(|| saved_weight.unwrap_or(400));
+
+            let weight_row = match real_weights.as_slice() {
+                [] => div()
+                    .pt(px(2.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(68.0))
+                            .flex_none()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .text_color(rth.subtle())
+                            .child("Weight"),
+                    )
+                    .child(
+                        div()
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(rth.muted())
+                            .child(if !app.reader_fonts_scanned {
+                                "Scanning fonts…"
+                            } else {
+                                "Default"
+                            }),
+                    ),
+                [only] => {
+                    let only = *only;
+                    let tip_msg = format!("{body_font_name} only has one upright weight ({only})");
+                    div()
+                        .pt(px(2.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w(px(68.0))
+                                .flex_none()
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .text_color(rth.subtle())
+                                .child("Weight"),
+                        )
+                        .child(
+                            div()
+                                .id("rfont-weight-single")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .text_color(rth.muted())
+                                .tooltip(tip(tip_msg, app_th.dark))
+                                .child(format!("{only} · {} (only weight)", weight_name(only))),
+                        )
+                }
+                weights => {
+                    let mut pills = div().flex().flex_wrap().gap(px(4.0));
+                    let pill_hover = with_alpha(rth.muted(), 0.16);
+                    for &w in weights {
+                        let active = effective_weight == w;
+                        let fam_for_click = body_font_name.clone();
+                        let tip_msg = format!("{w} · {} ({body_font_name})", weight_name(w));
+                        pills = pills.child(
+                            div()
+                                .id(("rfont-weight-opt", w as usize))
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(if active {
+                                    with_alpha(rth.accent(), 0.22)
+                                } else {
+                                    rth.desk()
+                                })
+                                .border_1()
+                                .border_color(if active { rth.accent() } else { rth.border() })
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if active { rth.accent() } else { rth.text() })
+                                .cursor(CursorStyle::PointingHand)
+                                .when(!active, |d| d.hover(move |s| s.bg(pill_hover)))
+                                .tooltip(tip(tip_msg, app_th.dark))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_reader_body_weight(fam_for_click.clone(), Some(w), cx);
+                                }))
+                                .child(w.to_string()),
+                        );
+                    }
+                    let show_reset = saved_weight.is_some_and(|w| w != default_weight);
+                    let fam_for_reset = body_font_name.clone();
+                    div()
+                        .pt(px(2.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .text_color(rth.subtle())
+                                        .child("Weight"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(gpui::rems(11.0 / 16.0))
+                                                .text_color(rth.muted())
+                                                .child(format!(
+                                                    "{effective_weight} · {}",
+                                                    weight_name(effective_weight)
+                                                )),
+                                        )
+                                        .when(show_reset, |d| {
+                                            d.child(
+                                                div()
+                                                    .id("rfont-weight-reset")
+                                                    .px(px(6.0))
+                                                    .h(px(20.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(rth.desk())
+                                                    .border_1()
+                                                    .border_color(rth.border())
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(gpui::rems(10.5 / 16.0))
+                                                    .text_color(rth.subtle())
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .hover(move |s| s.bg(pill_hover))
+                                                    .tooltip(tip(
+                                                        format!(
+                                                            "Reset to default ({default_weight})"
+                                                        ),
+                                                        app_th.dark,
+                                                    ))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.set_reader_body_weight(
+                                                            fam_for_reset.clone(),
+                                                            None,
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child("Reset"),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(pills)
+                }
+            };
+
+            font_section = font_section.child(weight_row);
             font_section
         })
         .child(
@@ -5710,16 +6577,71 @@ fn render_translation_card(
         .child(content)
 }
 
+/// Isolated GPUI view entity for the Reader's popup dictionary stack (root + up to 2 nested child
+/// popups). Keeping this as its own entity ensures popup-only interactions (folding, expanding dicts,
+/// nested lookups, showing more lines, resize dragging) re-render only the popup overlay rather
+/// than the entire `YeduApp` and Reader text tree.
+pub struct DictPopupOverlay {
+    parent: gpui::WeakEntity<YeduApp>,
+}
+
+impl DictPopupOverlay {
+    pub fn new(parent: gpui::WeakEntity<YeduApp>) -> Self {
+        Self { parent }
+    }
+}
+
+impl gpui::Render for DictPopupOverlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(app_ent) = self.parent.upgrade() else {
+            return div().into_any_element();
+        };
+        let app = app_ent.read(cx);
+        let (Some(lookup), Some(open)) = (app.active_lookup.as_ref(), app.store.open_book.as_ref())
+        else {
+            return div().into_any_element();
+        };
+        let rth = resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
+        let app_th = YeduTheme::for_reader_theme(&rth, app.store.settings.text_scale());
+        let vp = window.viewport_size();
+
+        let mut layer = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(0.0))
+            .h(px(0.0))
+            .child(render_lookup_popup(
+                app, &app_ent, 0, lookup, open, vp, &rth, &app_th,
+            ));
+
+        for (ci, child_lookup) in app.popup_children.iter().enumerate() {
+            layer = layer.child(render_lookup_popup(
+                app,
+                &app_ent,
+                ci + 1,
+                child_lookup,
+                open,
+                vp,
+                &rth,
+                &app_th,
+            ));
+        }
+
+        layer.into_any_element()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_lookup_popup(
     app: &YeduApp,
+    app_ent: &gpui::Entity<YeduApp>,
     level: usize,
     lookup: &ActiveLookup,
     open: &crate::store::OpenBook,
     viewport: gpui::Size<Pixels>,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
-    cx: &mut Context<YeduApp>,
 ) -> impl IntoElement {
     let pop_cfg_ref = &app.dict_engine.config;
     let custom_pop_theme = if !pop_cfg_ref.popup_theme.is_empty()
@@ -5861,6 +6783,7 @@ fn render_lookup_popup(
             .join("; ");
         let sent_for_anki = para_excerpt.clone();
         let title_for_anki = open.title.clone();
+        let known_state = app.word_known_state(&g.book_word, open.korean);
         let word_for_known = g.book_word.clone();
         let word_for_unknown = g.book_word.clone();
         let word_for_name = g.book_word.clone();
@@ -5942,8 +6865,8 @@ fn render_lookup_popup(
                     .flex_none()
                     .items_center()
                     .gap(px(4.0))
-                    .child(
-                        div()
+                    .child(match known_state {
+                        WordKnownState::Unknown => div()
                             .id(("pop-known", id_base + gi))
                             .w(px(26.0))
                             .h(px(26.0))
@@ -5956,13 +6879,18 @@ fn render_lookup_popup(
                             .justify_center()
                             .cursor(CursorStyle::PointingHand)
                             .tooltip(tip("Mark word as Known (A)", app_th.dark))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.mark_word_known(&word_for_known, cx);
-                            }))
-                            .child(icon(Icon::Check, 13.0, true, app_th.green_ink)),
-                    )
-                    .child(
-                        div()
+                            .on_click({
+                                let app_c = app_ent.clone();
+                                move |_, _, cx| {
+                                    app_c.update(cx, |this, cx| {
+                                        this.mark_word_known(&word_for_known, cx);
+                                        this.notify_dict_popup(cx);
+                                    });
+                                }
+                            })
+                            .child(icon(Icon::Check, 13.0, true, app_th.green_ink))
+                            .into_any_element(),
+                        WordKnownState::RemovableKnown => div()
                             .id(("pop-unknown", id_base + gi))
                             .w(px(26.0))
                             .h(px(26.0))
@@ -5974,15 +6902,38 @@ fn render_lookup_popup(
                             .items_center()
                             .justify_center()
                             .cursor(CursorStyle::PointingHand)
-                            .tooltip(tip(
-                                "Mark word as Unknown (removes from known vocabulary)",
-                                app_th.dark,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.mark_word_unknown(&word_for_unknown, korean_for_word, cx);
-                            }))
-                            .child(icon(Icon::Minus, 13.0, true, app_th.red_ink)),
-                    )
+                            .tooltip(tip("Remove from known vocabulary (A)", app_th.dark))
+                            .on_click({
+                                let app_c = app_ent.clone();
+                                move |_, _, cx| {
+                                    app_c.update(cx, |this, cx| {
+                                        this.mark_word_unknown(
+                                            &word_for_unknown,
+                                            korean_for_word,
+                                            cx,
+                                        );
+                                        this.notify_dict_popup(cx);
+                                    });
+                                }
+                            })
+                            .child(icon(Icon::Minus, 13.0, true, app_th.red_ink))
+                            .into_any_element(),
+                        WordKnownState::FromAnki(st) => div()
+                            .id(("pop-known-anki", id_base + gi))
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(app_th.green, 0.08))
+                            .border_1()
+                            .border_color(with_alpha(app_th.green, 0.22))
+                            .opacity(0.68)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(tip(format!("Known in Anki ({})", st.label()), app_th.dark))
+                            .child(icon(Icon::Check, 13.0, true, app_th.green_ink))
+                            .into_any_element(),
+                    })
                     .child(
                         div()
                             .id(("pop-name", id_base + gi))
@@ -6000,45 +6951,38 @@ fn render_lookup_popup(
                                 "Force word as a character Name / proper term (N)",
                                 app_th.dark,
                             ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.force_word_name(&word_for_name, korean_for_word, cx);
-                            }))
+                            .on_click({
+                                let app_c = app_ent.clone();
+                                move |_, _, cx| {
+                                    app_c.update(cx, |this, cx| {
+                                        this.force_word_name(&word_for_name, korean_for_word, cx);
+                                        this.notify_dict_popup(cx);
+                                    });
+                                }
+                            })
                             .child(icon(Icon::User, 13.0, false, app_th.yellow_ink)),
                     )
                     .when(pop_cfg.anki.enabled, |d| {
-                        let is_dup = app.popup_anki_dups.contains(&word_for_anki);
+                        let anki_state =
+                            app.popup_anki_state(&word_for_anki, &g.headword, korean_for_word);
                         let w_browse = word_for_anki.clone();
-                        d.child(
-                            div()
+                        let app_c = app_ent.clone();
+                        d.child(match anki_state {
+                            PopupAnkiState::CanAdd => div()
                                 .id(("pop-anki", id_base + gi))
                                 .w(px(26.0))
                                 .h(px(26.0))
                                 .rounded(px(6.0))
-                                .bg(with_alpha(
-                                    if is_dup { app_th.green } else { app_th.mauve },
-                                    0.16,
-                                ))
+                                .bg(with_alpha(app_th.mauve, 0.16))
                                 .border_1()
-                                .border_color(with_alpha(
-                                    if is_dup { app_th.green } else { app_th.mauve },
-                                    0.38,
-                                ))
+                                .border_color(with_alpha(app_th.mauve, 0.38))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor(CursorStyle::PointingHand)
-                                .tooltip(tip(
-                                    if is_dup {
-                                        "Already in Anki — click to view card in Anki Browser"
-                                    } else {
-                                        "Add word to Anki via AnkiConnect"
-                                    },
-                                    app_th.dark,
-                                ))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if is_dup {
-                                        this.open_anki_gui_browse(w_browse.clone(), cx);
-                                    } else {
+                                .tooltip(tip("Add word to Anki via AnkiConnect", app_th.dark))
+                                .on_click(move |_, _, cx| {
+                                    app_c.update(cx, |this, cx| {
                                         let (final_reading, final_gloss) = if is_unlisted {
                                             this.popup_unlisted_typed
                                                 .get(&word_for_anki)
@@ -6056,19 +7000,64 @@ fn render_lookup_popup(
                                             korean_for_word,
                                             cx,
                                         );
-                                    }
-                                }))
-                                .child(icon(
-                                    Icon::Cards,
-                                    13.0,
-                                    is_dup,
-                                    if is_dup {
-                                        app_th.green_ink
-                                    } else {
-                                        app_th.mauve_ink
-                                    },
-                                )),
-                        )
+                                    });
+                                })
+                                .child(icon(Icon::Cards, 13.0, false, app_th.mauve_ink))
+                                .into_any_element(),
+                            PopupAnkiState::Adding => div()
+                                .id(("pop-anki-adding", id_base + gi))
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded(px(6.0))
+                                .bg(rth.desk())
+                                .border_1()
+                                .border_color(rth.border())
+                                .opacity(0.55)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(tip("Adding to Anki…", app_th.dark))
+                                .child(icon(Icon::Cards, 13.0, false, rth.muted()))
+                                .into_any_element(),
+                            PopupAnkiState::Duplicate => div()
+                                .id(("pop-anki-dup", id_base + gi))
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded(px(6.0))
+                                .bg(rth.desk())
+                                .border_1()
+                                .border_color(rth.border())
+                                .opacity(0.42)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(tip("Already in Anki", app_th.dark))
+                                .child(icon(Icon::Cards, 13.0, true, rth.muted()))
+                                .into_any_element(),
+                            PopupAnkiState::Added => div()
+                                .id(("pop-anki-added", id_base + gi))
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded(px(6.0))
+                                .bg(with_alpha(app_th.green, 0.16))
+                                .border_1()
+                                .border_color(with_alpha(app_th.green, 0.38))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .tooltip(tip(
+                                    "Added to Anki — click to view in Anki Browser",
+                                    app_th.dark,
+                                ))
+                                .on_click(move |_, _, cx| {
+                                    app_c.update(cx, |this, cx| {
+                                        this.open_anki_gui_browse(w_browse.clone(), cx);
+                                    });
+                                })
+                                .child(icon(Icon::Cards, 13.0, true, app_th.green_ink))
+                                .into_any_element(),
+                        })
                     }),
             );
 
@@ -6132,15 +7121,18 @@ fn render_lookup_popup(
                 any_badge = true;
             }
         }
-        // Word occurrences in this book and across the Library ("12× in this book · 340× in 25 books")
-        let counts_str = pop_cfg
-            .show_counts
-            .then(|| {
-                let in_book = book_counts.and_then(|c| c.get(&g.headword)).map(|c| c.0);
-                let in_lib = lib_counts.and_then(|c| c.get(&g.headword));
-                crate::dict_popup::counts_line(in_book, in_lib)
-            })
-            .flatten();
+        // Precomputed word occurrences & lookup count (zero `reading_stats` lock / `fold_t2s` per frame)
+        let group_meta = lookup.meta.get(gi);
+        let counts_str = group_meta.and_then(|m| m.counts_line.clone()).or_else(|| {
+            pop_cfg
+                .show_counts
+                .then(|| {
+                    let in_book = book_counts.and_then(|c| c.get(&g.headword)).map(|c| c.0);
+                    let in_lib = lib_counts.and_then(|c| c.get(&g.headword));
+                    crate::dict_popup::counts_line(in_book, in_lib)
+                })
+                .flatten()
+        });
         if let Some(cs) = counts_str {
             badges = badges.child(
                 div()
@@ -6161,20 +7153,20 @@ fn render_lookup_popup(
             any_badge = true;
         }
         if pop_cfg.show_lookups
-            && let Some(l) = rs::lookup_of(&g.book_word, open.korean)
-            && l.count >= 2
+            && let Some((count, first, last)) = group_meta.and_then(|m| m.lookup_stats)
+            && count >= 2
         {
             let lu_tip = format!(
                 "First looked up on {}, last on {}. Popups shown for 1s count.",
-                rs::date_of(l.first),
-                rs::date_of(l.last)
+                rs::date_of(first),
+                rs::date_of(last)
             );
             badges = badges.child(
                 div()
                     .id(("pop-lu", id_base + gi))
                     .tooltip(tip(lu_tip, rth.dark))
                     .child(pill_badge(
-                        format!("Looked up {}×", l.count),
+                        format!("Looked up {}×", count),
                         app_th.peach,
                         app_th.peach_ink,
                         rth.dark,
@@ -6249,6 +7241,7 @@ fn render_lookup_popup(
             let def_el = if !is_collapsed {
                 Some(render_gloss_lines(
                     app,
+                    app_ent,
                     level,
                     &entry.lines,
                     gi,
@@ -6257,7 +7250,6 @@ fn render_lookup_popup(
                     body_lh,
                     rth,
                     app_th,
-                    cx,
                 ))
             } else {
                 None
@@ -6267,6 +7259,7 @@ fn render_lookup_popup(
                 if is_collapsed { "▸" } else { "▾" },
                 entry.dict_title
             );
+            let app_c = app_ent.clone();
             group_el = group_el.child(
                 div()
                     .w_full()
@@ -6279,11 +7272,18 @@ fn render_lookup_popup(
                             .id(("pop-dict-hdr", id_base + gi * 64 + ei))
                             .flex()
                             .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let next = !is_collapsed;
-                                this.popup_collapsed_overrides.insert(dt_tog.clone(), next);
-                                cx.notify();
-                            }))
+                            .on_click(move |_, _, cx| {
+                                app_c.update(cx, |this, cx| {
+                                    this.toggle_popup_dict_collapsed(
+                                        level,
+                                        gi,
+                                        ei,
+                                        &dt_tog,
+                                        !is_collapsed,
+                                        cx,
+                                    );
+                                });
+                            })
                             .child(pill_badge(pill_lbl, rth.accent(), rth.accent(), rth.dark)),
                     )
                     .when_some(def_el, |d, el| d.child(el)),
@@ -6295,6 +7295,7 @@ fn render_lookup_popup(
 
     if level == 0 && lookup.groups.len() > visible_group_limit {
         let more = lookup.groups.len() - visible_group_limit;
+        let app_c = app_ent.clone();
         body = body.child(
             div()
                 .id(("pop-show-more-groups", level))
@@ -6310,10 +7311,12 @@ fn render_lookup_popup(
                 .text_size(gpui::rems(11.5 / 16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rth.subtle())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.popup_show_all_groups = true;
-                    cx.notify();
-                }))
+                .on_click(move |_, _, cx| {
+                    app_c.update(cx, |this, cx| {
+                        this.popup_show_all_groups = true;
+                        this.notify_dict_popup(cx);
+                    });
+                })
                 .child(format!(
                     "Show {more} more {}",
                     if more == 1 { "match" } else { "matches" }
@@ -6324,9 +7327,17 @@ fn render_lookup_popup(
     let cur_size = [popup_w, actual_max_h];
     let grip_col = with_alpha(rth.muted(), 0.55);
 
+    let app_dismiss = app_ent.clone();
+    let app_hover = app_ent.clone();
     let mut popup_el = div()
         .id(("reader-lookup-popup", level))
         .occlude()
+        .on_hover(move |hovered, _, cx| {
+            let h = *hovered;
+            app_hover.update(cx, |this, cx| {
+                this.set_popup_hovered(h, cx);
+            });
+        })
         .absolute()
         .top(px(top))
         .left(px(left))
@@ -6355,22 +7366,25 @@ fn render_lookup_popup(
         })
         .flex()
         .flex_col()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                // Clicking inside a parent popup dismisses any child popups stacked above it.
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            // Clicking inside a parent popup dismisses any child popups stacked above it.
+            app_dismiss.update(cx, |this, cx| {
                 if this.popup_children.len() > level {
                     this.popup_children.truncate(level);
                     this.sync_unlisted_inputs(cx);
-                    cx.notify();
+                    this.notify_dict_popup(cx);
                 }
-                cx.stop_propagation();
-            }),
-        )
+            });
+            cx.stop_propagation();
+        })
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(body);
 
     if level == 0 {
+        let app_e = app_ent.clone();
+        let app_s = app_ent.clone();
+        let app_n = app_ent.clone();
+        let app_se = app_ent.clone();
         popup_el = popup_el
             // Right-edge resize handle
             .child(
@@ -6382,19 +7396,19 @@ fn render_lookup_popup(
                     .right(px(0.0))
                     .w(px(7.0))
                     .cursor(CursorStyle::ResizeLeftRight)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+                        let pos = ev.position;
+                        app_e.update(cx, |this, _| {
                             this.popup_resize_drag = Some(PopupResizeDrag {
-                                start_mouse: ev.position,
+                                start_mouse: pos,
                                 start_size: cur_size,
                                 resize_w: true,
                                 resize_h: false,
                                 invert_h: false,
                             });
-                            cx.stop_propagation();
-                        }),
-                    ),
+                        });
+                        cx.stop_propagation();
+                    }),
             )
             // Bottom-edge resize handle
             .child(
@@ -6406,19 +7420,19 @@ fn render_lookup_popup(
                     .bottom(px(0.0))
                     .h(px(7.0))
                     .cursor(CursorStyle::ResizeUpDown)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+                        let pos = ev.position;
+                        app_s.update(cx, |this, _| {
                             this.popup_resize_drag = Some(PopupResizeDrag {
-                                start_mouse: ev.position,
+                                start_mouse: pos,
                                 start_size: cur_size,
                                 resize_w: false,
                                 resize_h: true,
                                 invert_h: false,
                             });
-                            cx.stop_propagation();
-                        }),
-                    ),
+                        });
+                        cx.stop_propagation();
+                    }),
             )
             // Top-edge resize handle (convenient when popup opens above the word)
             .when(place_above, |d| {
@@ -6431,19 +7445,19 @@ fn render_lookup_popup(
                         .top(px(0.0))
                         .h(px(7.0))
                         .cursor(CursorStyle::ResizeUpDown)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+                            let pos = ev.position;
+                            app_n.update(cx, |this, _| {
                                 this.popup_resize_drag = Some(PopupResizeDrag {
-                                    start_mouse: ev.position,
+                                    start_mouse: pos,
                                     start_size: cur_size,
                                     resize_w: false,
                                     resize_h: true,
                                     invert_h: true,
                                 });
-                                cx.stop_propagation();
-                            }),
-                        ),
+                            });
+                            cx.stop_propagation();
+                        }),
                 )
             })
             // Bottom-right corner resize grip
@@ -6462,19 +7476,19 @@ fn render_lookup_popup(
                     .justify_end()
                     .gap(px(2.0))
                     .p(px(3.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+                        let pos = ev.position;
+                        app_se.update(cx, |this, _| {
                             this.popup_resize_drag = Some(PopupResizeDrag {
-                                start_mouse: ev.position,
+                                start_mouse: pos,
                                 start_size: cur_size,
                                 resize_w: true,
                                 resize_h: true,
                                 invert_h: false,
                             });
-                            cx.stop_propagation();
-                        }),
-                    )
+                        });
+                        cx.stop_propagation();
+                    })
                     .child(div().w(px(8.0)).h(px(1.5)).rounded_full().bg(grip_col))
                     .child(div().w(px(5.0)).h(px(1.5)).rounded_full().bg(grip_col)),
             );
@@ -6598,6 +7612,7 @@ fn gloss_span_highlight(
 #[allow(clippy::too_many_arguments)]
 fn render_gloss_lines(
     app: &YeduApp,
+    app_ent: &gpui::Entity<YeduApp>,
     level: usize,
     lines: &[GlossLine],
     gi: usize,
@@ -6606,7 +7621,6 @@ fn render_gloss_lines(
     body_lh: f32,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
-    cx: &mut Context<YeduApp>,
 ) -> Div {
     let fold_prefix = format!("{level}/{gi}/{ei}");
     let summary_defaults: std::collections::HashMap<u32, bool> = lines
@@ -6624,11 +7638,27 @@ fn render_gloss_lines(
     };
 
     let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(4.0));
+    // Cap initial visible StyledText lines per dictionary entry so hovering a polysemous word
+    // across many expanded dictionaries doesn't eagerly shape 300+ offscreen lines (~42 ms).
+    const INITIAL_LINES_PER_ENTRY: usize = 20;
+    let expand_key = format!("more/{level}/{gi}/{ei}");
+    let show_all_lines = app
+        .popup_open_folds
+        .get(&expand_key)
+        .copied()
+        .unwrap_or(false);
+    let mut visible_emitted = 0usize;
+    let mut hidden_remaining = 0usize;
 
     for (li, line) in lines.iter().enumerate() {
         if !line.folds.iter().all(|&f| is_fold_open(f)) {
             continue;
         }
+        if !show_all_lines && visible_emitted >= INITIAL_LINES_PER_ENTRY {
+            hidden_remaining += 1;
+            continue;
+        }
+        visible_emitted += 1;
         let is_summary = line.summary != 0;
         let open_now = if is_summary {
             is_fold_open(line.summary)
@@ -6762,54 +7792,100 @@ fn render_gloss_lines(
 
         if is_summary {
             let fold_key = format!("{fold_prefix}/{}", line.summary);
+            let app_c = app_ent.clone();
             row = row
                 .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(with_alpha(rth.accent(), 0.08)))
                 .rounded(px(4.0))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.popup_open_folds.insert(fold_key.clone(), !open_now);
-                    cx.notify();
-                }));
+                .on_click(move |_, _, cx| {
+                    app_c.update(cx, |this, cx| {
+                        this.popup_open_folds.insert(fold_key.clone(), !open_now);
+                        this.notify_dict_popup(cx);
+                    });
+                });
         } else if level < 2 {
+            let app_h = app_ent.clone();
+            let app_cl = app_ent.clone();
             row = row
-                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                    if this.popup_resize_drag.is_some()
-                        || !this.dict_engine.modifier.is_held(&ev.modifiers)
-                    {
-                        return;
-                    }
-                    let Ok(mut idx) = text_layout_hover.index_for_position(ev.position) else {
-                        return;
-                    };
-                    if idx >= nested_text_hover.len() {
-                        return;
-                    }
-                    while idx > 0 && !nested_text_hover.is_char_boundary(idx) {
-                        idx -= 1;
-                    }
-                    this.open_child_popup(level, &nested_text_hover, idx, ev.position, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        if this.dict_engine.modifier.is_held(&ev.modifiers) {
-                            let mut idx = text_layout_click
-                                .index_for_position(ev.position)
-                                .unwrap_or(0);
+                .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                    let pos = ev.position;
+                    let mods = ev.modifiers;
+                    app_h.update(cx, |this, cx| {
+                        if this.popup_resize_drag.is_some()
+                            || !this.dict_engine.modifier.is_held(&mods)
+                        {
+                            return;
+                        }
+                        let Ok(mut idx) = text_layout_hover.index_for_position(pos) else {
+                            return;
+                        };
+                        if idx >= nested_text_hover.len() {
+                            return;
+                        }
+                        while idx > 0 && !nested_text_hover.is_char_boundary(idx) {
+                            idx -= 1;
+                        }
+                        this.open_child_popup(level, &nested_text_hover, idx, pos, cx);
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+                    let pos = ev.position;
+                    let mods = ev.modifiers;
+                    let handled = app_cl.update(cx, |this, cx| {
+                        if this.dict_engine.modifier.is_held(&mods) {
+                            let mut idx = text_layout_click.index_for_position(pos).unwrap_or(0);
                             if idx >= nested_text.len() {
                                 idx = 0;
                             }
                             while idx > 0 && !nested_text.is_char_boundary(idx) {
                                 idx -= 1;
                             }
-                            this.open_child_popup(level, &nested_text, idx, ev.position, cx);
-                            cx.stop_propagation();
+                            this.open_child_popup(level, &nested_text, idx, pos, cx);
+                            true
+                        } else {
+                            false
                         }
-                    }),
-                );
+                    });
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                });
         }
 
         col = col.child(row);
+    }
+
+    if hidden_remaining > 0 {
+        let ek = expand_key;
+        let app_c = app_ent.clone();
+        col = col.child(
+            div()
+                .id(("pop-more-lines", level * 4096 + gi * 64 + ei))
+                .mt(px(2.0))
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .bg(with_alpha(rth.muted(), 0.12))
+                .hover(|s| s.bg(with_alpha(rth.muted(), 0.22)))
+                .cursor(CursorStyle::PointingHand)
+                .text_size(gpui::rems(11.0 / 16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rth.subtle())
+                .on_click(move |_, _, cx| {
+                    app_c.update(cx, |this, cx| {
+                        this.popup_open_folds.insert(ek.clone(), true);
+                        this.notify_dict_popup(cx);
+                    });
+                })
+                .child(format!(
+                    "Show {hidden_remaining} more {}",
+                    if hidden_remaining == 1 {
+                        "line"
+                    } else {
+                        "lines"
+                    }
+                )),
+        );
     }
 
     col
@@ -6827,125 +7903,142 @@ fn render_vn_backlog_drawer(
     cx: &mut Context<YeduApp>,
 ) -> impl IntoElement {
     let total_shown = (cur_slide + 1).min(app.vn_slides_cache.len());
-    let mut rows_inner = div().w_full().p(px(14.0)).flex().flex_col().gap(px(8.0));
-
-    // Show most-recent entries at the top so the user immediately sees the last lines read.
-    for idx in (0..total_shown).rev() {
-        let slide = &app.vn_slides_cache[idx];
-        let is_cur = idx == cur_slide;
-        let is_dlg = slide.is_dialogue();
-        let is_head = slide.is_heading();
-        let has_text = slide.text().is_some_and(|t| !t.trim().is_empty());
-        let preview = slide.preview_text();
-        let hover_bg = with_alpha(rth.accent(), 0.12);
-
-        rows_inner = rows_inner.child(
-            div()
-                .id(("vn-bl-row", idx))
-                .flex_none()
-                .relative()
-                .w_full()
-                .px(px(14.0))
-                .py(px(10.0))
-                .rounded(px(10.0))
-                .bg(if is_cur {
-                    with_alpha(rth.accent(), 0.16)
-                } else {
-                    with_alpha(rth.page(), 0.72)
-                })
-                .border_1()
-                .border_color(if is_cur {
-                    with_alpha(rth.accent(), 0.48)
-                } else {
-                    rth.border()
-                })
-                .cursor(CursorStyle::PointingHand)
-                .hover(move |s| s.bg(hover_bg))
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(px(10.0))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.vn_jump_slide(idx, cx);
-                }))
-                .when(is_dlg, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(8.0))
-                            .bottom(px(8.0))
-                            .w(px(3.0))
-                            .rounded_r_full()
-                            .bg(with_alpha(rth.accent(), 0.75)),
-                    )
-                })
-                .child(
+    let slides_arc = Arc::clone(&app.vn_slides_cache);
+    let ent_bl = cx.entity().clone();
+    let rth_bl = *rth;
+    // Virtualized VN backlog: renders only visible rows even on huge chapters.
+    let rows = gpui::uniform_list("vn-backlog-scroll", total_shown, move |range, _win, _cx| {
+        let mut out = Vec::with_capacity(range.len());
+        let hover_bg = with_alpha(rth_bl.accent(), 0.12);
+        let play_hover = with_alpha(rth_bl.accent(), 0.22);
+        for row_i in range {
+            // Most-recent entries at the top
+            let idx = total_shown - 1 - row_i;
+            let slide = &slides_arc[idx];
+            let is_cur = idx == cur_slide;
+            let is_dlg = slide.is_dialogue();
+            let is_head = slide.is_heading();
+            let has_text = slide.text().is_some_and(|t| !t.trim().is_empty());
+            let preview = slide.preview_text();
+            let ent_jump = ent_bl.clone();
+            let ent_play = ent_bl.clone();
+            out.push(
+                div().w_full().px(px(14.0)).py(px(4.0)).child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .id(("vn-bl-row", idx))
+                        .flex_none()
+                        .relative()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(if is_cur {
+                            with_alpha(rth_bl.accent(), 0.16)
+                        } else {
+                            with_alpha(rth_bl.page(), 0.72)
+                        })
+                        .border_1()
+                        .border_color(if is_cur {
+                            with_alpha(rth_bl.accent(), 0.48)
+                        } else {
+                            rth_bl.border()
+                        })
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover_bg))
                         .flex()
-                        .flex_col()
-                        .gap(px(3.0))
+                        .items_start()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .on_click(move |_, _, cx| {
+                            ent_jump.update(cx, |this, cx| {
+                                this.vn_jump_slide(idx, cx);
+                            });
+                        })
+                        .when(is_dlg, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(8.0))
+                                    .bottom(px(8.0))
+                                    .w(px(3.0))
+                                    .rounded_r_full()
+                                    .bg(with_alpha(rth_bl.accent(), 0.75)),
+                            )
+                        })
                         .child(
                             div()
-                                .text_size(gpui::rems(10.5 / 16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if is_cur { rth.accent() } else { rth.muted() })
-                                .child(if is_cur {
-                                    format!("#{} · Current", idx + 1)
-                                } else {
-                                    format!("#{}", idx + 1)
-                                }),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(10.5 / 16.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if is_cur {
+                                            rth_bl.accent()
+                                        } else {
+                                            rth_bl.muted()
+                                        })
+                                        .child(if is_cur {
+                                            format!("#{} · Current", idx + 1)
+                                        } else {
+                                            format!("#{}", idx + 1)
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(if is_head { 14.5 } else { 13.5 }))
+                                        .line_height(px(21.0))
+                                        .font_weight(if is_head {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(rth_bl.text())
+                                        .truncate()
+                                        .child(preview),
+                                ),
                         )
-                        .child(
-                            div()
-                                .text_size(px(if is_head { 14.5 } else { 13.5 }))
-                                .line_height(px(21.0))
-                                .font_weight(if is_head {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(rth.text())
-                                .child(preview),
-                        ),
-                )
-                .when(has_text, |d| {
-                    let play_hover = with_alpha(rth.accent(), 0.22);
-                    d.child(
-                        div()
-                            .id(("vn-bl-play", idx))
-                            .flex_none()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .bg(with_alpha(rth.desk(), 0.6))
-                            .border_1()
-                            .border_color(rth.border())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(play_hover))
-                            .tooltip(tip("Replay voice for this line", rth.dark))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.vn_speak_slide_idx(idx, cx);
-                            }))
-                            .child(icon(Icon::Play, 12.0, false, rth.accent())),
-                    )
-                }),
-        );
-    }
-
-    let rows = div()
-        .id("vn-backlog-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scroll()
-        .child(rows_inner);
+                        .when(has_text, |d| {
+                            d.child(
+                                div()
+                                    .id(("vn-bl-play", idx))
+                                    .flex_none()
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(with_alpha(rth_bl.desk(), 0.6))
+                                    .border_1()
+                                    .border_color(rth_bl.border())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(play_hover))
+                                    .tooltip(tip("Replay voice for this line", rth_bl.dark))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        ent_play.update(cx, |this, cx| {
+                                            this.vn_speak_slide_idx(idx, cx);
+                                        });
+                                    })
+                                    .child(icon(Icon::Play, 12.0, false, rth_bl.accent())),
+                            )
+                        }),
+                ),
+            );
+        }
+        out
+    })
+    .flex_1()
+    .min_h_0()
+    .w_full()
+    .py(px(10.0));
 
     div()
         .id("vn-backlog-scrim")

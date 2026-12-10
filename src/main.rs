@@ -66,9 +66,7 @@ fn main() -> std::process::ExitCode {
     let mut initial_route = Route::Home;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        if a == "--ui-gallery" {
-            initial_route = Route::Gallery;
-        } else if a == "--tab"
+        if a == "--tab"
             && let Some("library" | "history" | "path" | "stats") = args.next().as_deref()
         {
             initial_route = Route::Library;
@@ -76,7 +74,7 @@ fn main() -> std::process::ExitCode {
     }
 
     Application::new().run(move |cx: &mut App| {
-        icons::register_bundled_fonts(cx);
+        icons::register_ui_fonts(cx);
 
         let saved = load_window_geometry();
         let win_size = size(
@@ -165,6 +163,9 @@ fn main() -> std::process::ExitCode {
             .expect("open 夜读 GPUI window");
 
         let _ = handle;
+        cx.defer(|cx| {
+            icons::register_literary_font(cx);
+        });
         #[cfg(target_os = "linux")]
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {

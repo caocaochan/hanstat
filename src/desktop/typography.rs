@@ -241,6 +241,7 @@ struct ParaCacheKey {
     text_hash: u64,
     text_len: usize,
     font_hash: u64,
+    font_weight: u16,
     font_size_10: u32,
     line_height_10: u32,
     wrap_w_10: u32,
@@ -248,11 +249,47 @@ struct ParaCacheKey {
     opts_bits: u8,
 }
 
+const PARA_CACHE_CAP: usize = 1024;
+
+struct ParaLruCache {
+    clock: u64,
+    entries: HashMap<ParaCacheKey, (u64, Arc<TypesetParagraph>)>,
+}
+
+impl ParaLruCache {
+    fn new() -> Self {
+        Self {
+            clock: 0,
+            entries: HashMap::with_capacity(256),
+        }
+    }
+
+    fn get(&mut self, key: &ParaCacheKey) -> Option<Arc<TypesetParagraph>> {
+        self.clock = self.clock.wrapping_add(1);
+        let tick = self.clock;
+        let entry = self.entries.get_mut(key)?;
+        entry.0 = tick;
+        Some(Arc::clone(&entry.1))
+    }
+
+    fn insert(&mut self, key: ParaCacheKey, val: Arc<TypesetParagraph>) {
+        if self.entries.len() >= PARA_CACHE_CAP && !self.entries.contains_key(&key) {
+            // Evict the oldest ~25% of entries so hot paragraphs stay warm instead of wiping the whole cache.
+            let mut ticks: Vec<u64> = self.entries.values().map(|(t, _)| *t).collect();
+            let evict_idx = ticks.len() / 4;
+            let (_, cutoff, _) = ticks.select_nth_unstable(evict_idx);
+            let cutoff = *cutoff;
+            self.entries.retain(|_, (t, _)| *t > cutoff);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, (self.clock, val));
+    }
+}
+
 thread_local! {
     static PUNCT_CACHE: RefCell<HashMap<(FontId, u32, char), PunctClass>> =
         RefCell::new(HashMap::new());
-    static PARA_CACHE: RefCell<HashMap<ParaCacheKey, Arc<TypesetParagraph>>> =
-        RefCell::new(HashMap::new());
+    static PARA_CACHE: RefCell<ParaLruCache> = RefCell::new(ParaLruCache::new());
 }
 
 fn hash_str(s: &str) -> u64 {
@@ -279,6 +316,7 @@ pub fn typeset_paragraph_cached(
         text_hash: hash_str(text.as_ref()),
         text_len: text.len(),
         font_hash: hash_str(font_family.as_ref()),
+        font_weight: font.weight.0.round() as u16,
         font_size_10: (f32::from(font_size) * 10.0).round() as u32,
         line_height_10: (f32::from(line_height) * 10.0).round() as u32,
         wrap_w_10: (wrap_width * 10.0).round() as u32,
@@ -286,7 +324,7 @@ pub fn typeset_paragraph_cached(
         opts_bits: opts.bits(),
     };
 
-    if let Some(hit) = PARA_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+    if let Some(hit) = PARA_CACHE.with(|c| c.borrow_mut().get(&key)) {
         return hit;
     }
 
@@ -303,11 +341,7 @@ pub fn typeset_paragraph_cached(
     ));
 
     PARA_CACHE.with(|c| {
-        let mut map = c.borrow_mut();
-        if map.len() > 384 {
-            map.clear();
-        }
-        map.insert(key, built.clone());
+        c.borrow_mut().insert(key, Arc::clone(&built));
     });
     built
 }
@@ -349,48 +383,70 @@ fn typeset_paragraph(
     let ascent = shaped.ascent;
     let descent = shaped.descent;
 
-    // 1. Build per-character atoms with exact GPU-shaped advance widths and glyph lists.
+    // 1. Build per-character atoms with exact GPU-shaped advance widths and glyph lists
+    // in a single O(N) linear pass over shaped runs (instead of O(N^2) `x_for_index`).
     let s: &str = text.as_ref();
-    let mut atoms: Vec<Atom> = Vec::with_capacity(s.chars().count());
-    let mut atom_base_xs: Vec<f32> = Vec::with_capacity(s.chars().count());
+    let char_count = s.chars().count();
+    let mut atoms: Vec<Atom> = Vec::with_capacity(char_count);
     for (byte_start, ch) in s.char_indices() {
         let byte_end = byte_start + ch.len_utf8();
-        let x0 = f32::from(shaped.x_for_index(byte_start));
-        let x1 = f32::from(shaped.x_for_index(byte_end));
-        let w = if ch == '\n' {
-            0.0
-        } else {
-            (x1 - x0).max(if ch == '　' { fp } else { 0.0 })
-        };
         atoms.push(Atom {
             byte_range: byte_start..byte_end,
             ch,
             glyphs: Vec::new(),
-            w,
+            w: 0.0,
             space: 0.0,
             sq_l: 0.0,
             sq_r: 0.0,
             is_break: ch == '\n',
         });
-        atom_base_xs.push(x0);
     }
 
-    // Attach shaped glyphs to their owning atom using binary search on byte_range.start.
+    let line_w = f32::from(shaped.width);
+    let mut x_at = vec![line_w; atoms.len() + 1];
+    let mut x_cursor = 0usize;
+    let mut attach_cursor = 0usize;
     for srun in &shaped.runs {
         for g in &srun.glyphs {
-            let idx = atoms
-                .partition_point(|a| a.byte_range.end <= g.index)
-                .min(atoms.len().saturating_sub(1));
-            if let Some(atom) = atoms.get_mut(idx) {
-                let base_x = atom_base_xs[idx];
+            let gx = f32::from(g.position.x);
+            while x_cursor < atoms.len() && atoms[x_cursor].byte_range.start <= g.index {
+                x_at[x_cursor] = gx;
+                x_cursor += 1;
+            }
+            if attach_cursor > 0
+                && atoms[attach_cursor.min(atoms.len() - 1)].byte_range.start > g.index
+            {
+                attach_cursor = atoms
+                    .partition_point(|a| a.byte_range.end <= g.index)
+                    .min(atoms.len().saturating_sub(1));
+            } else {
+                while attach_cursor + 1 < atoms.len()
+                    && atoms[attach_cursor].byte_range.end <= g.index
+                {
+                    attach_cursor += 1;
+                }
+            }
+            if let Some(atom) = atoms.get_mut(attach_cursor) {
                 atom.glyphs.push(PositionedGlyph {
                     font_id: srun.font_id,
                     glyph_id: g.id,
                     is_emoji: g.is_emoji,
-                    rel_x: f32::from(g.position.x) - base_x,
+                    rel_x: gx,
                     rel_y: f32::from(g.position.y),
                 });
             }
+        }
+    }
+    for (i, atom) in atoms.iter_mut().enumerate() {
+        let x0 = x_at[i];
+        let x1 = x_at[i + 1];
+        atom.w = if atom.ch == '\n' {
+            0.0
+        } else {
+            (x1 - x0).max(if atom.ch == '　' { fp } else { 0.0 })
+        };
+        for pg in &mut atom.glyphs {
+            pg.rel_x -= x0;
         }
     }
 

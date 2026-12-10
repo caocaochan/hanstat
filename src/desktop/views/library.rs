@@ -271,105 +271,176 @@ fn render_books_tab(
         Some(Difficulty::from_percent(p - offset))
     };
 
-    let parsed_q = SearchQuery::new(&query);
-    let mut filtered: Vec<&BookRow> = books
-        .iter()
-        .filter(|b| {
-            if !query.is_empty()
-                && !parsed_q.matches(
-                    std::iter::once(b.title.as_str()).chain(app.store.columns.texts(&b.id)),
-                )
-            {
-                return false;
-            }
-            match app.library_diff_filter {
-                None => true,
-                Some(d) => effective_diff(b) == Some(d),
-            }
-        })
-        .collect();
-
-    let diff_rank = |d: Option<Difficulty>| -> u8 {
-        match d {
-            Some(Difficulty::Easy) => 1,
-            Some(Difficulty::Moderate) => 2,
-            Some(Difficulty::Challenging) => 3,
-            Some(Difficulty::Hard) => 4,
-            Some(Difficulty::VeryHard) => 5,
-            None => 0,
-        }
-    };
-    let custom_cmp = |a: &BookRow, b: &BookRow, fid: u32| -> std::cmp::Ordering {
-        let va = app.store.columns.value(&a.id, fid);
-        let vb = app.store.columns.value(&b.id, fid);
-        match (va, vb) {
-            (Some(ColValue::Number(x)), Some(ColValue::Number(y))) => x.total_cmp(y),
-            (Some(ColValue::Stars(x)), Some(ColValue::Stars(y))) => x.cmp(y),
-            (Some(ColValue::Yes(x)), Some(ColValue::Yes(y))) => x.cmp(y),
-            (Some(ColValue::Date(x)), Some(ColValue::Date(y))) => x.cmp(y),
-            (Some(ColValue::Text(x)), Some(ColValue::Text(y))) => {
-                x.to_lowercase().cmp(&y.to_lowercase())
-            }
-            (Some(_), None) => std::cmp::Ordering::Greater,
-            (None, Some(_)) => std::cmp::Ordering::Less,
-            _ => std::cmp::Ordering::Equal,
-        }
-    };
-    let asc = app.library_sort_asc;
-    let apply_dir = |ord: std::cmp::Ordering| if asc { ord } else { ord.reverse() };
-    match app.library_sort {
-        LibrarySort::Recent => {
-            filtered.sort_by(|a, b| apply_dir(a.analysed.cmp(&b.analysed)));
-        }
-        LibrarySort::Title => {
-            filtered.sort_by(|a, b| apply_dir(a.title.to_lowercase().cmp(&b.title.to_lowercase())));
-        }
-        LibrarySort::Length => {
-            filtered.sort_by(|a, b| apply_dir(a.han_total.cmp(&b.han_total)));
-        }
-        LibrarySort::UniqueWords => {
-            filtered.sort_by(|a, b| apply_dir(a.words_unique.cmp(&b.words_unique)));
-        }
-        LibrarySort::Progress => {
-            filtered.sort_by(|a, b| {
-                let pa = if a.finished { 1.0 } else { a.progress };
-                let pb = if b.finished { 1.0 } else { b.progress };
-                apply_dir(pa.total_cmp(&pb))
-            });
-        }
-        LibrarySort::TimeRead => {
-            filtered.sort_by(|a, b| apply_dir(a.read_secs.total_cmp(&b.read_secs)));
-        }
-        LibrarySort::Known => {
-            filtered.sort_by(|a, b| {
-                let ka = effective_known(a).unwrap_or(-1.0);
-                let kb = effective_known(b).unwrap_or(-1.0);
-                apply_dir(ka.total_cmp(&kb))
-            });
-        }
-        LibrarySort::Difficulty => {
-            filtered.sort_by(|a, b| {
-                apply_dir(diff_rank(effective_diff(a)).cmp(&diff_rank(effective_diff(b))))
-            });
-        }
-        LibrarySort::Style => {
-            filtered.sort_by(|a, b| {
-                let sa = vocab_stats
-                    .and_then(|s| s.style_scores.get(&a.id).copied())
-                    .unwrap_or(-1.0);
-                let sb = vocab_stats
-                    .and_then(|s| s.style_scores.get(&b.id).copied())
-                    .unwrap_or(-1.0);
-                apply_dir(sa.total_cmp(&sb))
-            });
-        }
-        LibrarySort::EstTime => {
-            filtered.sort_by(|a, b| apply_dir(a.est_minutes_left.total_cmp(&b.est_minutes_left)));
-        }
-        LibrarySort::Custom(fid) => {
-            filtered.sort_by(|a, b| apply_dir(custom_cmp(a, b, fid)));
-        }
+    type LibFilterCacheKey = (
+        u64,
+        bool,
+        String,
+        Option<Difficulty>,
+        LibrarySort,
+        bool,
+        usize,
+        bool,
+        usize,
+        usize,
+    );
+    thread_local! {
+        static LIB_FILTER_CACHE: std::cell::RefCell<Option<(LibFilterCacheKey, Vec<usize>)>> =
+            const { std::cell::RefCell::new(None) };
     }
+    let filter_cache_key: LibFilterCacheKey = (
+        app.store.books_rev,
+        app.library_korean,
+        query.clone(),
+        app.library_diff_filter,
+        app.library_sort,
+        app.library_sort_asc,
+        vocab_stats.map(|s| s as *const _ as usize).unwrap_or(0),
+        app.store.settings.style_weight > 0.0,
+        app.store.columns.fields.len(),
+        app.store.columns.values.len(),
+    );
+    let filtered_indices: Vec<usize> = LIB_FILTER_CACHE.with(|c| {
+        if let Some((k, v)) = c.borrow().as_ref()
+            && *k == filter_cache_key
+        {
+            return v.clone();
+        }
+        let parsed_q = SearchQuery::new(&query);
+        let mut idxs: Vec<usize> = books
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                if !query.is_empty()
+                    && !parsed_q.matches(
+                        std::iter::once(b.title.as_str()).chain(app.store.columns.texts(&b.id)),
+                    )
+                {
+                    return None;
+                }
+                let ok = match app.library_diff_filter {
+                    None => true,
+                    Some(d) => effective_diff(b) == Some(d),
+                };
+                ok.then_some(i)
+            })
+            .collect();
+
+        let diff_rank = |d: Option<Difficulty>| -> u8 {
+            match d {
+                Some(Difficulty::Easy) => 1,
+                Some(Difficulty::Moderate) => 2,
+                Some(Difficulty::Challenging) => 3,
+                Some(Difficulty::Hard) => 4,
+                Some(Difficulty::VeryHard) => 5,
+                None => 0,
+            }
+        };
+        let custom_cmp = |a: &BookRow, b: &BookRow, fid: u32| -> std::cmp::Ordering {
+            let va = app.store.columns.value(&a.id, fid);
+            let vb = app.store.columns.value(&b.id, fid);
+            match (va, vb) {
+                (Some(ColValue::Number(x)), Some(ColValue::Number(y))) => x.total_cmp(y),
+                (Some(ColValue::Stars(x)), Some(ColValue::Stars(y))) => x.cmp(y),
+                (Some(ColValue::Yes(x)), Some(ColValue::Yes(y))) => x.cmp(y),
+                (Some(ColValue::Date(x)), Some(ColValue::Date(y))) => x.cmp(y),
+                (Some(ColValue::Text(x)), Some(ColValue::Text(y))) => {
+                    x.to_lowercase().cmp(&y.to_lowercase())
+                }
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                _ => std::cmp::Ordering::Equal,
+            }
+        };
+        let asc = app.library_sort_asc;
+        let apply_dir = |ord: std::cmp::Ordering| if asc { ord } else { ord.reverse() };
+        match app.library_sort {
+            LibrarySort::Recent => {
+                idxs.sort_by(|&ai, &bi| apply_dir(books[ai].analysed.cmp(&books[bi].analysed)));
+            }
+            LibrarySort::Title => {
+                idxs.sort_by(|&ai, &bi| {
+                    apply_dir(
+                        books[ai]
+                            .title
+                            .to_lowercase()
+                            .cmp(&books[bi].title.to_lowercase()),
+                    )
+                });
+            }
+            LibrarySort::Length => {
+                idxs.sort_by(|&ai, &bi| apply_dir(books[ai].han_total.cmp(&books[bi].han_total)));
+            }
+            LibrarySort::UniqueWords => {
+                idxs.sort_by(|&ai, &bi| {
+                    apply_dir(books[ai].words_unique.cmp(&books[bi].words_unique))
+                });
+            }
+            LibrarySort::Progress => {
+                idxs.sort_by(|&ai, &bi| {
+                    let pa = if books[ai].finished {
+                        1.0
+                    } else {
+                        books[ai].progress
+                    };
+                    let pb = if books[bi].finished {
+                        1.0
+                    } else {
+                        books[bi].progress
+                    };
+                    apply_dir(pa.total_cmp(&pb))
+                });
+            }
+            LibrarySort::TimeRead => {
+                idxs.sort_by(|&ai, &bi| {
+                    apply_dir(books[ai].read_secs.total_cmp(&books[bi].read_secs))
+                });
+            }
+            LibrarySort::Known => {
+                idxs.sort_by(|&ai, &bi| {
+                    let ka = effective_known(&books[ai]).unwrap_or(-1.0);
+                    let kb = effective_known(&books[bi]).unwrap_or(-1.0);
+                    apply_dir(ka.total_cmp(&kb))
+                });
+            }
+            LibrarySort::Difficulty => {
+                idxs.sort_by(|&ai, &bi| {
+                    apply_dir(
+                        diff_rank(effective_diff(&books[ai]))
+                            .cmp(&diff_rank(effective_diff(&books[bi]))),
+                    )
+                });
+            }
+            LibrarySort::Style => {
+                idxs.sort_by(|&ai, &bi| {
+                    let sa = vocab_stats
+                        .and_then(|s| s.style_scores.get(&books[ai].id).copied())
+                        .unwrap_or(-1.0);
+                    let sb = vocab_stats
+                        .and_then(|s| s.style_scores.get(&books[bi].id).copied())
+                        .unwrap_or(-1.0);
+                    apply_dir(sa.total_cmp(&sb))
+                });
+            }
+            LibrarySort::EstTime => {
+                idxs.sort_by(|&ai, &bi| {
+                    apply_dir(
+                        books[ai]
+                            .est_minutes_left
+                            .total_cmp(&books[bi].est_minutes_left),
+                    )
+                });
+            }
+            LibrarySort::Custom(fid) => {
+                idxs.sort_by(|&ai, &bi| apply_dir(custom_cmp(&books[ai], &books[bi], fid)));
+            }
+        }
+        *c.borrow_mut() = Some((filter_cache_key, idxs.clone()));
+        idxs
+    });
+    let filtered: Vec<&BookRow> = filtered_indices
+        .into_iter()
+        .filter_map(|i| books.get(i))
+        .collect();
 
     let search_bar = app.lib_search.update(cx, |input, cx| {
         input.render_with_theme(th, window, cx).into_any_element()
@@ -671,7 +742,7 @@ fn render_books_tab(
                         .items_center()
                         .flex_wrap()
                         .gap(px(8.0))
-                        .child(div().w(px(210.0)).child(new_col_input))
+                        .child(div().w(px(260.0)).min_w(px(220.0)).child(new_col_input))
                         .child(type_seg)
                         .child(
                             button(
@@ -2010,17 +2081,13 @@ fn render_path_tab(
     if let Some(p) = plan
         && !p.steps.is_empty()
     {
-        let step_ids: Vec<String> = p.steps.iter().map(|s| s.book_id.clone()).collect();
         let total_steps = p.steps.len();
         for (i, step) in p.steps.iter().enumerate() {
             let id_read = step.book_id.clone();
             let id_open = step.book_id.clone();
             let id_out = step.book_id.clone();
             let id_mark = step.book_id.clone();
-            let step_title = step.title.clone();
-            let study_words = step.study_words.clone();
-            let ids_up = step_ids.clone();
-            let ids_dn = step_ids.clone();
+            let has_study_words = !step.study_words.is_empty();
             let cover_img = app.store.cover_for(&step.book_id).map(|c| c.image.clone());
             let accent = book_fallback_accent(&step.book_id, th);
             let diff = Difficulty::from_percent(step.reading - step.offset);
@@ -2061,8 +2128,15 @@ fn render_path_tab(
                                     .px(px(5.0))
                                     .text_size(gpui::rems(9.5 / 16.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if i > 0 {
-                                            let mut ord = ids_up.clone();
+                                        if i > 0
+                                            && let Some(plan) = &this.computed_plan
+                                            && i < plan.steps.len()
+                                        {
+                                            let mut ord: Vec<String> = plan
+                                                .steps
+                                                .iter()
+                                                .map(|s| s.book_id.clone())
+                                                .collect();
                                             ord.swap(i, i - 1);
                                             this.plan_settings
                                                 .set_manual_order(this.library_korean, ord);
@@ -2085,8 +2159,14 @@ fn render_path_tab(
                                 .text_size(gpui::rems(9.5 / 16.0))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        if i + 1 < ids_dn.len() {
-                                            let mut ord = ids_dn.clone();
+                                        if let Some(plan) = &this.computed_plan
+                                            && i + 1 < plan.steps.len()
+                                        {
+                                            let mut ord: Vec<String> = plan
+                                                .steps
+                                                .iter()
+                                                .map(|s| s.book_id.clone())
+                                                .collect();
                                             ord.swap(i, i + 1);
                                             this.plan_settings
                                                 .set_manual_order(this.library_korean, ord);
@@ -2195,7 +2275,7 @@ fn render_path_tab(
                             ),
                     )
                     .child(difficulty_pill(diff, th))
-                    .when(!learn_mode && !study_words.is_empty(), |row| {
+                    .when(!learn_mode && has_study_words, |row| {
                         row.child(
                             button(
                                 ("path-save-study", i),
@@ -2210,7 +2290,15 @@ fn render_path_tab(
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.export_study_list_txt(&step_title, &study_words, cx);
+                                    if let Some(step) = this
+                                        .computed_plan
+                                        .as_ref()
+                                        .and_then(|p| p.steps.get(i))
+                                    {
+                                        let title = step.title.clone();
+                                        let words = step.study_words.clone();
+                                        this.export_study_list_txt(&title, &words, cx);
+                                    }
                                 },
                             )),
                         )
@@ -2793,10 +2881,29 @@ fn render_reading_activity_stats(
 ) -> Div {
     let korean = app.library_korean;
     let now = crate::store::now_unix();
-    let (summary, tracker_settings) = rs::with(|st| {
-        let today = rs::day_of(now, &st.settings);
-        (st.summary_for(today, Some(korean)), st.settings.clone())
+    let rs_rev = rs::revision();
+    let minute_bucket = now / 60;
+    type ActivityCacheKey = (bool, u64, u64);
+    type ActivityCacheVal = std::sync::Arc<(rs::Summary, rs::TrackerSettings)>;
+    thread_local! {
+        static READING_ACTIVITY_CACHE: std::cell::RefCell<Option<(ActivityCacheKey, ActivityCacheVal)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let activity_arc = READING_ACTIVITY_CACHE.with(|c| {
+        let key = (korean, rs_rev, minute_bucket);
+        if let Some((k, v)) = c.borrow().as_ref()
+            && *k == key
+        {
+            return std::sync::Arc::clone(v);
+        }
+        let built = std::sync::Arc::new(rs::with(|st| {
+            let today = rs::day_of(now, &st.settings);
+            (st.summary_for(today, Some(korean)), st.settings.clone())
+        }));
+        *c.borrow_mut() = Some((key, std::sync::Arc::clone(&built)));
+        built
     });
+    let (summary, tracker_settings) = (&activity_arc.0, &activity_arc.1);
 
     let anchor = app.reading_anchor_day.unwrap_or(summary.today);
     let unit = app.reading_unit;
@@ -2894,7 +3001,7 @@ fn render_reading_activity_stats(
             .iter()
             .filter(|(_, b)| {
                 b.finished.is_some_and(|f| {
-                    let fd = rs::day_of(f, &tracker_settings);
+                    let fd = rs::day_of(f, tracker_settings);
                     fd >= *s && fd < *e
                 })
             })
@@ -3104,7 +3211,7 @@ fn render_reading_activity_stats(
     let y_start = month_start_day(cal_year, 1);
     let y_end = month_start_day(cal_year + 1, 1);
     let year_cells =
-        crate::store::build_heatmap_range(&summary, &app.store.day_books, y_start, y_end);
+        crate::store::build_heatmap_range(summary, &app.store.day_books, y_start, y_end);
 
     // Most-read books ranking
     let mut top_books: Vec<&BookRow> = books
@@ -3429,7 +3536,7 @@ fn render_reading_activity_stats(
                     if let Some(f) = b.finished {
                         hover_lines.push(format!(
                             "Finished in the reader {}",
-                            rs::long_date(rs::day_of(f, &tracker_settings))
+                            rs::long_date(rs::day_of(f, tracker_settings))
                         ));
                     }
 
@@ -3922,7 +4029,7 @@ fn render_reading_activity_stats(
     let _ = &top_books;
     if !reader_rows.is_empty() {
         let fmt_short_ts = |ts: u64| -> String {
-            let dn = rs::day_of(ts, &tracker_settings);
+            let dn = rs::day_of(ts, tracker_settings);
             let (y, m, d) = rs::civil(dn as i64);
             format!("{y:04}-{m:02}-{d:02}")
         };
@@ -4295,89 +4402,116 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                 ),
         );
 
-    // Top widespread unknown words across the library with 1-click "+ Mark known"!
+    // Top 100 widespread unknown words across the library with 1-click "+ Mark known"!
     if !stats.widespread_unknown.is_empty() {
-        let mut tbl = card(th).flex().flex_col().child(
-            div()
-                .px(px(16.0))
-                .py(px(12.0))
-                .border_b_1()
-                .border_color(th.hairline)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(kicker("MOST WIDESPREAD UNKNOWN WORDS", th.subtext1))
-                .child(
-                    div()
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .text_color(th.muted)
-                        .child("Click + to mark known immediately"),
-                ),
-        );
+        let shown = stats.widespread_unknown.len().min(100);
+        let rows_arc = std::sync::Arc::new(stats.widespread_unknown[..shown].to_vec());
+        let list_h = ((shown as f32) * 38.0).min(520.0);
+        let th_c = *th;
+        let ent = cx.entity().clone();
+        let list_el =
+            gpui::uniform_list("widespread-unknown-list", shown, move |range, _win, _cx| {
+                let mut out = Vec::with_capacity(range.len());
+                for i in range {
+                    let Some((word, bcount, occ)) = rows_arc.get(i) else {
+                        continue;
+                    };
+                    let word_mark = word.clone();
+                    let ent_c = ent.clone();
+                    out.push(
+                        div()
+                            .w_full()
+                            .h(px(38.0))
+                            .flex()
+                            .items_center()
+                            .px(px(16.0))
+                            .border_b_1()
+                            .border_color(with_alpha(th_c.hairline, 0.45))
+                            .child(
+                                div()
+                                    .w(px(40.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .text_color(th_c.muted)
+                                    .child(format!("{}", i + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(gpui::rems(15.0 / 16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th_c.text)
+                                    .child(word.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(110.0))
+                                    .text_right()
+                                    .text_size(gpui::rems(12.5 / 16.0))
+                                    .text_color(th_c.subtext1)
+                                    .child(format!("{bcount} books")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(110.0))
+                                    .text_right()
+                                    .text_size(gpui::rems(12.5 / 16.0))
+                                    .text_color(th_c.muted)
+                                    .child(format!("{}×", fmt_int(*occ))),
+                            )
+                            .child(
+                                div().w(px(90.0)).flex().justify_end().child(
+                                    button(
+                                        ("widespread-mark", i),
+                                        "+ Known",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        &th_c,
+                                    )
+                                    .h(px(24.0))
+                                    .px(px(9.0))
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            ent_c.update(cx, |this, cx| {
+                                                this.mark_word_known(&word_mark, cx);
+                                            });
+                                        },
+                                    ),
+                                ),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                out
+            })
+            .w_full()
+            .h(px(list_h));
 
-        for (i, (word, bcount, occ)) in stats.widespread_unknown.iter().take(30).enumerate() {
-            let word_mark = word.clone();
-            tbl = tbl.child(
+        let tbl = card(th)
+            .flex()
+            .flex_col()
+            .child(
                 div()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .border_b_1()
+                    .border_color(th.hairline)
                     .flex()
                     .items_center()
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(with_alpha(th.hairline, 0.45))
+                    .justify_between()
+                    .child(kicker(
+                        format!("MOST WIDESPREAD UNKNOWN WORDS (TOP {shown})"),
+                        th.subtext1,
+                    ))
                     .child(
                         div()
-                            .w(px(40.0))
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(th.muted)
-                            .child(format!("{}", i + 1)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(gpui::rems(15.0 / 16.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(th.text)
-                            .child(word.clone()),
-                    )
-                    .child(
-                        div()
-                            .w(px(110.0))
-                            .text_right()
-                            .text_size(gpui::rems(12.5 / 16.0))
-                            .text_color(th.subtext1)
-                            .child(format!("{bcount} books")),
-                    )
-                    .child(
-                        div()
-                            .w(px(110.0))
-                            .text_right()
-                            .text_size(gpui::rems(12.5 / 16.0))
-                            .text_color(th.muted)
-                            .child(format!("{}×", fmt_int(*occ))),
-                    )
-                    .child(
-                        div().w(px(90.0)).flex().justify_end().child(
-                            button(
-                                ("widespread-mark", i),
-                                "+ Known",
-                                None,
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(px(24.0))
-                            .px(px(9.0))
-                            .text_size(gpui::rems(11.5 / 16.0))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.mark_word_known(&word_mark, cx);
-                                },
-                            )),
-                        ),
+                            .child("Click + to mark known immediately"),
                     ),
-            );
-        }
+            )
+            .child(list_el);
         out = out.child(tbl);
     }
 

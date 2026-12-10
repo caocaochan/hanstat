@@ -11,6 +11,7 @@
 use crate::icons::FONT_LITERARY;
 use crate::reader_state::ReaderPrefs;
 use gpui::App;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -43,8 +44,9 @@ impl ReaderFontSlot {
     }
 }
 
-/// Discovered Chinese/Korean font family with optional localized name and
-/// source file paths for on-demand registration into GPUI.
+/// Discovered Chinese/Korean font family with optional localized name, real
+/// OpenType upright weights, and source file paths for on-demand registration
+/// into GPUI.
 #[derive(Clone, Debug)]
 pub struct ReaderFontFamily {
     /// Canonical English/primary family name persisted in `reader.json`.
@@ -58,6 +60,11 @@ pub struct ReaderFontFamily {
     /// Disk paths for faces of this family (used to register user-installed
     /// fonts on demand if GPUI's system DB didn't index that directory).
     pub paths: Vec<PathBuf>,
+    /// Real sorted, deduplicated upright weights (`OS/2` `usWeightClass` or
+    /// upright `fvar` named-instance weights) present in this family.
+    pub weights: Vec<u16>,
+    /// Whether on-demand disk faces have already been registered via `add_fonts`.
+    disk_faces_loaded: bool,
     /// Draws Chinese (`我的国` or `我的國` present in `cmap`).
     pub chinese: bool,
     /// Draws Korean Hangul (`가한글` present in `cmap`).
@@ -82,24 +89,89 @@ impl ReaderFontFamily {
     pub fn render_family(&self) -> &str {
         self.gpui_family.as_deref().unwrap_or(self.name.as_str())
     }
+
+    /// Real upright weights available in this font family (sorted, deduplicated).
+    pub fn available_weights(&self) -> &[u16] {
+        &self.weights
+    }
+
+    /// Default upright weight for this family (closest real weight to 400 Regular).
+    pub fn default_weight(&self) -> u16 {
+        self.resolve_weight(None)
+    }
+
+    /// Snap an optional requested weight to an actual upright weight this family really has.
+    pub fn resolve_weight(&self, requested: Option<u16>) -> u16 {
+        let target = requested.unwrap_or(400);
+        if self.weights.is_empty() {
+            return target;
+        }
+        self.weights
+            .iter()
+            .copied()
+            .min_by_key(|&w| (w.abs_diff(target), w))
+            .unwrap_or(target)
+    }
 }
 
-/// Scan system + user font folders for Chinese and Korean fonts only, keeping
-/// bundled `LXGW WenKai` and high-quality CJK reading faces at the top.
-pub fn scan_reader_fonts(cx: &App) -> Vec<ReaderFontFamily> {
+/// Human-friendly OpenType weight name for tooltips and summaries.
+pub fn weight_name(weight: u16) -> &'static str {
+    match weight {
+        ..=150 => "Thin",
+        151..=275 => "ExtraLight",
+        276..=350 => "Light",
+        351..=450 => "Regular",
+        451..=550 => "Medium",
+        551..=650 => "SemiBold",
+        651..=750 => "Bold",
+        751..=850 => "ExtraBold",
+        _ => "Heavy",
+    }
+}
+
+/// Instant startup list containing only the bundled literary font (0 ms).
+/// Full system font scanning runs off-thread via [`scan_disk_cjk_fonts_bg`] + [`finalize_scanned_fonts`].
+pub fn initial_bundled_fonts() -> Vec<ReaderFontFamily> {
+    vec![ReaderFontFamily {
+        name: FONT_LITERARY.to_owned(),
+        local: Some("霞鹜文楷 (bundled)".to_owned()),
+        legacy_name: None,
+        gpui_family: Some(FONT_LITERARY.to_owned()),
+        paths: Vec::new(),
+        weights: vec![500],
+        disk_faces_loaded: false,
+        chinese: true,
+        hangul: false,
+    }]
+}
+
+/// Scan system + user font folders off the UI thread (parallelized via Rayon).
+pub fn scan_disk_cjk_fonts_bg() -> Vec<ReaderFontFamily> {
+    scan_disk_cjk_fonts()
+}
+
+/// Match background-scanned font families against GPUI's `TextSystem` and sort.
+pub fn finalize_scanned_fonts(
+    mut families: Vec<ReaderFontFamily>,
+    cx: &App,
+) -> Vec<ReaderFontFamily> {
     let gpui_names = cx.text_system().all_font_names();
     let gpui_lookup: HashMap<String, String> = gpui_names
         .iter()
         .map(|n| (n.to_lowercase(), n.clone()))
         .collect();
-
-    let mut families = scan_disk_cjk_fonts();
     for fam in &mut families {
         fam.gpui_family = match_gpui_name(fam, &gpui_lookup);
     }
-
     sort_reader_fonts(&mut families);
     families
+}
+
+/// Scan system + user font folders for Chinese and Korean fonts only, keeping
+/// bundled `LXGW WenKai` and high-quality CJK reading faces at the top.
+#[allow(dead_code)]
+pub fn scan_reader_fonts(cx: &App) -> Vec<ReaderFontFamily> {
+    finalize_scanned_fonts(scan_disk_cjk_fonts(), cx)
 }
 
 /// Ensure the chosen font family is registered with GPUI's `TextSystem` so
@@ -113,7 +185,12 @@ pub fn ensure_reader_font_loaded(
     let idx = families
         .iter()
         .position(|f| f.name.eq_ignore_ascii_case(chosen_name))?;
-    if let Some(ref existing) = families[idx].gpui_family {
+    let needs_bundled_extra = families[idx].name.eq_ignore_ascii_case(FONT_LITERARY)
+        && !families[idx].paths.is_empty()
+        && !families[idx].disk_faces_loaded;
+    if let Some(ref existing) = families[idx].gpui_family
+        && !needs_bundled_extra
+    {
         return Some(existing.clone());
     }
     let paths = families[idx].paths.clone();
@@ -121,7 +198,7 @@ pub fn ensure_reader_font_loaded(
         return Some(families[idx].name.clone());
     }
     let mut blobs: Vec<Cow<'static, [u8]>> = Vec::new();
-    for p in paths.iter().take(4) {
+    for p in paths.iter().take(16) {
         if let Ok(meta) = std::fs::metadata(p)
             && meta.len() <= 64 * 1024 * 1024
             && let Ok(bytes) = std::fs::read(p)
@@ -129,6 +206,7 @@ pub fn ensure_reader_font_loaded(
             blobs.push(Cow::Owned(bytes));
         }
     }
+    families[idx].disk_faces_loaded = true;
     if !blobs.is_empty() {
         let _ = cx.text_system().add_fonts(blobs);
         let gpui_lookup: HashMap<String, String> = cx
@@ -142,8 +220,11 @@ pub fn ensure_reader_font_loaded(
     Some(families[idx].render_family().to_owned())
 }
 
-/// Ensure all currently configured fonts in `ReaderPrefs` are registered in GPUI.
+/// Ensure all currently configured fonts in `ReaderPrefs` are registered in GPUI,
+/// batch-registering any missing files and calling `all_font_names()` only once.
 pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFontFamily], cx: &App) {
+    let mut target_indices: Vec<usize> = Vec::new();
+    let mut blobs: Vec<Cow<'static, [u8]>> = Vec::new();
     for name in [
         prefs.serif.as_deref(),
         prefs.sans.as_deref(),
@@ -154,8 +235,45 @@ pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFont
     .into_iter()
     .flatten()
     {
-        if !name.trim().is_empty() {
-            let _ = ensure_reader_font_loaded(families, name, cx);
+        if name.trim().is_empty() {
+            continue;
+        }
+        let Some(idx) = families
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        let needs_bundled_extra = families[idx].name.eq_ignore_ascii_case(FONT_LITERARY)
+            && !families[idx].paths.is_empty()
+            && !families[idx].disk_faces_loaded;
+        if (families[idx].gpui_family.is_some() && !needs_bundled_extra)
+            || families[idx].paths.is_empty()
+            || target_indices.contains(&idx)
+        {
+            continue;
+        }
+        target_indices.push(idx);
+        families[idx].disk_faces_loaded = true;
+        for p in families[idx].paths.iter().take(16) {
+            if let Ok(meta) = std::fs::metadata(p)
+                && meta.len() <= 64 * 1024 * 1024
+                && let Ok(bytes) = std::fs::read(p)
+            {
+                blobs.push(Cow::Owned(bytes));
+            }
+        }
+    }
+    if !blobs.is_empty() {
+        let _ = cx.text_system().add_fonts(blobs);
+        let gpui_lookup: HashMap<String, String> = cx
+            .text_system()
+            .all_font_names()
+            .into_iter()
+            .map(|n| (n.to_lowercase(), n))
+            .collect();
+        for idx in target_indices {
+            families[idx].gpui_family = match_gpui_name(&families[idx], &gpui_lookup);
         }
     }
 }
@@ -273,12 +391,34 @@ pub fn active_reader_font(
     families: &[ReaderFontFamily],
     korean: bool,
 ) -> String {
-    let slot = if prefs.sans_default {
+    let slot = active_body_slot(prefs);
+    resolve_slot_gpui_font(prefs, families, slot, korean)
+}
+
+/// Active body typography slot (`Sans` when `sans_default` is enabled, else `Serif`).
+pub const fn active_body_slot(prefs: &ReaderPrefs) -> ReaderFontSlot {
+    if prefs.sans_default {
         ReaderFontSlot::Sans
     } else {
         ReaderFontSlot::Serif
-    };
-    resolve_slot_gpui_font(prefs, families, slot, korean)
+    }
+}
+
+/// Resolve the active body font's effective upright OpenType weight (snapped to
+/// a real weight the selected font actually contains).
+pub fn active_reader_weight(
+    prefs: &ReaderPrefs,
+    families: &[ReaderFontFamily],
+    korean: bool,
+) -> u16 {
+    let slot = active_body_slot(prefs);
+    let name = chosen_slot_font_name(prefs, families, slot, korean);
+    let saved = prefs.body_weight_for(&name);
+    families
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(&name))
+        .map(|f| f.resolve_weight(saved))
+        .unwrap_or_else(|| saved.unwrap_or(400))
 }
 
 /// Resolve the GPUI font family string for a specific style slot.
@@ -392,7 +532,7 @@ fn scan_disk_cjk_fonts() -> Vec<ReaderFontFamily> {
     }
 
     let mut out = families_of(files);
-    // Always ensure bundled LXGW WenKai is present.
+    // Always ensure bundled LXGW WenKai (Medium 500) is present.
     if let Some(existing) = out
         .iter_mut()
         .find(|f| f.name.eq_ignore_ascii_case(FONT_LITERARY))
@@ -401,6 +541,10 @@ fn scan_disk_cjk_fonts() -> Vec<ReaderFontFamily> {
         if existing.local.is_none() {
             existing.local = Some("霞鹜文楷 (bundled)".to_owned());
         }
+        if !existing.weights.contains(&500) {
+            existing.weights.push(500);
+            existing.weights.sort_unstable();
+        }
     } else {
         out.push(ReaderFontFamily {
             name: FONT_LITERARY.to_owned(),
@@ -408,6 +552,8 @@ fn scan_disk_cjk_fonts() -> Vec<ReaderFontFamily> {
             legacy_name: None,
             gpui_family: Some(FONT_LITERARY.to_owned()),
             paths: Vec::new(),
+            weights: vec![500],
+            disk_faces_loaded: false,
             chinese: true,
             hangul: false,
         });
@@ -456,7 +602,6 @@ fn font_dirs() -> Vec<PathBuf> {
     }
     let app = hanstat::models::app_dir();
     dirs.push(app.join("fonts"));
-    dirs.push(app.join("models"));
     dirs
 }
 
@@ -516,38 +661,163 @@ fn collect_font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct ParsedFace {
+    names: ParsedNames,
+    scripts: Scripts,
+    weight: u16,
+    italic: bool,
+    /// Upright `wght` named-instance weights (or synthesized axis steps) from `fvar`.
+    #[serde(default)]
+    var_weights: Vec<u16>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedFontEntry {
+    len: u64,
+    mtime_secs: u64,
+    faces: Vec<ParsedFace>,
+}
+
+fn font_cache_path() -> PathBuf {
+    hanstat::models::app_dir().join("font-scan-cache-v2.json")
+}
+
+fn file_sig(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((meta.len(), mtime))
+}
+
 fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
-    let mut by_name: BTreeMap<String, ReaderFontFamily> = BTreeMap::new();
+    use rayon::prelude::*;
+
+    // Load persistent `(path, len, mtime) -> parsed faces` disk cache so subsequent
+    // startups skip OpenType parsing of 1,000+ unchanged system font files.
+    let cache_path = font_cache_path();
+    let old_cache: HashMap<String, CachedFontEntry> = hanstat::saver::read(&cache_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+
+    let mut hits: Vec<(PathBuf, Vec<ParsedFace>)> = Vec::new();
+    let mut to_parse: Vec<(PathBuf, String, u64, u64)> = Vec::new();
+    let mut next_cache: HashMap<String, CachedFontEntry> = HashMap::with_capacity(files.len());
+    let mut cache_dirty = false;
+
     for path in files {
-        for (names, scripts) in read_faces(&path).unwrap_or_default() {
-            let key = names.primary.to_lowercase();
-            let entry = by_name.entry(key).or_insert_with(|| ReaderFontFamily {
-                name: names.primary.clone(),
-                local: None,
-                legacy_name: None,
-                gpui_family: None,
-                paths: Vec::new(),
-                chinese: false,
-                hangul: false,
+        let key = path.to_string_lossy().into_owned();
+        if let Some((len, mtime_secs)) = file_sig(&path) {
+            if let Some(entry) = old_cache.get(&key)
+                && entry.len == len
+                && entry.mtime_secs == mtime_secs
+            {
+                if !entry.faces.is_empty() {
+                    hits.push((path, entry.faces.clone()));
+                }
+                next_cache.insert(key, entry.clone());
+                continue;
+            }
+            cache_dirty = true;
+            to_parse.push((path, key, len, mtime_secs));
+        }
+    }
+    if next_cache.len() + to_parse.len() != old_cache.len() {
+        cache_dirty = true;
+    }
+
+    let freshly_parsed: Vec<_> = to_parse
+        .into_par_iter()
+        .map(|(path, key, len, mtime_secs)| {
+            let faces = read_faces(&path).unwrap_or_default();
+            (path, key, len, mtime_secs, faces)
+        })
+        .collect();
+
+    for (path, key, len, mtime_secs, faces) in freshly_parsed {
+        next_cache.insert(
+            key,
+            CachedFontEntry {
+                len,
+                mtime_secs,
+                faces: faces.clone(),
+            },
+        );
+        if !faces.is_empty() {
+            hits.push((path, faces));
+        }
+    }
+
+    if cache_dirty && let Ok(json) = serde_json::to_vec(&next_cache) {
+        let _ = hanstat::saver::write(&cache_path, json);
+    }
+
+    let parsed = hits;
+    let mut by_name: BTreeMap<String, (ReaderFontFamily, Vec<u16>, Vec<u16>)> = BTreeMap::new();
+    for (path, faces) in parsed {
+        for face in faces {
+            let key = face.names.primary.to_lowercase();
+            let (entry, upright_w, fallback_w) = by_name.entry(key).or_insert_with(|| {
+                (
+                    ReaderFontFamily {
+                        name: face.names.primary.clone(),
+                        local: None,
+                        legacy_name: None,
+                        gpui_family: None,
+                        paths: Vec::new(),
+                        weights: Vec::new(),
+                        disk_faces_loaded: false,
+                        chinese: false,
+                        hangul: false,
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                )
             });
             if entry.local.is_none() {
-                entry.local = names.local.filter(|l| l != &entry.name);
+                entry.local = face.names.local.filter(|l| l != &entry.name);
             }
             if entry.legacy_name.is_none() {
-                entry.legacy_name = names
+                entry.legacy_name = face
+                    .names
                     .legacy
                     .filter(|l| !l.eq_ignore_ascii_case(&entry.name));
             }
-            entry.chinese |= scripts.0;
-            entry.hangul |= scripts.1;
+            entry.chinese |= face.scripts.0;
+            entry.hangul |= face.scripts.1;
             if !entry.paths.contains(&path) {
                 entry.paths.push(path.clone());
             }
+            let target = if face.italic { fallback_w } else { upright_w };
+            if !face.var_weights.is_empty() {
+                target.extend(face.var_weights);
+            } else {
+                target.push(face.weight);
+            }
         }
     }
-    by_name.into_values().collect()
+    by_name
+        .into_values()
+        .map(|(mut fam, mut upright_w, mut fallback_w)| {
+            let weights = if upright_w.is_empty() {
+                &mut fallback_w
+            } else {
+                &mut upright_w
+            };
+            weights.sort_unstable();
+            weights.dedup();
+            fam.weights = std::mem::take(weights);
+            fam
+        })
+        .collect()
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct ParsedNames {
     primary: String,
     legacy: Option<String>,
@@ -564,6 +834,10 @@ fn be32(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
 }
 
+fn fixed16_16(b: &[u8], i: usize) -> Option<f32> {
+    Some((be32(b, i)? as i32) as f32 / 65536.0)
+}
+
 fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
     if len > 16 << 20 {
         return None;
@@ -574,7 +848,7 @@ fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
     Some(v)
 }
 
-fn read_faces(path: &Path) -> Option<Vec<(ParsedNames, Scripts)>> {
+fn read_faces(path: &Path) -> Option<Vec<ParsedFace>> {
     let mut f = File::open(path).ok()?;
     let head = read_at(&mut f, 0, 12)?;
     let offsets: Vec<u32> = if &head[0..4] == b"ttcf" {
@@ -593,7 +867,103 @@ fn read_faces(path: &Path) -> Option<Vec<(ParsedNames, Scripts)>> {
     Some(out)
 }
 
-fn read_face(f: &mut File, off: u64) -> Option<(ParsedNames, Scripts)> {
+/// Extract upright `wght` weights from an OpenType variable font's `fvar` table.
+///
+/// Prefers upright named instances (`fvar` instance records whose `ital`/`slnt`
+/// axes are 0), because GPUI's native font matchers select discrete named
+/// instances rather than synthesizing arbitrary off-instance weights. Falls
+/// back to standard 100-step weights within `lo..=hi` if the variable font has
+/// a `wght` axis without named instances.
+fn fvar_upright_weights(t: &[u8]) -> Vec<u16> {
+    let Some(axes_off) = be16(t, 4).map(|v| v as usize) else {
+        return Vec::new();
+    };
+    let Some(axis_count) = be16(t, 8).map(|v| v as usize) else {
+        return Vec::new();
+    };
+    let Some(axis_size) = be16(t, 10).map(|v| v as usize) else {
+        return Vec::new();
+    };
+    if axis_size < 20 || axis_count == 0 {
+        return Vec::new();
+    }
+
+    let mut wght_axis: Option<(usize, u16, u16, u16)> = None;
+    let mut ital_idx: Option<usize> = None;
+    let mut slnt_idx: Option<usize> = None;
+
+    for i in 0..axis_count {
+        let at = axes_off + i * axis_size;
+        let Some(tag) = t.get(at..at + 4) else {
+            return Vec::new();
+        };
+        if tag == b"wght" {
+            let (Some(lo_f), Some(def_f), Some(hi_f)) = (
+                fixed16_16(t, at + 4),
+                fixed16_16(t, at + 8),
+                fixed16_16(t, at + 12),
+            ) else {
+                return Vec::new();
+            };
+            let lo = lo_f.round().clamp(1.0, 1000.0) as u16;
+            let def = def_f.round().clamp(1.0, 1000.0) as u16;
+            let hi = hi_f.round().clamp(1.0, 1000.0) as u16;
+            if lo < hi {
+                wght_axis = Some((i, lo, def, hi));
+            }
+        } else if tag == b"ital" {
+            ital_idx = Some(i);
+        } else if tag == b"slnt" {
+            slnt_idx = Some(i);
+        }
+    }
+
+    let Some((wght_idx, lo, def, hi)) = wght_axis else {
+        return Vec::new();
+    };
+
+    let mut weights = Vec::new();
+    if let (Some(inst_count), Some(inst_size)) = (
+        be16(t, 12).map(|v| v as usize),
+        be16(t, 14).map(|v| v as usize),
+    ) && inst_size >= 4 + axis_count * 4
+    {
+        let inst_off = axes_off + axis_count * axis_size;
+        for i in 0..inst_count {
+            let base = inst_off + i * inst_size + 4;
+            let is_italic = ital_idx
+                .and_then(|idx| fixed16_16(t, base + idx * 4))
+                .is_some_and(|v| v.abs() > 0.01)
+                || slnt_idx
+                    .and_then(|idx| fixed16_16(t, base + idx * 4))
+                    .is_some_and(|v| v.abs() > 0.01);
+            if is_italic {
+                continue;
+            }
+            if let Some(w_f) = fixed16_16(t, base + wght_idx * 4) {
+                let w = w_f.round().clamp(lo as f32, hi as f32) as u16;
+                weights.push(w);
+            }
+        }
+    }
+
+    if weights.is_empty() {
+        weights.push(lo);
+        weights.push(def.clamp(lo, hi));
+        weights.push(hi);
+        for step in (100u16..=900).step_by(100) {
+            if step >= lo && step <= hi {
+                weights.push(step);
+            }
+        }
+    }
+
+    weights.sort_unstable();
+    weights.dedup();
+    weights
+}
+
+fn read_face(f: &mut File, off: u64) -> Option<ParsedFace> {
     let dir = read_at(f, off, 12)?;
     let n = be16(&dir, 4)? as usize;
     let recs = read_at(f, off + 12, n * 16)?;
@@ -627,7 +997,32 @@ fn read_face(f: &mut File, off: u64) -> Option<(ParsedNames, Scripts)> {
     if names.primary.starts_with('@') || names.primary.starts_with('.') {
         return None;
     }
-    Some((names, scripts))
+    let (weight, italic) = match tables.get(&b"OS/2"[..]) {
+        Some(&(o, l)) => {
+            let t = read_at(f, o, l.min(100))?;
+            let raw_w = be16(&t, 4).unwrap_or(400);
+            let w = match raw_w {
+                1..=9 => raw_w * 100,
+                10..=1000 => raw_w,
+                _ => 400,
+            };
+            let fs_sel = be16(&t, 62).unwrap_or(0);
+            (w, fs_sel & 1 != 0)
+        }
+        None => (400, false),
+    };
+    let var_weights = tables
+        .get(&b"fvar"[..])
+        .and_then(|&(o, l)| read_at(f, o, l.min(65536)))
+        .map(|t| fvar_upright_weights(&t))
+        .unwrap_or_default();
+    Some(ParsedFace {
+        names,
+        scripts,
+        weight,
+        italic,
+        var_weights,
+    })
 }
 
 fn cmap_has(cmap: &[u8], c: u32) -> bool {
@@ -813,6 +1208,71 @@ mod tests {
         assert_eq!(fams.len(), 1);
         assert_eq!(fams[0].name, FONT_LITERARY);
         assert!(fams[0].fits(false));
+        assert_eq!(fams[0].available_weights(), &[500]);
+        assert_eq!(fams[0].default_weight(), 500);
+        assert_eq!(fams[0].resolve_weight(Some(700)), 500);
+    }
+
+    #[test]
+    fn fvar_extracts_only_upright_named_instances() {
+        // Synthetic fvar table with 2 axes (`wght` 200..900, `ital` 0..1) and 4 instances:
+        // upright 300, upright 500, italic 700 (must be skipped), upright 700.
+        let mut t = Vec::new();
+        let push_u16 = |buf: &mut Vec<u8>, v: u16| buf.extend_from_slice(&v.to_be_bytes());
+        let push_fixed =
+            |buf: &mut Vec<u8>, v: i32| buf.extend_from_slice(&(v << 16).to_be_bytes());
+        // Header (16 bytes): major=1, minor=0, axesOff=16, reserved=2, axisCount=2, axisSize=20, instCount=4, instSize=12
+        push_u16(&mut t, 1);
+        push_u16(&mut t, 0);
+        push_u16(&mut t, 16);
+        push_u16(&mut t, 2);
+        push_u16(&mut t, 2);
+        push_u16(&mut t, 20);
+        push_u16(&mut t, 4);
+        push_u16(&mut t, 12);
+        // Axis 0: wght 200..400..900
+        t.extend_from_slice(b"wght");
+        push_fixed(&mut t, 200);
+        push_fixed(&mut t, 400);
+        push_fixed(&mut t, 900);
+        push_u16(&mut t, 0);
+        push_u16(&mut t, 256);
+        // Axis 1: ital 0..0..1
+        t.extend_from_slice(b"ital");
+        push_fixed(&mut t, 0);
+        push_fixed(&mut t, 0);
+        push_fixed(&mut t, 1);
+        push_u16(&mut t, 0);
+        push_u16(&mut t, 257);
+        // Instances (subfamilyNameID, flags, wght, ital)
+        for &(w, ital) in &[(300, 0), (500, 0), (800, 1), (700, 0)] {
+            push_u16(&mut t, 258);
+            push_u16(&mut t, 0);
+            push_fixed(&mut t, w);
+            push_fixed(&mut t, ital);
+        }
+
+        assert_eq!(fvar_upright_weights(&t), vec![300, 500, 700]);
+    }
+
+    #[test]
+    fn resolve_weight_snaps_to_real_family_weights() {
+        let fam = ReaderFontFamily {
+            name: "Microsoft YaHei".to_owned(),
+            local: None,
+            legacy_name: None,
+            gpui_family: None,
+            paths: Vec::new(),
+            weights: vec![290, 400, 700],
+            disk_faces_loaded: false,
+            chinese: true,
+            hangul: false,
+        };
+        assert_eq!(fam.default_weight(), 400);
+        assert_eq!(fam.resolve_weight(Some(290)), 290);
+        assert_eq!(fam.resolve_weight(Some(300)), 290);
+        assert_eq!(fam.resolve_weight(Some(600)), 700);
+        assert_eq!(fam.resolve_weight(Some(900)), 700);
     }
 
     #[test]

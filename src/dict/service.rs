@@ -316,6 +316,14 @@ static PREFETCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// Held while the prefetch has a file open.
 static PREFETCH_FILE: Mutex<()> = Mutex::new(());
 
+pub fn prefetch_engine(engine: &Engine) {
+    prefetch(engine);
+}
+
+pub fn stop_prefetch_threads() {
+    stop_prefetch();
+}
+
 /// Read the headword and frequency indexes of every dictionary once, on a
 /// thread of background priority, so the OS has them cached: a lookup
 /// binary-searches them, and with them on disk only, the first lookups

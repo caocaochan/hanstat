@@ -2205,27 +2205,29 @@ pub fn whats_new_at_start(
     }
 }
 
+fn cached_changelog_releases() -> &'static [ChangelogRelease] {
+    static PARSED: std::sync::OnceLock<Vec<ChangelogRelease>> = std::sync::OnceLock::new();
+    PARSED.get_or_init(|| parse_changelog_releases(CHANGELOG))
+}
+
 /// Editorial What's New dialog parsed directly from the repository `CHANGELOG.md`.
 pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let current = hanstat::update::current_version();
-    let all_releases = parse_changelog_releases(CHANGELOG);
+    let all_releases = cached_changelog_releases();
     let filtered_since = app.whats_new_since;
 
-    let mut releases: Vec<ChangelogRelease> = if let Some(since) = filtered_since {
+    let mut releases: Vec<&ChangelogRelease> = if let Some(since) = filtered_since {
         let mut r: Vec<_> = all_releases
-            .into_iter()
+            .iter()
             .filter(|rel| since < rel.version && rel.version <= current)
             .collect();
         r.sort_by_key(|rel| std::cmp::Reverse(rel.version));
         r
     } else {
-        all_releases.into_iter().take(20).collect()
+        all_releases.iter().take(20).collect()
     };
     if releases.is_empty() {
-        releases = parse_changelog_releases(CHANGELOG)
-            .into_iter()
-            .take(12)
-            .collect();
+        releases = all_releases.iter().take(12).collect();
     }
 
     let mut list = div().flex().flex_col().gap(px(14.0));
@@ -2276,9 +2278,9 @@ pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 .text_size(gpui::rems(14.0 / 16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(th.mauve_ink)
-                .child(rel.heading),
+                .child(rel.heading.clone()),
         );
-        for (sec, text) in rel.items {
+        for (sec, text) in &rel.items {
             let (bg, fg) = match sec.as_str() {
                 "Added" => (th.green, th.green_ink),
                 "Fixed" => (th.blue, th.blue_ink),
@@ -2290,7 +2292,7 @@ pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     .items_start()
                     .gap(px(8.0))
                     .when(!sec.is_empty(), |d| {
-                        d.child(pill_badge(sec, bg, fg, th.dark))
+                        d.child(pill_badge(sec.clone(), bg, fg, th.dark))
                     })
                     .child(
                         div()
@@ -2299,7 +2301,7 @@ pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                             .text_size(gpui::rems(12.2 / 16.0))
                             .line_height(px(18.5))
                             .text_color(th.subtext1)
-                            .child(text),
+                            .child(text.clone()),
                     ),
             );
         }
@@ -2951,7 +2953,22 @@ fn modal_header(title: &'static str, th: &YeduTheme, cx: &mut Context<YeduApp>) 
 
 /// Paint a crisp QR code matrix onto a GPUI `canvas` inside a light quiet-zone card.
 fn render_qr_canvas(payload: &str, size_px: f32, th: &YeduTheme) -> Div {
-    let qr = QrCode::encode_text(payload, QrCodeEcc::Medium).ok();
+    thread_local! {
+        static QR_CACHE: std::cell::RefCell<Option<(String, Option<std::sync::Arc<QrCode>>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let qr: Option<std::sync::Arc<QrCode>> = QR_CACHE.with(|c| {
+        if let Some((k, v)) = c.borrow().as_ref()
+            && k == payload
+        {
+            return v.clone();
+        }
+        let built = QrCode::encode_text(payload, QrCodeEcc::Medium)
+            .ok()
+            .map(std::sync::Arc::new);
+        *c.borrow_mut() = Some((payload.to_owned(), built.clone()));
+        built
+    });
     let dark_fg: gpui::Hsla = gpui::rgba(0x11111bff).into();
     let light_bg: gpui::Hsla = gpui::rgba(0xffffffff).into();
 

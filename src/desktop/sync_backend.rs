@@ -247,8 +247,14 @@ impl LanSyncServer {
     /// Poll both the persistent background LAN server and any active QR pairing session.
     /// Must be called periodically from the desktop event loop so Android sync requests
     /// receive snapshots, transfer plans, and receipts promptly.
-    pub fn poll(&mut self, store: &mut YeduStore, reader: &LanReaderState) -> LanPollOutcome {
+    pub fn poll(
+        &mut self,
+        store: &mut YeduStore,
+        make_reader: impl FnOnce() -> LanReaderState,
+    ) -> LanPollOutcome {
         let mut out = LanPollOutcome::default();
+        let mut reader_slot: Option<LanReaderState> = None;
+        let mut make_reader = Some(make_reader);
 
         // 1. Drain PersistentServer events (automatic LAN sync from paired Android devices)
         let srv_events: Vec<ServerEvent> = match &self.persistent {
@@ -259,6 +265,7 @@ impl LanSyncServer {
             out.changed = true;
             match event {
                 ServerEvent::NeedSnapshot { peer, reply } => {
+                    let reader = reader_slot.get_or_insert_with(|| (make_reader.take().unwrap())());
                     self.status = format!("Syncing with {}…", peer.name);
                     self.revisions = Revisions::load();
                     let input =
@@ -1452,9 +1459,24 @@ fn merge_vocabulary_config(known: &mut hanstat::known::Settings, incoming: &lan:
     }
 }
 
-/// Check whether Dropbox sync is currently connected (both config and secret token exist).
+static DROPBOX_CONN_CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+    std::sync::Mutex::new(None);
+
+pub fn invalidate_dropbox_connected_cache() {
+    if let Ok(mut g) = DROPBOX_CONN_CACHE.lock() {
+        *g = None;
+    }
+}
+
+/// Check whether Dropbox sync is currently connected (cached 15s so `render()` never hits disk/DPAPI).
 #[allow(dead_code)]
 pub fn is_dropbox_connected() -> bool {
+    if let Ok(g) = DROPBOX_CONN_CACHE.lock()
+        && let Some((at, v)) = *g
+        && at.elapsed() < std::time::Duration::from_secs(15)
+    {
+        return v;
+    }
     let cfg_path = hanstat::models::app_dir()
         .join("dropbox")
         .join("config.json");
@@ -1463,7 +1485,11 @@ pub fn is_dropbox_connected() -> bool {
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.get("connected").and_then(|b| b.as_bool()))
         .unwrap_or(false);
-    cfg_ok || DROPBOX_SLOT.load().ok().flatten().is_some()
+    let val = cfg_ok || DROPBOX_SLOT.load().ok().flatten().is_some();
+    if let Ok(mut g) = DROPBOX_CONN_CACHE.lock() {
+        *g = Some((std::time::Instant::now(), val));
+    }
+    val
 }
 
 /// One unresolved reading-position conflict between desktop and a synced phone/cloud device.
@@ -1714,6 +1740,7 @@ pub fn sync_dropbox_now_blocking(
 #[allow(dead_code)]
 pub fn disconnect_dropbox() -> Result<(), String> {
     let _ = DROPBOX_SLOT.store("");
+    invalidate_dropbox_connected_cache();
     let cfg_path = hanstat::models::app_dir()
         .join("dropbox")
         .join("config.json");
@@ -1880,6 +1907,7 @@ fn handle_dropbox_callback(
                 .to_owned()
         })?;
     DROPBOX_SLOT.store(refresh)?;
+    invalidate_dropbox_connected_cache();
 
     // Mark connected in dropbox/config.json (preserving existing fields)
     let cfg_path = hanstat::models::app_dir()
@@ -1938,9 +1966,18 @@ fn is_virtual_or_vpn_iface(name: &str) -> bool {
     .any(|kw| low.contains(kw))
 }
 
+type LanIfacesEntry = (std::time::Instant, Vec<(String, Ipv4Addr)>);
+static LAN_IFACES_CACHE: std::sync::Mutex<Option<LanIfacesEntry>> = std::sync::Mutex::new(None);
+
 /// Enumerate private/LAN IPv4 interfaces with real physical adapters (Ethernet / Wi-Fi)
-/// ranked ahead of VPN and virtual switch adapters (e.g. ProTUN, vEthernet, WSL).
+/// ranked ahead of VPN and virtual switch adapters (cached 10s so `render()` never calls `get_if_addrs`).
 pub fn lan_ipv4_interfaces() -> Vec<(String, Ipv4Addr)> {
+    if let Ok(g) = LAN_IFACES_CACHE.lock()
+        && let Some((at, ref list)) = *g
+        && at.elapsed() < std::time::Duration::from_secs(10)
+    {
+        return list.clone();
+    }
     let mut physical = Vec::new();
     let mut virtual_ifaces = Vec::new();
     for iface in if_addrs::get_if_addrs().unwrap_or_default() {
@@ -1963,6 +2000,9 @@ pub fn lan_ipv4_interfaces() -> Vec<(String, Ipv4Addr)> {
     virtual_ifaces.sort_by_key(|(_, ip)| *ip);
     virtual_ifaces.dedup_by_key(|(_, ip)| *ip);
     physical.extend(virtual_ifaces);
+    if let Ok(mut g) = LAN_IFACES_CACHE.lock() {
+        *g = Some((std::time::Instant::now(), physical.clone()));
+    }
     physical
 }
 

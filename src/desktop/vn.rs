@@ -389,11 +389,15 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
                     chars_acc += c;
                 }
                 ChapterBlock::Paragraph {
-                    text,
                     para_idx,
                     uncounted,
                     spoiler,
                 } => {
+                    let text = chapter
+                        .paragraphs
+                        .get(*para_idx)
+                        .map(String::as_str)
+                        .unwrap_or("");
                     let trimmed = text.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -508,25 +512,28 @@ pub fn prefix_chars(s: &str, max_chars: usize) -> &str {
 mod tests {
     use super::*;
 
-    fn chapter_with(blocks: Vec<ChapterBlock>) -> ChapterView {
+    fn chapter_with(paragraphs: Vec<String>, blocks: Vec<ChapterBlock>) -> ChapterView {
         ChapterView {
             spine_idx: 0,
             spine_href: None,
             label: "第一章".to_owned(),
-            paragraphs: Vec::new(),
+            paragraphs,
             blocks,
             char_count: 100,
+            loaded: true,
         }
     }
 
     #[test]
     fn splits_sentences_and_keeps_quoted_dialogue() {
-        let ch = chapter_with(vec![ChapterBlock::Paragraph {
-            text: "天黑了。他轻声说：“别怕！我会一直在。”然后转身离开了。".to_owned(),
-            para_idx: 0,
-            uncounted: false,
-            spoiler: false,
-        }]);
+        let ch = chapter_with(
+            vec!["天黑了。他轻声说：“别怕！我会一直在。”然后转身离开了。".to_owned()],
+            vec![ChapterBlock::Paragraph {
+                para_idx: 0,
+                uncounted: false,
+                spoiler: false,
+            }],
+        );
         let slides = build_vn_slides(&ch, false, &VnSettings::default());
         assert_eq!(slides.len(), 3);
         assert_eq!(slides[0].text(), Some("天黑了。"));
@@ -536,25 +543,26 @@ mod tests {
 
     #[test]
     fn attaches_spoilers_and_scene_breaks_and_images() {
-        let ch = chapter_with(vec![
-            ChapterBlock::Image {
-                path: "img/cg1.jpg".to_owned(),
-                fit_page: true,
-            },
-            ChapterBlock::Rule,
-            ChapterBlock::Paragraph {
-                text: "你好！".to_owned(),
-                para_idx: 0,
-                uncounted: false,
-                spoiler: false,
-            },
-            ChapterBlock::Paragraph {
-                text: "Hello!".to_owned(),
-                para_idx: 1,
-                uncounted: true,
-                spoiler: true,
-            },
-        ]);
+        let ch = chapter_with(
+            vec!["你好！".to_owned(), "Hello!".to_owned()],
+            vec![
+                ChapterBlock::Image {
+                    path: "img/cg1.jpg".to_owned(),
+                    fit_page: true,
+                },
+                ChapterBlock::Rule,
+                ChapterBlock::Paragraph {
+                    para_idx: 0,
+                    uncounted: false,
+                    spoiler: false,
+                },
+                ChapterBlock::Paragraph {
+                    para_idx: 1,
+                    uncounted: true,
+                    spoiler: true,
+                },
+            ],
+        );
         let slides = build_vn_slides(&ch, false, &VnSettings::default());
         assert_eq!(slides.len(), 2);
         assert!(matches!(slides[0].kind, VnSlideKind::Image { .. }));
@@ -566,12 +574,14 @@ mod tests {
 
     #[test]
     fn groups_two_sentences_without_mixing_dialogue() {
-        let ch = chapter_with(vec![ChapterBlock::Paragraph {
-            text: "第一句。第二句。“对话一。对话二。”第三句。".to_owned(),
-            para_idx: 0,
-            uncounted: false,
-            spoiler: false,
-        }]);
+        let ch = chapter_with(
+            vec!["第一句。第二句。“对话一。对话二。”第三句。".to_owned()],
+            vec![ChapterBlock::Paragraph {
+                para_idx: 0,
+                uncounted: false,
+                spoiler: false,
+            }],
+        );
         let set = VnSettings {
             grouping: VnGrouping::TwoSentences,
             keep_dialogue: true,

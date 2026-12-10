@@ -651,19 +651,9 @@ fn render_full_overview(
             )
     };
 
-    // Real cumulative word coverage curve
-    let mut curve_pts = Vec::new();
+    // Precomputed cumulative word coverage curve
+    let curve_pts = &a.overview.curve_pts;
     let total_w = r.words_total.max(1) as f64;
-    let mut acc = 0u64;
-    let n = r.word_freq.len().max(1);
-    let step = (n / 36).max(1);
-    curve_pts.push((0.0, 0.0));
-    for (i, &(_, c)) in r.word_freq.iter().enumerate() {
-        acc += c as u64;
-        if (i + 1) % step == 0 || i + 1 == n {
-            curve_pts.push(((i + 1) as f32 / n as f32, (acc as f64 / total_w) as f32));
-        }
-    }
 
     // Word length distribution bar chart
     let wl_labels = ["1 ch", "2 ch", "3 ch", "4 ch", "5+ ch"];
@@ -735,20 +725,9 @@ fn render_full_overview(
     );
 
     // Anki / Known breakdown stacked bar when coverage exists
-    if let Some(cov) = &r.anki {
-        let (mut mature, mut young, mut listed, mut learning, mut new_c, mut unknown) =
-            (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-        for (&(_, count), &st) in r.word_freq.iter().zip(&cov.word_status) {
-            let n = count as u64;
-            match st {
-                Status::Mature => mature += n,
-                Status::Young => young += n,
-                Status::Listed => listed += n,
-                Status::Learning => learning += n,
-                Status::New => new_c += n,
-                Status::NotInAnki => unknown += n,
-            }
-        }
+    if let (Some(cov), Some([mature, young, listed, learning, new_c, unknown])) =
+        (&r.anki, a.overview.status_counts)
+    {
         let segs = vec![
             ("Mature".to_owned(), mature, th.green),
             ("Young".to_owned(), young, th.teal),
@@ -785,20 +764,9 @@ fn render_full_overview(
         );
     }
 
-    // Coverage milestones (how many unique words reach 80 / 90 / 95 / 98 / 99%)
-    let milestones = [80u32, 90, 95, 98, 99];
+    // Precomputed coverage milestones (how many unique words reach 80 / 90 / 95 / 98 / 99%)
     let mut ms_row = div().flex().flex_wrap().gap(px(10.0));
-    for pct in milestones {
-        let target = ((total_w * pct as f64) / 100.0).ceil() as u64;
-        let mut s = 0u64;
-        let mut words_needed = 0u64;
-        for &(_, c) in &r.word_freq {
-            s += c as u64;
-            words_needed += 1;
-            if s >= target {
-                break;
-            }
-        }
+    for (pct, words_needed) in a.overview.milestones {
         ms_row = ms_row.child(
             div()
                 .id(("book-ms", pct as usize))
@@ -883,7 +851,7 @@ fn render_full_overview(
                     .flex_col()
                     .gap(px(10.0))
                     .child(kicker("CUMULATIVE WORD COVERAGE", th.subtext1))
-                    .child(coverage_curve(curve_pts, 210.0, th.mauve, th)),
+                    .child(coverage_curve(curve_pts.clone(), 210.0, th.mauve, th)),
             )
             .child(
                 card(th)
@@ -923,36 +891,61 @@ fn render_full_words(
     });
 
     let total_tokens = a.report.words_total.max(1) as f64;
-    let mut cum_all = 0u64;
-    let rows: Vec<(&String, u32, f64, f64, Status)> = a
-        .report
-        .word_freq
-        .iter()
-        .filter_map(|(w, c)| {
-            let c = *c;
-            cum_all += c as u64;
-            let pct = (c as f64 / total_tokens) * 100.0;
-            let cum_pct = (cum_all as f64 / total_tokens) * 100.0;
-            if !raw_q.is_empty() {
-                let lw = w.to_lowercase();
-                let fw = hanstat::anki::fold(&lw, app.fold_trad_simp);
-                if !lw.contains(&raw_q) && !fw.contains(&fold_q) {
-                    return None;
+    type BookWordsCacheKey = (usize, usize, u64, String, bool, WordFilter);
+    type BookWordsCacheVal = std::sync::Arc<Vec<(usize, u32, f64, f64, Status)>>;
+    thread_local! {
+        static BOOK_WORDS_CACHE: std::cell::RefCell<Option<(BookWordsCacheKey, BookWordsCacheVal)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let cache_key: BookWordsCacheKey = (
+        std::sync::Arc::as_ptr(&a.report) as usize,
+        std::sync::Arc::as_ptr(&a.knowledge) as usize,
+        crate::reader_state::word_mark_cache_rev(),
+        raw_q.clone(),
+        app.fold_trad_simp,
+        filter,
+    );
+    let rows: BookWordsCacheVal = BOOK_WORDS_CACHE.with(|c| {
+        if let Some((k, v)) = c.borrow().as_ref()
+            && *k == cache_key
+        {
+            return std::sync::Arc::clone(v);
+        }
+        let mut cum_all = 0u64;
+        let built: Vec<(usize, u32, f64, f64, Status)> = a
+            .report
+            .word_freq
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (w, c))| {
+                let c = *c;
+                cum_all += c as u64;
+                let pct = (c as f64 / total_tokens) * 100.0;
+                let cum_pct = (cum_all as f64 / total_tokens) * 100.0;
+                if !raw_q.is_empty() {
+                    let lw = w.to_lowercase();
+                    let fw = hanstat::anki::fold(&lw, app.fold_trad_simp);
+                    if !lw.contains(&raw_q) && !fw.contains(&fold_q) {
+                        return None;
+                    }
                 }
-            }
-            let st = a.knowledge.word(w);
-            let keep = match filter {
-                WordFilter::All => true,
-                WordFilter::Unknown => !st.is_known(),
-                WordFilter::Learning => st == Status::Learning,
-                WordFilter::Young => st == Status::Young,
-                WordFilter::Mature => st == Status::Mature,
-                WordFilter::Listed => st == Status::Listed,
-                WordFilter::Known => st.is_known(),
-            };
-            keep.then_some((w, c, pct, cum_pct, st))
-        })
-        .collect();
+                let st = a.knowledge.word(w);
+                let keep = match filter {
+                    WordFilter::All => true,
+                    WordFilter::Unknown => !st.is_known(),
+                    WordFilter::Learning => st == Status::Learning,
+                    WordFilter::Young => st == Status::Young,
+                    WordFilter::Mature => st == Status::Mature,
+                    WordFilter::Listed => st == Status::Listed,
+                    WordFilter::Known => st.is_known(),
+                };
+                keep.then_some((idx, c, pct, cum_pct, st))
+            })
+            .collect();
+        let arc = std::sync::Arc::new(built);
+        *c.borrow_mut() = Some((cache_key, std::sync::Arc::clone(&arc)));
+        arc
+    });
 
     let filters: &[(WordFilter, &str, &str, &str)] = &[
         (
@@ -1044,7 +1037,8 @@ fn render_full_words(
 
     let limit = app.book_words_limit.max(250);
     let max_c = rows.first().map(|x| x.1).unwrap_or(1).max(1) as f32;
-    for (i, &(word, count, pct, cum_pct, st)) in rows.iter().take(limit).enumerate() {
+    for (i, &(wf_idx, count, pct, cum_pct, st)) in rows.iter().take(limit).enumerate() {
+        let word = &a.report.word_freq[wf_idx].0;
         let (badge_tint, badge_ink, badge_lbl) = match st {
             Status::Mature => (th.green, th.green_ink, "Mature"),
             Status::Young => (th.teal, th.teal_ink, "Young"),
@@ -1427,7 +1421,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
 
     for (i, sec) in a.book.sections.iter().enumerate() {
         let inc = a.included.get(i).copied().unwrap_or(true);
-        let chars: usize = sec.paragraphs.iter().map(|p| p.chars().count()).sum();
+        let chars: usize = a.overview.section_char_counts.get(i).copied().unwrap_or(0);
         let label = if sec.label.trim().is_empty() {
             format!("Section {}", i + 1)
         } else {

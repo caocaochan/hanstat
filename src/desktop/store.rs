@@ -48,19 +48,27 @@ impl Default for SavedWindow {
     }
 }
 
+static LAST_SAVED_WINDOW: std::sync::Mutex<Option<SavedWindow>> = std::sync::Mutex::new(None);
+
 pub fn load_window_geometry() -> SavedWindow {
     let p = hanstat::models::app_dir().join("gpui-window.json");
-    std::fs::read_to_string(p)
+    let loaded = hanstat::saver::read(&p)
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if let Ok(mut g) = LAST_SAVED_WINDOW.lock() {
+        *g = Some(loaded);
+    }
+    loaded
 }
 
 pub fn save_window_geometry(w: SavedWindow) {
+    if let Ok(mut g) = LAST_SAVED_WINDOW.lock() {
+        *g = Some(w);
+    }
     let dir = hanstat::models::app_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(json) = serde_json::to_string_pretty(&w) {
-        let _ = std::fs::write(dir.join("gpui-window.json"), json);
+    if let Ok(json) = serde_json::to_vec_pretty(&w) {
+        let _ = hanstat::saver::write(&dir.join("gpui-window.json"), json);
     }
 }
 
@@ -81,8 +89,8 @@ pub fn window_bounds_snapshot(window: &gpui::Window) -> (i32, i32, i32, i32, boo
     )
 }
 
-/// Persist the live GPUI window position, size, and maximized state cleanly.
-pub fn persist_window_bounds(window: &gpui::Window) {
+/// Compute the `SavedWindow` snapshot from the live GPUI window without writing disk.
+pub fn compute_window_bounds(window: &gpui::Window) -> Option<SavedWindow> {
     let wb = window.window_bounds();
     let (maximized, b) = match wb {
         gpui::WindowBounds::Maximized(b) => (true, b),
@@ -92,9 +100,13 @@ pub fn persist_window_bounds(window: &gpui::Window) {
     let w = f32::from(b.size.width);
     let h = f32::from(b.size.height);
     if w < 300.0 || h < 240.0 {
-        return;
+        return None;
     }
-    let prev = load_window_geometry();
+    let prev = LAST_SAVED_WINDOW
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(load_window_geometry);
     let saved = if maximized {
         // `WindowBounds::Maximized(b)` carries the platform's restored normal rect
         // (`rcNormalPosition` on Windows), so persist it when valid rather than stale disk state.
@@ -132,7 +144,14 @@ pub fn persist_window_bounds(window: &gpui::Window) {
             maximized: false,
         }
     };
-    save_window_geometry(saved);
+    Some(saved)
+}
+
+/// Persist the live GPUI window position, size, and maximized state cleanly.
+pub fn persist_window_bounds(window: &gpui::Window) {
+    if let Some(saved) = compute_window_bounds(window) {
+        save_window_geometry(saved);
+    }
 }
 
 /// Decoded cover texture + dominant ambient aura colour.
@@ -187,7 +206,6 @@ pub enum ChapterBlock {
         uncounted: bool,
     },
     Paragraph {
-        text: String,
         para_idx: usize,
         uncounted: bool,
         spoiler: bool,
@@ -199,6 +217,8 @@ pub enum ChapterBlock {
     Rule,
 }
 
+pub type DecodedImageMap = HashMap<String, (Arc<RenderImage>, f32, f32)>;
+
 /// Active loaded book for Book Analysis and Reader views.
 #[derive(Clone)]
 pub struct OpenBook {
@@ -208,27 +228,49 @@ pub struct OpenBook {
     pub korean: bool,
     pub format: String,
     pub epub: Option<Arc<Epub>>,
-    pub toc: Vec<TocItem>,
-    pub chapters: Vec<ChapterView>,
+    pub toc: Arc<Vec<TocItem>>,
+    pub chapters: Arc<Vec<ChapterView>>,
+    /// Prefix sums of `char_count` across chapters (`len == chapters.len() + 1`).
+    pub chapter_prefix_chars: Arc<Vec<u64>>,
     pub current_chapter: usize,
     pub current_page: usize,
     /// Saved character offset inside `current_chapter` waiting to be mapped to a
     /// page / VN slide once pagination or VN slicing runs.
     pub pending_restore_offset: Option<usize>,
-    pub word_freq: Vec<(String, u64)>,
-    pub char_freq: Vec<(char, u64)>,
-    pub images: HashMap<String, (Arc<RenderImage>, f32, f32)>,
+    pub word_freq: Arc<Vec<(String, u64)>>,
+    pub char_freq: Arc<Vec<(char, u64)>>,
+    pub images: Arc<DecodedImageMap>,
+    pub image_lru: std::collections::VecDeque<String>,
 }
 
 impl OpenBook {
-    /// Lazily decode an embedded EPUB chapter image to a GPUI BGRA `RenderImage`.
-    pub fn ensure_chapter_images(&mut self, ch_idx: usize) {
-        let Some(epub) = self.epub.clone() else {
-            return;
-        };
-        let Some(ch) = self.chapters.get(ch_idx) else {
-            return;
-        };
+    pub fn build_chapter_prefix_chars(chapters: &[ChapterView]) -> Vec<u64> {
+        let mut prefix = Vec::with_capacity(chapters.len() + 1);
+        let mut acc = 0u64;
+        prefix.push(0);
+        for c in chapters {
+            acc += c.char_count as u64;
+            prefix.push(acc);
+        }
+        prefix
+    }
+
+    pub fn book_total_chars(&self) -> u64 {
+        self.chapter_prefix_chars.last().copied().unwrap_or(0)
+    }
+
+    pub fn chars_before_chapter(&self, ch_idx: usize) -> u64 {
+        self.chapter_prefix_chars
+            .get(ch_idx)
+            .copied()
+            .unwrap_or_else(|| self.book_total_chars())
+    }
+
+    /// Collect missing embedded image paths for chapter `ch_idx` so they can be
+    /// decoded on a background thread without blocking the UI thread.
+    pub fn missing_chapter_image_paths(&self, ch_idx: usize) -> Option<(Arc<Epub>, Vec<String>)> {
+        let epub = self.epub.clone()?;
+        let ch = self.chapters.get(ch_idx)?;
         let paths: Vec<String> = ch
             .blocks
             .iter()
@@ -239,14 +281,131 @@ impl OpenBook {
                 _ => None,
             })
             .collect();
-        for p in paths {
-            if let Some(bytes) = epub.read(&p)
-                && let Some((img, w, h)) = decode_chapter_image(&bytes)
-            {
-                self.images.insert(p, (img, w, h));
+        (!paths.is_empty()).then_some((epub, paths))
+    }
+
+    /// Insert asynchronously decoded chapter images into a bounded 32-entry LRU cache
+    /// so image-heavy books never leak GPU/RAM textures and never wipe the active chapter.
+    pub fn insert_decoded_images(&mut self, decoded: Vec<(String, Arc<RenderImage>, f32, f32)>) {
+        const MAX_CACHED_IMAGES: usize = 32;
+        if decoded.is_empty() {
+            return;
+        }
+        let images_mut = Arc::make_mut(&mut self.images);
+        for (p, img, w, h) in decoded {
+            if let Some(pos) = self.image_lru.iter().position(|x| x == &p) {
+                self.image_lru.remove(pos);
+            }
+            self.image_lru.push_back(p.clone());
+            images_mut.insert(p, (img, w, h));
+        }
+        while images_mut.len() > MAX_CACHED_IMAGES {
+            if let Some(oldest) = self.image_lru.pop_front() {
+                images_mut.remove(&oldest);
+            } else {
+                break;
             }
         }
     }
+
+    /// Ensure chapter `ch_idx` has its DOM parsed (instant no-op if already loaded).
+    /// Returns `true` if the chapter was newly hydrated.
+    pub fn ensure_chapter_loaded(&mut self, ch_idx: usize) -> bool {
+        let Some(ch) = self.chapters.get(ch_idx) else {
+            return false;
+        };
+        if ch.loaded {
+            return false;
+        }
+        let Some(epub) = self.epub.clone() else {
+            return false;
+        };
+        let Some(spine_href) = ch.spine_href.clone() else {
+            return false;
+        };
+        let spine_idx = ch.spine_idx;
+        let existing_label = ch.label.clone();
+        let korean = self.korean;
+        let mut sheets = SheetCache::default();
+        let hydrated = build_epub_chapter_view(
+            &epub,
+            spine_idx,
+            &spine_href,
+            Some(existing_label.as_str()),
+            korean,
+            &mut sheets,
+        );
+        let chapters_mut = Arc::make_mut(&mut self.chapters);
+        if let Some(slot) = chapters_mut.get_mut(ch_idx) {
+            *slot = hydrated;
+        }
+        self.chapter_prefix_chars = Arc::new(Self::build_chapter_prefix_chars(chapters_mut));
+        true
+    }
+
+    /// Collect unloaded chapter descriptors for background hydration.
+    #[allow(clippy::type_complexity)]
+    pub fn unloaded_chapter_targets(
+        &self,
+    ) -> Option<(Arc<Epub>, bool, Vec<(usize, usize, String, String)>)> {
+        let epub = self.epub.clone()?;
+        let targets: Vec<(usize, usize, String, String)> = self
+            .chapters
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                if !c.loaded {
+                    c.spine_href
+                        .as_ref()
+                        .map(|h| (i, c.spine_idx, h.clone(), c.label.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        (!targets.is_empty()).then_some((epub, self.korean, targets))
+    }
+
+    /// Merge background-hydrated chapters into `self.chapters` (preserving any already-loaded ones).
+    pub fn apply_hydrated_chapters(&mut self, hydrated: Vec<(usize, ChapterView)>) {
+        if hydrated.is_empty() {
+            return;
+        }
+        let chapters_mut = Arc::make_mut(&mut self.chapters);
+        for (idx, ch) in hydrated {
+            if let Some(slot) = chapters_mut.get_mut(idx)
+                && !slot.loaded
+            {
+                *slot = ch;
+            }
+        }
+        self.chapter_prefix_chars = Arc::new(Self::build_chapter_prefix_chars(chapters_mut));
+    }
+
+    /// Lazily decode an embedded EPUB chapter image to a GPUI BGRA `RenderImage`.
+    pub fn ensure_chapter_images(&mut self, ch_idx: usize) {
+        let Some((epub, paths)) = self.missing_chapter_image_paths(ch_idx) else {
+            return;
+        };
+        let decoded = decode_chapter_images_blocking(&epub, &paths);
+        self.insert_decoded_images(decoded);
+    }
+}
+
+/// Decode a batch of embedded EPUB images off the UI thread.
+pub fn decode_chapter_images_blocking(
+    epub: &Epub,
+    paths: &[String],
+) -> Vec<(String, Arc<RenderImage>, f32, f32)> {
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        if let Some(bytes) = epub.read(p)
+            && let Some((img, w, h)) = decode_chapter_image(&bytes)
+        {
+            out.push((p.clone(), img, w, h));
+        }
+    }
+    out
 }
 
 #[derive(Clone)]
@@ -259,6 +418,8 @@ pub struct ChapterView {
     /// Exact counted characters (Han characters for Chinese, Hangul syllables for Korean,
     /// matching Library `han_total` and `tree::Chapter::han_len`).
     pub char_count: usize,
+    /// Whether this chapter's DOM/blocks have been parsed (false for lazy EPUB stubs).
+    pub loaded: bool,
 }
 
 impl ChapterView {
@@ -269,13 +430,10 @@ impl ChapterView {
         let mut out = vec![String::new(); self.paragraphs.len()];
         for blk in &self.blocks {
             if let ChapterBlock::Paragraph {
-                text,
-                para_idx,
-                spoiler,
-                ..
+                para_idx, spoiler, ..
             } = blk
                 && !*spoiler
-                && *para_idx < out.len()
+                && let Some(text) = self.paragraphs.get(*para_idx)
                 && text
                     .chars()
                     .any(|c| hanstat_reading_core::tree::counted(korean, c))
@@ -297,6 +455,7 @@ pub struct YeduStore {
     pub summary: Summary,
     pub day_books: std::collections::BTreeMap<i32, Vec<(String, f64, u64)>>,
     pub books: Vec<BookRow>,
+    pub books_rev: u64,
     pub covers: HashMap<String, CoverAsset>,
     pub heatmap_days: Vec<HeatmapDay>,
     pub open_book: Option<OpenBook>,
@@ -334,13 +493,9 @@ impl YeduStore {
             ));
         }
 
-        // Load available disk covers (instant for cached thumbnails/large covers)
-        let mut covers = HashMap::new();
-        for b in books.iter().take(48) {
-            if let Some(asset) = load_cover_from_disk(&b.id) {
-                covers.insert(b.id.clone(), asset);
-            }
-        }
+        // Covers are decoded asynchronously in parallel batches after window creation
+        // so startup doesn't stall ~400 ms decoding 48 JPEGs on the UI thread.
+        let covers = HashMap::new();
 
         let day_books = collect_day_books();
         let heatmap_days = build_heatmap(&summary, &day_books, 36);
@@ -356,6 +511,7 @@ impl YeduStore {
             summary,
             day_books,
             books,
+            books_rev: 0,
             covers,
             heatmap_days,
             open_book: None,
@@ -413,6 +569,7 @@ impl YeduStore {
     /// Rebuild `self.books` from `self.history` + `reading_stats` + `known.read`
     /// (loading any newly saved covers from disk as well).
     pub fn rebuild_books_from_history(&mut self) {
+        self.books_rev = self.books_rev.wrapping_add(1);
         let now = now_unix();
         let (summary, book_stats_map) = rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
@@ -435,20 +592,30 @@ impl YeduStore {
                 marked_read_ids.contains(&entry.id),
                 &self.settings,
             ));
-            if !self.covers.contains_key(&entry.id)
-                && let Some(asset) = load_cover_from_disk(&entry.id)
-            {
-                self.covers.insert(entry.id.clone(), asset);
-            }
         }
         self.books = books;
         self.day_books = collect_day_books();
         self.heatmap_days = build_heatmap(&self.summary, &self.day_books, 36);
     }
 
+    /// Return book IDs that don't yet have a decoded cover in memory (prioritizing
+    /// recently read books first so Home covers appear immediately).
+    pub fn missing_cover_ids(&self) -> Vec<String> {
+        let mut missing: Vec<(&BookRow, u64)> = self
+            .books
+            .iter()
+            .filter(|b| !self.covers.contains_key(&b.id))
+            .map(|b| (b, b.last_read.unwrap_or(0)))
+            .collect();
+        missing.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.analysed.cmp(&a.0.analysed)));
+        missing.into_iter().map(|(b, _)| b.id.clone()).collect()
+    }
+
     /// Hero book: most recently read (not hidden from Home), else newest analyzed book.
-    pub fn hero_book(&self) -> Option<&BookRow> {
-        let hidden = rs::with(|st| st.hidden_recent.clone());
+    fn hero_book_with_hidden<'a>(
+        &'a self,
+        hidden: &std::collections::BTreeSet<String>,
+    ) -> Option<&'a BookRow> {
         self.books
             .iter()
             .filter(|b| b.last_read.is_some() && !hidden.contains(&b.id))
@@ -457,11 +624,26 @@ impl YeduStore {
             .or_else(|| self.books.first())
     }
 
+    pub fn hero_book(&self) -> Option<&BookRow> {
+        rs::with(|st| {
+            self.books
+                .iter()
+                .filter(|b| b.last_read.is_some() && !st.hidden_recent.contains(&b.id))
+                .max_by_key(|b| b.last_read.unwrap_or(0))
+                .or_else(|| {
+                    self.books
+                        .iter()
+                        .find(|b| !st.hidden_recent.contains(&b.id))
+                })
+                .or_else(|| self.books.first())
+        })
+    }
+
     /// Up to 8 recently read books (excluding the hero book, hidden_recent,
     /// and any books without reading stats / whose stats were reset).
     pub fn recent_books(&self) -> Vec<&BookRow> {
         let hidden = rs::with(|st| st.hidden_recent.clone());
-        let hero_id = self.hero_book().map(|b| b.id.as_str());
+        let hero_id = self.hero_book_with_hidden(&hidden).map(|b| b.id.as_str());
         let mut list: Vec<&BookRow> = self
             .books
             .iter()
@@ -484,14 +666,28 @@ impl YeduStore {
         self.books.iter().filter(|b| b.korean == korean).collect()
     }
 
-    /// Load a book from disk (EPUB or TXT) into `open_book` for Book Analysis and Reader.
-    pub fn open_book_by_id(&mut self, id: &str) -> Result<(), String> {
-        let Some(row) = self.books.iter().find(|b| b.id == id).cloned() else {
+    /// Resolve the on-disk path + metadata for a library book ID (instant, no file parsing).
+    pub fn resolve_book_open_target(&self, id: &str) -> Result<(PathBuf, String, String), String> {
+        let Some(row) = self.books.iter().find(|b| b.id == id) else {
             return Err("Book not found in Library.".to_owned());
         };
         let path = hanstat::books::stored(&hanstat::books::dir_in(&History::path()), &row.id)
             .unwrap_or_else(|| row.path.clone());
-        self.open_book_from_path(&path, Some(&row.id), Some(&row.title))
+        Ok((path, row.id.clone(), row.title.clone()))
+    }
+
+    /// Install an asynchronously loaded `OpenBook` + optional decoded cover into the store.
+    pub fn install_open_book(&mut self, open: OpenBook, cover: Option<CoverAsset>) {
+        if let Some(asset) = cover {
+            self.covers.entry(open.id.clone()).or_insert(asset);
+        }
+        self.open_book = Some(open);
+    }
+
+    /// Load a book from disk (EPUB or TXT) into `open_book` for Book Analysis and Reader.
+    pub fn open_book_by_id(&mut self, id: &str) -> Result<(), String> {
+        let (path, rid, title) = self.resolve_book_open_target(id)?;
+        self.open_book_from_path(&path, Some(&rid), Some(&title))
     }
 
     pub fn open_book_from_path(
@@ -500,232 +696,9 @@ impl YeduStore {
         existing_id: Option<&str>,
         title_override: Option<&str>,
     ) -> Result<(), String> {
-        let book: Book = InputOptions::default().load(path, None)?;
-        let title = title_override
-            .map(str::to_owned)
-            .or(book.title.clone())
-            .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
-            .unwrap_or_else(|| "Untitled Book".to_owned());
-        let id = existing_id
-            .map(str::to_owned)
-            .or_else(|| hanstat::history::file_id(path).ok())
-            .unwrap_or_else(|| format!("local:{}", path.display()));
-
-        // Decode cover from EPUB if not already cached
-        if !self.covers.contains_key(&id)
-            && let Some(bytes) = &book.cover
-            && let Some(asset) = decode_cover_bytes(bytes)
-        {
-            self.covers.insert(id.clone(), asset);
-        }
-
-        let mut chapters = Vec::new();
-        let mut char_counts: HashMap<char, u64> = HashMap::new();
-        let mut token_counts: HashMap<String, u64> = HashMap::new();
-        let mut toc_items: Vec<TocItem> = Vec::new();
-        let mut epub_arc: Option<Arc<Epub>> = None;
-
-        // Try loading the rich EPUB/TXT DOM via hanstat_reading_core::epub + tree::build
-        if let Ok(epub) = Epub::open(path, EncodingChoice::Auto, LanguageChoice::Auto) {
-            let mut sheets = SheetCache::default();
-            let mut spine_labels: HashMap<usize, String> = HashMap::new();
-            for entry in &epub.toc {
-                spine_labels
-                    .entry(entry.spine)
-                    .or_insert_with(|| entry.label.clone());
-                toc_items.push(TocItem {
-                    label: entry.label.clone(),
-                    depth: entry.depth,
-                    spine: entry.spine,
-                });
-            }
-
-            let mut spine_to_chapter: HashMap<usize, usize> = HashMap::new();
-            for (si, spine_path) in epub.spine.iter().enumerate() {
-                let ch_dom = tree::build(&epub, spine_path, &mut sheets);
-                let mut blocks = Vec::new();
-                let mut paragraphs = Vec::new();
-                flatten_block(&ch_dom.root, false, false, &mut blocks, &mut paragraphs);
-
-                if blocks.is_empty() {
-                    continue;
-                }
-
-                // Exact counted Han/Hangul characters (excludes punctuation, spaces,
-                // ruby, spoilers, and `data-yedu-uncounted` blocks), matching Library `han_total`.
-                let char_count = if book.korean == ch_dom.korean {
-                    ch_dom.han_len as usize
-                } else {
-                    blocks
-                        .iter()
-                        .map(|b| match b {
-                            ChapterBlock::Heading { text, uncounted } if !uncounted => {
-                                crate::reader_state::count_counted_chars(text, book.korean) as usize
-                            }
-                            ChapterBlock::Paragraph {
-                                text,
-                                uncounted,
-                                spoiler,
-                                ..
-                            } if !uncounted && !spoiler => {
-                                crate::reader_state::count_counted_chars(text, book.korean) as usize
-                            }
-                            _ => 0,
-                        })
-                        .sum()
-                };
-
-                for para in &paragraphs {
-                    count_preview_freq(para, &mut char_counts, &mut token_counts);
-                }
-
-                let ch_idx = chapters.len();
-                spine_to_chapter.insert(si, ch_idx);
-                let label = spine_labels
-                    .get(&si)
-                    .cloned()
-                    .or_else(|| {
-                        blocks.iter().find_map(|b| match b {
-                            ChapterBlock::Heading { text, .. } => Some(text.clone()),
-                            _ => None,
-                        })
-                    })
-                    .unwrap_or_else(|| format!("Chapter {}", ch_idx + 1));
-
-                chapters.push(ChapterView {
-                    spine_idx: si,
-                    spine_href: Some(spine_path.clone()),
-                    label,
-                    paragraphs,
-                    blocks,
-                    char_count,
-                });
-            }
-
-            // Remap TOC spine indices to filtered chapter indices
-            toc_items.retain_mut(|t| {
-                if let Some(&mapped) = spine_to_chapter.get(&t.spine) {
-                    t.spine = mapped;
-                    true
-                } else {
-                    false
-                }
-            });
-            epub_arc = Some(Arc::new(epub));
-        }
-
-        // Fallback to plain extract::Book sections if EPUB DOM produced no chapters
-        if chapters.is_empty() {
-            for (si, sec) in book.sections.iter().enumerate() {
-                let raw_chars: usize = sec.paragraphs.iter().map(|p| p.chars().count()).sum();
-                if raw_chars == 0 {
-                    continue;
-                }
-                let char_count: usize = sec
-                    .paragraphs
-                    .iter()
-                    .map(|p| crate::reader_state::count_counted_chars(p, book.korean) as usize)
-                    .sum();
-                for para in &sec.paragraphs {
-                    count_preview_freq(para, &mut char_counts, &mut token_counts);
-                }
-                let blocks: Vec<ChapterBlock> = sec
-                    .paragraphs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| ChapterBlock::Paragraph {
-                        text: p.clone(),
-                        para_idx: i,
-                        uncounted: false,
-                        spoiler: false,
-                    })
-                    .collect();
-                chapters.push(ChapterView {
-                    spine_idx: si,
-                    spine_href: None,
-                    label: if sec.label.trim().is_empty() {
-                        format!("Section {}", chapters.len() + 1)
-                    } else {
-                        sec.label.clone()
-                    },
-                    paragraphs: sec.paragraphs.clone(),
-                    blocks,
-                    char_count,
-                });
-            }
-        }
-
-        let mut char_freq: Vec<(char, u64)> = char_counts.into_iter().collect();
-        char_freq.sort_by_key(|a| std::cmp::Reverse(a.1));
-        char_freq.truncate(500);
-
-        let mut word_freq: Vec<(String, u64)> = token_counts.into_iter().collect();
-        word_freq.sort_by_key(|a| std::cmp::Reverse(a.1));
-        word_freq.truncate(500);
-
-        if chapters.is_empty() {
-            chapters.push(ChapterView {
-                spine_idx: 0,
-                spine_href: None,
-                label: "Chapter 1".to_owned(),
-                paragraphs: vec!["(No readable text sections found in this file.)".to_owned()],
-                blocks: vec![ChapterBlock::Paragraph {
-                    text: "(No readable text sections found in this file.)".to_owned(),
-                    para_idx: 0,
-                    uncounted: false,
-                    spoiler: false,
-                }],
-                char_count: 0,
-            });
-        }
-
-        if toc_items.is_empty() {
-            toc_items = chapters
-                .iter()
-                .enumerate()
-                .map(|(i, c)| TocItem {
-                    label: c.label.clone(),
-                    depth: 0,
-                    spine: i,
-                })
-                .collect();
-        }
-
-        let mut open = OpenBook {
-            id: id.clone(),
-            title,
-            path: path.to_path_buf(),
-            korean: book.korean,
-            format: book.format.to_owned(),
-            epub: epub_arc,
-            toc: toc_items,
-            chapters,
-            current_chapter: 0,
-            current_page: 0,
-            pending_restore_offset: None,
-            word_freq,
-            char_freq,
-            images: HashMap::new(),
-        };
-        // Always restore the saved reading place (`LeftAt`) whenever opening a book
-        // so entering the Reader via Home, Library, Book Analysis, or Shortcuts resumes
-        // where the user left off.
-        if let Some(place) = rs::left_at(&id) {
-            let spine = place.spine as usize;
-            let ch_idx = open
-                .chapters
-                .iter()
-                .position(|c| c.spine_idx == spine)
-                .or_else(|| open.chapters.iter().rposition(|c| c.spine_idx <= spine))
-                .unwrap_or_else(|| spine.min(open.chapters.len().saturating_sub(1)));
-            open.current_chapter = ch_idx;
-            open.current_page = 0;
-            open.pending_restore_offset = Some(place.offset as usize);
-            open.ensure_chapter_images(ch_idx);
-        } else {
-            open.ensure_chapter_images(0);
-        }
-        self.open_book = Some(open);
+        let need_cover = existing_id.is_none_or(|id| !self.covers.contains_key(id));
+        let (open, cover) = load_open_book_blocking(path, existing_id, title_override, need_cover)?;
+        self.install_open_book(open, cover);
         Ok(())
     }
 
@@ -880,6 +853,356 @@ fn build_book_row(
     }
 }
 
+/// Load an EPUB or TXT book off the UI thread in a single pass (`Epub::open_bounded`
+/// without double-parsing via `InputOptions::load` and without full-book bigram counting).
+pub fn load_open_book_blocking(
+    path: &Path,
+    existing_id: Option<&str>,
+    title_override: Option<&str>,
+    need_cover: bool,
+) -> Result<(OpenBook, Option<CoverAsset>), String> {
+    let id = existing_id
+        .map(str::to_owned)
+        .or_else(|| hanstat::history::file_id(path).ok())
+        .unwrap_or_else(|| format!("local:{}", path.display()));
+
+    let mut chapters = Vec::new();
+    let mut toc_items: Vec<TocItem> = Vec::new();
+    let mut epub_arc: Option<Arc<Epub>> = None;
+    let mut title_opt: Option<String> = title_override.map(str::to_owned);
+    let mut korean = false;
+    let mut format_str = if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("epub"))
+    {
+        "EPUB".to_owned()
+    } else {
+        "TXT".to_owned()
+    };
+    let mut cover_asset: Option<CoverAsset> = None;
+
+    // Single-pass open (in-memory ZIP avoids 800+ BufReader<File> seek flushes across spine chapters;
+    // still avoids double-parsing with InputOptions::load and skips count_preview_freq).
+    if let Ok(epub) = Epub::open(path, EncodingChoice::Auto, LanguageChoice::Auto) {
+        korean = epub.korean;
+        if title_opt.is_none() && !epub.title.trim().is_empty() {
+            title_opt = Some(epub.title.clone());
+        }
+        if need_cover
+            && let Some(cover_path) = &epub.cover
+            && let Some(bytes) = epub.read(cover_path)
+        {
+            cover_asset = decode_cover_bytes(&bytes);
+        }
+
+        let saved_place = rs::left_at(&id);
+        let mut sheets = SheetCache::default();
+        let mut spine_labels: HashMap<usize, String> = HashMap::new();
+        for entry in &epub.toc {
+            spine_labels
+                .entry(entry.spine)
+                .or_insert_with(|| entry.label.clone());
+            toc_items.push(TocItem {
+                label: entry.label.clone(),
+                depth: entry.depth,
+                spine: entry.spine,
+            });
+        }
+
+        let spine_len = epub.spine.len();
+        if spine_len > 8 {
+            // Lazy per-chapter DOM build: parse only the starting chapter and its immediate
+            // neighbors upfront (~1-3 ms for an 800-chapter novel), leaving remaining chapters
+            // as lightweight stubs that hydrate in the background right after the Reader opens.
+            let mut target_spine = saved_place
+                .as_ref()
+                .map(|p| (p.spine as usize).min(spine_len.saturating_sub(1)))
+                .unwrap_or(0);
+            let mut eager_set: HashSet<usize> = HashSet::new();
+            if saved_place.is_none() {
+                for probe in 0..spine_len.min(5) {
+                    let ch = build_epub_chapter_view(
+                        &epub,
+                        probe,
+                        &epub.spine[probe],
+                        spine_labels.get(&probe).map(String::as_str),
+                        korean,
+                        &mut sheets,
+                    );
+                    if !ch.blocks.is_empty() {
+                        target_spine = probe;
+                        break;
+                    }
+                }
+            }
+            eager_set.insert(target_spine);
+            if target_spine > 0 {
+                eager_set.insert(target_spine - 1);
+            }
+            if target_spine + 1 < spine_len {
+                eager_set.insert(target_spine + 1);
+            }
+            for (si, spine_path) in epub.spine.iter().enumerate() {
+                if eager_set.contains(&si) {
+                    chapters.push(build_epub_chapter_view(
+                        &epub,
+                        si,
+                        spine_path,
+                        spine_labels.get(&si).map(String::as_str),
+                        korean,
+                        &mut sheets,
+                    ));
+                } else {
+                    let label = spine_labels
+                        .get(&si)
+                        .cloned()
+                        .unwrap_or_else(|| format!("Chapter {}", si + 1));
+                    chapters.push(ChapterView {
+                        spine_idx: si,
+                        spine_href: Some(spine_path.clone()),
+                        label,
+                        paragraphs: Vec::new(),
+                        blocks: Vec::new(),
+                        char_count: 0,
+                        loaded: false,
+                    });
+                }
+            }
+            toc_items.retain(|t| t.spine < chapters.len());
+        } else {
+            let mut spine_to_chapter: HashMap<usize, usize> = HashMap::new();
+            for (si, spine_path) in epub.spine.iter().enumerate() {
+                let mut ch = build_epub_chapter_view(
+                    &epub,
+                    si,
+                    spine_path,
+                    spine_labels.get(&si).map(String::as_str),
+                    korean,
+                    &mut sheets,
+                );
+                if ch.blocks.is_empty() {
+                    continue;
+                }
+                let ch_idx = chapters.len();
+                spine_to_chapter.insert(si, ch_idx);
+                if ch.label.is_empty() {
+                    ch.label = format!("Chapter {}", ch_idx + 1);
+                }
+                chapters.push(ch);
+            }
+            toc_items.retain_mut(|t| {
+                if let Some(&mapped) = spine_to_chapter.get(&t.spine) {
+                    t.spine = mapped;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        epub_arc = Some(Arc::new(epub));
+    }
+
+    // Fallback to plain extract::Book sections only if streaming EPUB DOM produced no chapters
+    if chapters.is_empty() {
+        let book: Book = InputOptions::default().load(path, None)?;
+        korean = book.korean;
+        format_str = book.format.to_owned();
+        if title_opt.is_none() {
+            title_opt = book.title.clone();
+        }
+        if need_cover
+            && cover_asset.is_none()
+            && let Some(bytes) = &book.cover
+        {
+            cover_asset = decode_cover_bytes(bytes);
+        }
+        for (si, sec) in book.sections.iter().enumerate() {
+            let raw_chars: usize = sec.paragraphs.iter().map(|p| p.chars().count()).sum();
+            if raw_chars == 0 {
+                continue;
+            }
+            let char_count: usize = sec
+                .paragraphs
+                .iter()
+                .map(|p| crate::reader_state::count_counted_chars(p, book.korean) as usize)
+                .sum();
+            let blocks: Vec<ChapterBlock> = (0..sec.paragraphs.len())
+                .map(|i| ChapterBlock::Paragraph {
+                    para_idx: i,
+                    uncounted: false,
+                    spoiler: false,
+                })
+                .collect();
+            chapters.push(ChapterView {
+                spine_idx: si,
+                spine_href: None,
+                label: if sec.label.trim().is_empty() {
+                    format!("Section {}", chapters.len() + 1)
+                } else {
+                    sec.label.clone()
+                },
+                paragraphs: sec.paragraphs.clone(),
+                blocks,
+                char_count,
+                loaded: true,
+            });
+        }
+    }
+
+    let title = title_opt
+        .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
+        .unwrap_or_else(|| "Untitled Book".to_owned());
+
+    if chapters.is_empty() {
+        chapters.push(ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "Chapter 1".to_owned(),
+            paragraphs: vec!["(No readable text sections found in this file.)".to_owned()],
+            blocks: vec![ChapterBlock::Paragraph {
+                para_idx: 0,
+                uncounted: false,
+                spoiler: false,
+            }],
+            char_count: 0,
+            loaded: true,
+        });
+    }
+
+    if toc_items.is_empty() {
+        toc_items = chapters
+            .iter()
+            .enumerate()
+            .map(|(i, c)| TocItem {
+                label: c.label.clone(),
+                depth: 0,
+                spine: i,
+            })
+            .collect();
+    }
+
+    let chapter_prefix_chars = OpenBook::build_chapter_prefix_chars(&chapters);
+    let mut open = OpenBook {
+        id: id.clone(),
+        title,
+        path: path.to_path_buf(),
+        korean,
+        format: format_str,
+        epub: epub_arc,
+        toc: Arc::new(toc_items),
+        chapters: Arc::new(chapters),
+        chapter_prefix_chars: Arc::new(chapter_prefix_chars),
+        current_chapter: 0,
+        current_page: 0,
+        pending_restore_offset: None,
+        word_freq: Arc::new(Vec::new()),
+        char_freq: Arc::new(Vec::new()),
+        images: Arc::new(HashMap::new()),
+        image_lru: std::collections::VecDeque::new(),
+    };
+
+    if let Some(place) = rs::left_at(&id) {
+        let spine = place.spine as usize;
+        let ch_idx = open
+            .chapters
+            .iter()
+            .position(|c| c.spine_idx == spine)
+            .or_else(|| open.chapters.iter().rposition(|c| c.spine_idx <= spine))
+            .unwrap_or_else(|| spine.min(open.chapters.len().saturating_sub(1)));
+        open.current_chapter = ch_idx;
+        open.current_page = 0;
+        open.pending_restore_offset = Some(place.offset as usize);
+    } else if let Some(first_non_empty) = open
+        .chapters
+        .iter()
+        .position(|c| c.loaded && !c.blocks.is_empty())
+    {
+        open.current_chapter = first_non_empty;
+    }
+
+    Ok((open, cover_asset))
+}
+
+/// Build one EPUB chapter's flattened `ChapterView` from the open `Epub`.
+pub fn build_epub_chapter_view(
+    epub: &Epub,
+    spine_idx: usize,
+    spine_path: &str,
+    spine_label: Option<&str>,
+    korean: bool,
+    sheets: &mut SheetCache,
+) -> ChapterView {
+    let ch_dom = tree::build(epub, spine_path, sheets);
+    let mut blocks = Vec::new();
+    let mut paragraphs = Vec::new();
+    flatten_block(&ch_dom.root, false, false, &mut blocks, &mut paragraphs);
+
+    let char_count = if korean == ch_dom.korean {
+        ch_dom.han_len as usize
+    } else {
+        blocks
+            .iter()
+            .map(|b| match b {
+                ChapterBlock::Heading { text, uncounted } if !uncounted => {
+                    crate::reader_state::count_counted_chars(text, korean) as usize
+                }
+                ChapterBlock::Paragraph {
+                    para_idx,
+                    uncounted,
+                    spoiler,
+                } if !uncounted && !spoiler => paragraphs
+                    .get(*para_idx)
+                    .map(|t| crate::reader_state::count_counted_chars(t, korean) as usize)
+                    .unwrap_or(0),
+                _ => 0,
+            })
+            .sum()
+    };
+
+    let label = spine_label
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            blocks.iter().find_map(|b| match b {
+                ChapterBlock::Heading { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+        })
+        .unwrap_or_else(|| format!("Chapter {}", spine_idx + 1));
+
+    ChapterView {
+        spine_idx,
+        spine_href: Some(spine_path.to_owned()),
+        label,
+        paragraphs,
+        blocks,
+        char_count,
+        loaded: true,
+    }
+}
+
+/// Background-hydrate any remaining unloaded EPUB chapters in a single pass with a shared `SheetCache`.
+pub fn hydrate_unloaded_chapters_blocking(
+    epub: &Epub,
+    korean: bool,
+    targets: Vec<(usize, usize, String, String)>,
+) -> Vec<(usize, ChapterView)> {
+    let mut sheets = SheetCache::default();
+    let mut out = Vec::with_capacity(targets.len());
+    for (idx, spine_idx, spine_href, existing_label) in targets {
+        let ch = build_epub_chapter_view(
+            epub,
+            spine_idx,
+            &spine_href,
+            Some(existing_label.as_str()),
+            korean,
+            &mut sheets,
+        );
+        out.push((idx, ch));
+    }
+    out
+}
+
 fn count_preview_freq(
     para: &str,
     char_counts: &mut HashMap<char, u64>,
@@ -943,9 +1266,8 @@ fn flatten_block(
                 });
             } else {
                 let para_idx = out_paras.len();
-                out_paras.push(cleaned.clone());
+                out_paras.push(cleaned);
                 out_blocks.push(ChapterBlock::Paragraph {
-                    text: cleaned,
                     para_idx,
                     uncounted,
                     spoiler,
@@ -1005,16 +1327,119 @@ fn decode_chapter_image(bytes: &[u8]) -> Option<(Arc<RenderImage>, f32, f32)> {
     Some((Arc::new(RenderImage::new(vec![frame])), w, h))
 }
 
+/// Decode a batch of cached disk covers in parallel using Rayon (off the UI thread).
+pub fn decode_covers_parallel(ids: &[String]) -> Vec<(String, CoverAsset)> {
+    use rayon::prelude::*;
+    ids.par_iter()
+        .filter_map(|id| load_cover_from_disk(id).map(|asset| (id.clone(), asset)))
+        .collect()
+}
+
+fn cover_thumb_cache_path(id: &str) -> PathBuf {
+    let safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    hanstat::models::cache_dir()
+        .join("cover-thumbs")
+        .join(format!("{safe}.yth1"))
+}
+
+fn try_load_cover_thumb(path: &Path, src_len: u64, src_mtime: u64) -> Option<CoverAsset> {
+    const HEADER: usize = 4 + 8 + 8 + 12 + 8; // magic + len + mtime + rgb(3*f32) + w/h(2*u32)
+    let raw = std::fs::read(path).ok()?;
+    if raw.len() <= HEADER || &raw[0..4] != b"YTH1" {
+        return None;
+    }
+    let len = u64::from_le_bytes(raw[4..12].try_into().ok()?);
+    let mtime = u64::from_le_bytes(raw[12..20].try_into().ok()?);
+    if len != src_len || mtime != src_mtime {
+        return None;
+    }
+    let r = f32::from_le_bytes(raw[20..24].try_into().ok()?);
+    let g = f32::from_le_bytes(raw[24..28].try_into().ok()?);
+    let b = f32::from_le_bytes(raw[28..32].try_into().ok()?);
+    let w = u32::from_le_bytes(raw[32..36].try_into().ok()?);
+    let h = u32::from_le_bytes(raw[36..40].try_into().ok()?);
+    if w == 0 || h == 0 || w > 640 || h > 840 {
+        return None;
+    }
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    let bgra = zstd::bulk::decompress(&raw[HEADER..], expected).ok()?;
+    if bgra.len() != expected {
+        return None;
+    }
+    let img_buf = image::RgbaImage::from_raw(w, h, bgra)?;
+    let image = Arc::new(RenderImage::new(vec![Frame::new(img_buf)]));
+    let aura: Hsla = Rgba { r, g, b, a: 1.0 }.into();
+    Some(CoverAsset { image, aura })
+}
+
+fn save_cover_thumb(
+    path: &Path,
+    src_len: u64,
+    src_mtime: u64,
+    aura: Hsla,
+    w: u32,
+    h: u32,
+    bgra: &[u8],
+) {
+    let Ok(compressed) = zstd::bulk::compress(bgra, 1) else {
+        return;
+    };
+    let rgb = aura.to_rgb();
+    let mut buf = Vec::with_capacity(40 + compressed.len());
+    buf.extend_from_slice(b"YTH1");
+    buf.extend_from_slice(&src_len.to_le_bytes());
+    buf.extend_from_slice(&src_mtime.to_le_bytes());
+    buf.extend_from_slice(&rgb.r.to_le_bytes());
+    buf.extend_from_slice(&rgb.g.to_le_bytes());
+    buf.extend_from_slice(&rgb.b.to_le_bytes());
+    buf.extend_from_slice(&w.to_le_bytes());
+    buf.extend_from_slice(&h.to_le_bytes());
+    buf.extend_from_slice(&compressed);
+    let _ = hanstat::saver::write(path, buf);
+}
+
 fn load_cover_from_disk(id: &str) -> Option<CoverAsset> {
     let large = hanstat::history::large_cover_path(id);
     let small = hanstat::history::cover_path(id);
-    let bytes = std::fs::read(&large)
-        .or_else(|_| std::fs::read(&small))
-        .ok()?;
-    decode_cover_bytes(&bytes)
+    let src_path = if large.is_file() {
+        large
+    } else if small.is_file() {
+        small
+    } else {
+        return None;
+    };
+    let meta = std::fs::metadata(&src_path).ok()?;
+    let src_len = meta.len();
+    let src_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let thumb_path = cover_thumb_cache_path(id);
+    if let Some(hit) = try_load_cover_thumb(&thumb_path, src_len, src_mtime) {
+        return Some(hit);
+    }
+    let bytes = std::fs::read(&src_path).ok()?;
+    let (asset, w, h, bgra) = decode_cover_bytes_with_raw(&bytes)?;
+    save_cover_thumb(&thumb_path, src_len, src_mtime, asset.aura, w, h, &bgra);
+    Some(asset)
 }
 
 fn decode_cover_bytes(bytes: &[u8]) -> Option<CoverAsset> {
+    decode_cover_bytes_with_raw(bytes).map(|(a, _, _, _)| a)
+}
+
+fn decode_cover_bytes_with_raw(bytes: &[u8]) -> Option<(CoverAsset, u32, u32, Vec<u8>)> {
     let dyn_img = image::load_from_memory(bytes).ok()?;
     // Resize large covers cleanly to max 420px tall for crisp Retina & low VRAM
     let resized = if dyn_img.height() > 420 || dyn_img.width() > 320 {
@@ -1022,6 +1447,8 @@ fn decode_cover_bytes(bytes: &[u8]) -> Option<CoverAsset> {
     } else {
         dyn_img
     };
+    let w = resized.width();
+    let h = resized.height();
     let mut rgba = resized.to_rgba8();
     let aura = extract_dominant_aura(&rgba);
 
@@ -1029,9 +1456,10 @@ fn decode_cover_bytes(bytes: &[u8]) -> Option<CoverAsset> {
     for px_bytes in rgba.as_chunks_mut::<4>().0 {
         px_bytes.swap(0, 2);
     }
+    let raw_bgra = rgba.as_raw().clone();
     let frame = Frame::new(rgba);
     let image = Arc::new(RenderImage::new(vec![frame]));
-    Some(CoverAsset { image, aura })
+    Some((CoverAsset { image, aura }, w, h, raw_bgra))
 }
 
 /// Sample the cover's average vibrant colour for the Home Hero ambient glow.

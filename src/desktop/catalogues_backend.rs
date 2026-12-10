@@ -51,13 +51,32 @@ pub struct DuEntry {
     pub free: bool,
 }
 
+static DU_SESSION_CACHE: std::sync::Mutex<Option<(std::time::Instant, du_api::Session)>> =
+    std::sync::Mutex::new(None);
+
+fn invalidate_du_session_cache() {
+    if let Ok(mut g) = DU_SESSION_CACHE.lock() {
+        *g = None;
+    }
+}
+
 fn load_du_session() -> du_api::Session {
-    DU_SESSION_SLOT
+    if let Ok(g) = DU_SESSION_CACHE.lock()
+        && let Some((at, ref sess)) = *g
+        && at.elapsed() < std::time::Duration::from_secs(30)
+    {
+        return sess.clone();
+    }
+    let sess = DU_SESSION_SLOT
         .load()
         .ok()
         .flatten()
         .and_then(|s| serde_json::from_str::<du_api::Session>(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Ok(mut g) = DU_SESSION_CACHE.lock() {
+        *g = Some((std::time::Instant::now(), sess.clone()));
+    }
+    sess
 }
 
 pub fn duchinese_signed_in() -> bool {
@@ -78,6 +97,7 @@ pub fn duchinese_sign_in(email: &str, password: &str) -> Result<String, String> 
     let sess = client.session();
     let json = serde_json::to_string(&sess).map_err(|e| e.to_string())?;
     DU_SESSION_SLOT.store(&json)?;
+    invalidate_du_session_cache();
     Ok(if sess.email.is_empty() {
         "Signed in to DuChinese".to_owned()
     } else {
@@ -97,12 +117,15 @@ pub fn duchinese_sign_in_cookie(raw_cookie: &str) -> Result<String, String> {
     }
     let json = serde_json::to_string(&sess).map_err(|e| e.to_string())?;
     DU_SESSION_SLOT.store(&json)?;
+    invalidate_du_session_cache();
     Ok("DuChinese session cookie verified and saved!".to_owned())
 }
 
 #[allow(dead_code)]
 pub fn duchinese_sign_out() -> Result<(), String> {
-    DU_SESSION_SLOT.store("")
+    let res = DU_SESSION_SLOT.store("");
+    invalidate_du_session_cache();
+    res
 }
 
 fn course_to_entry(course: du_data::Course) -> DuEntry {

@@ -20,7 +20,6 @@ pub enum ButtonVariant {
     Secondary,
     Ghost,
     Danger,
-    DangerSolid,
 }
 
 /// Tactile button with inner top-edge sheen (on Primary), subtle borders, and active depression.
@@ -65,14 +64,6 @@ pub fn button(
             with_alpha(th.red, 0.36),
             th.red_ink,
             false,
-        ),
-        ButtonVariant::DangerSolid => (
-            th.red,
-            mix(th.maroon, th.red, 0.35),
-            mix(th.crust, th.red, 0.18),
-            with_alpha(th.red, 0.55),
-            th.on_accent,
-            true,
         ),
     };
 
@@ -121,7 +112,7 @@ pub fn button(
     }
 
     if let Some(ic) = leading {
-        let filled = matches!(variant, ButtonVariant::Primary | ButtonVariant::DangerSolid);
+        let filled = matches!(variant, ButtonVariant::Primary);
         el = el.child(icon(ic, 14.5, filled, fg));
     }
 

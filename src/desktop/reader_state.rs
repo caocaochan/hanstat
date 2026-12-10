@@ -259,13 +259,19 @@ pub struct SearchHit {
 }
 
 /// Search across all chapters of `book` using Traditional↔Simplified folded matching.
+#[allow(dead_code)]
 pub fn search_book(book: &OpenBook, query: &str) -> Vec<SearchHit> {
+    search_chapters(&book.chapters, query)
+}
+
+/// Search across a slice of chapters (safe to run off the UI thread with `Arc<Vec<ChapterView>>`).
+pub fn search_chapters(chapters: &[crate::store::ChapterView], query: &str) -> Vec<SearchHit> {
     let q = norm_query(query);
     if q.is_empty() {
         return Vec::new();
     }
     let mut hits = Vec::new();
-    for (ci, ch) in book.chapters.iter().enumerate() {
+    for (ci, ch) in chapters.iter().enumerate() {
         for (pi, para) in ch.paragraphs.iter().enumerate() {
             let chars: Vec<char> = para.chars().collect();
             let found = find(&chars, &q, MAX_HITS.saturating_sub(hits.len()));
@@ -305,6 +311,12 @@ fn reader_jieba() -> Option<&'static Segmenter> {
     static SEG: OnceLock<Option<Segmenter>> = OnceLock::new();
     SEG.get_or_init(|| Segmenter::new(SegmenterKind::Jieba, &[], Variant::Simplified).ok())
         .as_ref()
+}
+
+/// Pre-warm the Jieba segmenter on a background thread so the user's first
+/// Chinese hover or word-mark render never stalls the UI thread (~80–135 ms).
+pub fn prewarm_reader_jieba() {
+    let _ = reader_jieba();
 }
 
 /// Return the character length of the segmented book word starting at `byte_start` in `para`
@@ -348,32 +360,79 @@ pub fn segmented_word_len_at(para: &str, byte_start: usize, korean: bool) -> usi
 }
 
 type MarkCacheKey = (u64, usize, u8, bool, usize, usize);
+const MARK_CACHE_CAP: usize = 1024;
+
+struct MarkLruCache {
+    clock: u64,
+    entries: HashMap<MarkCacheKey, (u64, std::sync::Arc<Vec<WordMark>>)>,
+}
+
+impl MarkLruCache {
+    fn new() -> Self {
+        Self {
+            clock: 0,
+            entries: HashMap::with_capacity(256),
+        }
+    }
+
+    fn get(&mut self, key: &MarkCacheKey) -> Option<std::sync::Arc<Vec<WordMark>>> {
+        self.clock = self.clock.wrapping_add(1);
+        let tick = self.clock;
+        let entry = self.entries.get_mut(key)?;
+        entry.0 = tick;
+        Some(std::sync::Arc::clone(&entry.1))
+    }
+
+    fn insert(&mut self, key: MarkCacheKey, val: std::sync::Arc<Vec<WordMark>>) {
+        if self.entries.len() >= MARK_CACHE_CAP && !self.entries.contains_key(&key) {
+            let mut ticks: Vec<u64> = self.entries.values().map(|(t, _)| *t).collect();
+            let evict_idx = ticks.len() / 4;
+            let (_, cutoff, _) = ticks.select_nth_unstable(evict_idx);
+            let cutoff = *cutoff;
+            self.entries.retain(|_, (t, _)| *t > cutoff);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, (self.clock, val));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
 
 thread_local! {
-    static MARK_CACHE: std::cell::RefCell<HashMap<MarkCacheKey, Vec<WordMark>>> =
-        std::cell::RefCell::new(HashMap::new());
+    static MARK_CACHE: std::cell::RefCell<MarkLruCache> =
+        std::cell::RefCell::new(MarkLruCache::new());
+}
+
+static WORD_MARK_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn word_mark_cache_rev() -> u64 {
+    WORD_MARK_REV.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Clear the cached per-paragraph word marks (called when known words or user names change).
 pub fn invalidate_word_mark_cache() {
+    WORD_MARK_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     MARK_CACHE.with(|c| c.borrow_mut().clear());
 }
 
 /// Compute word-status highlights for `rendered_text` using real word segmentation
 /// (`hanstat::segment::Segmenter` Jieba for Chinese + token-joining up to 4 tokens for known
 /// compounds, eojeol scanning for Korean) and skipping user-dictionary names.
-/// Cached per paragraph in thread-local storage for instant 120 FPS rendering.
+/// Cached per paragraph in thread-local LRU storage for instant 120 FPS rendering.
 pub fn compute_word_marks(
     rendered_text: &str,
     knowledge: &Knowledge,
     user_names: &HashSet<String>,
     mode: WordHighlightMode,
     korean: bool,
-) -> Vec<WordMark> {
+) -> std::sync::Arc<Vec<WordMark>> {
     use std::hash::{Hash, Hasher};
 
+    static EMPTY_MARKS: OnceLock<std::sync::Arc<Vec<WordMark>>> = OnceLock::new();
     if mode == WordHighlightMode::Off || rendered_text.is_empty() {
-        return Vec::new();
+        return std::sync::Arc::clone(EMPTY_MARKS.get_or_init(|| std::sync::Arc::new(Vec::new())));
     }
 
     let mode_u8 = match mode {
@@ -392,7 +451,7 @@ pub fn compute_word_marks(
         user_names.len(),
     );
 
-    if let Some(hit) = MARK_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+    if let Some(hit) = MARK_CACHE.with(|c| c.borrow_mut().get(&key)) {
         return hit;
     }
 
@@ -524,14 +583,11 @@ pub fn compute_word_marks(
         }
     }
 
+    let arc_out = std::sync::Arc::new(out);
     MARK_CACHE.with(|c| {
-        let mut map = c.borrow_mut();
-        if map.len() > 256 {
-            map.clear();
-        }
-        map.insert(key, out.clone());
+        c.borrow_mut().insert(key, std::sync::Arc::clone(&arc_out));
     });
-    out
+    arc_out
 }
 
 /// Live reading timer for the current GPUI Reader session.
@@ -663,8 +719,8 @@ impl BottomBarConfig {
 }
 
 /// Drop-in representation of `%LOCALAPPDATA%\hanstat\reader.json`.
-/// Unknown fields (`tts`, `vn`, `words`, `positions`, `body_weights`, `quote_*`,
-/// etc.) are preserved round-trip so existing users never lose any Reader setting.
+/// Unknown fields (`tts`, `words`, `positions`, `quote_*`, etc.) are preserved
+/// round-trip so existing users never lose any Reader setting.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReaderPrefs {
@@ -674,6 +730,8 @@ pub struct ReaderPrefs {
     pub ko_serif: Option<String>,
     pub ko_sans: Option<String>,
     pub sans_default: bool,
+    /// Normal body weight, remembered independently per canonical font family name.
+    pub body_weights: std::collections::BTreeMap<String, u16>,
     pub size: f32,
     pub line_spacing: f32,
     pub paragraph_spacing: Option<f32>,
@@ -703,6 +761,7 @@ impl Default for ReaderPrefs {
             ko_serif: None,
             ko_sans: None,
             sans_default: false,
+            body_weights: std::collections::BTreeMap::new(),
             size: 20.0,
             line_spacing: 1.75,
             paragraph_spacing: None,
@@ -731,19 +790,42 @@ impl ReaderPrefs {
 
     pub fn load() -> Self {
         let p = Self::path();
-        std::fs::read_to_string(&p)
+        hanstat::saver::read(&p)
             .ok()
-            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
+            .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
             .unwrap_or_default()
     }
 
     pub fn save(&self) {
         let p = Self::path();
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            let _ = hanstat::saver::write(&p, json);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(p, json);
+    }
+
+    /// Look up the saved body weight for `family_name` (exact key first, then case-insensitive).
+    pub fn body_weight_for(&self, family_name: &str) -> Option<u16> {
+        self.body_weights.get(family_name).copied().or_else(|| {
+            self.body_weights
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(family_name))
+                .map(|(_, &w)| w)
+        })
+    }
+
+    /// Save (or clear with `None`) the body weight for `family_name`.
+    pub fn set_body_weight(&mut self, family_name: &str, weight: Option<u16>) {
+        let stale_keys: Vec<String> = self
+            .body_weights
+            .keys()
+            .filter(|k| k.eq_ignore_ascii_case(family_name))
+            .cloned()
+            .collect();
+        for k in stale_keys {
+            self.body_weights.remove(&k);
+        }
+        if let Some(w) = weight {
+            self.body_weights.insert(family_name.to_owned(), w);
         }
     }
 }
@@ -976,11 +1058,15 @@ pub fn paginate_chapter(
                 cur_h += img_h + para_gap;
             }
             ChapterBlock::Paragraph {
-                text,
                 para_idx,
                 uncounted,
                 spoiler,
             } => {
+                let text = chapter
+                    .paragraphs
+                    .get(*para_idx)
+                    .map(String::as_str)
+                    .unwrap_or("");
                 if *spoiler {
                     let trans_size = (font_size * 0.80).clamp(13.5, 19.5);
                     let trans_lh = (trans_size * 1.52).round();
@@ -996,7 +1082,7 @@ pub fn paginate_chapter(
                         );
                     }
                     cur_items.push(PageItem::Paragraph {
-                        text: text.clone(),
+                        text: text.to_owned(),
                         para_idx: *para_idx,
                         indent: false,
                         uncounted: *uncounted,
@@ -1006,7 +1092,7 @@ pub fn paginate_chapter(
                     continue;
                 }
 
-                let mut remaining = text.clone();
+                let mut remaining = text.to_owned();
                 let mut indent = true;
                 while !remaining.is_empty() {
                     let lines_needed =
@@ -1127,11 +1213,8 @@ mod tests {
         let paras: Vec<String> = (0..30)
             .map(|i| format!("第{i}段：暑假前的日子一眨眼就过去了，我们在教室领取成绩单。"))
             .collect();
-        let blocks: Vec<ChapterBlock> = paras
-            .iter()
-            .enumerate()
-            .map(|(i, p)| ChapterBlock::Paragraph {
-                text: p.clone(),
+        let blocks: Vec<ChapterBlock> = (0..paras.len())
+            .map(|i| ChapterBlock::Paragraph {
                 para_idx: i,
                 uncounted: false,
                 spoiler: false,
@@ -1144,6 +1227,7 @@ mod tests {
             paragraphs: paras,
             blocks,
             char_count: 800,
+            loaded: true,
         };
         let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75);
         assert!(

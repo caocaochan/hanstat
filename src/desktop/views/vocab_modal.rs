@@ -21,13 +21,18 @@ use crate::components::{
 use crate::icons::{Icon, icon};
 use crate::store::fmt_int;
 use crate::theme::{YeduTheme, with_alpha};
-use gpui::{Context, CursorStyle, Div, FontWeight, div, prelude::*, px};
+use gpui::{Context, CursorStyle, Div, FontWeight, Window, div, prelude::*, px};
 use hanstat::anki;
 use hanstat::known;
 use hanstat::korean;
 use hanstat::reading_stats as rs;
 
-pub fn render_vocab_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+pub fn render_vocab_modal(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let ko = app.vocab_korean;
     let pages: &[(VocabPage, &'static str)] = &[
         (VocabPage::Overview, "Known words"),
@@ -128,7 +133,7 @@ pub fn render_vocab_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
 
     let content: Div = match app.vocab_page {
         VocabPage::Overview => render_overview(app, ko, th, cx),
-        VocabPage::Anki => render_anki(app, th, cx),
+        VocabPage::Anki => render_anki(app, th, window, cx),
         VocabPage::Levels => render_levels(app, ko, th, cx),
         VocabPage::Lists => render_lists(app, ko, th, cx),
         VocabPage::Manual => render_manual(app, ko, th, cx),
@@ -383,9 +388,65 @@ fn render_overview(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yed
     col
 }
 
-fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let (anki_s, _) = anki::Settings::load();
-    let profiles = anki::find_profiles();
+type AnkiViewCacheEntry = (
+    std::time::Instant,
+    anki::Settings,
+    std::sync::Arc<Vec<anki::Profile>>,
+);
+static ANKI_VIEW_CACHE: std::sync::Mutex<Option<AnkiViewCacheEntry>> = std::sync::Mutex::new(None);
+static USER_DICT_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>> =
+    std::sync::Mutex::new(None);
+
+pub fn invalidate_anki_view_cache() {
+    if let Ok(mut g) = ANKI_VIEW_CACHE.lock() {
+        *g = None;
+    }
+}
+
+pub fn invalidate_user_dict_cache() {
+    if let Ok(mut g) = USER_DICT_CACHE.lock() {
+        *g = None;
+    }
+}
+
+pub fn cached_anki_settings_and_profiles() -> (anki::Settings, std::sync::Arc<Vec<anki::Profile>>) {
+    if let Ok(g) = ANKI_VIEW_CACHE.lock()
+        && let Some((ts, s, p)) = g.as_ref()
+        && ts.elapsed() < std::time::Duration::from_secs(15)
+    {
+        return (s.clone(), std::sync::Arc::clone(p));
+    }
+    let (s, _) = anki::Settings::load();
+    let p = std::sync::Arc::new(anki::find_profiles());
+    if let Ok(mut g) = ANKI_VIEW_CACHE.lock() {
+        *g = Some((
+            std::time::Instant::now(),
+            s.clone(),
+            std::sync::Arc::clone(&p),
+        ));
+    }
+    (s, p)
+}
+
+fn cached_user_dict_words() -> Vec<String> {
+    if let Ok(g) = USER_DICT_CACHE.lock()
+        && let Some((ts, words)) = g.as_ref()
+        && ts.elapsed() < std::time::Duration::from_secs(10)
+    {
+        return words.clone();
+    }
+    let words = hanstat::load_user_dict().0;
+    if let Ok(mut g) = USER_DICT_CACHE.lock() {
+        *g = Some((std::time::Instant::now(), words.clone()));
+    }
+    words
+}
+
+fn render_anki(app: &YeduApp, th: &YeduTheme, window: &Window, cx: &mut Context<YeduApp>) -> Div {
+    let (anki_s, profiles) = cached_anki_settings_and_profiles();
+    let path_el = app.anki_path_input.update(cx, |inp, cx| {
+        inp.render_with_theme(th, window, cx).into_any_element()
+    });
 
     let mut profile_row = div().flex().flex_wrap().gap(px(6.0));
     for (i, prof) in profiles.iter().enumerate() {
@@ -408,12 +469,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
             .px(px(10.0))
             .text_size(th.sz(12.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let (mut s, _) = anki::Settings::load();
-                s.collection = Some(p_path.clone());
-                s.enabled = true;
-                let _ = s.save();
-                this.reload_anki_info(cx);
-                this.push_toast("Anki profile selected", cx);
+                this.set_anki_collection_path(&p_path.to_string_lossy(), cx);
             })),
         );
     }
@@ -451,6 +507,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                                             let (mut s, _) = anki::Settings::load();
                                             s.enabled = !s.enabled;
                                             let _ = s.save();
+                invalidate_anki_view_cache();
                                             this.trigger_library_recompute(cx);
                                         }),
                                     ),
@@ -472,19 +529,64 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                             .child(profile_row),
                     )
                 })
+                .when(profiles.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(th.sz(12.0))
+                            .text_color(th.muted)
+                            .child("No Anki profile detected in the default folder. Anki is optional — or paste/browse your custom collection.anki2 path below."),
+                    )
+                })
                 .child(
                     div()
-                        .w_full()
-                        .text_size(th.sz(12.0))
-                        .text_color(th.subtext1)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().min_w_0().child(path_el))
                         .child(
-                            anki_s
-                                .collection
-                                .as_ref()
-                                .map(|p| format!("Collection: {}", p.display()))
-                                .unwrap_or_else(|| "No collection.anki2 selected yet.".to_owned()),
-                        ),
+                            button(
+                                "btn-anki-apply-path",
+                                "Apply",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(12.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let val = this.anki_path_input.read(cx).value.clone();
+                                this.set_anki_collection_path(&val, cx);
+                            })),
+                        )
+                        .when(anki_s.collection.is_some(), |d| {
+                            d.child(
+                                button(
+                                    "btn-anki-clear-path",
+                                    "Clear",
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(px(32.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(12.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_anki_collection_path(cx);
+                                })),
+                            )
+                        }),
                 )
+                .when_some(app.anki_error.clone(), |d, err| {
+                    d.child(
+                        div()
+                            .text_size(th.sz(12.0))
+                            .text_color(th.red_ink)
+                            .child(format!("Could not open collection: {err}")),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -581,6 +683,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                                     let (mut s, _) = anki::Settings::load();
                                     s.include_suspended = !s.include_suspended;
                                     let _ = s.save();
+                invalidate_anki_view_cache();
                                     this.trigger_library_recompute(cx);
                                 }),
                             ),
@@ -631,6 +734,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                                                         let (mut s, _) = anki::Settings::load();
                                                         s.mature_stability_days = 14;
                                                         let _ = s.save();
+                invalidate_anki_view_cache();
                                                         this.trigger_library_recompute(cx);
                                                     })),
                                             )
@@ -640,6 +744,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                                                         let (mut s, _) = anki::Settings::load();
                                                         s.mature_stability_days = 21;
                                                         let _ = s.save();
+                invalidate_anki_view_cache();
                                                         this.trigger_library_recompute(cx);
                                                     })),
                                             )
@@ -649,6 +754,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                                                         let (mut s, _) = anki::Settings::load();
                                                         s.mature_stability_days = 30;
                                                         let _ = s.save();
+                invalidate_anki_view_cache();
                                                         this.trigger_library_recompute(cx);
                                                     })),
                                             )
@@ -658,6 +764,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                                                         let (mut s, _) = anki::Settings::load();
                                                         s.mature_stability_days = 60;
                                                         let _ = s.save();
+                invalidate_anki_view_cache();
                                                         this.trigger_library_recompute(cx);
                                                     })),
                                             ),
@@ -669,6 +776,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                                             let (mut s, _) = anki::Settings::load();
                                             s.mature_by_stability = !s.mature_by_stability;
                                             let _ = s.save();
+                invalidate_anki_view_cache();
                                             this.trigger_library_recompute(cx);
                                         })),
                                 ),
@@ -702,6 +810,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                     let cur = s.deck_selected(&d_clone);
                     s.set_deck(&d_clone, !cur);
                     let _ = s.save();
+                    invalidate_anki_view_cache();
                     this.trigger_library_recompute(cx);
                 })),
             );
@@ -735,6 +844,7 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                         let cur = s.field_selected(&nt_clone, &f_clone);
                         s.set_field(&nt_clone, &f_clone, !cur);
                         let _ = s.save();
+                        invalidate_anki_view_cache();
                         this.trigger_library_recompute(cx);
                     })),
                 );
@@ -1168,88 +1278,238 @@ fn render_lists(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduAp
 }
 
 fn render_manual(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let marked = if ko {
-        &app.store.known.korean.marked
+    let marked: Vec<String> = if ko {
+        app.store.known.korean.marked.clone()
     } else {
-        &app.store.known.marked
+        app.store.known.marked.clone()
     };
-    let unknown = if ko {
-        &app.store.known.korean.unknown
+    let unknown: Vec<String> = if ko {
+        app.store.known.korean.unknown.clone()
     } else {
-        &app.store.known.unknown
+        app.store.known.unknown.clone()
+    };
+    const CHIPS_PER_ROW: usize = 5;
+
+    let chips: gpui::AnyElement = if marked.len() > 25 {
+        let row_count = marked.len().div_ceil(CHIPS_PER_ROW);
+        let list_h = ((row_count as f32) * 34.0).min(260.0);
+        let marked_arc = std::sync::Arc::new(marked.clone());
+        let th_c = *th;
+        let ent = cx.entity().clone();
+        gpui::uniform_list(
+            "vocab-manual-marked-list",
+            row_count,
+            move |range, _win, _cx| {
+                let mut out = Vec::with_capacity(range.len());
+                for r in range {
+                    let start = r * CHIPS_PER_ROW;
+                    let end = (start + CHIPS_PER_ROW).min(marked_arc.len());
+                    let mut row_el = div()
+                        .w_full()
+                        .pb(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0));
+                    for (offset, w) in marked_arc[start..end].iter().enumerate() {
+                        let i = start + offset;
+                        let w_del = w.clone();
+                        let ent_c = ent.clone();
+                        row_el = row_el.child(
+                            div()
+                                .id(("man-word", i))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded(px(7.0))
+                                .bg(th_c.mantle)
+                                .border_1()
+                                .border_color(th_c.hairline)
+                                .text_size(th_c.sz(13.0))
+                                .text_color(th_c.text)
+                                .child(w.clone())
+                                .child(
+                                    div()
+                                        .id(("man-del", i))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(move |_, _, cx| {
+                                            ent_c.update(cx, |this, cx| {
+                                                if ko {
+                                                    this.store
+                                                        .known
+                                                        .korean
+                                                        .marked
+                                                        .retain(|x| x != &w_del);
+                                                } else {
+                                                    this.store.known.marked.retain(|x| x != &w_del);
+                                                }
+                                                let _ = this.store.known.save();
+                                                this.trigger_library_recompute(cx);
+                                            });
+                                        })
+                                        .child(icon(Icon::X, 11.0, false, th_c.muted)),
+                                ),
+                        );
+                    }
+                    out.push(row_el.into_any_element());
+                }
+                out
+            },
+        )
+        .w_full()
+        .h(px(list_h))
+        .into_any_element()
+    } else {
+        let mut chips = div().flex().flex_wrap().gap(px(6.0));
+        for (i, w) in marked.iter().enumerate() {
+            let w_del = w.clone();
+            chips = chips.child(
+                div()
+                    .id(("man-word", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(9.0))
+                    .py(px(4.0))
+                    .rounded(px(7.0))
+                    .bg(th.mantle)
+                    .border_1()
+                    .border_color(th.hairline)
+                    .text_size(th.sz(13.0))
+                    .text_color(th.text)
+                    .child(w.clone())
+                    .child(
+                        div()
+                            .id(("man-del", i))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if ko {
+                                    this.store.known.korean.marked.retain(|x| x != &w_del);
+                                } else {
+                                    this.store.known.marked.retain(|x| x != &w_del);
+                                }
+                                let _ = this.store.known.save();
+                                this.trigger_library_recompute(cx);
+                            }))
+                            .child(icon(Icon::X, 11.0, false, th.muted)),
+                    ),
+            );
+        }
+        chips.into_any_element()
     };
 
-    let mut chips = div().flex().flex_wrap().gap(px(6.0));
-    for (i, w) in marked.iter().enumerate() {
-        let w_del = w.clone();
-        chips = chips.child(
-            div()
-                .id(("man-word", i))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(7.0))
-                .bg(th.mantle)
-                .border_1()
-                .border_color(th.hairline)
-                .text_size(th.sz(13.0))
-                .text_color(th.text)
-                .child(w.clone())
-                .child(
-                    div()
-                        .id(("man-del", i))
-                        .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if ko {
-                                this.store.known.korean.marked.retain(|x| x != &w_del);
-                            } else {
-                                this.store.known.marked.retain(|x| x != &w_del);
-                            }
-                            let _ = this.store.known.save();
-                            this.trigger_library_recompute(cx);
-                        }))
-                        .child(icon(Icon::X, 11.0, false, th.muted)),
-                ),
-        );
-    }
-
-    let mut unk_chips = div().flex().flex_wrap().gap(px(6.0));
-    for (i, w) in unknown.iter().enumerate() {
-        let w_del = w.clone();
-        unk_chips = unk_chips.child(
-            div()
-                .id(("unk-word", i))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(7.0))
-                .bg(with_alpha(th.red, 0.12))
-                .border_1()
-                .border_color(with_alpha(th.red, 0.35))
-                .text_size(th.sz(13.0))
-                .text_color(th.red_ink)
-                .child(w.clone())
-                .child(
-                    div()
-                        .id(("unk-del", i))
-                        .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if ko {
-                                this.store.known.korean.unknown.retain(|x| x != &w_del);
-                            } else {
-                                this.store.known.unknown.retain(|x| x != &w_del);
-                            }
-                            let _ = this.store.known.save();
-                            this.trigger_library_recompute(cx);
-                        }))
-                        .child(icon(Icon::X, 11.0, false, th.red_ink)),
-                ),
-        );
-    }
+    let unk_chips: gpui::AnyElement = if unknown.len() > 25 {
+        let row_count = unknown.len().div_ceil(CHIPS_PER_ROW);
+        let list_h = ((row_count as f32) * 34.0).min(220.0);
+        let unk_arc = std::sync::Arc::new(unknown.clone());
+        let th_c = *th;
+        let ent = cx.entity().clone();
+        gpui::uniform_list(
+            "vocab-manual-unknown-list",
+            row_count,
+            move |range, _win, _cx| {
+                let mut out = Vec::with_capacity(range.len());
+                for r in range {
+                    let start = r * CHIPS_PER_ROW;
+                    let end = (start + CHIPS_PER_ROW).min(unk_arc.len());
+                    let mut row_el = div()
+                        .w_full()
+                        .pb(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0));
+                    for (offset, w) in unk_arc[start..end].iter().enumerate() {
+                        let i = start + offset;
+                        let w_del = w.clone();
+                        let ent_c = ent.clone();
+                        row_el = row_el.child(
+                            div()
+                                .id(("unk-word", i))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded(px(7.0))
+                                .bg(with_alpha(th_c.red, 0.12))
+                                .border_1()
+                                .border_color(with_alpha(th_c.red, 0.35))
+                                .text_size(th_c.sz(13.0))
+                                .text_color(th_c.red_ink)
+                                .child(w.clone())
+                                .child(
+                                    div()
+                                        .id(("unk-del", i))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(move |_, _, cx| {
+                                            ent_c.update(cx, |this, cx| {
+                                                if ko {
+                                                    this.store
+                                                        .known
+                                                        .korean
+                                                        .unknown
+                                                        .retain(|x| x != &w_del);
+                                                } else {
+                                                    this.store
+                                                        .known
+                                                        .unknown
+                                                        .retain(|x| x != &w_del);
+                                                }
+                                                let _ = this.store.known.save();
+                                                this.trigger_library_recompute(cx);
+                                            });
+                                        })
+                                        .child(icon(Icon::X, 11.0, false, th_c.red_ink)),
+                                ),
+                        );
+                    }
+                    out.push(row_el.into_any_element());
+                }
+                out
+            },
+        )
+        .w_full()
+        .h(px(list_h))
+        .into_any_element()
+    } else {
+        let mut unk_chips = div().flex().flex_wrap().gap(px(6.0));
+        for (i, w) in unknown.iter().enumerate() {
+            let w_del = w.clone();
+            unk_chips = unk_chips.child(
+                div()
+                    .id(("unk-word", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(9.0))
+                    .py(px(4.0))
+                    .rounded(px(7.0))
+                    .bg(with_alpha(th.red, 0.12))
+                    .border_1()
+                    .border_color(with_alpha(th.red, 0.35))
+                    .text_size(th.sz(13.0))
+                    .text_color(th.red_ink)
+                    .child(w.clone())
+                    .child(
+                        div()
+                            .id(("unk-del", i))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if ko {
+                                    this.store.known.korean.unknown.retain(|x| x != &w_del);
+                                } else {
+                                    this.store.known.unknown.retain(|x| x != &w_del);
+                                }
+                                let _ = this.store.known.save();
+                                this.trigger_library_recompute(cx);
+                            }))
+                            .child(icon(Icon::X, 11.0, false, th.red_ink)),
+                    ),
+            );
+        }
+        unk_chips.into_any_element()
+    };
 
     let mut col = div().flex().flex_col().gap(px(14.0)).child(
         card(th)
@@ -1447,10 +1707,11 @@ fn render_learned(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yedu
     let mut root = div().flex().flex_col().gap(px(14.0)).child(c);
 
     // Show words taught by books marked read (with option to take back / exclude)
+    let mut learned_seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut learned_words: Vec<String> = Vec::new();
     for rb in &books {
         for w in &rb.words {
-            if !taken_back.contains(w) && !learned_words.contains(w) {
+            if !taken_back.contains(w) && learned_seen.insert(w.as_str()) {
                 learned_words.push(w.clone());
             }
         }
@@ -1662,98 +1923,144 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
                 .child("No lookup history matches the current filter."),
         );
     } else {
-        for (i, l) in lookups.iter().enumerate() {
-            let w_mark = l.word.clone();
-            let w_forget = l.word.clone();
-            let is_marked = marked_set.contains(l.word.as_str());
-            c = c.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(7.0))
-                    .bg(th.mantle)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .text_size(th.sz(14.0))
-                                    .text_color(th.text)
-                                    .child(l.word.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(th.sz(11.5))
-                                    .text_color(th.muted)
-                                    .child(format!("{}×", l.count)),
-                            )
-                            .when(is_marked, |d| {
-                                d.child(pill_badge("Known", th.green, th.green_ink, th.dark))
-                            }),
+        let row_data: std::sync::Arc<Vec<(String, u32, bool)>> = std::sync::Arc::new(
+            lookups
+                .iter()
+                .map(|l| {
+                    (
+                        l.word.clone(),
+                        l.count,
+                        marked_set.contains(l.word.as_str()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .when(!is_marked, |d| {
-                                d.child(
-                                    button(
-                                        ("lu-mark", i),
-                                        "+ Known",
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        th,
-                                    )
-                                    .h(px(24.0))
-                                    .px(px(8.0))
-                                    .text_size(th.sz(11.5))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if ko {
-                                                this.store.known.mark_korean(&w_mark, true);
-                                                let _ = this.store.known.save();
-                                                this.trigger_library_recompute(cx);
-                                                this.push_toast(
-                                                    format!("Marked “{w_mark}” known"),
-                                                    cx,
-                                                );
-                                            } else {
-                                                this.mark_word_known(&w_mark, cx);
-                                            }
-                                        },
-                                    )),
+                })
+                .collect(),
+        );
+        let total = row_data.len();
+        let list_h = ((total as f32) * 42.0).min(420.0);
+        let th_c = *th;
+        let ent = cx.entity().clone();
+        let list_el = gpui::uniform_list("vocab-looked-up-list", total, move |range, _win, _cx| {
+            let mut out = Vec::with_capacity(range.len());
+            for i in range {
+                let Some((word, count, is_marked)) = row_data.get(i) else {
+                    continue;
+                };
+                let w_mark = word.clone();
+                let w_forget = word.clone();
+                let is_marked = *is_marked;
+                let ent_mark = ent.clone();
+                let ent_forget = ent.clone();
+                out.push(
+                    div()
+                        .w_full()
+                        .pb(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(7.0))
+                                .bg(th_c.mantle)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .text_size(th_c.sz(14.0))
+                                                .text_color(th_c.text)
+                                                .child(word.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(th_c.sz(11.5))
+                                                .text_color(th_c.muted)
+                                                .child(format!("{count}×")),
+                                        )
+                                        .when(is_marked, |d| {
+                                            d.child(pill_badge(
+                                                "Known",
+                                                th_c.green,
+                                                th_c.green_ink,
+                                                th_c.dark,
+                                            ))
+                                        }),
                                 )
-                            })
-                            .child(
-                                button(
-                                    ("lu-forget", i),
-                                    "Forget",
-                                    None,
-                                    ButtonVariant::Ghost,
-                                    false,
-                                    th,
-                                )
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .text_size(th.sz(11.5))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        rs::forget_lookup(&w_forget, ko);
-                                        let _ = rs::save();
-                                        this.push_toast(format!("Forgot lookup “{w_forget}”"), cx);
-                                    },
-                                )),
-                            ),
-                    ),
-            );
-        }
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .when(!is_marked, |d| {
+                                            d.child(
+                                                button(
+                                                    ("lu-mark", i),
+                                                    "+ Known",
+                                                    None,
+                                                    ButtonVariant::Secondary,
+                                                    false,
+                                                    &th_c,
+                                                )
+                                                .h(px(24.0))
+                                                .px(px(8.0))
+                                                .text_size(th_c.sz(11.5))
+                                                .on_click(move |_, _, cx| {
+                                                    ent_mark.update(cx, |this, cx| {
+                                                        if ko {
+                                                            this.store
+                                                                .known
+                                                                .mark_korean(&w_mark, true);
+                                                            let _ = this.store.known.save();
+                                                            this.trigger_library_recompute(cx);
+                                                            this.push_toast(
+                                                                format!("Marked “{w_mark}” known"),
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            this.mark_word_known(&w_mark, cx);
+                                                        }
+                                                    });
+                                                }),
+                                            )
+                                        })
+                                        .child(
+                                            button(
+                                                ("lu-forget", i),
+                                                "Forget",
+                                                None,
+                                                ButtonVariant::Ghost,
+                                                false,
+                                                &th_c,
+                                            )
+                                            .h(px(24.0))
+                                            .px(px(8.0))
+                                            .text_size(th_c.sz(11.5))
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    ent_forget.update(cx, |this, cx| {
+                                                        rs::forget_lookup(&w_forget, ko);
+                                                        let _ = rs::save();
+                                                        this.push_toast(
+                                                            format!("Forgot lookup “{w_forget}”"),
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+            out
+        })
+        .w_full()
+        .h(px(list_h));
+        c = c.child(list_el);
     }
     c
 }
@@ -1762,45 +2069,125 @@ fn render_names(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduAp
     let names: Vec<String> = if ko {
         app.store.known.korean.names.clone()
     } else {
-        hanstat::load_user_dict().0
+        cached_user_dict_words()
     };
-    let mut chips = div().flex().flex_wrap().gap(px(6.0));
-    for (i, w) in names.iter().enumerate() {
-        let w_del = w.clone();
-        chips = chips.child(
-            div()
-                .id(("name-chip", i))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(7.0))
-                .bg(th.mantle)
-                .border_1()
-                .border_color(th.hairline)
-                .text_size(th.sz(13.0))
-                .text_color(th.text)
-                .child(w.clone())
-                .child(
-                    div()
-                        .id(("name-del", i))
-                        .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if ko {
-                                this.store.known.korean.names.retain(|x| x != &w_del);
-                                let _ = this.store.known.save();
-                            } else {
-                                let (mut cur, _) = hanstat::load_user_dict();
-                                cur.retain(|x| x != &w_del);
-                                let _ = hanstat::save_user_dict(&cur);
-                            }
-                            this.push_toast(format!("Removed “{w_del}” from Names & terms"), cx);
-                        }))
-                        .child(icon(Icon::X, 11.0, false, th.muted)),
-                ),
-        );
-    }
+    const CHIPS_PER_ROW: usize = 5;
+    let chips: gpui::AnyElement = if names.len() > 25 {
+        let row_count = names.len().div_ceil(CHIPS_PER_ROW);
+        let list_h = ((row_count as f32) * 34.0).min(300.0);
+        let names_arc = std::sync::Arc::new(names.clone());
+        let th_c = *th;
+        let ent = cx.entity().clone();
+        gpui::uniform_list("vocab-names-list", row_count, move |range, _win, _cx| {
+            let mut out = Vec::with_capacity(range.len());
+            for r in range {
+                let start = r * CHIPS_PER_ROW;
+                let end = (start + CHIPS_PER_ROW).min(names_arc.len());
+                let mut row_el = div()
+                    .w_full()
+                    .pb(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0));
+                for (offset, w) in names_arc[start..end].iter().enumerate() {
+                    let i = start + offset;
+                    let w_del = w.clone();
+                    let ent_c = ent.clone();
+                    row_el = row_el.child(
+                        div()
+                            .id(("name-chip", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(9.0))
+                            .py(px(4.0))
+                            .rounded(px(7.0))
+                            .bg(th_c.mantle)
+                            .border_1()
+                            .border_color(th_c.hairline)
+                            .text_size(th_c.sz(13.0))
+                            .text_color(th_c.text)
+                            .child(w.clone())
+                            .child(
+                                div()
+                                    .id(("name-del", i))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(move |_, _, cx| {
+                                        ent_c.update(cx, |this, cx| {
+                                            if ko {
+                                                this.store
+                                                    .known
+                                                    .korean
+                                                    .names
+                                                    .retain(|x| x != &w_del);
+                                                let _ = this.store.known.save();
+                                            } else {
+                                                let (mut cur, _) = hanstat::load_user_dict();
+                                                cur.retain(|x| x != &w_del);
+                                                let _ = hanstat::save_user_dict(&cur);
+                                                invalidate_user_dict_cache();
+                                            }
+                                            this.push_toast(
+                                                format!("Removed “{w_del}” from Names & terms"),
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child(icon(Icon::X, 11.0, false, th_c.muted)),
+                            ),
+                    );
+                }
+                out.push(row_el.into_any_element());
+            }
+            out
+        })
+        .w_full()
+        .h(px(list_h))
+        .into_any_element()
+    } else {
+        let mut chips = div().flex().flex_wrap().gap(px(6.0));
+        for (i, w) in names.iter().enumerate() {
+            let w_del = w.clone();
+            chips = chips.child(
+                div()
+                    .id(("name-chip", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(9.0))
+                    .py(px(4.0))
+                    .rounded(px(7.0))
+                    .bg(th.mantle)
+                    .border_1()
+                    .border_color(th.hairline)
+                    .text_size(th.sz(13.0))
+                    .text_color(th.text)
+                    .child(w.clone())
+                    .child(
+                        div()
+                            .id(("name-del", i))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if ko {
+                                    this.store.known.korean.names.retain(|x| x != &w_del);
+                                    let _ = this.store.known.save();
+                                } else {
+                                    let (mut cur, _) = hanstat::load_user_dict();
+                                    cur.retain(|x| x != &w_del);
+                                    let _ = hanstat::save_user_dict(&cur);
+                                    invalidate_user_dict_cache();
+                                }
+                                this.push_toast(
+                                    format!("Removed “{w_del}” from Names & terms"),
+                                    cx,
+                                );
+                            }))
+                            .child(icon(Icon::X, 11.0, false, th.muted)),
+                    ),
+            );
+        }
+        chips.into_any_element()
+    };
 
     card(th)
         .p(px(18.0))
@@ -1854,6 +2241,7 @@ fn render_names(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduAp
                                             let _ = this.store.known.save();
                                         } else {
                                             let _ = hanstat::save_user_dict(&[]);
+                                            invalidate_user_dict_cache();
                                         }
                                         this.push_toast("Removed all custom names & terms", cx);
                                     },
@@ -1904,6 +2292,7 @@ fn render_names(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduAp
                                 if !cur.contains(&text) {
                                     cur.push(text.clone());
                                     let _ = hanstat::save_user_dict(&cur);
+                                    invalidate_user_dict_cache();
                                 }
                             }
                             this.add_word_input.update(cx, |inp, cx| inp.clear(win, cx));
@@ -1951,6 +2340,7 @@ fn render_matching(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> 
                         let (mut anki_s, _) = anki::Settings::load();
                         anki_s.match_across_scripts = this.fold_trad_simp;
                         let _ = anki_s.save();
+                        invalidate_anki_view_cache();
                         this.trigger_library_recompute(cx);
                         this.push_toast(
                             if this.fold_trad_simp {

@@ -1054,6 +1054,11 @@ pub fn set_left_at(id: &str, spine: usize, offset: usize, source: Option<u32>) {
         s.places_dirty.insert(id.to_owned());
         s.places_removed.remove(id);
         s.revision += 1;
+        let rev = s.revision;
+        // Updating reading place does not change sessions or reading speed.
+        for slot in s.speed.iter_mut().flatten() {
+            slot.0 = rev;
+        }
     }
 }
 
@@ -1100,6 +1105,11 @@ pub fn looked_up(word: &str, book: &str, now: u64, korean: bool) -> bool {
     s.lookups_removed.remove(&key);
     s.lookups_dirty.insert(key);
     s.revision += 1;
+    let rev = s.revision;
+    // Counting a lookup does not change sessions or reading speed.
+    for slot in s.speed.iter_mut().flatten() {
+        slot.0 = rev;
+    }
     true
 }
 

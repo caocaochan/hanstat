@@ -179,8 +179,8 @@ impl PopupConfig {
 
     pub fn load() -> Self {
         let p = Self::path();
-        if let Ok(raw) = std::fs::read_to_string(&p)
-            && let Ok(cfg) = serde_json::from_str::<Self>(&raw)
+        if let Ok(bytes) = hanstat::saver::read(&p)
+            && let Ok(cfg) = serde_json::from_slice::<Self>(&bytes)
         {
             return cfg;
         }
@@ -189,23 +189,35 @@ impl PopupConfig {
 
     pub fn save(&self) {
         let p = Self::path();
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(p, json);
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            let _ = hanstat::saver::write(&p, json);
         }
     }
 }
 
 /// One parsed dictionary section inside a lookup group.
+/// One parsed dictionary section inside a lookup group.
 #[derive(Clone, Debug)]
 pub struct DictEntry {
+    pub dict_idx: usize,
     pub dict_title: String,
     pub collapsed: bool,
     pub definitions: Vec<String>,
+    /// Raw glossary JSON strings kept for collapsed dictionaries so we skip
+    /// structured-content parsing until the user actually expands the entry.
+    pub raw_glossaries: Vec<String>,
+    pub lines_loaded: bool,
     /// Structured, CSS-styled lines parsed by `crate::gloss` (lists, pills, colors, `<details>`).
     pub lines: Vec<crate::gloss::GlossLine>,
+}
+
+/// Cached per-group display metadata computed once when a lookup opens
+/// (avoids acquiring the `reading_stats` mutex and running `fold_t2s` per frame).
+#[derive(Clone, Debug, Default)]
+pub struct PopupGroupMeta {
+    pub counts_line: Option<String>,
+    /// `(count, first_unix, last_unix)` from `reading_stats::lookup_of`.
+    pub lookup_stats: Option<(u32, u64, u64)>,
 }
 
 /// One rendered headword group inside the Yomitan popup.
@@ -238,6 +250,7 @@ pub struct ActiveLookup {
     /// Exact window-space bounding box of the highlighted word (for anchoring above/below).
     pub word_bounds: Bounds<Pixels>,
     pub groups: Vec<PopupGroup>,
+    pub meta: Vec<PopupGroupMeta>,
 }
 
 /// Owned Yomitan dictionary engine + full `popup_dictionary.json` settings.
@@ -255,58 +268,207 @@ pub struct DictMetaRow {
     pub description: Option<String>,
 }
 
-type CachedLookup = Option<(Vec<Range<usize>>, Vec<PopupGroup>)>;
+pub struct DictEngineInner {
+    engine: Engine,
+    sheets: std::sync::Arc<Vec<crate::gloss::Sheet>>,
+    collapsed_titles: std::collections::HashSet<String>,
+    dict_count: usize,
+}
+
+/// Off-thread loaded dictionary bundle ready to install into `DictPopupEngine`.
+pub struct LoadedDictEngine {
+    pub inner: DictEngineInner,
+    pub meta_rows: Vec<DictMetaRow>,
+    pub anki_markers: Vec<(String, String)>,
+    pub freq_dicts: Vec<(String, String)>,
+    pub installed_titles: Vec<String>,
+}
+
+type LookupHit = (Vec<Range<usize>>, Vec<PopupGroup>);
+type CachedLookup = Option<(Vec<Range<usize>>, std::sync::Arc<Vec<PopupGroup>>)>;
+
+const LOOKUP_CACHE_CAP: usize = 512;
 
 pub struct DictPopupEngine {
-    engine: Engine,
-    sheets: Vec<crate::gloss::Sheet>,
-    collapsed_titles: std::collections::HashSet<String>,
-    lookup_cache: std::collections::HashMap<(String, usize), CachedLookup>,
+    inner: std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
+    sheets: std::sync::Arc<Vec<crate::gloss::Sheet>>,
+    meta_rows: Vec<DictMetaRow>,
+    anki_markers: Vec<(String, String)>,
+    freq_dicts_cache: Vec<(String, String)>,
+    installed_titles: Vec<String>,
+    lookup_clock: u64,
+    lookup_cache: std::collections::HashMap<(String, usize), (u64, CachedLookup)>,
     pub config: PopupConfig,
     pub modifier: LookupModifier,
     pub dict_count: usize,
 }
 
-fn load_collapsed_titles() -> std::collections::HashSet<String> {
-    let root = hanstat::dict::root();
-    dict_manage::list(&root)
-        .into_iter()
-        .filter(|(entry, _)| entry.collapsed)
-        .filter_map(|(_, meta)| meta.map(|m| m.title))
-        .collect()
+fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String)>) {
+    let mut markers: Vec<(String, String)> = ANKI_MARKERS
+        .iter()
+        .map(|&(m, d)| (m.to_owned(), d.to_owned()))
+        .collect();
+    let mut rows = Vec::new();
+    for (entry, meta) in dict_manage::list(root) {
+        match meta {
+            Some(m) => {
+                if entry.enabled && m.freqs > 0 {
+                    let slug = freq_marker_name(&m.title);
+                    if !slug.is_empty() {
+                        markers.push((
+                            format!("{{single-frequency-{slug}}}"),
+                            format!("Rank from frequency list “{}”", m.title),
+                        ));
+                    }
+                }
+                let kind = if m.has_pron() {
+                    "Pronunciation"
+                } else if m.has_terms() && m.has_freq() {
+                    "Terms, frequency"
+                } else if m.has_freq() {
+                    "Frequency"
+                } else {
+                    "Terms"
+                };
+                let mut tip_parts = Vec::new();
+                if !m.revision.is_empty() {
+                    tip_parts.push(format!("Revision {}", m.revision));
+                }
+                if let Some(a) = &m.author {
+                    tip_parts.push(format!("By: {a}"));
+                }
+                if let Some(d) = &m.description {
+                    tip_parts.push(d.clone());
+                }
+                rows.push(DictMetaRow {
+                    id: entry.id,
+                    title: m.title.clone(),
+                    enabled: entry.enabled,
+                    collapsed: entry.collapsed,
+                    count: m.terms.max(m.freqs) as usize,
+                    kind,
+                    rev: m.revision.clone(),
+                    is_korean: m.is_korean(),
+                    description: (!tip_parts.is_empty()).then(|| tip_parts.join("\n")),
+                });
+            }
+            None => rows.push(DictMetaRow {
+                id: entry.id.clone(),
+                title: entry.id,
+                enabled: entry.enabled,
+                collapsed: entry.collapsed,
+                count: 0,
+                kind: "Terms",
+                rev: String::new(),
+                is_korean: false,
+                description: None,
+            }),
+        }
+    }
+    (rows, markers)
 }
 
-impl DictPopupEngine {
-    pub fn load() -> Self {
-        let root = hanstat::dict::root();
-        let config = PopupConfig::load();
-        let (engine, _errs) = Engine::load(&root, config.freq_sort.as_deref());
-        let sheets: Vec<crate::gloss::Sheet> = engine
+/// Load all enabled dictionaries, parse CSS sheets, read manager metadata, and
+/// launch low-priority OS page-cache prefetching — safe to run off the UI thread.
+pub fn load_dict_engine_blocking(freq_sort: Option<&str>) -> LoadedDictEngine {
+    let root = hanstat::dict::root();
+    let (engine, _errs) = Engine::load(&root, freq_sort);
+    hanstat::dict::service::prefetch_engine(&engine);
+    let sheets = std::sync::Arc::new(
+        engine
             .dicts
             .iter()
             .map(|d| crate::gloss::Sheet::parse(&d.styles))
-            .collect();
-        let dict_count = engine.dicts.len();
-        let collapsed_titles = load_collapsed_titles();
-        let modifier = config.lookup_key;
-        Self {
+            .collect::<Vec<_>>(),
+    );
+    let collapsed_titles: std::collections::HashSet<String> = engine
+        .dicts
+        .iter()
+        .filter(|d| d.collapsed)
+        .map(|d| d.title.clone())
+        .collect();
+    let dict_count = engine.dicts.len();
+    let freq_dicts: Vec<(String, String)> = engine
+        .dicts
+        .iter()
+        .filter(|d| d.has_freq)
+        .map(|d| (d.id.clone(), d.title.clone()))
+        .collect();
+    let installed_titles: Vec<String> = engine.dicts.iter().map(|d| d.title.clone()).collect();
+    let (meta_rows, anki_markers) = build_meta_and_markers(&root);
+    LoadedDictEngine {
+        inner: DictEngineInner {
             engine,
             sheets,
             collapsed_titles,
+            dict_count,
+        },
+        meta_rows,
+        anki_markers,
+        freq_dicts,
+        installed_titles,
+    }
+}
+
+impl DictPopupEngine {
+    /// Instant startup constructor (reads only `popup_dictionary.json`; call
+    /// `load_dict_engine_blocking` on a background thread and pass to `install_loaded`).
+    pub fn new_deferred() -> Self {
+        let config = PopupConfig::load();
+        let modifier = config.lookup_key;
+        let sheets = std::sync::Arc::new(Vec::new());
+        let inner = std::sync::Arc::new(std::sync::Mutex::new(DictEngineInner {
+            engine: Engine::empty(),
+            sheets: std::sync::Arc::clone(&sheets),
+            collapsed_titles: std::collections::HashSet::new(),
+            dict_count: 0,
+        }));
+        let anki_markers: Vec<(String, String)> = ANKI_MARKERS
+            .iter()
+            .map(|&(m, d)| (m.to_owned(), d.to_owned()))
+            .collect();
+        Self {
+            inner,
+            sheets,
+            meta_rows: Vec::new(),
+            anki_markers,
+            freq_dicts_cache: Vec::new(),
+            installed_titles: Vec::new(),
+            lookup_clock: 0,
             lookup_cache: std::collections::HashMap::with_capacity(256),
             config,
             modifier,
-            dict_count,
+            dict_count: 0,
         }
     }
 
+    pub fn install_loaded(&mut self, loaded: LoadedDictEngine) {
+        self.sheets = std::sync::Arc::clone(&loaded.inner.sheets);
+        self.dict_count = loaded.inner.dict_count;
+        self.meta_rows = loaded.meta_rows;
+        self.anki_markers = loaded.anki_markers;
+        self.freq_dicts_cache = loaded.freq_dicts;
+        self.installed_titles = loaded.installed_titles;
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = loaded.inner;
+        }
+        self.lookup_cache.clear();
+    }
+
+    pub fn shared_inner(&self) -> std::sync::Arc<std::sync::Mutex<DictEngineInner>> {
+        std::sync::Arc::clone(&self.inner)
+    }
+
+    #[allow(dead_code)]
+    pub fn load() -> Self {
+        let mut me = Self::new_deferred();
+        let loaded = load_dict_engine_blocking(me.config.freq_sort.as_deref());
+        me.install_loaded(loaded);
+        me
+    }
+
     pub fn freq_dicts(&self) -> Vec<(String, String)> {
-        self.engine
-            .dicts
-            .iter()
-            .filter(|d| d.has_freq)
-            .map(|d| (d.id.clone(), d.title.clone()))
-            .collect()
+        self.freq_dicts_cache.clone()
     }
 
     pub fn save_config(&mut self) {
@@ -315,84 +477,31 @@ impl DictPopupEngine {
     }
 
     pub fn installed_dict_titles(&self) -> Vec<String> {
-        self.engine.dicts.iter().map(|d| d.title.clone()).collect()
+        self.installed_titles.clone()
     }
 
-    /// All Yomitan markers including `{single-frequency-NAME}` for every installed frequency list.
+    /// Cached Yomitan markers including `{single-frequency-NAME}` (zero disk I/O in `render`).
     pub fn all_anki_markers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = ANKI_MARKERS
-            .iter()
-            .map(|&(m, d)| (m.to_owned(), d.to_owned()))
-            .collect();
-        let root = hanstat::dict::root();
-        for (entry, meta) in dict_manage::list(&root) {
-            if entry.enabled
-                && let Some(m) = meta
-                && m.freqs > 0
-            {
-                let slug = freq_marker_name(&m.title);
-                if !slug.is_empty() {
-                    out.push((
-                        format!("{{single-frequency-{slug}}}"),
-                        format!("Rank from frequency list “{}”", m.title),
-                    ));
-                }
-            }
-        }
-        out
+        self.anki_markers.clone()
     }
 
-    /// Full metadata for every installed dictionary (enabled + disabled, in manifest order).
+    /// Cached metadata for every installed dictionary (zero disk I/O in `render`).
     pub fn list_dicts_meta(&self) -> Vec<DictMetaRow> {
-        let root = hanstat::dict::root();
-        dict_manage::list(&root)
-            .into_iter()
-            .map(|(entry, meta)| match meta {
-                Some(m) => {
-                    let kind = if m.has_pron() {
-                        "Pronunciation"
-                    } else if m.has_terms() && m.has_freq() {
-                        "Terms, frequency"
-                    } else if m.has_freq() {
-                        "Frequency"
-                    } else {
-                        "Terms"
-                    };
-                    let mut tip_parts = Vec::new();
-                    if !m.revision.is_empty() {
-                        tip_parts.push(format!("Revision {}", m.revision));
-                    }
-                    if let Some(a) = &m.author {
-                        tip_parts.push(format!("By: {a}"));
-                    }
-                    if let Some(d) = &m.description {
-                        tip_parts.push(d.clone());
-                    }
-                    DictMetaRow {
-                        id: entry.id,
-                        title: m.title.clone(),
-                        enabled: entry.enabled,
-                        collapsed: entry.collapsed,
-                        count: m.terms.max(m.freqs) as usize,
-                        kind,
-                        rev: m.revision.clone(),
-                        is_korean: m.is_korean(),
-                        description: (!tip_parts.is_empty()).then(|| tip_parts.join("\n")),
-                    }
-                }
-                None => DictMetaRow {
-                    id: entry.id.clone(),
-                    title: entry.id,
-                    enabled: entry.enabled,
-                    collapsed: entry.collapsed,
-                    count: 0,
-                    kind: "Terms",
-                    rev: String::new(),
-                    is_korean: false,
-                    description: None,
-                },
-            })
-            .collect()
+        self.meta_rows.clone()
+    }
+
+    /// Lazily parse `GlossLine`s for a collapsed dictionary entry when the user expands it.
+    pub fn ensure_entry_lines(&self, entry: &mut DictEntry) {
+        if entry.lines_loaded {
+            return;
+        }
+        let sheet = self.sheets.get(entry.dict_idx);
+        let (all_lines, plain_defs, _) = parse_entry_glossaries(&entry.raw_glossaries, sheet, "");
+        entry.lines = all_lines;
+        if entry.definitions.is_empty() {
+            entry.definitions = plain_defs;
+        }
+        entry.lines_loaded = true;
     }
 
     pub fn toggle_dict_enabled(&mut self, id: &str) -> Result<(), String> {
@@ -413,6 +522,26 @@ impl DictPopupEngine {
                 d.collapsed = !d.collapsed;
             }
         })?;
+        // Fast path: update collapsed flag in-memory without reloading all memory maps!
+        if let Some(row) = self.meta_rows.iter_mut().find(|r| r.id == id) {
+            row.collapsed = !row.collapsed;
+            let title = row.title.clone();
+            let now_collapsed = row.collapsed;
+            if let Ok(mut guard) = self.inner.lock() {
+                for d in &mut guard.engine.dicts {
+                    if d.id == id {
+                        d.collapsed = now_collapsed;
+                    }
+                }
+                if now_collapsed {
+                    guard.collapsed_titles.insert(title);
+                } else {
+                    guard.collapsed_titles.remove(&title);
+                }
+            }
+            self.lookup_cache.clear();
+            return Ok(());
+        }
         self.reload();
         Ok(())
     }
@@ -435,25 +564,19 @@ impl DictPopupEngine {
 
     pub fn delete_dict(&mut self, id: &str) -> Result<(), String> {
         let root = hanstat::dict::root();
+        hanstat::dict::service::stop_prefetch_threads();
         // Drop active memory maps before deleting the folder
-        self.engine = Engine::load(&root.join(".empty-drop"), None).0;
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.engine = Engine::empty();
+        }
         let res = dict_manage::delete(&root, id);
         self.reload();
         res
     }
 
     pub fn reload(&mut self) {
-        let root = hanstat::dict::root();
-        let (engine, _) = Engine::load(&root, self.config.freq_sort.as_deref());
-        self.sheets = engine
-            .dicts
-            .iter()
-            .map(|d| crate::gloss::Sheet::parse(&d.styles))
-            .collect();
-        self.dict_count = engine.dicts.len();
-        self.engine = engine;
-        self.collapsed_titles = load_collapsed_titles();
-        self.lookup_cache.clear();
+        let loaded = load_dict_engine_blocking(self.config.freq_sort.as_deref());
+        self.install_loaded(loaded);
     }
 
     /// Standalone word lookup (for nested definition lookups and Book Analysis).
@@ -462,20 +585,67 @@ impl DictPopupEngine {
         if trimmed.is_empty() {
             return Vec::new();
         }
-        let res = self.engine.lookup(trimmed);
+        let Ok(mut guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let res = guard.engine.lookup(trimmed);
         res.groups
             .iter()
             .take(5)
             .map(|g| {
                 build_popup_group(
-                    &self.engine,
-                    &self.sheets,
-                    &self.collapsed_titles,
+                    &guard.engine,
+                    &guard.sheets,
+                    &guard.collapsed_titles,
                     g,
                     trimmed,
                 )
             })
             .collect()
+    }
+
+    /// Check the UI-thread O(1) LRU lookup cache without touching the engine lock.
+    /// Returns `Some(cached_result)` on cache hit, or `None` on cache miss.
+    pub fn lookup_cache_get(
+        &mut self,
+        rendered_para: &str,
+        byte_start: usize,
+        book_word_chars: usize,
+    ) -> Option<Option<LookupHit>> {
+        let slice = rendered_para.get(byte_start..)?;
+        let first = slice.chars().next()?;
+        if first.is_whitespace() || is_non_word_punct(first) {
+            return Some(None);
+        }
+        let cache_key = (slice.chars().take(16).collect::<String>(), book_word_chars);
+        if let Some((tick, cached)) = self.lookup_cache.get_mut(&cache_key) {
+            self.lookup_clock = self.lookup_clock.wrapping_add(1);
+            *tick = self.lookup_clock;
+            return Some(cached.as_ref().map(|(rel_ranges, groups)| {
+                let shifted = rel_ranges
+                    .iter()
+                    .map(|r| (r.start + byte_start)..(r.end + byte_start))
+                    .collect();
+                (shifted, (**groups).clone())
+            }));
+        }
+        None
+    }
+
+    /// Store a background lookup result into the bounded LRU cache.
+    pub fn lookup_cache_put(&mut self, cache_key: (String, usize), rel: CachedLookup) {
+        if self.lookup_cache.len() >= LOOKUP_CACHE_CAP
+            && !self.lookup_cache.contains_key(&cache_key)
+        {
+            let mut ticks: Vec<u64> = self.lookup_cache.values().map(|(t, _)| *t).collect();
+            let evict_idx = ticks.len() / 4;
+            let (_, cutoff, _) = ticks.select_nth_unstable(evict_idx);
+            let cutoff = *cutoff;
+            self.lookup_cache.retain(|_, (t, _)| *t > cutoff);
+        }
+        self.lookup_clock = self.lookup_clock.wrapping_add(1);
+        self.lookup_cache
+            .insert(cache_key, (self.lookup_clock, rel));
     }
 
     /// Look up the text starting at `byte_start` inside `rendered_para`.
@@ -487,158 +657,144 @@ impl DictPopupEngine {
         byte_start: usize,
         book_word_chars: usize,
     ) -> Option<(Vec<Range<usize>>, Vec<PopupGroup>)> {
+        if let Some(hit) = self.lookup_cache_get(rendered_para, byte_start, book_word_chars) {
+            return hit;
+        }
         let slice = rendered_para.get(byte_start..)?;
-        let first = slice.chars().next()?;
-        // Skip whitespace and punctuation
-        if first.is_whitespace() || is_non_word_punct(first) {
-            return None;
-        }
-
-        // Fast O(1) cache keyed by (lookup prefix up to 16 chars, segmented book word len)
-        // so sweeping back and forth across words never re-runs decompression or JSON parsing.
         let cache_key = (slice.chars().take(16).collect::<String>(), book_word_chars);
-        if let Some(cached) = self.lookup_cache.get(&cache_key) {
-            return cached.as_ref().map(|(rel_ranges, groups)| {
-                let shifted = rel_ranges
-                    .iter()
-                    .map(|r| (r.start + byte_start)..(r.end + byte_start))
-                    .collect();
-                (shifted, groups.clone())
-            });
-        }
+        let rel = lookup_slice_with_inner(&self.inner, slice, book_word_chars);
+        self.lookup_cache_put(cache_key, rel.clone());
+        rel.map(|(rel_ranges, groups)| {
+            let byte_ranges = rel_ranges
+                .into_iter()
+                .map(|r| (r.start + byte_start)..(r.end + byte_start))
+                .collect();
+            (byte_ranges, (*groups).clone())
+        })
+    }
+}
 
-        let mut res = self.engine.lookup(slice);
-        // Also check separable verbs & doubled forms (e.g. 说了梦话 → 说梦话, 高高兴兴 → 高兴)
-        if self.dict_count > 0 && !first.is_ascii() && !hanstat::korean::is_syllable(first) {
-            let chars: Vec<char> = slice.chars().take(split::SCAN).collect();
-            if split::may_start(&chars) {
-                let ends: Vec<usize> = (1..=chars.len()).collect();
-                let mut split_groups = Vec::new();
-                for f in split::find(&chars, &ends) {
-                    let word_len = f.word.chars().count();
-                    let cand = self.engine.lookup(&f.word);
-                    for g in &cand.groups {
-                        if g.matched == word_len {
-                            let mut sg = g.clone();
-                            sg.matched = f.span;
-                            sg.gap = f.gap;
-                            sg.picked = None;
-                            split_groups.push(sg);
-                        }
+/// Run an uncached dictionary lookup against the shared engine (safe on background threads!).
+pub fn lookup_slice_with_inner(
+    inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
+    slice: &str,
+    book_word_chars: usize,
+) -> CachedLookup {
+    let first = slice.chars().next()?;
+    if first.is_whitespace() || is_non_word_punct(first) {
+        return None;
+    }
+    let Ok(mut guard) = inner.lock() else {
+        return None;
+    };
+    let mut res = guard.engine.lookup(slice);
+    // Also check separable verbs & doubled forms (e.g. 说了梦话 → 说梦话, 高高兴兴 → 高兴)
+    if guard.dict_count > 0 && !first.is_ascii() && !hanstat::korean::is_syllable(first) {
+        let chars: Vec<char> = slice.chars().take(split::SCAN).collect();
+        if split::may_start(&chars) {
+            let ends: Vec<usize> = (1..=chars.len()).collect();
+            let mut split_groups = Vec::new();
+            for f in split::find(&chars, &ends) {
+                for mut sg in guard.engine.lookup_exact_zh(&f.word) {
+                    sg.matched = f.span;
+                    sg.gap = f.gap;
+                    sg.picked = None;
+                    split_groups.push(sg);
+                }
+            }
+            if let Some(d) = split::doubled(&chars, &ends) {
+                for mut sg in guard.engine.lookup_exact_zh(&d.word) {
+                    sg.matched = split::DOUBLED;
+                    sg.gap = 0;
+                    sg.picked = Some(d.picked);
+                    split_groups.push(sg);
+                }
+            }
+            if !split_groups.is_empty() {
+                let mut merged = (*res).clone();
+                for sg in split_groups {
+                    if !merged
+                        .groups
+                        .iter()
+                        .any(|g| g.headword == sg.headword && g.reading == sg.reading)
+                    {
+                        merged.groups.push(sg);
                     }
                 }
-                if let Some(d) = split::doubled(&chars, &ends) {
-                    let cand = self.engine.lookup(&d.word);
-                    for g in &cand.groups {
-                        if g.matched == 2 {
-                            let mut sg = g.clone();
-                            sg.matched = split::DOUBLED;
-                            sg.gap = 0;
-                            sg.picked = Some(d.picked);
-                            split_groups.push(sg);
-                        }
-                    }
-                }
-                if !split_groups.is_empty() {
-                    let mut merged = (*res).clone();
-                    for sg in split_groups {
-                        if !merged
-                            .groups
-                            .iter()
-                            .any(|g| g.headword == sg.headword && g.reading == sg.reading)
-                        {
-                            merged.groups.push(sg);
-                        }
-                    }
-                    merged.groups.sort_by_key(|g| std::cmp::Reverse(g.matched));
-                    res = std::sync::Arc::new(merged);
-                }
+                merged.groups.sort_by_key(|g| std::cmp::Reverse(g.matched));
+                res = std::sync::Arc::new(merged);
             }
         }
+    }
 
-        // If the book's segmented word at this position is not in any dictionary whole,
-        // insert an unlisted group (just like `Engine::lookup_unlisted`) so the user can
-        // mark it known, force it as a name, or enter a custom reading/definition for Anki.
-        if book_word_chars > 0
-            && !res.groups.iter().any(|g| g.matched == book_word_chars)
-            && let Some(unlisted_res) = self.engine.lookup_unlisted(slice, book_word_chars)
-        {
-            res = unlisted_res;
-        }
-
-        if res.groups.is_empty() {
-            // Even when no dictionaries matched (or none are installed), still offer an
-            // unlisted entry for CJK/Hangul characters so custom definitions & Anki work.
-            if hanstat::chars::is_han(first) || hanstat::korean::is_syllable(first) {
-                let len_chars = book_word_chars.max(1);
-                let len_bytes = slice
-                    .char_indices()
-                    .nth(len_chars)
-                    .map(|(i, _)| i)
-                    .unwrap_or(slice.len());
-                let word = slice[..len_bytes].to_owned();
-                let rel_ranges: Vec<Range<usize>> = std::iter::once(0..len_bytes).collect();
-                let groups = vec![PopupGroup {
-                    headword: word.clone(),
-                    book_word: word,
-                    unlisted: true,
-                    forms: Vec::new(),
-                    pron: Vec::new(),
-                    trace: Vec::new(),
-                    reading_tones: Vec::new(),
-                    freq_badges: Vec::new(),
-                    entries: Vec::new(),
-                }];
-                if self.lookup_cache.len() >= 256 {
-                    self.lookup_cache.clear();
-                }
-                self.lookup_cache
-                    .insert(cache_key, Some((rel_ranges.clone(), groups.clone())));
-                let shifted = rel_ranges
-                    .into_iter()
-                    .map(|r| (r.start + byte_start)..(r.end + byte_start))
-                    .collect();
-                return Some((shifted, groups));
+    // Insert an unlisted group directly without re-running `engine.lookup(&word)` (since
+    // `engine.lookup(slice)` already checked every prefix up to `scan_len()`).
+    if book_word_chars > 0 && !res.groups.iter().any(|g| g.matched == book_word_chars) {
+        let word: String = slice.chars().take(book_word_chars).collect();
+        if word.chars().count() == book_word_chars {
+            let mut merged = (*res).clone();
+            if merged.text.chars().count() < book_word_chars {
+                merged.text = word.clone();
             }
-            if self.lookup_cache.len() >= 256 {
-                self.lookup_cache.clear();
-            }
-            self.lookup_cache.insert(cache_key, None);
-            return None;
+            let at = merged
+                .groups
+                .iter()
+                .position(|g| g.matched < book_word_chars)
+                .unwrap_or(merged.groups.len());
+            merged.groups.insert(at, Group::unlisted(&word));
+            res = std::sync::Arc::new(merged);
         }
+    }
 
-        let primary = &res.groups[0];
-        let char_spans = primary.spans();
-        let rel_ranges = char_spans_to_byte_ranges(slice, 0, &char_spans);
-        if rel_ranges.is_empty() {
-            if self.lookup_cache.len() >= 256 {
-                self.lookup_cache.clear();
-            }
-            self.lookup_cache.insert(cache_key, None);
-            return None;
+    if res.groups.is_empty() {
+        if hanstat::chars::is_han(first) || hanstat::korean::is_syllable(first) {
+            let len_chars = book_word_chars.max(1);
+            let len_bytes = slice
+                .char_indices()
+                .nth(len_chars)
+                .map(|(i, _)| i)
+                .unwrap_or(slice.len());
+            let word = slice[..len_bytes].to_owned();
+            let rel_ranges: Vec<Range<usize>> = std::iter::once(0..len_bytes).collect();
+            let groups = std::sync::Arc::new(vec![PopupGroup {
+                headword: word.clone(),
+                book_word: word,
+                unlisted: true,
+                forms: Vec::new(),
+                pron: Vec::new(),
+                trace: Vec::new(),
+                reading_tones: Vec::new(),
+                freq_badges: Vec::new(),
+                entries: Vec::new(),
+            }]);
+            return Some((rel_ranges, groups));
         }
+        return None;
+    }
 
-        let groups: Vec<PopupGroup> = res
-            .groups
+    let primary = &res.groups[0];
+    let char_spans = primary.spans();
+    let rel_ranges = char_spans_to_byte_ranges(slice, 0, &char_spans);
+    if rel_ranges.is_empty() {
+        return None;
+    }
+
+    let groups = std::sync::Arc::new(
+        res.groups
             .iter()
             .take(5)
             .map(|g| {
-                build_popup_group(&self.engine, &self.sheets, &self.collapsed_titles, g, slice)
+                build_popup_group(
+                    &guard.engine,
+                    &guard.sheets,
+                    &guard.collapsed_titles,
+                    g,
+                    slice,
+                )
             })
-            .collect();
-
-        if self.lookup_cache.len() >= 256 {
-            self.lookup_cache.clear();
-        }
-        self.lookup_cache
-            .insert(cache_key, Some((rel_ranges.clone(), groups.clone())));
-
-        let byte_ranges = rel_ranges
-            .into_iter()
-            .map(|r| (r.start + byte_start)..(r.end + byte_start))
-            .collect();
-        Some((byte_ranges, groups))
-    }
+            .collect(),
+    );
+    Some((rel_ranges, groups))
 }
 
 pub fn fetch_anki_connect_schema(
@@ -657,8 +813,18 @@ pub fn fetch_anki_connect_schema(
             Some(key)
         },
     );
-    let decks = client.deck_names()?;
-    let models = client.model_names()?;
+    let mut decks = client.deck_names()?;
+    let mut models = client.model_names()?;
+    decks.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    models.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
     Ok((decks, models))
 }
 
@@ -909,16 +1075,13 @@ fn build_note_from_profile(
 
 pub fn check_anki_duplicates_blocking(
     cfg: &AnkiCardSettings,
-    words: &[String],
+    items: &[(String, String)],
     korean: bool,
-) -> Vec<String> {
-    if !cfg.enabled || words.is_empty() {
-        return Vec::new();
+) -> Result<Vec<String>, String> {
+    if !cfg.enabled || items.is_empty() {
+        return Ok(Vec::new());
     }
     let profile = cfg.profile(korean);
-    if profile.deck.trim().is_empty() || profile.model.trim().is_empty() {
-        return Vec::new();
-    }
     let client = AnkiClient::new(
         if cfg.url.trim().is_empty() {
             DEFAULT_URL
@@ -931,23 +1094,89 @@ pub fn check_anki_duplicates_blocking(
             Some(&cfg.key)
         },
     );
-    let mut notes = Vec::with_capacity(words.len());
-    for w in words {
-        if let Ok(n) = build_note_from_profile(profile, &client, w, "", "", "", "") {
-            notes.push((w.clone(), n));
+    let deck = if !profile.deck.trim().is_empty() {
+        profile.deck.clone()
+    } else {
+        client
+            .deck_names()?
+            .into_iter()
+            .next()
+            .ok_or_else(|| "No Anki decks found".to_owned())?
+    };
+    let model = if !profile.model.trim().is_empty() {
+        profile.model.clone()
+    } else {
+        let models = client.model_names()?;
+        models
+            .iter()
+            .find(|m| m.eq_ignore_ascii_case("Basic"))
+            .or_else(|| models.first())
+            .cloned()
+            .ok_or_else(|| "No Anki note types found".to_owned())?
+    };
+    let has_custom_fields =
+        !profile.fields.is_empty() && profile.fields.iter().any(|(_, t)| !t.trim().is_empty());
+    let fallback_fields = if has_custom_fields {
+        Vec::new()
+    } else {
+        let names = client.model_field_names(&model)?;
+        if names.is_empty() {
+            return Err(format!("Note type “{model}” has no fields"));
         }
+        names
+    };
+    let tags: Vec<String> = {
+        let t: Vec<String> = profile.tags.split_whitespace().map(str::to_owned).collect();
+        if t.is_empty() {
+            vec!["hanstat".to_owned()]
+        } else {
+            t
+        }
+    };
+
+    let mut notes = Vec::with_capacity(items.len());
+    for (w, reading) in items {
+        let fields = if has_custom_fields {
+            profile
+                .fields
+                .iter()
+                .map(|(fname, tpl)| (fname.clone(), expand_template(tpl, w, reading, "", "", "")))
+                .collect()
+        } else {
+            let front = if reading.is_empty() {
+                w.clone()
+            } else {
+                format!("{w}<br><small>{reading}</small>")
+            };
+            fallback_fields
+                .iter()
+                .enumerate()
+                .map(|(i, fname)| {
+                    let val = if i == 0 { front.clone() } else { String::new() };
+                    (fname.clone(), val)
+                })
+                .collect()
+        };
+        notes.push((
+            w.clone(),
+            Note {
+                deck: deck.clone(),
+                model: model.clone(),
+                fields,
+                tags: tags.clone(),
+                check_all_models: profile.check_all_models,
+            },
+        ));
     }
     let just_notes: Vec<Note> = notes.iter().map(|(_, n)| n.clone()).collect();
-    let Ok(res) = client.can_add(&just_notes) else {
-        return Vec::new();
-    };
-    notes
+    let res = client.can_add(&just_notes)?;
+    Ok(notes
         .into_iter()
         .zip(res)
         .filter_map(|((w, _), st)| {
             matches!(st, hanstat::anki_connect::CanAdd::Duplicate).then_some(w)
         })
-        .collect()
+        .collect())
 }
 
 pub fn gui_browse_word_blocking(word: &str) -> Result<(), String> {
@@ -1034,6 +1263,76 @@ pub fn import_yomitan_zip_blocking(zip: &Path) -> Result<String, String> {
     Ok(format!("Imported {} ({} entries)", meta.title, meta.terms))
 }
 
+fn parse_entry_glossaries(
+    raw_glossaries: &[String],
+    sheet: Option<&crate::gloss::Sheet>,
+    headword: &str,
+) -> (Vec<crate::gloss::GlossLine>, Vec<String>, Vec<String>) {
+    let mut all_lines: Vec<crate::gloss::GlossLine> = Vec::new();
+    let mut plain_defs: Vec<String> = Vec::new();
+    let mut lifted_forms: Vec<String> = Vec::new();
+    let multi_gloss = raw_glossaries.len() > 1;
+    let mut fold_offset: u32 = 0;
+
+    for json_str in raw_glossaries {
+        let mut gl = crate::gloss::gloss_lines(json_str.as_bytes(), sheet);
+        for f in crate::gloss::take_forms(&mut gl) {
+            let t = f.trim().trim_start_matches('*').trim();
+            if !t.is_empty() && t != headword {
+                lifted_forms.push(t.to_owned());
+            }
+        }
+        if gl.is_empty() {
+            let mut fallback = Vec::new();
+            extract_gloss_lines(json_str, &mut fallback);
+            fallback.retain(|s| !s.trim().is_empty());
+            if !fallback.is_empty() {
+                gl = crate::gloss::plain_lines(&fallback);
+            }
+        }
+        if gl.is_empty() {
+            continue;
+        }
+        if multi_gloss && gl.len() == 1 && gl[0].depth == 0 && gl[0].marker.is_empty() {
+            gl[0].depth = 1;
+            gl[0].marker = "•".to_owned();
+        }
+        let mut max_fold = 0u32;
+        for line in &mut gl {
+            if line.summary != 0 {
+                max_fold = max_fold.max(line.summary);
+                line.summary += fold_offset;
+            }
+            for f in &mut line.folds {
+                max_fold = max_fold.max(*f);
+                *f += fold_offset;
+            }
+        }
+        fold_offset += max_fold;
+
+        if plain_defs.len() < 6 {
+            for line in &gl {
+                if !line.folds.is_empty() {
+                    continue;
+                }
+                let txt: String = line.spans.iter().map(|s| s.text.as_str()).collect();
+                let t = txt.trim();
+                if !t.is_empty() {
+                    plain_defs.push(t.to_owned());
+                    if plain_defs.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
+        all_lines.extend(gl);
+    }
+    if all_lines.len() > 140 {
+        all_lines.truncate(140);
+    }
+    (all_lines, plain_defs, lifted_forms)
+}
+
 fn build_popup_group(
     engine: &Engine,
     sheets: &[crate::gloss::Sheet],
@@ -1061,9 +1360,6 @@ fn build_popup_group(
         }
     }
 
-    // Collect Traditional / Simplified / variant forms from the engine + any remaining
-    // dictionary form headers (`【繁・简】` or `simp`/`trad` pills), deduplicated and
-    // excluding the headword itself (matching Android `ReaderLookupSheet` & desktop `popup.rs`).
     let mut forms: Vec<String> = Vec::new();
     let mut forms_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for f in &g.forms {
@@ -1080,83 +1376,44 @@ fn build_popup_group(
             .get(part.dict)
             .map(|d| d.title.clone())
             .unwrap_or_else(|| "Dictionary".to_owned());
-        let sheet = sheets.get(part.dict);
-        let mut all_lines: Vec<crate::gloss::GlossLine> = Vec::new();
-        let mut plain_defs: Vec<String> = Vec::new();
-        let multi_gloss = part.glossaries.len() > 1;
-        let mut fold_offset: u32 = 0;
-
-        for gloss in &part.glossaries {
-            let Ok(json_str) = &gloss.json else {
-                continue;
-            };
-            let mut gl = crate::gloss::gloss_lines(json_str.as_bytes(), sheet);
-            for f in crate::gloss::take_forms(&mut gl) {
-                let t = f.trim().trim_start_matches('*').trim();
-                if !t.is_empty() && t != g.headword && forms_seen.insert(t.to_owned()) {
-                    forms.push(t.to_owned());
-                }
-            }
-            if gl.is_empty() {
-                let mut fallback = Vec::new();
-                extract_gloss_lines(json_str, &mut fallback);
-                fallback.retain(|s| !s.trim().is_empty());
-                if !fallback.is_empty() {
-                    gl = crate::gloss::plain_lines(&fallback);
-                }
-            }
-            if gl.is_empty() {
-                continue;
-            }
-            // If this part has multiple glossary blocks (e.g. multiple CC-CEDICT senses),
-            // make sure each distinct un-indented block gets a bullet marker when needed.
-            if multi_gloss && gl.len() == 1 && gl[0].depth == 0 && gl[0].marker.is_empty() {
-                gl[0].depth = 1;
-                gl[0].marker = "•".to_owned();
-            }
-            // Offset fold IDs across multiple glossaries in the same dictionary entry so
-            // expanding a <details> in glossary #2 doesn't collide with glossary #1.
-            let mut max_fold = 0u32;
-            for line in &mut gl {
-                if line.summary != 0 {
-                    max_fold = max_fold.max(line.summary);
-                    line.summary += fold_offset;
-                }
-                for f in &mut line.folds {
-                    max_fold = max_fold.max(*f);
-                    *f += fold_offset;
-                }
-            }
-            fold_offset += max_fold;
-
-            // Collect clean plain text (visible lines only) for Anki cards & Book Analysis.
-            if plain_defs.len() < 6 {
-                for line in &gl {
-                    if !line.folds.is_empty() {
-                        continue;
-                    }
-                    let txt: String = line.spans.iter().map(|s| s.text.as_str()).collect();
-                    let t = txt.trim();
-                    if !t.is_empty() {
-                        plain_defs.push(t.to_owned());
-                        if plain_defs.len() >= 6 {
-                            break;
-                        }
-                    }
-                }
-            }
-            all_lines.extend(gl);
+        let raw_glossaries: Vec<String> = part
+            .glossaries
+            .iter()
+            .filter_map(|gl| gl.json.as_ref().ok().cloned())
+            .collect();
+        if raw_glossaries.is_empty() {
+            continue;
         }
-
-        if !all_lines.is_empty() {
-            if all_lines.len() > 140 {
-                all_lines.truncate(140);
-            }
-            let collapsed = collapsed_titles.contains(&dict_title);
+        let collapsed = collapsed_titles.contains(&dict_title);
+        if collapsed {
+            // Defer structured-content JSON parsing + CSS matching until the user expands it.
             entries.push(DictEntry {
+                dict_idx: part.dict,
                 dict_title,
-                collapsed,
+                collapsed: true,
+                definitions: Vec::new(),
+                raw_glossaries,
+                lines_loaded: false,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        let sheet = sheets.get(part.dict);
+        let (all_lines, plain_defs, lifted) =
+            parse_entry_glossaries(&raw_glossaries, sheet, &g.headword);
+        for f in lifted {
+            if forms_seen.insert(f.clone()) {
+                forms.push(f);
+            }
+        }
+        if !all_lines.is_empty() {
+            entries.push(DictEntry {
+                dict_idx: part.dict,
+                dict_title,
+                collapsed: false,
                 definitions: plain_defs,
+                raw_glossaries: Vec::new(),
+                lines_loaded: true,
                 lines: all_lines,
             });
         }
@@ -1285,8 +1542,17 @@ fn char_spans_to_byte_ranges(
     base_offset: usize,
     spans: &[Range<usize>],
 ) -> Vec<Range<usize>> {
-    let mut char_byte_starts: Vec<usize> = slice.char_indices().map(|(i, _)| i).collect();
-    char_byte_starts.push(slice.len());
+    let max_end = spans.iter().map(|s| s.end).max().unwrap_or(0);
+    if max_end == 0 {
+        return Vec::new();
+    }
+    let mut char_byte_starts: Vec<usize> = Vec::with_capacity(max_end + 1);
+    for (i, _) in slice.char_indices().take(max_end + 1) {
+        char_byte_starts.push(i);
+    }
+    if char_byte_starts.len() <= max_end {
+        char_byte_starts.push(slice.len());
+    }
 
     let mut out = Vec::with_capacity(spans.len());
     for sp in spans {

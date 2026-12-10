@@ -20,50 +20,72 @@ pub const FONT_PHOSPHOR_FILL: &str = "Phosphor-Fill";
 
 /// Proper CJK sans-serif fallback chain so Windows DirectWrite uses Microsoft YaHei /
 /// Malgun Gothic instead of falling back to thin Japanese Yu Gothic UI.
+/// Cached in `OnceLock` so per-frame / per-paragraph calls allocate zero `String`s.
 pub fn cjk_sans_fallbacks(korean: bool) -> gpui::FontFallbacks {
-    #[cfg(windows)]
-    let list: &[&str] = if korean {
-        &[
-            "Malgun Gothic",
-            "Microsoft YaHei",
-            "Microsoft JhengHei",
-            "Segoe UI Symbol",
-        ]
-    } else {
-        &[
-            "Microsoft YaHei",
-            "Microsoft JhengHei",
-            "Malgun Gothic",
-            "Segoe UI Symbol",
-        ]
-    };
-    #[cfg(target_os = "macos")]
-    let list: &[&str] = if korean {
-        &["Apple SD Gothic Neo", "PingFang SC", "PingFang TC"]
-    } else {
-        &["PingFang SC", "PingFang TC", "Apple SD Gothic Neo"]
-    };
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let list: &[&str] = if korean {
-        &["Noto Sans CJK KR", "Noto Sans CJK SC", "Noto Sans CJK TC"]
-    } else {
-        &["Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR"]
-    };
-    gpui::FontFallbacks::from_fonts(list.iter().map(|s| (*s).to_owned()).collect())
+    use std::sync::OnceLock;
+    static ZH: OnceLock<gpui::FontFallbacks> = OnceLock::new();
+    static KO: OnceLock<gpui::FontFallbacks> = OnceLock::new();
+    let slot = if korean { &KO } else { &ZH };
+    slot.get_or_init(|| {
+        #[cfg(windows)]
+        let list: &[&str] = if korean {
+            &[
+                "Malgun Gothic",
+                "Microsoft YaHei",
+                "Microsoft JhengHei",
+                "Segoe UI Symbol",
+            ]
+        } else {
+            &[
+                "Microsoft YaHei",
+                "Microsoft JhengHei",
+                "Malgun Gothic",
+                "Segoe UI Symbol",
+            ]
+        };
+        #[cfg(target_os = "macos")]
+        let list: &[&str] = if korean {
+            &["Apple SD Gothic Neo", "PingFang SC", "PingFang TC"]
+        } else {
+            &["PingFang SC", "PingFang TC", "Apple SD Gothic Neo"]
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let list: &[&str] = if korean {
+            &["Noto Sans CJK KR", "Noto Sans CJK SC", "Noto Sans CJK TC"]
+        } else {
+            &["Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR"]
+        };
+        gpui::FontFallbacks::from_fonts(list.iter().map(|s| (*s).to_owned()).collect())
+    })
+    .clone()
 }
 
-/// Register bundled Inter, LXGW WenKai, and Phosphor icon fonts into GPUI.
-pub fn register_bundled_fonts(cx: &App) {
+/// Register lightweight UI & Phosphor icon fonts (~1.8 MB, ~1.5 ms) before opening the window.
+pub fn register_ui_fonts(cx: &App) {
     let fonts = vec![
         Cow::Borrowed(INTER_REGULAR),
         Cow::Borrowed(INTER_SEMIBOLD),
-        Cow::Borrowed(LXGW_WENKAI),
         Cow::Borrowed(PHOSPHOR_REGULAR),
         Cow::Borrowed(PHOSPHOR_FILL),
     ];
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("hanstat-gpui: failed to register bundled fonts: {err:#}");
+        eprintln!("hanstat-gpui: failed to register UI fonts: {err:#}");
     }
+}
+
+/// Register the 25.8 MB bundled `LXGW WenKai` literary font after window creation
+/// so startup isn't blocked (~18 ms).
+pub fn register_literary_font(cx: &App) {
+    if let Err(err) = cx.text_system().add_fonts(vec![Cow::Borrowed(LXGW_WENKAI)]) {
+        eprintln!("hanstat-gpui: failed to register LXGW WenKai font: {err:#}");
+    }
+}
+
+/// Register bundled Inter, LXGW WenKai, and Phosphor icon fonts into GPUI.
+#[allow(dead_code)]
+pub fn register_bundled_fonts(cx: &App) {
+    register_ui_fonts(cx);
+    register_literary_font(cx);
 }
 
 /// Typed Phosphor 2.1.2 icon glyphs matching `src/icons.rs`.

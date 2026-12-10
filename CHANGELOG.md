@@ -1,5 +1,33 @@
 # Changelog
 
+## [2026.12.10.03] - 2026-12-10
+
+A big thank you to **Fujiwara**, **衣扣**, **✨nebula✨**, **Candi 🍄**, **Mjollna**, **Hydroclopse**, **Naicha**, and **Wolfi** for reporting bugs and helping polish this release!
+
+### Added
+
+- **Per-font body weight selector in Reader `Aa`.** Inspects OpenType `OS/2` and variable-font `fvar` upright named instances for every installed font and exposes only the weights the currently selected body font actually has (showing a read-only `(only weight)` indicator for single-weight fonts), persisted independently per font family across all Reader layouts.
+- **Custom Anki collection path in Settings & Vocabulary.** Added a dedicated **Settings › Anki** tab and editable Anki path controls (**Apply**, **Browse…**, **Clear**) in both **Settings › Anki** and **Vocabulary › Anki** so users with portable or non-standard Anki folders can point 夜读 directly at their `collection.anki2`, profile folder, or `Anki2` directory—and use the app smoothly without Anki installed.
+- **Direct numeric entry & auto-hide timing controls.** Added direct numeric text inputs to **Reader › Aa** (Text size, Popup text, Line spacing, Margins) and **Settings › Reading path** (Marking a book read: share learned), plus **Hover scan delay** and **Auto-hide delay** timing settings in **Settings › Dictionary**.
+- **Model descriptions in Storage & models.** Each downloadable model in **Settings › Storage & models** now explains what it does and when to download it.
+
+### Changed
+
+- **Major desktop performance overhaul across startup, Reader, and popup dictionary.**
+  - **Faster startup:** Moved Anki loading, cover thumbnail decoding, CJK font scanning, dictionary engine init, Jieba init, LAN/TTS/bookmarks setup, and mascot row upscaling off the UI thread with persistent disk caches for scanned font metadata and resized cover thumbnails.
+  - **Smoother Reader & popup dictionary:** Virtualized Continuous Scroll, TOC, VN Backlog, and Vocabulary modal lists; replaced per-character Vertical mode DOM elements with a custom glyph-cached `VerticalPageElement`; isolated the dictionary popup into its own overlay entity with off-thread cache-miss lookups, exact-length compound probing, lazy collapsed dictionary entries, LRU paragraph/mark caches, lazy per-chapter EPUB DOM building, and debounced async `Ctrl+F` search.
+- **Cleaner status bar & About tab.** Replaced the `"GPUI Preview"` status-bar placeholder with the app version (`v2026.12.10.03`), removed the internal UI gallery preview, and updated the About tab wording.
+- **Top 100 Most Widespread Unknown Words.** Restored **Library › Statistics › Most widespread unknown words** from 30 back to the top 100 words using a virtualized list.
+
+### Fixed
+
+- **Crashes when importing books or opening file dialogs (including non-standard Anki setups).** Converted all native file/folder pickers from synchronous modal dialogs to async `rfd::AsyncFileDialog` tasks and moved book import parsing off the UI thread so GPUI never hits `RefCell` re-entrancy panics.
+- **Native IME input (Pinyin, Hangul, Kana) in `Reader › 🔍` and all text inputs.** Implemented GPUI's `EntityInputHandler` IME bridge on `TextInput` and guarded Reader shortcut interception while an input is focused so OS IME composition works cleanly.
+- **Popup dictionary hover bleed-through & auto-hide.** Occluded the Reader search popover so hovering it never triggers underlying dictionary lookups, and wired `auto_hide`, `hide_delay_ms`, and `scan_delay_ms` to dismiss the dictionary popup reliably when the pointer leaves.
+- **Popup dictionary Known/Unknown & Add-to-Anki button states.** The popup now shows only the single appropriate Known/Unknown button (or a non-interactive Anki badge for Young/Mature Anki cards) instead of both buttons at once, and properly detects existing Anki cards (including Auto deck/model, live AnkiConnect checks without poisoning failed checks, local Anki collection status, and immediate refresh after adding) to deactivate the Add-to-Anki button for duplicates.
+- **AnkiConnect missing note types & decks in Settings.** Removed the 16-item cap in **Settings › Dictionary › Anki Card Setup**, sorted decks and note types alphabetically, and wrapped long lists in a scrollable picker so every deck and note type is selectable.
+- **Settings tab scroll reset & Library Columns input width.** Reset vertical scroll position when switching Settings tabs, and widened the **Library › Books › Columns** input so its placeholder text is fully visible.
+
 ## [2026.12.10.02] - 2026-12-10
 
 ### Added

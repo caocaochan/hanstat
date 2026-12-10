@@ -429,8 +429,22 @@ fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
 }
 
 pub fn is_night_now(s: &Settings) -> bool {
-    let now = jiff::Zoned::now();
-    let mins = (now.hour() as u16) * 60 + (now.minute() as u16);
+    use std::cell::Cell;
+    thread_local! {
+        static CACHED_MINS: Cell<Option<(Instant, u16)>> = const { Cell::new(None) };
+    }
+    let mins = CACHED_MINS.with(|c| {
+        let now_inst = Instant::now();
+        if let Some((at, m)) = c.get()
+            && now_inst.duration_since(at) < Duration::from_secs(30)
+        {
+            return m;
+        }
+        let now = jiff::Zoned::now();
+        let m = (now.hour() as u16) * 60 + (now.minute() as u16);
+        c.set(Some((now_inst, m)));
+        m
+    });
     let start = s.mascot_night;
     let end = s.mascot_night_end;
     if start == end {
@@ -478,11 +492,12 @@ pub fn preview_image(design: MascotDesign, night: bool) -> Option<Arc<RenderImag
 
 pub struct MascotState {
     loaded_key: Option<(MascotDesign, bool, u32)>,
+    sheet: Option<RgbaImage>,
     idle_frames: Vec<Arc<RenderImage>>,
-    blink_frames: Vec<Arc<RenderImage>>,
-    talk_frames: Vec<Arc<RenderImage>>,
-    cheer_frames: Vec<Arc<RenderImage>>,
-    flute_frames: Vec<Arc<RenderImage>>,
+    blink_frames: Option<Vec<Arc<RenderImage>>>,
+    talk_frames: Option<Vec<Arc<RenderImage>>>,
+    cheer_frames: Option<Vec<Arc<RenderImage>>>,
+    flute_frames: Option<Vec<Arc<RenderImage>>>,
     pub frame: usize,
     tick_count: usize,
     pub bubble: Option<(String, Instant)>,
@@ -494,11 +509,12 @@ impl MascotState {
     pub fn new() -> Self {
         Self {
             loaded_key: None,
+            sheet: None,
             idle_frames: Vec::new(),
-            blink_frames: Vec::new(),
-            talk_frames: Vec::new(),
-            cheer_frames: Vec::new(),
-            flute_frames: Vec::new(),
+            blink_frames: None,
+            talk_frames: None,
+            cheer_frames: None,
+            flute_frames: None,
             frame: 0,
             tick_count: 0,
             bubble: None,
@@ -508,54 +524,48 @@ impl MascotState {
     }
 
     fn clear_frames(&mut self, window: &mut Window) {
+        self.sheet = None;
         for img in self
             .idle_frames
             .drain(..)
-            .chain(self.blink_frames.drain(..))
-            .chain(self.talk_frames.drain(..))
-            .chain(self.cheer_frames.drain(..))
-            .chain(self.flute_frames.drain(..))
+            .chain(self.blink_frames.take().into_iter().flatten())
+            .chain(self.talk_frames.take().into_iter().flatten())
+            .chain(self.cheer_frames.take().into_iter().flatten())
+            .chain(self.flute_frames.take().into_iter().flatten())
         {
             let _ = window.drop_image(img);
         }
     }
 
-    pub fn ensure_loaded(&mut self, settings: &Settings, window: &mut Window) {
+    pub fn ensure_loaded(&mut self, settings: &Settings, window: &mut Window) -> bool {
         let phys_scale = physical_scale(settings, window.scale_factor());
-        let key = (settings.mascot_design, is_night_now(settings), phys_scale);
+        let night = is_night_now(settings);
+        let key = (settings.mascot_design, night, phys_scale);
         if self.loaded_key == Some(key) {
-            return;
+            return night;
         }
         self.clear_frames(window);
         self.loaded_key = Some(key);
         let bytes = sheet_bytes(key.0, key.1);
         let Ok(decoded) = image::load_from_memory(bytes) else {
-            return;
+            return night;
         };
         let sheet = decoded.to_rgba8();
-        // Sheet layout: Row 0 = Idle, Row 1 = Blink, Rows 2..=4 = Talk,
-        // Rows 5..=7 = Cheer, Row 8 = Flute.
+        // Lazy row decoding: slice only Row 0 (Idle, 12 frames) upfront so first-frame
+        // mascot setup is ~9x faster; Rows 1..=8 are sliced on first animation use.
         self.idle_frames = slice_row(&sheet, 0, phys_scale);
-        self.blink_frames = slice_row(&sheet, 1, phys_scale);
-        let mut talk = Vec::new();
-        for r in 2..=4 {
-            talk.extend(slice_row(&sheet, r, phys_scale));
+        self.sheet = Some(sheet);
+        night
+    }
+
+    fn maybe_drop_sheet(&mut self) {
+        if self.blink_frames.is_some()
+            && self.talk_frames.is_some()
+            && self.cheer_frames.is_some()
+            && self.flute_frames.is_some()
+        {
+            self.sheet = None;
         }
-        self.talk_frames = if talk.is_empty() {
-            self.idle_frames.clone()
-        } else {
-            talk
-        };
-        let mut cheer = Vec::new();
-        for r in 5..=7 {
-            cheer.extend(slice_row(&sheet, r, phys_scale));
-        }
-        self.cheer_frames = if cheer.is_empty() {
-            self.talk_frames.clone()
-        } else {
-            cheer
-        };
-        self.flute_frames = slice_row(&sheet, 8, phys_scale);
     }
 
     pub fn tick(&mut self) {
@@ -595,11 +605,14 @@ impl MascotState {
                 | MascotDesign::Design11
         );
 
-        let mut pool: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+        enum PoolEntry<'a> {
+            Custom(&'a CustomMascotLine),
+            Bundled(&'static str, &'static [u8]),
+        }
+        let mut pool: Vec<PoolEntry<'_>> = Vec::with_capacity(48);
         for cl in custom_lines {
             if cl.mascots.is_empty() || cl.mascots.contains(&design) {
-                let clip = std::fs::read(cl.clip_path()).ok();
-                pool.push((cl.text.clone(), clip));
+                pool.push(PoolEntry::Custom(cl));
             }
         }
         let (day_src, night_src) = if female {
@@ -609,16 +622,16 @@ impl MascotState {
         };
         if night {
             for &(t, b) in night_src {
-                pool.push((t.to_owned(), Some(b.to_vec())));
+                pool.push(PoolEntry::Bundled(t, b));
             }
         }
         if wanglin {
             for &(t, b) in WANGLIN_LINES {
-                pool.push((t.to_owned(), Some(b.to_vec())));
+                pool.push(PoolEntry::Bundled(t, b));
             }
         }
         for &(t, b) in day_src {
-            pool.push((t.to_owned(), Some(b.to_vec())));
+            pool.push(PoolEntry::Bundled(t, b));
         }
 
         if pool.is_empty() {
@@ -626,26 +639,83 @@ impl MascotState {
         }
         let idx = self.line_cursor % pool.len();
         self.line_cursor = self.line_cursor.wrapping_add(1);
-        let (text, audio) = &pool[idx];
-        if let Some(bytes) = audio {
-            play_opus_bytes_bg(bytes.clone());
-        }
-        self.bubble = Some((text.clone(), Instant::now() + Duration::from_secs(4)));
+        let text = match pool[idx] {
+            PoolEntry::Custom(cl) => {
+                let clip_path = cl.clip_path();
+                std::thread::spawn(move || {
+                    if let Ok(bytes) = std::fs::read(clip_path) {
+                        play_opus_bytes_bg(bytes);
+                    }
+                });
+                cl.text.clone()
+            }
+            PoolEntry::Bundled(t, b) => {
+                play_opus_bytes_bg(b.to_vec());
+                t.to_owned()
+            }
+        };
+        self.bubble = Some((text, Instant::now() + Duration::from_secs(4)));
     }
 
-    pub fn current_image(&self) -> Option<Arc<RenderImage>> {
+    pub fn current_image(&mut self) -> Option<Arc<RenderImage>> {
         let cheering = self.cheer_until.is_some_and(|u| Instant::now() < u);
         let talking = self.bubble.is_some();
-        let row = if cheering && !self.cheer_frames.is_empty() {
-            &self.cheer_frames
-        } else if talking && !self.talk_frames.is_empty() {
-            &self.talk_frames
-        } else if !self.flute_frames.is_empty() && (self.tick_count % 720) >= 672 {
+        let phys_scale = self.loaded_key.map(|k| k.2).unwrap_or(1);
+
+        let row: &[Arc<RenderImage>] = if cheering {
+            if self.cheer_frames.is_none()
+                && let Some(sheet) = &self.sheet
+            {
+                let mut cheer = Vec::new();
+                for r in 5..=7 {
+                    cheer.extend(slice_row(sheet, r, phys_scale));
+                }
+                self.cheer_frames = Some(cheer);
+                self.maybe_drop_sheet();
+            }
+            match self.cheer_frames.as_deref() {
+                Some(r) if !r.is_empty() => r,
+                _ => &self.idle_frames,
+            }
+        } else if talking {
+            if self.talk_frames.is_none()
+                && let Some(sheet) = &self.sheet
+            {
+                let mut talk = Vec::new();
+                for r in 2..=4 {
+                    talk.extend(slice_row(sheet, r, phys_scale));
+                }
+                self.talk_frames = Some(talk);
+                self.maybe_drop_sheet();
+            }
+            match self.talk_frames.as_deref() {
+                Some(r) if !r.is_empty() => r,
+                _ => &self.idle_frames,
+            }
+        } else if (self.tick_count % 720) >= 672 {
             // Periodic flute flourish when resting quietly
-            &self.flute_frames
-        } else if !self.blink_frames.is_empty() && (self.tick_count % 60) < FRAMES {
+            if self.flute_frames.is_none()
+                && let Some(sheet) = &self.sheet
+            {
+                self.flute_frames = Some(slice_row(sheet, 8, phys_scale));
+                self.maybe_drop_sheet();
+            }
+            match self.flute_frames.as_deref() {
+                Some(r) if !r.is_empty() => r,
+                _ => &self.idle_frames,
+            }
+        } else if (self.tick_count % 60) < FRAMES {
             // Periodic natural blink cycle
-            &self.blink_frames
+            if self.blink_frames.is_none()
+                && let Some(sheet) = &self.sheet
+            {
+                self.blink_frames = Some(slice_row(sheet, 1, phys_scale));
+                self.maybe_drop_sheet();
+            }
+            match self.blink_frames.as_deref() {
+                Some(r) if !r.is_empty() => r,
+                _ => &self.idle_frames,
+            }
         } else {
             &self.idle_frames
         };
@@ -658,34 +728,52 @@ impl MascotState {
 }
 
 fn slice_row(sheet: &RgbaImage, row: u32, scale: u32) -> Vec<Arc<RenderImage>> {
-    let scale = scale.max(1);
+    let scale = scale.max(1) as usize;
     let mut out = Vec::with_capacity(FRAMES);
     let y0 = row * FRAME_H;
     if y0 + FRAME_H > sheet.height() {
         return out;
     }
-    let out_w = FRAME_W * scale;
-    let out_h = FRAME_H * scale;
+    let fw = FRAME_W as usize;
+    let fh = FRAME_H as usize;
+    let out_w = fw * scale;
+    let out_h = fh * scale;
+    let row_bytes = out_w * 4;
+    let sheet_w = sheet.width() as usize;
+    let sheet_raw = sheet.as_raw();
 
     for f in 0..(FRAMES as u32) {
         let x0 = f * FRAME_W;
         if x0 + FRAME_W > sheet.width() {
             break;
         }
-        let mut buf = RgbaImage::new(out_w, out_h);
-        for y in 0..FRAME_H {
-            for x in 0..FRAME_W {
-                let mut p = *sheet.get_pixel(x0 + x, y0 + y);
+        let mut raw = vec![0u8; row_bytes * out_h];
+        for y in 0..fh {
+            let src_row_off = ((y0 as usize + y) * sheet_w + x0 as usize) * 4;
+            let dst_first_row = y * scale * row_bytes;
+            for x in 0..fw {
+                let s = src_row_off + x * 4;
                 // GPUI RenderImage expects BGRA pixel order
-                p.0.swap(0, 2);
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        buf.put_pixel(x * scale + dx, y * scale + dy, p);
-                    }
+                let bgra = [
+                    sheet_raw[s + 2],
+                    sheet_raw[s + 1],
+                    sheet_raw[s],
+                    sheet_raw[s + 3],
+                ];
+                let d0 = dst_first_row + x * scale * 4;
+                for dx in 0..scale {
+                    let d = d0 + dx * 4;
+                    raw[d..d + 4].copy_from_slice(&bgra);
                 }
             }
+            for dy in 1..scale {
+                let dst_off = (y * scale + dy) * row_bytes;
+                raw.copy_within(dst_first_row..dst_first_row + row_bytes, dst_off);
+            }
         }
-        out.push(Arc::new(RenderImage::new(vec![Frame::new(buf)])));
+        if let Some(buf) = RgbaImage::from_raw(out_w as u32, out_h as u32, raw) {
+            out.push(Arc::new(RenderImage::new(vec![Frame::new(buf)])));
+        }
     }
     out
 }
@@ -827,22 +915,82 @@ fn estimate_bubble_width(text: &str) -> f32 {
 
 /// Render the floating mascot (draggable to any position, persisted to `settings.mascot_pos`).
 #[allow(clippy::too_many_arguments)]
-pub fn render_mascot_overlay(
+/// Isolated GPUI view entity for the floating mascot so its 8 FPS animation tick
+/// only repaints the small mascot overlay without triggering a full `YeduApp::render`.
+pub struct MascotOverlayView {
+    pub parent: gpui::WeakEntity<crate::app::YeduApp>,
+    pub state: MascotState,
+}
+
+impl MascotOverlayView {
+    pub fn new(parent: gpui::WeakEntity<crate::app::YeduApp>) -> Self {
+        Self {
+            parent,
+            state: MascotState::new(),
+        }
+    }
+}
+
+impl gpui::Render for MascotOverlayView {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let Some(parent_entity) = self.parent.upgrade() else {
+            return div().into_any_element();
+        };
+        let (settings, in_reader, mascot_above_settings, allow_modal, reduce_motion, mascot_th) = {
+            let app = parent_entity.read(cx);
+            let in_reader = app.route == crate::app::Route::Reader;
+            let mascot_above_settings = app.active_modal == Some(crate::app::ActiveModal::Settings);
+            let allow_modal = app.active_modal.is_none() || mascot_above_settings;
+            let mascot_th = if in_reader && !mascot_above_settings {
+                let rth =
+                    crate::theme::resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
+                YeduTheme::for_reader_theme(&rth, app.store.settings.text_scale())
+            } else {
+                app.theme()
+            };
+            (
+                app.store.settings.clone(),
+                in_reader && !mascot_above_settings,
+                mascot_above_settings,
+                allow_modal,
+                app.reduce_motion,
+                mascot_th,
+            )
+        };
+        let _ = mascot_above_settings;
+        if !allow_modal {
+            return div().into_any_element();
+        }
+        match render_mascot_overlay_inner(
+            &mut self.state,
+            &settings,
+            in_reader,
+            reduce_motion,
+            window,
+            &mascot_th,
+            self.parent.clone(),
+        ) {
+            Some(d) => d.into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+}
+
+fn render_mascot_overlay_inner(
     mascot: &mut MascotState,
     settings: &Settings,
     in_reader: bool,
     reduce_motion: bool,
     window: &mut Window,
     th: &YeduTheme,
-    cx: &mut gpui::Context<crate::app::YeduApp>,
+    parent: gpui::WeakEntity<crate::app::YeduApp>,
 ) -> Option<Div> {
     let cheering = mascot.cheer_until.is_some_and(|u| Instant::now() < u);
     if !settings.mascot || (in_reader && !settings.mascot_in_reader && !cheering) {
         return None;
     }
-    mascot.ensure_loaded(settings, window);
+    let night = mascot.ensure_loaded(settings, window);
     let image = mascot.current_image()?;
-    let night = is_night_now(settings);
     let bubble = mascot
         .bubble
         .as_ref()
@@ -962,6 +1110,9 @@ pub fn render_mascot_overlay(
         ));
     }
 
+    let p_down = parent.clone();
+    let p_move = parent.clone();
+    let p_up = parent;
     let mut sprite_box = div()
         .id("yedu-mascot-sprite")
         .occlude()
@@ -969,23 +1120,23 @@ pub fn render_mascot_overlay(
         .w(px(sprite_w))
         .h(px(sprite_h))
         .cursor(CursorStyle::PointingHand)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, ev, _, cx| {
-                cx.stop_propagation();
+        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+            cx.stop_propagation();
+            let _ = p_down.update(cx, |this, _| {
                 this.begin_mascot_drag(ev);
-            }),
-        )
-        .on_mouse_move(cx.listener(|this, ev, win, cx| {
-            this.update_mascot_drag(ev, win, cx);
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
+            });
+        })
+        .on_mouse_move(move |ev, win, cx| {
+            let _ = p_move.update(cx, |this, cx| {
+                this.update_mascot_drag(ev, win, cx);
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            let _ = p_up.update(cx, |this, cx| {
                 this.finish_mascot_drag(cx);
-            }),
-        )
+            });
+        })
         .child(
             img(image)
                 .w(px(sprite_w))

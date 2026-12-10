@@ -37,8 +37,10 @@ pub fn render_modal_overlay(
     let reduce = app.reduce_motion;
 
     let dialog = match modal {
-        ActiveModal::Settings => render_settings_modal(app, &th, cx),
-        ActiveModal::Vocabulary => crate::views::vocab_modal::render_vocab_modal(app, &th, cx),
+        ActiveModal::Settings => render_settings_modal(app, &th, window, cx),
+        ActiveModal::Vocabulary => {
+            crate::views::vocab_modal::render_vocab_modal(app, &th, window, cx)
+        }
         ActiveModal::GoalEditor => render_goal_modal(app, &th, cx),
         ActiveModal::QuoteCard => crate::views::extra_modals::render_quote_modal(app, &th, cx),
         ActiveModal::Sync => crate::views::extra_modals::render_sync_modal(app, &th, cx),
@@ -309,7 +311,12 @@ fn fmt_hhmm(mins: u16) -> String {
     format!("{h:02}:{m:02}")
 }
 
-fn render_settings_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_settings_modal(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let pages: &[(SettingsPage, &'static str, Icon)] = &[
         (SettingsPage::Appearance, "Appearance", Icon::Sun),
         (SettingsPage::Reading, "Reading", Icon::BookOpen),
@@ -319,6 +326,7 @@ fn render_settings_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
             "Dictionary",
             Icon::MagnifyingGlass,
         ),
+        (SettingsPage::Anki, "Anki", Icon::BookBookmark),
         (SettingsPage::Audio, "Read aloud", Icon::Play),
         (SettingsPage::Analysis, "Analysis", Icon::Lightbulb),
         (SettingsPage::Path, "Reading path", Icon::ListChecks),
@@ -383,6 +391,9 @@ fn render_settings_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_page = page;
                     this.reset_stats_armed = false;
+                    this.settings_scroll
+                        .set_offset(gpui::point(px(0.0), px(0.0)));
+                    this.sync_numeric_inputs(cx);
                     cx.notify();
                 }))
                 .child(icon(ic, 14.5, active, fg))
@@ -404,10 +415,11 @@ fn render_settings_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         SettingsPage::Appearance => render_settings_appearance(app, th, cx),
         SettingsPage::Reading => render_settings_reading(app, th, cx),
         SettingsPage::Reader => render_settings_reader(app, th, cx),
-        SettingsPage::Dictionary => render_settings_dictionary(app, th, cx),
+        SettingsPage::Dictionary => render_settings_dictionary(app, th, window, cx),
+        SettingsPage::Anki => render_settings_anki(app, th, window, cx),
         SettingsPage::Audio => render_settings_audio(app, th, cx),
         SettingsPage::Analysis => render_settings_analysis(app, th, cx),
-        SettingsPage::Path => render_settings_path(app, th, cx),
+        SettingsPage::Path => render_settings_path(app, th, window, cx),
         SettingsPage::Shortcuts => render_settings_shortcuts(app, th, cx),
         SettingsPage::Storage => render_settings_storage(app, th, cx),
         SettingsPage::System => render_settings_system(app, th, cx),
@@ -474,7 +486,8 @@ fn render_settings_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 )
                 .child(
                     div()
-                        .id("settings-content-scroll")
+                        .id(("settings-content-scroll", app.settings_page as usize))
+                        .track_scroll(&app.settings_scroll)
                         .flex_1()
                         .w_full()
                         .min_w_0()
@@ -1790,7 +1803,20 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
         )
 }
 
-fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_settings_dictionary(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let scan_delay_el = app.dict_scan_delay_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(th, window, cx)
+            .into_any_element()
+    });
+    let hide_delay_el = app.dict_hide_delay_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(th, window, cx)
+            .into_any_element()
+    });
     let cfg = &app.dict_engine.config;
     let cur_mod = cfg.lookup_key;
     let dicts = app.dict_engine.list_dicts_meta();
@@ -2114,15 +2140,116 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     th,
                 ))
                 .child(setting_row(
+                    "Scan delay (No key)",
+                    "With No key selected: how long the pointer rests on a word before looking it up (0–2000 ms)",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .opacity(if cur_mod == LookupModifier::None { 1.0 } else { 0.55 })
+                        .child(
+                            button("dict-scan-dec", "−", None, ButtonVariant::Secondary, false, th)
+                                .h(px(26.0))
+                                .px(px(8.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.scan_delay_ms =
+                                        this.dict_engine.config.scan_delay_ms.saturating_sub(50);
+                                    this.dict_engine.save_config();
+                                    this.sync_numeric_inputs(cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().w(px(62.0)).child(scan_delay_el))
+                        .child(
+                            button("dict-scan-inc", "+", None, ButtonVariant::Secondary, false, th)
+                                .h(px(26.0))
+                                .px(px(8.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.scan_delay_ms =
+                                        (this.dict_engine.config.scan_delay_ms + 50).min(2000);
+                                    this.dict_engine.save_config();
+                                    this.sync_numeric_inputs(cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("ms")),
+                    th,
+                ))
+                .child(setting_row(
                     "Auto-hide popup when pointer leaves text",
-                    "Close the dictionary popup automatically when moving off the text",
-                    toggle_switch("dict-autohide", cfg.auto_hide, th).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.dict_engine.config.auto_hide = !this.dict_engine.config.auto_hide;
-                            this.dict_engine.save_config();
-                            cx.notify();
-                        },
-                    )),
+                    "Close the dictionary popup automatically after the pointer leaves the text (stays open while hovering the popup)",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            toggle_switch("dict-autohide", cfg.auto_hide, th).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.dict_engine.config.auto_hide =
+                                        !this.dict_engine.config.auto_hide;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .opacity(if cfg.auto_hide { 1.0 } else { 0.45 })
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.muted)
+                                        .child("after"),
+                                )
+                                .child(
+                                    button(
+                                        "dict-hide-dec",
+                                        "−",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dict_engine.config.hide_delay_ms = this
+                                            .dict_engine
+                                            .config
+                                            .hide_delay_ms
+                                            .saturating_sub(100);
+                                        this.dict_engine.save_config();
+                                        this.sync_numeric_inputs(cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().w(px(62.0)).child(hide_delay_el))
+                                .child(
+                                    button(
+                                        "dict-hide-inc",
+                                        "+",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dict_engine.config.hide_delay_ms =
+                                            (this.dict_engine.config.hide_delay_ms + 100).min(5000);
+                                        this.dict_engine.save_config();
+                                        this.sync_numeric_inputs(cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    div().text_size(th.sz(11.5)).text_color(th.muted).child("ms"),
+                                ),
+                        ),
                     th,
                 ))
                 .child(setting_row(
@@ -2525,7 +2652,7 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
             let anki = &app.dict_engine.config.anki;
             let prof = anki.profile(ko).clone();
             let mut deck_row = div().flex().flex_wrap().gap(px(5.0));
-            for (di, d) in app.anki_decks_cache.iter().take(16).enumerate() {
+            for (di, d) in app.anki_decks_cache.iter().enumerate() {
                 let d_sel = d.clone();
                 let active = prof.deck == *d;
                 deck_row = deck_row.child(
@@ -2543,12 +2670,28 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.dict_engine.config.anki.profile_mut(ko).deck = d_sel.clone();
                         this.dict_engine.save_config();
+                        this.invalidate_popup_anki_cache();
                         cx.notify();
                     })),
                 );
             }
+            let deck_picker = if app.anki_decks_cache.len() > 12 {
+                div()
+                    .id("ac-deck-scroll")
+                    .max_h(px(180.0))
+                    .overflow_y_scroll()
+                    .p(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(th.mantle)
+                    .border_1()
+                    .border_color(with_alpha(th.hairline, 0.5))
+                    .child(deck_row)
+                    .into_any_element()
+            } else {
+                deck_row.into_any_element()
+            };
             let mut model_row = div().flex().flex_wrap().gap(px(5.0));
-            for (mi, m) in app.anki_models_cache.iter().take(16).enumerate() {
+            for (mi, m) in app.anki_models_cache.iter().enumerate() {
                 let m_sel = m.clone();
                 let active = prof.model == *m;
                 model_row = model_row.child(
@@ -2568,6 +2711,21 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     })),
                 );
             }
+            let model_picker = if app.anki_models_cache.len() > 12 {
+                div()
+                    .id("ac-model-scroll")
+                    .max_h(px(180.0))
+                    .overflow_y_scroll()
+                    .p(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(th.mantle)
+                    .border_1()
+                    .border_color(with_alpha(th.hairline, 0.5))
+                    .child(model_row)
+                    .into_any_element()
+            } else {
+                model_row.into_any_element()
+            };
 
             let all_markers = app.dict_engine.all_anki_markers();
             let mapped_n = prof.fields.iter().filter(|(_, t)| !t.trim().is_empty()).count();
@@ -2818,6 +2976,7 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                             this.dict_engine.config.anki.enabled =
                                                 !this.dict_engine.config.anki.enabled;
                                             this.dict_engine.save_config();
+                                            this.invalidate_popup_anki_cache();
                                             cx.notify();
                                         })),
                                 ),
@@ -2861,6 +3020,7 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                     dst.tags = src.tags;
                                     dst.check_all_models = src.check_all_models;
                                     this.dict_engine.save_config();
+                                    this.invalidate_popup_anki_cache();
                                     this.sync_anki_card_inputs(cx);
                                     this.push_toast(format!("Copied note type & fields from {other_lang}"), cx);
                                 })),
@@ -2873,8 +3033,11 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                             .flex()
                             .flex_col()
                             .gap(px(5.0))
-                            .child(kicker("DECK", th.muted))
-                            .child(deck_row),
+                            .child(kicker(
+                                format!("DECK ({})", app.anki_decks_cache.len()),
+                                th.muted,
+                            ))
+                            .child(deck_picker),
                     )
                 })
                 .when(!app.anki_models_cache.is_empty(), |d| {
@@ -2883,8 +3046,11 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                             .flex()
                             .flex_col()
                             .gap(px(5.0))
-                            .child(kicker("NOTE TYPE", th.muted))
-                            .child(model_row),
+                            .child(kicker(
+                                format!("NOTE TYPE ({})", app.anki_models_cache.len()),
+                                th.muted,
+                            ))
+                            .child(model_picker),
                     )
                 })
                 // Tags & Duplicates row
@@ -2933,6 +3099,7 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                             let p = this.dict_engine.config.anki.profile_mut(ko);
                                             p.check_all_models = !p.check_all_models;
                                             this.dict_engine.save_config();
+                                            this.invalidate_popup_anki_cache();
                                             cx.notify();
                                         })),
                                 ),
@@ -3102,6 +3269,218 @@ fn render_settings_dictionary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 )
         })
         .child(list_card)
+}
+
+fn render_settings_anki(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let (anki_s, profiles) = crate::views::vocab_modal::cached_anki_settings_and_profiles();
+    let path_el = app.anki_path_input.update(cx, |inp, cx| {
+        inp.render_with_theme(th, window, cx).into_any_element()
+    });
+
+    let mut profile_row = div().flex().flex_wrap().gap(px(6.0));
+    for (i, prof) in profiles.iter().enumerate() {
+        let selected = anki_s.collection.as_deref() == Some(prof.collection.as_path());
+        let p_str = prof.collection.display().to_string();
+        profile_row = profile_row.child(
+            button(
+                ("set-anki-prof", i),
+                prof.name.clone(),
+                None,
+                if selected {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                false,
+                th,
+            )
+            .h(px(28.0))
+            .px(px(10.0))
+            .text_size(th.sz(12.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_anki_collection_path(&p_str, cx);
+            })),
+        );
+    }
+
+    let status_el = if let Some(err) = &app.anki_error {
+        div()
+            .text_size(th.sz(12.0))
+            .text_color(th.red_ink)
+            .child(format!("Could not open collection: {err}"))
+    } else if !anki_s.enabled {
+        div()
+            .text_size(th.sz(12.0))
+            .text_color(th.muted)
+            .child("Anki is off — 夜读 works normally using built-in HSK/TOCFL/NIKL word lists and manual tracking.")
+    } else if let Some(info) = &app.anki_info {
+        div()
+            .text_size(th.sz(12.0))
+            .text_color(th.green_ink)
+            .child(format!(
+                "Connected · {} decks · {} note types",
+                info.decks.len(),
+                info.note_types.len()
+            ))
+    } else if anki_s.collection.is_some() {
+        div()
+            .text_size(th.sz(12.0))
+            .text_color(th.muted)
+            .child("Loading collection metadata…")
+    } else {
+        div()
+            .text_size(th.sz(12.0))
+            .text_color(th.muted)
+            .child("No collection.anki2 selected yet.")
+    };
+
+    div().flex().flex_col().gap(px(16.0)).child(
+        card(th)
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(kicker("ANKI COLLECTION (OPTIONAL)", th.muted))
+                            .child(
+                                div()
+                                    .text_size(th.sz(12.0))
+                                    .text_color(th.subtext1)
+                                    .child("Optional — 夜读 is fully usable without Anki. Point to a custom or portable folder if Anki is not in the default location."),
+                            ),
+                    )
+                    .child(
+                        toggle_switch("set-anki-en", anki_s.enabled, th).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let (mut s, _) = hanstat::anki::Settings::load();
+                                s.enabled = !s.enabled;
+                                let _ = s.save();
+                                crate::views::vocab_modal::invalidate_anki_view_cache();
+                                this.reload_anki_info(cx);
+                            },
+                        )),
+                    ),
+            )
+            .when(!profiles.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(th.sz(11.5))
+                                .text_color(th.muted)
+                                .child("Detected Anki profiles"),
+                        )
+                        .child(profile_row),
+                )
+            })
+            .when(profiles.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.muted)
+                        .child("No Anki installation was detected in the default folder. Paste the path to collection.anki2 (or your portable Anki folder) or browse below."),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w_0().child(path_el))
+                    .child(
+                        button(
+                            "set-anki-apply",
+                            "Apply",
+                            None,
+                            ButtonVariant::Secondary,
+                            false,
+                            th,
+                        )
+                        .h(px(32.0))
+                        .px(px(12.0))
+                        .text_size(th.sz(12.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let val = this.anki_path_input.read(cx).value.clone();
+                            this.set_anki_collection_path(&val, cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "set-anki-browse",
+                            "Browse…",
+                            Some(Icon::FolderOpen),
+                            ButtonVariant::Primary,
+                            false,
+                            th,
+                        )
+                        .h(px(32.0))
+                        .px(px(12.0))
+                        .text_size(th.sz(12.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.browse_anki_collection(cx);
+                        })),
+                    )
+                    .when(anki_s.collection.is_some(), |d| {
+                        d.child(
+                            button(
+                                "set-anki-clear",
+                                "Clear",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(12.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_anki_collection_path(cx);
+                            })),
+                        )
+                    }),
+            )
+            .child(status_el)
+            .child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        button(
+                            "set-anki-open-vocab",
+                            "Configure decks & note types…",
+                            Some(Icon::ListChecks),
+                            ButtonVariant::Secondary,
+                            false,
+                            th,
+                        )
+                        .h(px(30.0))
+                        .px(px(12.0))
+                        .text_size(th.sz(12.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_vocab(crate::app::VocabPage::Anki, cx);
+                        })),
+                    ),
+            ),
+    )
 }
 
 fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
@@ -3789,8 +4168,33 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         )
 }
 
+static STYLE_STORE_CACHE: std::sync::Mutex<
+    Option<(std::time::Instant, std::sync::Arc<hanstat::style::Store>)>,
+> = std::sync::Mutex::new(None);
+
+pub fn invalidate_style_store_cache() {
+    if let Ok(mut g) = STYLE_STORE_CACHE.lock() {
+        *g = None;
+    }
+}
+
+fn cached_style_store() -> std::sync::Arc<hanstat::style::Store> {
+    if let Ok(g) = STYLE_STORE_CACHE.lock()
+        && let Some((ts, store)) = g.as_ref()
+        && ts.elapsed() < std::time::Duration::from_secs(5)
+    {
+        return std::sync::Arc::clone(store);
+    }
+    let (loaded, _) = hanstat::style::Store::load();
+    let arc = std::sync::Arc::new(loaded);
+    if let Ok(mut g) = STYLE_STORE_CACHE.lock() {
+        *g = Some((std::time::Instant::now(), std::sync::Arc::clone(&arc)));
+    }
+    arc
+}
+
 fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let (style_store, _) = hanstat::style::Store::load();
+    let style_store = cached_style_store();
     let rated = app
         .store
         .books
@@ -4009,7 +4413,20 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
     )
 }
 
-fn render_settings_path(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_settings_path(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let rp_pct_el = app.rp_percent_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(th, window, cx)
+            .into_any_element()
+    });
+    let rp_min_el = app.rp_min_count_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(th, window, cx)
+            .into_any_element()
+    });
     let ps = &app.plan_settings;
     div().flex().flex_col().gap(px(16.0)).child(
         card(th)
@@ -4094,7 +4511,7 @@ fn render_settings_path(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>
             .child(setting_row(
                 "Marking a book read: share learned",
                 format!(
-                    "Take top {}% of words appearing ≥{}× in the book",
+                    "Take top {}% of words appearing ≥{}× in the book (enter numbers directly or step)",
                     ps.read_percent, ps.read_min_count
                 ),
                 div()
@@ -4102,51 +4519,64 @@ fn render_settings_path(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        button("rp-dec", "−5%", None, ButtonVariant::Secondary, false, th)
+                        button("rp-dec", "−", None, ButtonVariant::Secondary, false, th)
                             .h(px(26.0))
-                            .px(px(8.0))
+                            .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_percent =
-                                    this.plan_settings.read_percent.saturating_sub(5).max(10);
+                                    this.plan_settings.read_percent.saturating_sub(5).max(1);
                                 let _ = this.plan_settings.save();
+                                this.sync_numeric_inputs(cx);
                                 this.trigger_library_recompute(cx);
                             })),
                     )
+                    .child(div().w(px(52.0)).child(rp_pct_el))
                     .child(
-                        button("rp-inc", "+5%", None, ButtonVariant::Secondary, false, th)
+                        button("rp-inc", "+", None, ButtonVariant::Secondary, false, th)
                             .h(px(26.0))
-                            .px(px(8.0))
+                            .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_percent =
                                     (this.plan_settings.read_percent + 5).min(100);
                                 let _ = this.plan_settings.save();
+                                this.sync_numeric_inputs(cx);
                                 this.trigger_library_recompute(cx);
                             })),
                     )
+                    .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("%"))
                     .child(
-                        button(
-                            "rm-min",
-                            format!("≥{}×", ps.read_min_count),
-                            None,
-                            ButtonVariant::Secondary,
-                            false,
-                            th,
-                        )
-                        .h(px(26.0))
-                        .px(px(8.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.plan_settings.read_min_count =
-                                match this.plan_settings.read_min_count {
-                                    2 => 3,
-                                    3 => 5,
-                                    5 => 8,
-                                    8 => 10,
-                                    _ => 2,
-                                };
-                            let _ = this.plan_settings.save();
-                            this.trigger_library_recompute(cx);
-                        })),
-                    ),
+                        div()
+                            .pl(px(6.0))
+                            .text_size(th.sz(11.5))
+                            .text_color(th.muted)
+                            .child("≥"),
+                    )
+                    .child(
+                        button("rm-dec", "−", None, ButtonVariant::Secondary, false, th)
+                            .h(px(26.0))
+                            .px(px(7.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_settings.read_min_count =
+                                    this.plan_settings.read_min_count.saturating_sub(1).max(1);
+                                let _ = this.plan_settings.save();
+                                this.sync_numeric_inputs(cx);
+                                this.trigger_library_recompute(cx);
+                            })),
+                    )
+                    .child(div().w(px(48.0)).child(rp_min_el))
+                    .child(
+                        button("rm-inc", "+", None, ButtonVariant::Secondary, false, th)
+                            .h(px(26.0))
+                            .px(px(7.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_settings.read_min_count =
+                                    (this.plan_settings.read_min_count + 1).min(999);
+                                let _ = this.plan_settings.save();
+                                this.sync_numeric_inputs(cx);
+                                this.trigger_library_recompute(cx);
+                            })),
+                    )
+                    .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("×")),
                 th,
             ))
             .child(setting_row(
@@ -4401,6 +4831,12 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(th.text)
                                 .child(m.title),
+                        )
+                        .child(
+                            div()
+                                .text_size(th.sz(11.5))
+                                .text_color(th.subtext1)
+                                .child(m.description),
                         )
                         .child(
                             div()
@@ -4667,13 +5103,13 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 .child(setting_row(
                     "Vertical sync (VSync)",
                     "Cap frame presentation to display refresh rate (applies after restart)",
-                    toggle_switch("set-vsync", app.store.settings.vsync, th).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    toggle_switch("set-vsync", app.store.settings.vsync, th).on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.store.settings.vsync = !this.store.settings.vsync;
                             let _ = this.store.settings.save();
                             this.push_toast("VSync preference saved (restart to apply)", cx);
-                        }),
-                    ),
+                        },
+                    )),
                     th,
                 )),
         )
@@ -4693,7 +5129,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 .px(px(10.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let info = format!(
-                        "夜读 (hanstat-gpui) {}\nOS: {} {}\nBooks: {}\nKnown words: {}\nApp dir: {}",
+                        "夜读 v{}\nOS: {} {}\nBooks: {}\nKnown words: {}\nApp dir: {}",
                         hanstat::update::version_string(),
                         std::env::consts::OS,
                         std::env::consts::ARCH,
@@ -4733,9 +5169,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
                                 .child(format!("夜读 (Yedu) · v{ver}")),
-                        )
-                        .child(pill_badge("Catppuccin", th.mauve, th.mauve_ink, th.dark))
-                        .child(pill_badge("GPUI GPU", th.teal, th.teal_ink, th.dark)),
+                        ),
                 )
                 .child(
                     div()
@@ -4743,7 +5177,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .text_size(th.sz(13.0))
                         .line_height(px(20.0))
                         .text_color(th.subtext1)
-                        .child("Reading and vocabulary analysis for Chinese and Korean EPUB and TXT books. Built on native Rust and GPUI with Direct3D, Metal, and Vulkan rendering, 100% compatible with your existing 夜读 data and Android companion app."),
+                        .child("Reading and vocabulary analysis for Chinese and Korean EPUB and TXT books, with Anki integration, popup dictionaries, and Android companion sync."),
                 )
                 .child(
                     div()

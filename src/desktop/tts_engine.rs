@@ -224,11 +224,41 @@ pub struct TtsConfig {
     pub local_models_ready: bool,
 }
 
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self {
+            active_slot: VoiceLangSlot::Simplified,
+            source: TtsSource::Azure,
+            region: "eastus".to_owned(),
+            voice_zh: "zh-CN-XiaoxiaoNeural".to_owned(),
+            voice_trad: "zh-TW-HsiaoChenNeural".to_owned(),
+            voice_ko: "ko-KR-SunHiNeural".to_owned(),
+            azure_rate: 0,
+            prefer_duchinese_audio: true,
+            local_speaker: "vivian".to_owned(),
+            local_designed: None,
+            local_instruct: String::new(),
+            local_temperature: 0.9,
+            local_top_k: 50,
+            local_top_p: 1.0,
+            local_repetition_penalty: 1.05,
+            local_chunk_chars: 200,
+            local_parallel: 4,
+            local_seed: 0,
+            saved_local_voices: Vec::new(),
+            playback_speed: 1.0,
+            pause_for_popup: true,
+            has_azure_key: false,
+            local_models_ready: false,
+        }
+    }
+}
+
 impl TtsConfig {
     fn read_tts_json() -> Option<Value> {
         let reader_path = hanstat::models::app_dir().join("reader.json");
-        if let Ok(raw) = std::fs::read_to_string(&reader_path)
-            && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        if let Ok(raw) = hanstat::saver::read(&reader_path)
+            && let Ok(v) = serde_json::from_slice::<Value>(&raw)
             && let Some(tts) = v.get("tts")
         {
             return Some(tts.clone());
@@ -441,9 +471,9 @@ impl TtsConfig {
     /// (preserving all other `reader.json` fields and other language profiles).
     pub fn save(&self) {
         let p = hanstat::models::app_dir().join("reader.json");
-        let mut reader_root = std::fs::read_to_string(&p)
+        let mut reader_root = hanstat::saver::read(&p)
             .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
 
@@ -519,11 +549,8 @@ impl TtsConfig {
             }
         }
 
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&Value::Object(reader_root)) {
-            let _ = std::fs::write(p, json);
+        if let Ok(json) = serde_json::to_vec_pretty(&Value::Object(reader_root)) {
+            let _ = hanstat::saver::write(&p, json);
         }
     }
 
@@ -541,8 +568,12 @@ impl TtsConfig {
     }
 }
 
-/// Total size in bytes of cached TTS clips (`cache_dir/tts` + `gpui-tts-cache`).
-pub fn audio_cache_bytes() -> (u64, usize) {
+static AUDIO_CACHE_STAT: std::sync::Mutex<Option<(std::time::Instant, (u64, usize))>> =
+    std::sync::Mutex::new(None);
+static AUDIO_CACHE_REFRESHING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn scan_audio_cache_blocking() -> (u64, usize) {
     let mut bytes = 0u64;
     let mut files = 0usize;
     for root in [
@@ -552,6 +583,35 @@ pub fn audio_cache_bytes() -> (u64, usize) {
         walk_dir_size(&root, &mut bytes, &mut files);
     }
     (bytes, files)
+}
+
+/// Total size in bytes of cached TTS clips (`cache_dir/tts` + `gpui-tts-cache`).
+/// Returns the last cached scan immediately (0 ms on UI thread) and refreshes
+/// asynchronously in the background when older than 15 seconds.
+pub fn audio_cache_bytes() -> (u64, usize) {
+    let cached = AUDIO_CACHE_STAT.lock().ok().and_then(|g| *g);
+    let stale = cached
+        .as_ref()
+        .is_none_or(|(at, _)| at.elapsed() >= std::time::Duration::from_secs(15));
+    if stale
+        && AUDIO_CACHE_REFRESHING
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+    {
+        std::thread::spawn(|| {
+            let res = scan_audio_cache_blocking();
+            if let Ok(mut g) = AUDIO_CACHE_STAT.lock() {
+                *g = Some((std::time::Instant::now(), res));
+            }
+            AUDIO_CACHE_REFRESHING.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+    cached.map(|(_, v)| v).unwrap_or((0, 0))
 }
 
 pub fn clear_audio_cache() -> usize {
@@ -571,6 +631,9 @@ pub fn clear_audio_cache() -> usize {
                 removed += n;
             }
         }
+    }
+    if let Ok(mut g) = AUDIO_CACHE_STAT.lock() {
+        *g = Some((std::time::Instant::now(), (0, 0)));
     }
     removed
 }
@@ -706,6 +769,33 @@ pub struct TtsController {
 }
 
 impl TtsController {
+    /// Construct with default config (zero disk/DPAPI I/O on UI thread during startup);
+    /// call [`Self::apply_loaded_config`] once background [`TtsConfig::load`] finishes.
+    pub fn new_deferred() -> Self {
+        let config = TtsConfig::default();
+        let speed_bits = config.playback_speed.to_bits();
+        Self {
+            config,
+            playing: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            skip_req: Arc::new(AtomicIsize::new(0)),
+            active_para: Arc::new(AtomicUsize::new(usize::MAX)),
+            active_sentence: Arc::new(Mutex::new(None)),
+            speed_bits: Arc::new(AtomicU32::new(speed_bits)),
+            error: Arc::new(Mutex::new(None)),
+            paused_by_popup: false,
+            batch: None,
+        }
+    }
+
+    pub fn apply_loaded_config(&mut self, config: TtsConfig) {
+        self.speed_bits
+            .store(config.playback_speed.to_bits(), Ordering::Relaxed);
+        self.config = config;
+    }
+
+    #[allow(dead_code)]
     pub fn new() -> Self {
         let config = TtsConfig::load();
         let speed_bits = config.playback_speed.to_bits();

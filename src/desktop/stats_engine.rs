@@ -99,6 +99,80 @@ pub struct ComputedPlan {
     pub lowest_start: f64,
 }
 
+/// Precomputed chart/overview summaries so `views/book.rs` never rescans
+/// `word_freq` 7× or recounts every character of every section per frame.
+#[derive(Clone, Debug, Default)]
+pub struct BookOverviewPrecomputed {
+    pub curve_pts: Vec<(f32, f32)>,
+    /// Running-word counts for `[Mature, Young, Listed, Learning, New, NotInAnki]`.
+    pub status_counts: Option<[u64; 6]>,
+    /// `(pct, words_needed)` for `[80, 90, 95, 98, 99]`.
+    pub milestones: [(u32, u64); 5],
+    pub section_char_counts: Vec<usize>,
+}
+
+impl BookOverviewPrecomputed {
+    pub fn compute(book: &Book, report: &Report) -> Self {
+        let total_w = report.words_total.max(1) as f64;
+        let n = report.word_freq.len().max(1);
+        let step = (n / 36).max(1);
+        let mut curve_pts = Vec::with_capacity(40);
+        curve_pts.push((0.0, 0.0));
+        let mut acc = 0u64;
+
+        let targets = [80u32, 90, 95, 98, 99];
+        let target_counts: [u64; 5] =
+            targets.map(|pct| ((total_w * pct as f64) / 100.0).ceil() as u64);
+        let mut milestones = [(80u32, 0u64), (90, 0), (95, 0), (98, 0), (99, 0)];
+        let mut m_idx = 0usize;
+
+        for (i, &(_, c)) in report.word_freq.iter().enumerate() {
+            acc += c as u64;
+            let words_so_far = (i + 1) as u64;
+            while m_idx < 5 && acc >= target_counts[m_idx] {
+                milestones[m_idx] = (targets[m_idx], words_so_far);
+                m_idx += 1;
+            }
+            if (i + 1) % step == 0 || i + 1 == n {
+                curve_pts.push(((i + 1) as f32 / n as f32, (acc as f64 / total_w) as f32));
+            }
+        }
+        while m_idx < 5 {
+            milestones[m_idx] = (targets[m_idx], report.word_freq.len() as u64);
+            m_idx += 1;
+        }
+
+        let status_counts = report.anki.as_ref().map(|cov| {
+            let mut counts = [0u64; 6];
+            for (&(_, count), &st) in report.word_freq.iter().zip(&cov.word_status) {
+                let n = count as u64;
+                match st {
+                    hanstat::anki::Status::Mature => counts[0] += n,
+                    hanstat::anki::Status::Young => counts[1] += n,
+                    hanstat::anki::Status::Listed => counts[2] += n,
+                    hanstat::anki::Status::Learning => counts[3] += n,
+                    hanstat::anki::Status::New => counts[4] += n,
+                    hanstat::anki::Status::NotInAnki => counts[5] += n,
+                }
+            }
+            counts
+        });
+
+        let section_char_counts = book
+            .sections
+            .iter()
+            .map(|sec| sec.paragraphs.iter().map(|p| p.chars().count()).sum())
+            .collect();
+
+        Self {
+            curve_pts,
+            status_counts,
+            milestones,
+            section_char_counts,
+        }
+    }
+}
+
 /// Full real analysis bundle for a single book (`Book` view).
 #[derive(Clone)]
 pub struct FullBookAnalysis {
@@ -107,9 +181,10 @@ pub struct FullBookAnalysis {
     pub book: Arc<Book>,
     pub prep: Arc<Prepared>,
     pub included: Vec<bool>,
-    pub report: Report,
+    pub report: Arc<Report>,
+    pub overview: Arc<BookOverviewPrecomputed>,
     pub style_score: Option<f32>,
-    pub suggestions: Vec<Candidate>,
+    pub suggestions: Arc<Vec<Candidate>>,
     pub knowledge: Arc<Knowledge>,
 }
 
@@ -299,6 +374,8 @@ pub fn load_combined_knowledge(
 }
 
 /// Compute real Library Vocabulary Statistics and Reading Path from saved `Profile` files.
+/// Also returns the loaded `Knowledge` and `WordCounts` for `korean` so callers do not
+/// reopen Anki or re-read every book's `Profile` a second time.
 pub fn compute_library_stats_and_plan(
     entries: Vec<Entry>,
     korean: bool,
@@ -307,7 +384,12 @@ pub fn compute_library_stats_and_plan(
     left_out: HashSet<String>,
     marked_read: HashSet<String>,
     plan_settings: plan::Settings,
-) -> (LibraryVocabStats, ComputedPlan) {
+) -> (
+    LibraryVocabStats,
+    ComputedPlan,
+    Arc<Knowledge>,
+    crate::dict_popup::WordCounts,
+) {
     let (knowledge, knowledge_summary) = load_combined_knowledge(&known_settings, korean);
     let fold = !korean && knowledge.fold;
     let skip_hapax = settings.skip_hapax;
@@ -327,9 +409,11 @@ pub fn compute_library_stats_and_plan(
 
     let hist_path = History::path();
     let mut loaded_profiles: Vec<(Entry, Profile)> = Vec::new();
+    let mut word_counts = crate::dict_popup::WordCounts::default();
     for entry in &entries {
         let p_path = profile::path_in(&hist_path, &entry.id);
         if let Some(prof) = Profile::load(&p_path) {
+            word_counts.add(&prof.words);
             loaded_profiles.push((entry.clone(), prof));
         }
     }
@@ -489,14 +573,14 @@ pub fn compute_library_stats_and_plan(
             .map(|(&l, c)| (l.to_owned(), c))
             .collect();
 
-        // Top 50 widespread unknown words across the library
+        // Top 100 widespread unknown words across the library
         let mut unknown_list: Vec<(String, usize, u64)> = by_freq
             .into_iter()
             .filter(|(w, _, _)| !knowledge.word(w).is_known())
             .map(|(w, bc, occ)| (w.clone(), bc, occ))
             .collect();
         unknown_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
-        unknown_list.truncate(50);
+        unknown_list.truncate(100);
         stats.widespread_unknown = unknown_list;
     }
 
@@ -661,7 +745,7 @@ pub fn compute_library_stats_and_plan(
         }
     }
 
-    (stats, computed_plan)
+    (stats, computed_plan, knowledge, word_counts)
 }
 
 fn korean_suggestions(report: &Report, known_settings: &known::Settings) -> Vec<Candidate> {
@@ -840,6 +924,7 @@ pub fn analyze_book_full(
     let (style_store, _) = style::Store::load();
     let style_score = style_store.get_for(&id, korean).map(|r| r.score);
 
+    let overview = Arc::new(BookOverviewPrecomputed::compute(&book, &report));
     Ok((
         FullBookAnalysis {
             id,
@@ -847,9 +932,10 @@ pub fn analyze_book_full(
             book,
             prep,
             included,
-            report,
+            report: Arc::new(report),
+            overview,
             style_score,
-            suggestions,
+            suggestions: Arc::new(suggestions),
             knowledge,
         },
         entry,
@@ -1062,7 +1148,8 @@ pub fn rebuild_book_report(
         inputs,
     };
 
-    analysis.report = report;
-    analysis.suggestions = suggestions;
+    analysis.overview = Arc::new(BookOverviewPrecomputed::compute(&analysis.book, &report));
+    analysis.report = Arc::new(report);
+    analysis.suggestions = Arc::new(suggestions);
     entry
 }
