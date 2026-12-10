@@ -250,6 +250,52 @@ pub fn import_duchinese_course(
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dest = dir.join(du_store::file_name(&course.title, traditional));
     std::fs::write(&dest, &epub_bytes).map_err(|e| format!("Write EPUB failed: {e}"))?;
+
+    // Save the canonical `duchinese.json` record so native audio & `.crd` hashes
+    // resolve identically to pre-GPUI.
+    let chapter_recs: Vec<du_store::ChapterRec> = chapters_for_epub
+        .iter()
+        .enumerate()
+        .map(|(i, (l, _))| {
+            let crd = l
+                .crd_url
+                .as_deref()
+                .map_or("", du_data::crd_hash)
+                .to_owned();
+            let audio = if with_audio {
+                let h = l.audio_url.as_deref().map_or("", du_data::audio_hash);
+                if !h.is_empty() && du_store::audio_path(&root, &l.id, h).is_file() {
+                    h.to_owned()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            du_store::ChapterRec {
+                lesson: l.id.clone(),
+                label: format!("{}. {}", i + 1, l.title),
+                crd,
+                audio,
+                release: l.release_at.clone().unwrap_or_default(),
+            }
+        })
+        .collect();
+    let mut records = du_store::Records::load();
+    records.put(du_store::Record {
+        course: course.clone(),
+        path: dest.clone(),
+        traditional,
+        translations,
+        audio: with_audio,
+        chapters: chapter_recs,
+        locked: lessons.len().saturating_sub(chapters_for_epub.len()) as u32,
+        checked: crate::store::now_unix(),
+        added: 0,
+        added_at: 0,
+        pending: None,
+    });
+    let _ = records.save();
     Ok(dest)
 }
 

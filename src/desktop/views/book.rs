@@ -82,7 +82,17 @@ pub fn render_book(
         .as_ref()
         .and_then(|a| a.report.anki.as_ref().map(|k| k.running_words.percent()))
         .or_else(|| row.as_ref().and_then(|r| r.known_pct));
-    let diff = known_pct.map(Difficulty::from_percent);
+    let style_score = full.as_ref().and_then(|a| a.style_score);
+    let diff = known_pct.map(|p| {
+        let off = if app.store.settings.writing_style {
+            style_score
+                .map(|sc| hanstat::style::target_offset(sc, app.store.settings.style_weight))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        Difficulty::from_percent(p - off)
+    });
     let seg_label = full
         .as_ref()
         .map(|a| format!("{:?}", a.report.segmenter))
@@ -163,6 +173,86 @@ pub fn render_book(
                 .flex_none()
                 .items_center()
                 .gap(px(10.0))
+                .when(!open.korean, |d| {
+                    let cur = app.default_segmenter;
+                    d.child(
+                        segmented_track(&th)
+                            .child(
+                                segmented_item(
+                                    "book-seg-auto",
+                                    "Auto",
+                                    cur == hanstat::segment::SegmenterKind::Auto,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.default_segmenter
+                                            != hanstat::segment::SegmenterKind::Auto
+                                        {
+                                            this.default_segmenter =
+                                                hanstat::segment::SegmenterKind::Auto;
+                                            this.trigger_book_analysis(cx);
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                segmented_item(
+                                    "book-seg-ltp",
+                                    "LTP",
+                                    cur == hanstat::segment::SegmenterKind::Ltp,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.default_segmenter
+                                            != hanstat::segment::SegmenterKind::Ltp
+                                        {
+                                            this.default_segmenter =
+                                                hanstat::segment::SegmenterKind::Ltp;
+                                            this.trigger_book_analysis(cx);
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                segmented_item(
+                                    "book-seg-jieba",
+                                    "Jieba",
+                                    cur == hanstat::segment::SegmenterKind::Jieba,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.default_segmenter
+                                            != hanstat::segment::SegmenterKind::Jieba
+                                        {
+                                            this.default_segmenter =
+                                                hanstat::segment::SegmenterKind::Jieba;
+                                            this.trigger_book_analysis(cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                })
+                .child(
+                    button(
+                        "book-reanalyse-btn",
+                        if app.book_analyzing {
+                            "Analysing…"
+                        } else {
+                            "Re-analyse"
+                        },
+                        Some(Icon::ArrowClockwise),
+                        ButtonVariant::Secondary,
+                        app.book_analyzing,
+                        &th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.trigger_book_analysis(cx);
+                    })),
+                )
                 .child(
                     button(
                         "book-open-reader",
@@ -177,175 +267,160 @@ pub fn render_book(
                     })),
                 )
                 .child(
-                    div()
-                        .relative()
-                        .child(
-                            button(
-                                "book-export-menu",
-                                "Export ▾",
-                                Some(Icon::Export),
-                                ButtonVariant::Secondary,
-                                full.is_none(),
-                                &th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.book_export_open = !this.book_export_open;
-                                cx.notify();
-                            })),
-                        )
-                        .when(app.book_export_open && full.is_some(), |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .right_0()
-                                    .top(px(38.0))
-                                    .w(px(210.0))
-                                    .p(px(6.0))
-                                    .rounded(px(10.0))
-                                    .bg(th.popover_bg)
-                                    .border_1()
-                                    .border_color(th.popover_border)
-                                    .shadow(th.popover_shadow())
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        button(
-                                            "bexp-png",
-                                            "Report PNG…",
-                                            Some(Icon::Download),
-                                            ButtonVariant::Ghost,
-                                            false,
-                                            &th,
-                                        )
-                                        .w_full()
-                                        .justify_start()
-                                        .h(px(30.0))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.book_export_open = false;
-                                                this.export_book_report_png(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(
-                                            "bexp-wcsv",
-                                            "Words CSV…",
-                                            Some(Icon::Export),
-                                            ButtonVariant::Ghost,
-                                            false,
-                                            &th,
-                                        )
-                                        .w_full()
-                                        .justify_start()
-                                        .h(px(30.0))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.book_export_open = false;
-                                                this.export_book_words_csv(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(
-                                            "bexp-ccsv",
-                                            "Characters CSV…",
-                                            Some(Icon::Export),
-                                            ButtonVariant::Ghost,
-                                            false,
-                                            &th,
-                                        )
-                                        .w_full()
-                                        .justify_start()
-                                        .h(px(30.0))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.book_export_open = false;
-                                                this.export_book_chars_csv(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(
-                                            "bexp-json",
-                                            "Full JSON…",
-                                            Some(Icon::FloppyDisk),
-                                            ButtonVariant::Ghost,
-                                            false,
-                                            &th,
-                                        )
-                                        .w_full()
-                                        .justify_start()
-                                        .h(px(30.0))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.book_export_open = false;
-                                                this.export_book_json(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(
-                                            "bexp-hbook",
-                                            "Audio Package (.hbook)…",
-                                            Some(Icon::Play),
-                                            ButtonVariant::Ghost,
-                                            false,
-                                            &th,
-                                        )
-                                        .w_full()
-                                        .justify_start()
-                                        .h(px(30.0))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.book_export_open = false;
-                                                this.export_book_hbook(true, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(
-                                            "bexp-unk",
-                                            "Unknown words TXT…",
-                                            Some(Icon::ListChecks),
-                                            ButtonVariant::Ghost,
-                                            false,
-                                            &th,
-                                        )
-                                        .w_full()
-                                        .justify_start()
-                                        .h(px(30.0))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.book_export_open = false;
-                                                this.export_book_unknown_txt(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(
-                                            "bexp-cpy",
-                                            "Copy unique words",
-                                            Some(Icon::Check),
-                                            ButtonVariant::Ghost,
-                                            false,
-                                            &th,
-                                        )
-                                        .w_full()
-                                        .justify_start()
-                                        .h(px(30.0))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.book_export_open = false;
-                                                this.copy_book_unique_words(cx);
-                                            }),
-                                        ),
-                                    ),
-                            )
-                        }),
+                    button(
+                        "book-export-menu",
+                        "Export ▾",
+                        Some(Icon::Export),
+                        ButtonVariant::Secondary,
+                        full.is_none(),
+                        &th,
+                    )
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.book_export_open = !this.book_export_open;
+                        cx.notify();
+                    })),
                 ),
         );
+
+    let export_menu = (app.book_export_open && full.is_some()).then(|| {
+        div()
+            .id("book-export-popover")
+            .occlude()
+            .absolute()
+            .right(px(20.0))
+            .top(px(83.0))
+            .w(px(220.0))
+            .p(px(6.0))
+            .rounded(px(10.0))
+            .bg(th.popover_bg)
+            .border_1()
+            .border_color(th.popover_border)
+            .shadow(th.popover_shadow())
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                button(
+                    "bexp-png",
+                    "Report PNG…",
+                    Some(Icon::Download),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_export_open = false;
+                    this.export_book_report_png(cx);
+                })),
+            )
+            .child(
+                button(
+                    "bexp-wcsv",
+                    "Words CSV…",
+                    Some(Icon::Export),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_export_open = false;
+                    this.export_book_words_csv(cx);
+                })),
+            )
+            .child(
+                button(
+                    "bexp-ccsv",
+                    "Characters CSV…",
+                    Some(Icon::Export),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_export_open = false;
+                    this.export_book_chars_csv(cx);
+                })),
+            )
+            .child(
+                button(
+                    "bexp-json",
+                    "Full JSON…",
+                    Some(Icon::FloppyDisk),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_export_open = false;
+                    this.export_book_json(cx);
+                })),
+            )
+            .child(
+                button(
+                    "bexp-hbook",
+                    "Audio Package (.hbook)…",
+                    Some(Icon::Play),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_export_open = false;
+                    this.export_book_hbook(true, cx);
+                })),
+            )
+            .child(
+                button(
+                    "bexp-unk",
+                    "Unknown words TXT…",
+                    Some(Icon::ListChecks),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_export_open = false;
+                    this.export_book_unknown_txt(cx);
+                })),
+            )
+            .child(
+                button(
+                    "bexp-cpy",
+                    "Copy unique words",
+                    Some(Icon::Check),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_export_open = false;
+                    this.copy_book_unique_words(cx);
+                })),
+            )
+    });
 
     let words_count = full
         .as_ref()
@@ -470,6 +545,7 @@ pub fn render_book(
 
     div()
         .id("book-view-scroll")
+        .relative()
         .flex_1()
         .min_h_0()
         .size_full()
@@ -477,8 +553,18 @@ pub fn render_book(
         .bg(th.mantle)
         .px(px(28.0))
         .py(px(22.0))
+        .when(export_menu.is_some(), |d| {
+            d.on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.book_export_open = false;
+                    cx.notify();
+                }),
+            )
+        })
         .child(
             div()
+                .relative()
                 .w_full()
                 .max_w(px(1140.0))
                 .mx_auto()
@@ -487,7 +573,8 @@ pub fn render_book(
                 .gap(px(20.0))
                 .child(header)
                 .child(tabs)
-                .child(body),
+                .child(body)
+                .when_some(export_menu, |d, m| d.child(m)),
         )
         .into_any_element()
 }
@@ -1377,9 +1464,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                         .px(px(10.0))
                         .text_size(px(12.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(b) = &mut this.store.open_book {
-                                b.current_chapter = i.min(b.chapters.len().saturating_sub(1));
-                            }
+                            this.jump_reader_chapter(i, false, cx);
                             this.navigate(Route::Reader, cx);
                         })),
                     ),

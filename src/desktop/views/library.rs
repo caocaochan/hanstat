@@ -137,6 +137,63 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                             }),
                         )),
                 )
+                .when(!books.is_empty(), |d| {
+                    let batch_busy = app.batch_cancel.is_some();
+                    let sel_n = app.lib_selected_ids.len();
+                    if batch_busy {
+                        d.child(
+                            button(
+                                "lib-stop-batch-btn",
+                                "Stop analysis",
+                                None,
+                                ButtonVariant::Danger,
+                                false,
+                                &th,
+                            )
+                            .h(px(30.0))
+                            .px(px(11.0))
+                            .text_size(px(12.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.stop_batch_analysis(cx);
+                            })),
+                        )
+                    } else {
+                        let label = if sel_n > 0 {
+                            format!("Reanalyse ({sel_n})")
+                        } else {
+                            "Reanalyse all".to_owned()
+                        };
+                        d.child(
+                            button(
+                                "lib-reanalyse-btn",
+                                label,
+                                Some(Icon::ArrowClockwise),
+                                ButtonVariant::Secondary,
+                                false,
+                                &th,
+                            )
+                            .h(px(30.0))
+                            .px(px(11.0))
+                            .text_size(px(12.5))
+                            .tooltip(tip(
+                                if sel_n > 0 {
+                                    "Re-analyse the selected books with current settings and dictionary"
+                                } else {
+                                    "Re-analyse every book in this Library tab with current settings and dictionary"
+                                },
+                                th.dark,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let ids = if this.lib_selected_ids.is_empty() {
+                                    None
+                                } else {
+                                    Some(this.lib_selected_ids.clone())
+                                };
+                                this.start_reanalyse_books(ids, cx);
+                            })),
+                        )
+                    }
+                })
                 .child(
                     button(
                         "lib-add-btn",
@@ -1343,7 +1400,7 @@ fn render_path_tab(
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(kicker("READING PATH (REAL OPTIMISER)", th.mauve_ink))
+                            .child(kicker("READING PATH", th.mauve_ink))
                             .when(app.store.settings.skip_hapax, |d| {
                                 d.child(pill_badge(
                                     "1× words excluded",

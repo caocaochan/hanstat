@@ -1,7 +1,7 @@
 //! Editorial Home Dashboard: Greeting + Continue Reading Hero (with ambient
 //! cover aura) + Today Ring Card + Recently Read Shelf + Activity & Totals.
 
-use crate::app::{LibraryStatsSub, LibraryTab, Route, VocabPage, YeduApp};
+use crate::app::{HomeCoverMenu, LibraryStatsSub, LibraryTab, Route, VocabPage, YeduApp};
 use crate::charts::{activity_heatmap_interactive, progress_ring};
 use crate::components::{
     ButtonVariant, book_cover, button, card, difficulty_pill, dropzone_card, kicker, progress_bar,
@@ -179,14 +179,19 @@ fn render_hero_card(
                 .flex()
                 .items_center()
                 .gap(px(24.0))
-                .child(book_cover(
-                    &book.title,
+                .child(render_cover_with_menu(
+                    app,
+                    book,
                     cover_img,
                     fallback_accent,
                     162.0,
                     230.0,
+                    28.0,
+                    8.0,
                     false,
+                    "hero",
                     th,
+                    cx,
                 ))
                 .child(
                     div()
@@ -588,6 +593,150 @@ fn render_today_card(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_cover_with_menu(
+    app: &YeduApp,
+    book: &BookRow,
+    cover_img: Option<std::sync::Arc<gpui::RenderImage>>,
+    accent: gpui::Hsla,
+    w: f32,
+    h: f32,
+    btn_size: f32,
+    inset: f32,
+    show_overview_pill: bool,
+    slot: &str,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> gpui::Stateful<Div> {
+    let menu_open = app
+        .home_cover_menu
+        .as_ref()
+        .is_some_and(|m| m.book_id == book.id);
+    let hovered = app.home_hovered_cover.as_deref() == Some(book.id.as_str());
+    let show_btn = hovered || menu_open;
+
+    let id_hover = book.id.clone();
+    let id_read = book.id.clone();
+    let id_dots = book.id.clone();
+    let id_ov = book.id.clone();
+    let slot_wrap = SharedString::from(format!("home-cov-{slot}"));
+    let slot_dots = SharedString::from(format!("home-dots-{slot}"));
+    let slot_ov = SharedString::from(format!("home-ovpill-{slot}"));
+
+    let btn_bg = if menu_open {
+        with_alpha(th.surface1, 0.96)
+    } else {
+        with_alpha(th.base, 0.90)
+    };
+    let btn_hover = with_alpha(th.surface1, 0.96);
+    let btn_border = if th.dark {
+        with_alpha(gpui::hsla(0.0, 0.0, 1.0, 1.0), 0.14)
+    } else {
+        with_alpha(gpui::hsla(0.0, 0.0, 0.0, 1.0), 0.14)
+    };
+
+    div()
+        .id(slot_wrap)
+        .relative()
+        .flex_none()
+        .w(px(w))
+        .h(px(h))
+        .cursor(CursorStyle::PointingHand)
+        .on_hover(cx.listener(move |this, is_hov: &bool, _, cx| {
+            if *is_hov {
+                this.home_hovered_cover = Some(id_hover.clone());
+                cx.notify();
+            } else if this.home_hovered_cover.as_deref() == Some(id_hover.as_str()) {
+                this.home_hovered_cover = None;
+                cx.notify();
+            }
+        }))
+        .when(!show_overview_pill, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                this.open_book_in_reader(&id_read, cx);
+            }))
+        })
+        .child(book_cover(&book.title, cover_img, accent, w, h, false, th))
+        .when(show_btn, |d| {
+            d.child(
+                div()
+                    .id(slot_dots)
+                    .absolute()
+                    .top(px(inset))
+                    .right(px(inset))
+                    .w(px(btn_size))
+                    .h(px(btn_size))
+                    .rounded_full()
+                    .bg(btn_bg)
+                    .border_1()
+                    .border_color(btn_border)
+                    .shadow(th.card_shadow())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(btn_hover))
+                    .tooltip(tip("More options", th.dark))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if this
+                            .home_cover_menu
+                            .as_ref()
+                            .is_some_and(|m| m.book_id == id_dots)
+                        {
+                            this.home_cover_menu = None;
+                        } else {
+                            this.home_cover_menu = Some(HomeCoverMenu {
+                                book_id: id_dots.clone(),
+                                position: ev.position(),
+                            });
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.5))
+                            .child(div().w(px(3.0)).h(px(3.0)).rounded_full().bg(th.text))
+                            .child(div().w(px(3.0)).h(px(3.0)).rounded_full().bg(th.text))
+                            .child(div().w(px(3.0)).h(px(3.0)).rounded_full().bg(th.text)),
+                    ),
+            )
+        })
+        .when(show_overview_pill && hovered && !menu_open, |d| {
+            d.child(
+                div()
+                    .id(slot_ov)
+                    .absolute()
+                    .bottom(px(14.0))
+                    .left(px((w - 84.0) * 0.5))
+                    .w(px(84.0))
+                    .h(px(24.0))
+                    .rounded_full()
+                    .bg(with_alpha(th.base, 0.92))
+                    .border_1()
+                    .border_color(btn_border)
+                    .shadow(th.card_shadow())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(btn_hover))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.text)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_book_in_analysis(&id_ov, cx);
+                    }))
+                    .child("Overview"),
+            )
+        })
+}
+
 fn render_recent_shelf(
     app: &YeduApp,
     recent: &[BookRow],
@@ -641,14 +790,19 @@ fn render_recent_shelf(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_book_in_reader(&id_click, cx);
                 }))
-                .child(book_cover(
-                    &book.title,
+                .child(render_cover_with_menu(
+                    app,
+                    book,
                     cover_img,
                     accent,
                     122.0,
                     174.0,
-                    false,
+                    26.0,
+                    6.0,
+                    true,
+                    &format!("shelf-{i}"),
                     th,
+                    cx,
                 ))
                 .child(progress_bar(book.progress, 3.0, th.mauve, th.lavender, th))
                 .child(

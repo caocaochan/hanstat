@@ -612,19 +612,46 @@ impl BatchGenProgress {
     }
 }
 
-/// Split a paragraph into `(byte_range, text)` sentence spans at CJK/Latin sentence boundaries.
+/// Split a paragraph into `(byte_range, text)` sentence spans at CJK/Latin sentence boundaries,
+/// keeping trailing closing quotes/brackets attached to the sentence.
 pub fn split_sentences(para: &str) -> Vec<(std::ops::Range<usize>, String)> {
     let mut out = Vec::new();
     let mut start = 0usize;
-    for (idx, ch) in para.char_indices() {
-        let end = idx + ch.len_utf8();
+    let chars: Vec<(usize, char)> = para.char_indices().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (idx, ch) = chars[i];
         if matches!(ch, '。' | '！' | '？' | '!' | '?' | '…' | '\n') {
+            let mut end = idx + ch.len_utf8();
+            // Keep consecutive sentence-ending punctuation and closing quotes attached.
+            while i + 1 < chars.len()
+                && matches!(
+                    chars[i + 1].1,
+                    '。' | '！'
+                        | '？'
+                        | '!'
+                        | '?'
+                        | '…'
+                        | '”'
+                        | '’'
+                        | '」'
+                        | '』'
+                        | '》'
+                        | '）'
+                        | '"'
+                        | ')'
+                )
+            {
+                i += 1;
+                end = chars[i].0 + chars[i].1.len_utf8();
+            }
             let seg = para[start..end].trim();
             if !seg.is_empty() {
                 out.push((start..end, seg.to_owned()));
             }
             start = end;
         }
+        i += 1;
     }
     if start < para.len() {
         let seg = para[start..].trim();
@@ -636,6 +663,29 @@ pub fn split_sentences(para: &str) -> Vec<(std::ops::Range<usize>, String)> {
         out.push((0..para.len(), para.trim().to_owned()));
     }
     out
+}
+
+/// Split a paragraph into spoken sentences in the book's target language
+/// (Han characters for Chinese books, Hangul syllables for Korean books),
+/// skipping English translations, notes, and pure-punctuation fragments.
+pub fn split_spoken_sentences(para: &str, korean: bool) -> Vec<(std::ops::Range<usize>, String)> {
+    split_sentences(para)
+        .into_iter()
+        .filter(|(_, s)| {
+            s.chars()
+                .any(|c| hanstat_reading_core::tree::counted(korean, c))
+        })
+        .collect()
+}
+
+/// Book metadata needed to locate native human narration (DuChinese `.mp3`+`.crd`,
+/// Slow Chinese / EPUB 3 Media Overlays SMIL, or `.hbook` `native/` clips).
+#[derive(Clone, Default)]
+pub struct NativeAudioCtx {
+    pub book_path: PathBuf,
+    pub epub: Option<Arc<hanstat_reading_core::epub::Epub>>,
+    pub spine_idx: usize,
+    pub spine_href: Option<String>,
 }
 
 type ActiveSentence = Arc<Mutex<Option<(usize, std::ops::Range<usize>)>>>;
@@ -768,7 +818,11 @@ impl TtsController {
         let cfg = TtsConfig::load_for_slot(slot);
         let sentences: Vec<String> = paragraphs
             .iter()
-            .flat_map(|p| split_sentences(p).into_iter().map(|(_, s)| s))
+            .flat_map(|p| {
+                split_spoken_sentences(p, korean)
+                    .into_iter()
+                    .map(|(_, s)| s)
+            })
             .collect();
         let total_n = sentences.len();
         let handle = BatchGenProgress {
@@ -898,6 +952,7 @@ impl TtsController {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_chapter(
         &mut self,
         book_id: String,
@@ -906,6 +961,7 @@ impl TtsController {
         start_para: usize,
         korean: bool,
         traditional: bool,
+        native: Option<NativeAudioCtx>,
     ) {
         self.stop();
         self.clear_error();
@@ -921,13 +977,11 @@ impl TtsController {
         let prefer_native = cfg.prefer_duchinese_audio;
         let source = cfg.source;
 
-        // Check for pre-recorded DuChinese / `.hbook` native chapter MP3 first
-        let native_mp3 = hanstat::models::cache_dir()
-            .join("tts")
-            .join(&book_id)
-            .join("native")
-            .join(format!("{chapter_idx}.mp3"));
-        let use_native = prefer_native && native_mp3.is_file();
+        // Check for native human narration first:
+        // 1. EPUB 3 Media Overlays / SMIL (Slow Chinese, etc.)
+        // 2. DuChinese cached chapter audio (`cache/duchinese/audio/` + `.crd`)
+        // 3. Imported `.hbook` native chapter audio (`cache/tts/{book_id}/native/`)
+        let use_native = prefer_native && has_native_audio(&book_id, chapter_idx, native.as_ref());
 
         if !use_native && source == TtsSource::Local && !hanstat::tts_core::local::downloaded() {
             if let Ok(mut g) = self.error.lock() {
@@ -978,10 +1032,11 @@ impl TtsController {
         let speed_bits = self.speed_bits.clone();
         let err_slot = self.error.clone();
 
-        // Flatten chapter into sentence items so we get exact sentence highlighting + Prev/Next skipping!
+        // Flatten chapter into target-language spoken sentences only (skipping English
+        // translations, spoilers, and pure-punctuation fragments) while preserving exact `para_idx`.
         let mut flat_sents: Vec<(usize, std::ops::Range<usize>, String)> = Vec::new();
         for (p_idx, text) in paragraphs.iter().enumerate() {
-            for (range, sent) in split_sentences(text) {
+            for (range, sent) in split_spoken_sentences(text, korean) {
                 flat_sents.push((p_idx, range, sent));
             }
         }
@@ -994,33 +1049,71 @@ impl TtsController {
             .name("yedu-tts-worker".into())
             .spawn(move || {
                 if use_native {
-                    active_para.store(start_para, Ordering::Relaxed);
-                    match std::fs::read(&native_mp3)
-                        .map_err(|e| format!("Cannot read native audio: {e}"))
-                        .and_then(decode_mp3_mono)
-                    {
-                        Ok((samples, rate)) => {
-                            if let Err(e) = play_samples_blocking(
-                                &samples,
-                                rate,
-                                &stop_flag,
-                                &paused,
-                                &skip_req,
-                                &speed_bits,
-                            ) && let Ok(mut g) = err_slot.lock()
-                            {
-                                *g = Some(e);
+                    match resolve_native_clips(
+                        &book_id,
+                        chapter_idx,
+                        native.as_ref(),
+                        traditional,
+                        &flat_sents,
+                        start_para,
+                    ) {
+                        Ok(clips) if !clips.is_empty() => {
+                            let mut ci = clips
+                                .iter()
+                                .position(|c| c.para_idx >= start_para)
+                                .unwrap_or(0);
+                            while ci < clips.len() {
+                                if stop_flag.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let clip = &clips[ci];
+                                active_para.store(clip.para_idx, Ordering::Relaxed);
+                                if let Ok(mut g) = active_sentence.lock() {
+                                    *g = (!clip.range.is_empty())
+                                        .then(|| (clip.para_idx, clip.range.clone()));
+                                }
+                                if let Err(e) = play_samples_blocking(
+                                    &clip.samples,
+                                    clip.rate,
+                                    &stop_flag,
+                                    &paused,
+                                    &skip_req,
+                                    &speed_bits,
+                                ) {
+                                    if let Ok(mut g) = err_slot.lock() {
+                                        *g = Some(e);
+                                    }
+                                    break;
+                                }
+                                let delta = skip_req.swap(0, Ordering::SeqCst);
+                                if delta < 0 {
+                                    ci = ci.saturating_sub((-delta) as usize);
+                                } else if delta > 0 {
+                                    ci = ci.saturating_add(delta as usize);
+                                } else {
+                                    ci += 1;
+                                }
                             }
+                            playing.store(false, Ordering::SeqCst);
+                            active_para.store(usize::MAX, Ordering::SeqCst);
+                            if let Ok(mut g) = active_sentence.lock() {
+                                *g = None;
+                            }
+                            return;
                         }
                         Err(e) => {
                             if let Ok(mut g) = err_slot.lock() {
                                 *g = Some(e);
                             }
+                            playing.store(false, Ordering::SeqCst);
+                            active_para.store(usize::MAX, Ordering::SeqCst);
+                            if let Ok(mut g) = active_sentence.lock() {
+                                *g = None;
+                            }
+                            return;
                         }
+                        Ok(_) => {}
                     }
-                    playing.store(false, Ordering::SeqCst);
-                    active_para.store(usize::MAX, Ordering::SeqCst);
-                    return;
                 }
 
                 let book_cache = book_audio_cache_dir(&book_id);
@@ -1465,6 +1558,132 @@ pub fn decode_mp3_mono(bytes: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
     Ok((out, rate))
 }
 
+fn select_output_device() -> Result<(cpal::Device, cpal::SupportedStreamConfig), String> {
+    let host = cpal::default_host();
+    let default_dev = host.default_output_device();
+    let mut default_err: Option<String> = None;
+
+    if let Some(ref dev) = default_dev {
+        match dev.default_output_config() {
+            Ok(cfg) => return Ok((dev.clone(), cfg)),
+            Err(e) => default_err = Some(format!("Audio config error: {e}")),
+        }
+    }
+
+    // Fallback for Windows WASAPI `RPC_E_CHANGED_MODE` (cpal#1402) after Bluetooth
+    // / audio endpoint switches: `default_output_device()` can fail permanently on
+    // thread-pool STA conflicts, while explicitly enumerated `output_devices()`
+    // activate directly via `IMMDevice::Activate` and keep working.
+    let target_id = default_dev.as_ref().and_then(|d| d.id().ok());
+    let target_name = default_dev
+        .as_ref()
+        .and_then(|d| d.description().ok())
+        .map(|desc| desc.name().to_owned());
+
+    if let Ok(devs) = host.output_devices() {
+        let mut preferred = Vec::new();
+        let mut others = Vec::new();
+        for dev in devs {
+            let matches_id = target_id
+                .as_ref()
+                .is_some_and(|tid| dev.id().ok().as_ref() == Some(tid));
+            let matches_name = target_name.as_ref().is_some_and(|tn| {
+                dev.description()
+                    .ok()
+                    .is_some_and(|desc| desc.name() == tn.as_str())
+            });
+            if matches_id || matches_name {
+                preferred.push(dev);
+            } else {
+                others.push(dev);
+            }
+        }
+        for dev in preferred.into_iter().chain(others) {
+            if let Ok(cfg) = dev.default_output_config() {
+                return Ok((dev, cfg));
+            }
+        }
+    }
+
+    Err(default_err.unwrap_or_else(|| "No audio output device found".to_owned()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_typed_output_stream(
+    device: &cpal::Device,
+    supported: cpal::SupportedStreamConfig,
+    data: Arc<Vec<f32>>,
+    pos: Arc<Mutex<usize>>,
+    finished: Arc<AtomicBool>,
+    stream_lost: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    skip_req: Arc<AtomicIsize>,
+) -> Result<cpal::Stream, String> {
+    let format = supported.sample_format();
+    let config: cpal::StreamConfig = supported.into();
+    let channels = config.channels.max(1) as usize;
+    let err_cb = {
+        let stream_lost = stream_lost.clone();
+        move |_e: cpal::Error| {
+            stream_lost.store(true, Ordering::SeqCst);
+        }
+    };
+
+    macro_rules! build {
+        ($t:ty) => {{
+            let data_c = data.clone();
+            let pos_c = pos.clone();
+            let fin_c = finished.clone();
+            let stop_c = stop.clone();
+            let paused_c = paused.clone();
+            let skip_c = skip_req.clone();
+            device.build_output_stream::<$t, _, _>(
+                config,
+                move |out: &mut [$t], _| {
+                    let silence = <$t as cpal::Sample>::from_sample(0.0f32);
+                    if stop_c.load(Ordering::Relaxed) || skip_c.load(Ordering::Relaxed) != 0 {
+                        out.fill(silence);
+                        fin_c.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    if paused_c.load(Ordering::Relaxed) {
+                        out.fill(silence);
+                        return;
+                    }
+                    let mut p = pos_c.lock().unwrap();
+                    for frame in out.chunks_mut(channels) {
+                        if *p >= data_c.len() {
+                            frame.fill(silence);
+                            fin_c.store(true, Ordering::Relaxed);
+                        } else {
+                            let sample = <$t as cpal::Sample>::from_sample(data_c[*p]);
+                            frame.fill(sample);
+                            *p += 1;
+                        }
+                    }
+                },
+                err_cb,
+                None,
+            )
+        }};
+    }
+
+    use cpal::SampleFormat as F;
+    match format {
+        F::F32 => build!(f32),
+        F::F64 => build!(f64),
+        F::I16 => build!(i16),
+        F::U16 => build!(u16),
+        F::I32 => build!(i32),
+        F::U32 => build!(u32),
+        F::I8 => build!(i8),
+        F::U8 => build!(u8),
+        other => return Err(format!("Unsupported audio output format: {other}")),
+    }
+    .map_err(|e| format!("Audio stream failed: {e}"))
+}
+
 fn play_samples_blocking(
     samples: &[f32],
     src_rate: u32,
@@ -1476,72 +1695,521 @@ fn play_samples_blocking(
     if samples.is_empty() {
         return Ok(());
     }
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| "No audio output device found".to_owned())?;
-    let config = device
-        .default_output_config()
-        .map_err(|e| format!("Audio config error: {e}"))?;
-    let out_rate = config.sample_rate();
-    let channels = config.channels() as usize;
 
-    // Pitch-preserving WSOLA time-stretch + sample-rate match to output device
+    // Pitch-preserving WSOLA time-stretch once; resampling happens per output device
+    // so mid-clip Bluetooth disconnects can seamlessly resume on a new sample rate.
     let speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.6, 2.0);
     let stretched = hanstat::tts_core::audio::stretch_owned(samples.to_vec(), src_rate, speed);
-    let ready = hanstat::tts_core::audio::resample_owned(stretched, src_rate, out_rate);
-    if ready.is_empty() {
+    if stretched.is_empty() {
         return Ok(());
     }
 
-    let data = Arc::new(ready);
-    let pos = Arc::new(Mutex::new(0usize));
-    let finished = Arc::new(AtomicBool::new(false));
+    let mut resume_idx = 0usize;
+    for attempt in 0..3 {
+        if stop.load(Ordering::Relaxed)
+            || skip_req.load(Ordering::Relaxed) != 0
+            || resume_idx >= stretched.len()
+        {
+            return Ok(());
+        }
 
-    let data_c = data.clone();
-    let pos_c = pos.clone();
-    let fin_c = finished.clone();
-    let stop_c = stop.clone();
-    let paused_c = paused.clone();
-    let skip_c = skip_req.clone();
+        let (device, supported) = match select_output_device() {
+            Ok(pair) => pair,
+            Err(_) if attempt < 2 => {
+                // Give Windows/macOS a moment to finish switching default output devices
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let out_rate = supported.sample_rate();
+        let ready = hanstat::tts_core::audio::resample_owned(
+            stretched[resume_idx..].to_vec(),
+            src_rate,
+            out_rate,
+        );
+        if ready.is_empty() {
+            return Ok(());
+        }
+        let ready_len = ready.len();
+        let data = Arc::new(ready);
+        let pos = Arc::new(Mutex::new(0usize));
+        let finished = Arc::new(AtomicBool::new(false));
+        let stream_lost = Arc::new(AtomicBool::new(false));
 
-    let stream = device
-        .build_output_stream(
-            config.into(),
-            move |out: &mut [f32], _| {
-                if stop_c.load(Ordering::Relaxed) || skip_c.load(Ordering::Relaxed) != 0 {
-                    out.fill(0.0);
-                    fin_c.store(true, Ordering::Relaxed);
-                    return;
-                }
-                if paused_c.load(Ordering::Relaxed) {
-                    out.fill(0.0);
-                    return;
-                }
-                let mut p = pos_c.lock().unwrap();
-                for frame in out.chunks_mut(channels) {
-                    if *p >= data_c.len() {
-                        frame.fill(0.0);
-                        fin_c.store(true, Ordering::Relaxed);
-                    } else {
-                        frame.fill(data_c[*p]);
-                        *p += 1;
-                    }
-                }
-            },
-            |_| {},
-            None,
-        )
-        .map_err(|e| format!("Audio stream failed: {e}"))?;
+        let stream = match build_typed_output_stream(
+            &device,
+            supported,
+            data,
+            pos.clone(),
+            finished.clone(),
+            stream_lost.clone(),
+            stop.clone(),
+            paused.clone(),
+            skip_req.clone(),
+        ) {
+            Ok(s) => s,
+            Err(_) if attempt < 2 => {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
 
-    stream
-        .play()
-        .map_err(|e| format!("Audio play failed: {e}"))?;
-    while !finished.load(Ordering::Relaxed)
-        && !stop.load(Ordering::Relaxed)
-        && skip_req.load(Ordering::Relaxed) == 0
-    {
-        std::thread::sleep(Duration::from_millis(25));
+        if let Err(e) = stream.play() {
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            return Err(format!("Audio play failed: {e}"));
+        }
+
+        while !finished.load(Ordering::Relaxed)
+            && !stream_lost.load(Ordering::Relaxed)
+            && !stop.load(Ordering::Relaxed)
+            && skip_req.load(Ordering::Relaxed) == 0
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        if !stream_lost.load(Ordering::Relaxed)
+            || finished.load(Ordering::Relaxed)
+            || stop.load(Ordering::Relaxed)
+            || skip_req.load(Ordering::Relaxed) != 0
+        {
+            return Ok(());
+        }
+
+        // Device disappeared mid-clip (e.g. Bluetooth headphones disconnected):
+        // drop the dead stream, advance `resume_idx`, and retry on the new output device.
+        drop(stream);
+        let played = pos.lock().map(|g| *g).unwrap_or(0).min(ready_len);
+        let remaining = stretched.len().saturating_sub(resume_idx);
+        let advance = ((played as f64 / ready_len.max(1) as f64) * remaining as f64) as usize;
+        resume_idx = (resume_idx + advance).min(stretched.len());
+        std::thread::sleep(Duration::from_millis(300));
     }
     Ok(())
+}
+
+struct NativeClip {
+    para_idx: usize,
+    range: std::ops::Range<usize>,
+    samples: Vec<f32>,
+    rate: u32,
+}
+
+/// Extract DuChinese lesson id from an EPUB spine entry (`OEBPS/l1442.xhtml` -> `"1442"`).
+fn lesson_from_spine(spine_path: &str) -> Option<String> {
+    let file = spine_path.rsplit('/').next()?;
+    let id = file.strip_prefix('l')?.strip_suffix(".xhtml")?;
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        Some(id.to_owned())
+    } else {
+        None
+    }
+}
+
+fn has_smil_overlay(native: Option<&NativeAudioCtx>) -> bool {
+    let Some(ctx) = native else { return false };
+    let (Some(epub), Some(href)) = (&ctx.epub, &ctx.spine_href) else {
+        return false;
+    };
+    epub.overlays.contains_key(href)
+}
+
+/// Locate `(mp3_path, optional_crd_path)` for DuChinese or imported `.hbook` native chapter audio.
+fn find_duchinese_audio_files(
+    book_id: &str,
+    chapter_idx: usize,
+    native: Option<&NativeAudioCtx>,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    use hanstat::duchinese_core::store as du_store;
+
+    // 1. Imported `.hbook` native audio directory (`cache/tts/{book_id}/native/{spine}.mp3`)
+    if !book_id.is_empty() && book_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        let dir = hanstat::models::cache_dir()
+            .join("tts")
+            .join(book_id)
+            .join("native");
+        let spine_candidates: Vec<usize> = match native {
+            Some(ctx) if ctx.spine_idx != chapter_idx => vec![ctx.spine_idx, chapter_idx],
+            _ => vec![chapter_idx],
+        };
+        for idx in spine_candidates {
+            let mp3 = dir.join(format!("{idx}.mp3"));
+            if mp3.is_file() {
+                let crd = dir.join(format!("{idx}.json"));
+                return Some((mp3, crd.is_file().then_some(crd)));
+            }
+        }
+    }
+
+    // 2. DuChinese cache (`cache/duchinese/audio/{lesson}-{hash}.mp3` + `crd/{lesson}-{hash}.json`)
+    let ctx = native?;
+    let href = ctx.spine_href.as_deref()?;
+    let lesson = lesson_from_spine(href)?;
+    let root = du_store::cache_root();
+    let records = du_store::Records::load();
+    let (crd_hash, audio_hash) = records
+        .by_path(&ctx.book_path)
+        .and_then(|rec| rec.chapters.iter().find(|c| c.lesson == lesson))
+        .map(|c| (c.crd.as_str(), c.audio.as_str()))
+        .unwrap_or(("", ""));
+
+    let mp3 = (!audio_hash.is_empty())
+        .then(|| du_store::audio_path(&root, &lesson, audio_hash))
+        .filter(|p| p.is_file())
+        .or_else(|| du_store::find_lesson_file(&root.join("audio"), &lesson, "mp3"))?;
+    let crd = (!crd_hash.is_empty())
+        .then(|| du_store::crd_path(&root, &lesson, crd_hash))
+        .filter(|p| p.is_file())
+        .or_else(|| du_store::find_lesson_file(&root.join("crd"), &lesson, "json"));
+    Some((mp3, crd))
+}
+
+fn has_native_audio(book_id: &str, chapter_idx: usize, native: Option<&NativeAudioCtx>) -> bool {
+    has_smil_overlay(native) || find_duchinese_audio_files(book_id, chapter_idx, native).is_some()
+}
+
+fn parse_smil_time(value: &str) -> Option<f64> {
+    let value = value.strip_prefix("npt=").unwrap_or(value).trim();
+    let seconds = if let Some(n) = value.strip_suffix("ms") {
+        n.parse::<f64>().ok()? / 1000.0
+    } else {
+        value
+            .strip_suffix('s')
+            .unwrap_or(value)
+            .split(':')
+            .try_fold(0.0, |sum, n| Some(sum * 60.0 + n.parse::<f64>().ok()?))?
+    };
+    (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
+}
+
+/// Find the quietest sample index within ±60 ms of `approx` to prevent clicks between clips.
+fn quiet_cut(pcm: &[f32], approx: usize, rate: u32) -> usize {
+    let win = ((rate as usize) * 60 / 1000).max(1);
+    let half = ((rate as usize) * 4 / 1000).max(16);
+    let lo = approx.saturating_sub(win);
+    let hi = (approx + win).min(pcm.len());
+    if lo + half * 2 >= hi {
+        return approx.min(pcm.len());
+    }
+    let mut best_i = approx.min(pcm.len());
+    let mut best_e = f32::INFINITY;
+    let step = (half / 2).max(1);
+    let mut i = lo + half;
+    while i + half <= hi {
+        let e: f32 = pcm[i - half..i + half].iter().map(|s| s * s).sum();
+        if e < best_e {
+            best_e = e;
+            best_i = i;
+        }
+        i += step;
+    }
+    best_i
+}
+
+fn strip_ws(s: &str) -> Vec<char> {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Resolve EPUB 3 Media Overlays (SMIL — e.g. Slow Chinese) into per-clip PCM buffers
+/// mapped onto `flat_sents` for live sentence highlighting and Prev/Next skipping.
+fn resolve_smil_clips(
+    epub: &hanstat_reading_core::epub::Epub,
+    spine_href: &str,
+    flat_sents: &[(usize, std::ops::Range<usize>, String)],
+    start_para: usize,
+) -> Option<Vec<NativeClip>> {
+    use hanstat_reading_core::epub as epub_mod;
+    use std::collections::HashMap;
+
+    let smil_path = epub.overlays.get(spine_href)?;
+    let timing_xml = epub.read_text(smil_path)?;
+    let markup_xml = epub.read_text(spine_href)?;
+    let timing = roxmltree::Document::parse(&timing_xml).ok()?;
+    let markup = roxmltree::Document::parse_with_options(&markup_xml, epub_mod::xml_opts()).ok()?;
+    let base = epub_mod::dir_of(smil_path);
+
+    let mut id_text: HashMap<&str, String> = HashMap::new();
+    for node in markup.descendants() {
+        if let Some(id) = node.attribute("id") {
+            let txt: String = node
+                .descendants()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            id_text.insert(id, txt);
+        }
+    }
+
+    let sent_chars: Vec<Vec<char>> = flat_sents.iter().map(|(_, _, s)| strip_ws(s)).collect();
+    let mut decoded_files: HashMap<String, (Vec<f32>, u32)> = HashMap::new();
+    let mut clips = Vec::new();
+    let mut sent_cursor = 0usize;
+    let mut last_para = start_para;
+
+    for par in timing
+        .descendants()
+        .filter(|n| n.has_tag_name(("http://www.w3.org/ns/SMIL", "par")))
+    {
+        let Some(text_node) = par.children().find(|n| n.tag_name().name() == "text") else {
+            continue;
+        };
+        let Some(audio_node) = par.children().find(|n| n.tag_name().name() == "audio") else {
+            continue;
+        };
+        let Some((html, elem_id)) = text_node.attribute("src").and_then(|s| s.split_once('#'))
+        else {
+            continue;
+        };
+        if epub_mod::resolve(base, html) != spine_href {
+            continue;
+        }
+        let Some(audio_src) = audio_node.attribute("src") else {
+            continue;
+        };
+        let audio_file = epub_mod::resolve(base, audio_src);
+        let Some(begin) = audio_node
+            .attribute("clipBegin")
+            .map_or(Some(0.0), parse_smil_time)
+        else {
+            continue;
+        };
+        let end_opt = match audio_node.attribute("clipEnd") {
+            Some(e) => match parse_smil_time(e) {
+                Some(t) => Some(t),
+                None => continue,
+            },
+            None => None,
+        };
+        if end_opt.is_some_and(|e| e <= begin) {
+            continue;
+        }
+
+        let (pcm, rate) = match decoded_files.entry(audio_file.clone()) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let Some(bytes) = epub.read(e.key()) else {
+                    continue;
+                };
+                let Ok(dec) = decode_mp3_mono(bytes) else {
+                    continue;
+                };
+                e.insert(dec)
+            }
+        };
+
+        let start_s = (begin * f64::from(*rate)).round() as usize;
+        let end_s = end_opt
+            .map_or(pcm.len(), |e| (e * f64::from(*rate)).round() as usize)
+            .min(pcm.len());
+        if start_s >= end_s {
+            continue;
+        }
+
+        // Match this SMIL `<par>`'s element text onto `flat_sents` for live highlight.
+        let spoken = id_text
+            .get(elem_id)
+            .map(|s| strip_ws(s))
+            .unwrap_or_default();
+        let (para_idx, range) = if !spoken.is_empty() {
+            let probe_len = spoken.len().min(6);
+            let probe = &spoken[..probe_len];
+            let matched = (sent_cursor..sent_chars.len()).find(|&i| {
+                sent_chars[i].windows(probe_len).any(|w| w == probe)
+                    || (sent_chars[i].len() >= 3
+                        && spoken
+                            .windows(sent_chars[i].len().min(6))
+                            .any(|w| w == &sent_chars[i][..sent_chars[i].len().min(6)]))
+            });
+            if let Some(mi) = matched {
+                sent_cursor = mi;
+                last_para = flat_sents[mi].0;
+                (flat_sents[mi].0, flat_sents[mi].1.clone())
+            } else {
+                (last_para, 0..0)
+            }
+        } else {
+            (last_para, 0..0)
+        };
+
+        clips.push(NativeClip {
+            para_idx,
+            range,
+            samples: pcm[start_s..end_s].to_vec(),
+            rate: *rate,
+        });
+    }
+
+    (!clips.is_empty()).then_some(clips)
+}
+
+/// Resolve DuChinese `.mp3` + `.crd` syllable timing into sentence-synced native clips.
+fn resolve_duchinese_clips(
+    mp3_path: &std::path::Path,
+    crd_path: Option<&std::path::Path>,
+    traditional: bool,
+    flat_sents: &[(usize, std::ops::Range<usize>, String)],
+    start_para: usize,
+) -> Result<Vec<NativeClip>, String> {
+    let mp3_bytes =
+        std::fs::read(mp3_path).map_err(|e| format!("Cannot read native audio: {e}"))?;
+    let (pcm, rate) = decode_mp3_mono(mp3_bytes)?;
+    if pcm.is_empty() || rate == 0 {
+        return Err("Native audio file is empty".to_owned());
+    }
+
+    // Try `.crd` sentence-level alignment (both Simplified & Traditional as needed).
+    if let Some(crd_file) = crd_path
+        && let Ok(crd_bytes) = std::fs::read(crd_file)
+        && let Ok(crd) = hanstat::duchinese_core::data::Crd::parse(&crd_bytes)
+        && !flat_sents.is_empty()
+    {
+        for try_trad in [traditional, !traditional] {
+            let Some(timing) = hanstat::duchinese_core::data::timing(&crd, try_trad) else {
+                continue;
+            };
+            let mut crd_chars: Vec<char> = Vec::new();
+            let mut crd_times: Vec<Option<f64>> = Vec::new();
+            for (blk_text, blk_times) in &timing.blocks {
+                for (c, t) in blk_text.chars().zip(blk_times.iter().copied()) {
+                    if !c.is_whitespace() {
+                        crd_chars.push(c);
+                        crd_times.push(t);
+                    }
+                }
+            }
+            if crd_chars.is_empty() {
+                continue;
+            }
+
+            let mut matched: Vec<(usize, std::ops::Range<usize>, f64, Option<f64>)> = Vec::new();
+            let mut cursor = 0usize;
+            for (p_idx, range, text) in flat_sents {
+                let want = strip_ws(text);
+                if want.is_empty() {
+                    continue;
+                }
+                let find_from = |from: usize, needle: &[char]| -> Option<(usize, usize)> {
+                    if needle.is_empty() || from >= crd_chars.len() {
+                        return None;
+                    }
+                    crd_chars[from..]
+                        .windows(needle.len())
+                        .position(|w| w == needle)
+                        .map(|rel| (from + rel, from + rel + needle.len()))
+                };
+                let hit = find_from(cursor, &want)
+                    .or_else(|| {
+                        let n = want.len().min(6);
+                        find_from(cursor, &want[..n])
+                            .map(|(s, _)| (s, (s + want.len()).min(crd_chars.len())))
+                    })
+                    .or_else(|| {
+                        // Also try from 0 if the user jumped or VN mode passed a single slide
+                        find_from(0, &want)
+                    });
+                let Some((m_start, m_end)) = hit else {
+                    continue;
+                };
+                if let Some(start_s) = crd_times[m_start..m_end].iter().flatten().copied().next() {
+                    let next_s = crd_times[m_end..]
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .next()
+                        .or(timing.end_time);
+                    matched.push((*p_idx, range.clone(), start_s, next_s));
+                    cursor = m_end;
+                }
+            }
+
+            if !matched.is_empty() {
+                let total_samples = pcm.len();
+                let mut clips = Vec::with_capacity(matched.len());
+                for i in 0..matched.len() {
+                    let (p_idx, ref range, start_secs, next_secs) = matched[i];
+                    let raw_start = (start_secs * f64::from(rate)).round() as usize;
+                    let start_s = if i == 0 && raw_start < (rate as usize) / 2 {
+                        0
+                    } else {
+                        quiet_cut(&pcm, raw_start, rate)
+                    };
+                    let end_secs_opt = matched.get(i + 1).map(|m| m.2).or(next_secs);
+                    let end_s = match end_secs_opt {
+                        Some(es) if es > start_secs => {
+                            let raw_end = (es * f64::from(rate)).round() as usize;
+                            quiet_cut(&pcm, raw_end, rate).min(total_samples)
+                        }
+                        _ => total_samples,
+                    };
+                    if start_s < end_s {
+                        clips.push(NativeClip {
+                            para_idx: p_idx,
+                            range: range.clone(),
+                            samples: pcm[start_s..end_s].to_vec(),
+                            rate,
+                        });
+                    }
+                }
+                if !clips.is_empty() {
+                    return Ok(clips);
+                }
+            }
+        }
+    }
+
+    Ok(vec![NativeClip {
+        para_idx: start_para,
+        range: 0..0,
+        samples: pcm,
+        rate,
+    }])
+}
+
+fn resolve_native_clips(
+    book_id: &str,
+    chapter_idx: usize,
+    native: Option<&NativeAudioCtx>,
+    traditional: bool,
+    flat_sents: &[(usize, std::ops::Range<usize>, String)],
+    start_para: usize,
+) -> Result<Vec<NativeClip>, String> {
+    if let Some(ctx) = native
+        && let (Some(epub), Some(href)) = (&ctx.epub, &ctx.spine_href)
+        && epub.overlays.contains_key(href)
+        && let Some(clips) = resolve_smil_clips(epub, href, flat_sents, start_para)
+    {
+        return Ok(clips);
+    }
+    if let Some((mp3, crd)) = find_duchinese_audio_files(book_id, chapter_idx, native) {
+        return resolve_duchinese_clips(&mp3, crd.as_deref(), traditional, flat_sents, start_para);
+    }
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spoken_sentences_skip_english_and_keep_closing_quotes() {
+        let zh = split_spoken_sentences(
+            "爸爸笑了，说：“一块钱。”\nWhen I was small, my dad opened a restaurant.",
+            false,
+        );
+        assert_eq!(zh.len(), 1);
+        assert_eq!(zh[0].1, "爸爸笑了，说：“一块钱。”");
+
+        let en_only = split_spoken_sentences("Click to reveal translation. Hello world!", false);
+        assert!(en_only.is_empty());
+
+        assert_eq!(
+            lesson_from_spine("OEBPS/l1442.xhtml").as_deref(),
+            Some("1442")
+        );
+        assert_eq!(lesson_from_spine("OEBPS/ch1.xhtml"), None);
+    }
 }

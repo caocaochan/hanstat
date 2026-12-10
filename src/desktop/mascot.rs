@@ -970,6 +970,7 @@ pub fn render_mascot_overlay(
 
     let mut sprite_box = div()
         .id("yedu-mascot-sprite")
+        .occlude()
         .relative()
         .w(px(sprite_w))
         .h(px(sprite_h))
@@ -977,9 +978,13 @@ pub fn render_mascot_overlay(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev, win, cx| {
+                cx.stop_propagation();
                 on_down(this, ev, win, cx);
             }),
         )
+        .on_click(|_, _, cx| {
+            cx.stop_propagation();
+        })
         .child(
             img(image)
                 .w(px(sprite_w))

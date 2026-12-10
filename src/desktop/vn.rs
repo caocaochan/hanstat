@@ -363,12 +363,16 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
                         scene_image: scene_image.clone(),
                     });
                 }
-                ChapterBlock::Heading { text } => {
+                ChapterBlock::Heading { text, uncounted } => {
                     let trimmed = text.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
-                    let c = count_counted_chars(trimmed, korean);
+                    let c = if *uncounted {
+                        0
+                    } else {
+                        count_counted_chars(trimmed, korean)
+                    };
                     slides.push(VnSlide {
                         kind: VnSlideKind::Text {
                             text: trimmed.to_owned(),
@@ -506,6 +510,8 @@ mod tests {
 
     fn chapter_with(blocks: Vec<ChapterBlock>) -> ChapterView {
         ChapterView {
+            spine_idx: 0,
+            spine_href: None,
             label: "第一章".to_owned(),
             paragraphs: Vec::new(),
             blocks,

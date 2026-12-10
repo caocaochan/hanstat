@@ -1,5 +1,28 @@
 # Changelog
 
+## [2026.12.10.01] - 2026-12-10
+
+### Added
+
+- **Home cover hover `…` menu restored.** Hovering any book cover on **Home** (Hero or Recently read shelf) once again shows a clean three-dot action button with **Overview**, **Mark/Unmark as read**, **Remove from recently read**, **Reset reading data…** (with confirmation), and **Delete from Library** (with 8-second status-bar Undo), plus an **Overview** pill on shelf covers.
+- **Automatic background Library re-analysis & manual Reanalyse controls.** Restored pre-GPUI analysis/coverage fingerprinting (`InputsDigest`) so stale or unprofiled Library books automatically re-analyse in the background with live status-bar progress and a **Stop** button, alongside **Reanalyse all / Reanalyse (N)** in **Library**, **Re-analyse** and the Chinese segmenter toggle (`Auto | LTP | Jieba`) in **Book Analysis** and **Settings › Analysis**, and multi-file/catalogue background import analysis.
+
+### Changed
+
+- **Blurred spoiler translations in regular sans-serif.** Replaced the bordered `"Click to reveal translation"` boxes in both the regular reader and Visual Novel mode with soft Gaussian-blurred clouds matching each translation's silhouette; clicking toggles crisp regular sans-serif text.
+- **Live mascot preview while Settings are open.** The mascot now floats un-dimmed above the Settings modal so you can judge its size slider and drag or click it without closing Settings.
+
+### Fixed
+
+- **macOS Reader TOC and drawer row clipping.** Separated scrollable viewports from flex columns in the Contents drawer (`Chapters`, `Bookmarks`, `Passages`), search results popover, and VN backlog drawer so rows never collapse vertically.
+- **Reading progress persistence on exit (including macOS `Cmd+Q`).** Added quit and window-close flushes (`save_reading_position`, `reading_stats::flush`, `saver::flush`), persisted canonical `(spine, char_offset)` on every turn/switch, and automatically restored the exact page or VN slide across all book-opening paths.
+- **Reader character counts matching Library.** Chapter and book character totals in the Reader now use counted Han/Hangul characters (`ch_dom.han_len` / `tree::counted`), propagate `uncounted`/`spoiler` flags through nested blocks, and self-heal stored totals on flush.
+- **Full book analysis parity & persistence.** Book analysis now imports canonical copies, caches covers, uses LTP/Kiwi/Jieba + optional LLM review, runs name discovery and Aho-Corasick name exclusion in coverage, applies writing-style difficulty offsets consistently, and persists `Profile`, `Positions`, and `history.json`.
+- **Reading Path swapped distinct-word counts.** Fixed `vocabulary_counts()` tuple unpacking so the Reading Path header displays `you know <known> of <total> distinct words` instead of swapping the two numbers.
+- **Book Analysis Export menu clipping.** Moved the Export dropdown out of the `overflow_hidden` header card so all export actions stay visible above the tabs and dismiss on outside click.
+- **Windows Bluetooth disconnect audio error (`RPC_E_CHANGED_MODE`).** Added an enumerated-device fallback in `select_output_device` to work around `cpal#1402`, wired mid-clip stream-loss recovery with automatic resampling onto the new default output device across all sample formats, and cleared stale Read Aloud errors when leaving or switching books.
+- **Native DuChinese & Slow Chinese audio + target-language Read Aloud filtering.** Read Aloud now plays DuChinese cached chapter audio (`.mp3` + `.crd` syllable-aligned slicing), Slow Chinese / EPUB 3 Media Overlays (SMIL), and `.hbook` narration without requiring TTS credentials, and skips spoiler translations and English-only text during playback and batch pre-generation.
+
 ## [2026.12.10.00] - 2026-12-10
 
 ### Added

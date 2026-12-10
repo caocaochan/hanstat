@@ -116,7 +116,7 @@ pub fn analyze_book_ext(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn analyze_book_with_variant_ext(
+pub fn analyze_book_with_variant_ext(
     book: &Book,
     kind: SegmenterKind,
     variant: Variant,

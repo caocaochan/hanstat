@@ -3,21 +3,23 @@
 //! Knowledge loader (`hanstat::anki` + `hanstat::known`), Writing Style store
 //! (`hanstat::style`), and full Book Analysis pipeline (`hanstat::analyze`).
 
-use hanstat::analyze::{self, Prepared, Report};
+use hanstat::analyze::{self, AnalysisOptions, Prepared, Report};
 use hanstat::anki::{self, BookCoverage, Collection, Knowledge, SegConfig};
+use hanstat::books;
 use hanstat::cache::Cache;
 use hanstat::discover::{self, Candidate};
 use hanstat::extract::{Book, InputOptions};
-use hanstat::history::{Entry, History};
+use hanstat::history::{self, Entry, History, Stats as HistoryStats};
 use hanstat::known;
 use hanstat::plan::{self, Library as PlanLibrary, Mode as PlanMode, Params as PlanParams};
-use hanstat::profile::{self, Profile};
+use hanstat::profile::{self, Positions, Profile};
 use hanstat::reading_stats as rs;
-use hanstat::segment::SegmenterKind;
+use hanstat::segment::{self, SegmenterKind};
 use hanstat::settings::Settings;
 use hanstat::style;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -101,6 +103,7 @@ pub struct ComputedPlan {
 #[derive(Clone)]
 pub struct FullBookAnalysis {
     pub id: String,
+    pub path: PathBuf,
     pub book: Arc<Book>,
     pub prep: Arc<Prepared>,
     pub included: Vec<bool>,
@@ -108,6 +111,105 @@ pub struct FullBookAnalysis {
     pub style_score: Option<f32>,
     pub suggestions: Vec<Candidate>,
     pub knowledge: Arc<Knowledge>,
+}
+
+/// Analysis + coverage input fingerprint (matches pre-GPUI `Entry.inputs` format).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputsDigest {
+    pub analysis: String,
+    pub coverage: String,
+}
+
+impl InputsDigest {
+    pub fn joined(&self) -> String {
+        format!("{}/{}", self.analysis, self.coverage)
+    }
+
+    pub fn analysis_of(inputs: &str) -> Option<&str> {
+        inputs.split_once('/').map(|(a, _)| a)
+    }
+}
+
+fn knowledge_digest(k: &Knowledge) -> String {
+    let mut h = Sha256::new();
+    h.update([u8::from(k.fold)]);
+    let mut words: Vec<(&String, u8)> = k.words.iter().map(|(w, s)| (w, *s as u8)).collect();
+    words.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    h.update((words.len() as u64).to_le_bytes());
+    for (w, s) in words {
+        h.update((w.len() as u64).to_le_bytes());
+        h.update(w.as_bytes());
+        h.update([s]);
+    }
+    let mut chars: Vec<(char, u8)> = k.chars.iter().map(|(&c, &s)| (c, s as u8)).collect();
+    chars.sort_unstable_by_key(|(c, _)| *c);
+    h.update((chars.len() as u64).to_le_bytes());
+    for (c, s) in chars {
+        h.update((c as u32).to_le_bytes());
+        h.update([s]);
+    }
+    h.finalize()[..12]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Compute the per-language `InputsDigest` matching pre-GPUI `App::lang_inputs`.
+pub fn lang_inputs_digest(
+    korean: bool,
+    settings: &Settings,
+    known_settings: &known::Settings,
+    knowledge: &Knowledge,
+) -> InputsDigest {
+    let text = |h: &mut Sha256, s: &str| {
+        h.update((s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    let hex = |h: Sha256| -> String {
+        h.finalize()[..12]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+
+    let (user_words_owned, _): (Vec<String>, _) = if korean {
+        (known_settings.korean.names.clone(), None::<String>)
+    } else {
+        hanstat::load_user_dict()
+    };
+    let fold = !korean && knowledge.fold;
+    let llm = !korean && settings.llm_segmentation;
+
+    let mut h = Sha256::new();
+    text(&mut h, env!("HANSTAT_LIBRARY_FINGERPRINT"));
+    if korean {
+        text(&mut h, &segment::model_identity(SegmenterKind::Kiwi));
+    }
+    h.update([u8::from(fold)]);
+    text(&mut h, if llm { hanstat::seg_llm::method() } else { "" });
+    h.update((user_words_owned.len() as u64).to_le_bytes());
+    for w in &user_words_owned {
+        text(&mut h, w);
+    }
+    let seg = if korean {
+        Vec::new()
+    } else {
+        known_settings.segmenter_words()
+    };
+    h.update((seg.len() as u64).to_le_bytes());
+    for w in &seg {
+        text(&mut h, w);
+    }
+    let analysis = hex(h);
+
+    let mut h = Sha256::new();
+    text(&mut h, env!("HANSTAT_COVERAGE_FINGERPRINT"));
+    h.update([u8::from(settings.skip_hapax)]);
+    text(&mut h, &knowledge_digest(knowledge));
+    InputsDigest {
+        analysis,
+        coverage: hex(h),
+    }
 }
 
 /// Build combined `Knowledge` from Anki (if enabled) + `known.json`.
@@ -128,8 +230,19 @@ pub fn load_combined_knowledge(
         && col_path.is_file()
         && let Ok(col) = Collection::open(col_path)
     {
-        let (user_words, _) = hanstat::load_user_dict();
-        let seg = SegConfig::new(SegmenterKind::Jieba, None, &user_words);
+        let seg_words = if korean {
+            known_settings.korean.names.clone()
+        } else {
+            hanstat::load_user_dict().0
+        };
+        let seg_kind = if korean {
+            SegmenterKind::Kiwi
+        } else if segment::model_for(SegmenterKind::Ltp).is_some_and(|m| m.is_cached()) {
+            SegmenterKind::Ltp
+        } else {
+            SegmenterKind::Jieba
+        };
+        let seg = SegConfig::new(seg_kind, None, &seg_words);
         if let Ok(ak) = col.knowledge(&anki_settings, &seg) {
             anki_words = ak.words.values().filter(|s| s.is_known()).count();
             knowledge = ak;
@@ -246,18 +359,32 @@ pub fn compute_library_stats_and_plan(
             let mut book_known: u64 = 0;
             let mut seen_in_book: HashSet<String> = HashSet::new();
 
+            // Exclude 2+ char book-specific names from known % (matching BookCoverage::compute).
+            let name_pats: Vec<&str> = prof
+                .names
+                .iter()
+                .filter(|n| n.chars().count() >= 2)
+                .map(String::as_str)
+                .collect();
+            let name_ac = (!name_pats.is_empty())
+                .then(|| aho_corasick::AhoCorasick::new(&name_pats).ok())
+                .flatten();
+
             for (w, count) in &prof.words {
                 let count = *count;
                 if skip_hapax && count <= 1 {
                     continue;
                 }
+                let is_name = name_ac.as_ref().is_some_and(|ac| ac.is_match(w.as_str()));
                 let key = anki::fold(w, fold);
                 let c = count as u64;
-                book_total += c;
-                total_running += c;
-                if knowledge.word(&key).is_known() {
-                    book_known += c;
-                    known_running += c;
+                if !is_name {
+                    book_total += c;
+                    total_running += c;
+                    if knowledge.word(&key).is_known() {
+                        book_known += c;
+                        known_running += c;
+                    }
                 }
 
                 let is_new_in_book = seen_in_book.insert(key.clone());
@@ -401,7 +528,7 @@ pub fn compute_library_stats_and_plan(
 
     if !plan_books_input.is_empty() {
         let mut lib = PlanLibrary::build_with(fold, skip_hapax, plan_books_input);
-        if settings.writing_style && !korean {
+        if settings.writing_style {
             lib.set_offsets(|id| style_offsets.get(id).copied().unwrap_or(0.0));
         }
 
@@ -491,7 +618,7 @@ pub fn compute_library_stats_and_plan(
         };
 
         if let Some(path) = chosen_path {
-            let (pv_known, pv_total) = lib.vocabulary_counts(&indices, &known0);
+            let (pv_total, pv_known) = lib.vocabulary_counts(&indices, &known0);
             computed_plan.path_vocab_known = pv_known;
             computed_plan.path_vocab_total = pv_total;
             computed_plan.total_study = path.total_study();
@@ -537,107 +664,405 @@ pub fn compute_library_stats_and_plan(
     (stats, computed_plan)
 }
 
-/// Run the full `hanstat::analyze` pipeline (LTP/Kiwi/Jieba + Anki coverage +
-/// Name suggestions) for a single book on a background thread.
+fn korean_suggestions(report: &Report, known_settings: &known::Settings) -> Vec<Candidate> {
+    let existing: HashSet<&str> = known_settings
+        .korean
+        .names
+        .iter()
+        .map(String::as_str)
+        .collect();
+    report
+        .proper_names
+        .iter()
+        .filter(|(w, _)| !existing.contains(w.as_str()))
+        .map(|(word, n)| Candidate {
+            word: word.clone(),
+            occurrences: *n,
+            kept_whole: *n,
+            cohesion: 0.0,
+            dependency: 0.0,
+            left_entropy: 0.0,
+            right_entropy: 0.0,
+            in_dictionary: false,
+            recommended: false,
+        })
+        .collect()
+}
+
+/// Run the full `hanstat::analyze` pipeline (canonical import + LTP/Kiwi/Jieba +
+/// optional LLM review + name discovery + Anki coverage + Profile/Positions/cover
+/// persistence) for a single book on a background thread.
+#[allow(clippy::too_many_arguments)]
 pub fn analyze_book_full(
-    id: String,
+    existing_id: Option<String>,
     path: &Path,
+    saved_sections: Option<Vec<bool>>,
+    seg_kind: SegmenterKind,
     settings: &Settings,
     known_settings: &known::Settings,
-) -> Result<FullBookAnalysis, String> {
-    let cache = Cache::open();
-    let input = settings.book_inputs.get(&id).cloned().unwrap_or_default();
-    let book = Arc::new(InputOptions::load(input, path, cache.as_ref())?);
-    let korean = book.korean;
-
-    let (knowledge, _) = load_combined_knowledge(known_settings, korean);
-    let (user_words, _) = hanstat::load_user_dict();
-    let known_seg_words: Vec<String> = known_settings.segmenter_words();
-
-    let kind = if korean {
-        SegmenterKind::Kiwi
-    } else {
-        SegmenterKind::Ltp
+) -> Result<(FullBookAnalysis, Entry), String> {
+    let hist_path = History::path();
+    let books_dir = books::dir_in(&hist_path);
+    let imported = books::import(&books_dir, path, None);
+    let (id, stored_path) = match imported {
+        Ok(imp) => (imp.id, imp.path),
+        Err(_) => {
+            let cid = existing_id
+                .or_else(|| history::file_id(path).ok())
+                .unwrap_or_else(|| format!("local:{}", path.display()));
+            (cid, path.to_path_buf())
+        }
     };
 
-    let prep = Arc::new(
-        analyze::analyze_book_cached(
-            &book,
-            kind,
-            &user_words,
-            &known_seg_words,
-            cache.as_ref(),
-            &|_, _| {},
-        )
-        .or_else(|_| {
-            analyze::analyze_book_cached(
-                &book,
-                SegmenterKind::Jieba,
-                &user_words,
-                &known_seg_words,
-                cache.as_ref(),
-                &|_, _| {},
-            )
-        })?,
-    );
+    let cache = Cache::open();
+    let input = settings.inputs_for(&stored_path, Some(&id));
+    let book = Arc::new(InputOptions::load(input, &stored_path, cache.as_ref())?);
+    let korean = book.korean;
 
-    let included: Vec<bool> = book.sections.iter().map(|s| s.default_included()).collect();
+    // Save cover thumbnails if present and not already cached on disk.
+    if let Some(cover_bytes) = &book.cover {
+        let small = history::cover_path(&id);
+        if !small.is_file() {
+            let _ = history::save_cover(cover_bytes, &small);
+        }
+        let large = history::large_cover_path(&id);
+        if !large.is_file() {
+            let _ = history::save_large_cover(cover_bytes, &large);
+        }
+    }
+
+    let (knowledge, _) = load_combined_knowledge(known_settings, korean);
+    let (zh_user_words, _) = hanstat::load_user_dict();
+    let user_words: Vec<String> = if korean {
+        known_settings.korean.names.clone()
+    } else {
+        zh_user_words
+    };
+    let known_seg_words: Vec<String> = if korean {
+        Vec::new()
+    } else {
+        known_settings.segmenter_words()
+    };
+
+    let (tr, si) = analyze::detect_variant(&book);
+    let variant = hanstat::script::classify(tr, si);
+    let resolved_kind = seg_kind.for_book(&book, variant);
+    if let Some(m) = segment::model_for(resolved_kind)
+        && !m.is_cached()
+    {
+        m.ensure(&|_, _| {})?;
+    }
+    let options = AnalysisOptions {
+        llm_review: !korean && settings.llm_segmentation,
+    };
+    if options.llm_review && hanstat::seg_llm::supported() && !hanstat::seg_llm::models_ready() {
+        let _ = hanstat::seg_llm::ensure_models(&|_, _| {});
+    }
+
+    let cancel = AtomicBool::new(false);
+    let prep = Arc::new(analyze::analyze_book_with_variant_ext(
+        &book,
+        seg_kind,
+        variant,
+        &user_words,
+        &known_seg_words,
+        options,
+        cache.as_ref(),
+        &|_, _| {},
+        &cancel,
+    )?);
+
+    let included: Vec<bool> = match saved_sections {
+        Some(inc) if inc.len() == book.sections.len() => inc,
+        _ => book.sections.iter().map(|s| s.default_included()).collect(),
+    };
     let fold = !korean && knowledge.fold;
     let mut report = analyze::build_report(&book, &prep, &included, fold);
 
-    let names: HashSet<String> = user_words.iter().cloned().collect();
+    let suggestions = if !korean {
+        let opts = analyze::discover_options(&report);
+        let mut have: HashSet<String> = user_words.iter().cloned().collect();
+        have.extend(report.auto_names.iter().cloned());
+        discover::discover(&book, &included, &report.word_freq, &have, &opts)
+    } else {
+        korean_suggestions(&report, known_settings)
+    };
+
+    let mut all_names_vec: Vec<String> = user_words;
+    all_names_vec.extend(report.auto_names.iter().cloned());
+    if !korean {
+        all_names_vec.extend(
+            suggestions
+                .iter()
+                .filter(|c| c.recommended)
+                .map(|c| c.word.clone()),
+        );
+    }
+    let names_set: HashSet<String> = all_names_vec.iter().cloned().collect();
+
     if !knowledge.words.is_empty() {
         report.anki = Some(BookCoverage::compute(
             &knowledge,
             &report.char_freq,
             &report.word_freq,
-            &names,
+            &names_set,
             settings.skip_hapax,
         ));
     }
 
-    let suggestions = if !korean {
-        let opts = analyze::discover_options(&report);
-        let known_set: HashSet<String> = known_settings
-            .words(fold)
-            .map(str::to_owned)
-            .chain(user_words.iter().cloned())
-            .collect();
-        discover::discover(&book, &included, &report.word_freq, &known_set, &opts)
-    } else {
-        Vec::new()
+    // Persist Profile and Positions identically to pre-GPUI.
+    let prof = Profile::from_report(&id, &report, &all_names_vec);
+    let _ = prof.save(&profile::path_in(&hist_path, &id));
+    let positions = Positions::from_analysis(&book, &prep, &included, &report.word_freq);
+    let _ = positions.save(&profile::positions_path_in(&hist_path, &id), prof.digest());
+
+    let inputs = lang_inputs_digest(korean, settings, known_settings, &knowledge).joined();
+    let title = report
+        .title
+        .clone()
+        .or_else(|| {
+            stored_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "Untitled Book".to_owned());
+    let entry = Entry {
+        id: id.clone(),
+        path: stored_path.clone(),
+        title,
+        analysed: crate::store::now_unix(),
+        stats: HistoryStats::from_report(&report),
+        sections: Some(included.clone()),
+        inputs,
     };
 
     let (style_store, _) = style::Store::load();
     let style_score = style_store.get_for(&id, korean).map(|r| r.score);
 
-    Ok(FullBookAnalysis {
+    Ok((
+        FullBookAnalysis {
+            id,
+            path: stored_path,
+            book,
+            prep,
+            included,
+            report,
+            style_score,
+            suggestions,
+            knowledge,
+        },
+        entry,
+    ))
+}
+
+/// Fast coverage-only refresh from a book's saved `Profile` (no re-segmentation).
+pub fn coverage_only_refresh(
+    entry: &Entry,
+    settings: &Settings,
+    knowledge: &Knowledge,
+    inputs_joined: &str,
+) -> Option<Entry> {
+    let hist_path = History::path();
+    let prof = Profile::load(&profile::path_in(&hist_path, &entry.id))?;
+    let chars = prof.chars.as_deref()?;
+    let names: HashSet<String> = prof.names.iter().cloned().collect();
+    let mut updated = entry.clone();
+    updated.stats.known = (!knowledge.words.is_empty()).then(|| {
+        let cov = BookCoverage::compute(knowledge, chars, &prof.words, &names, settings.skip_hapax);
+        history::Known::from_coverage(&cov)
+    });
+    updated.inputs = inputs_joined.to_owned();
+    Some(updated)
+}
+
+/// Full background re-analysis of one Library `Entry` (updating `Profile`, `Positions`,
+/// covers, and `Entry.stats` + `Entry.inputs`).
+#[allow(clippy::too_many_arguments)]
+pub fn reanalyse_library_entry(
+    entry: &Entry,
+    seg_kind: SegmenterKind,
+    settings: &Settings,
+    known_settings: &known::Settings,
+    knowledge: &Knowledge,
+    inputs_joined: &str,
+    cancel: &AtomicBool,
+) -> Result<Entry, String> {
+    let hist_path = History::path();
+    let books_dir = books::dir_in(&hist_path);
+    let path = books::stored(&books_dir, &entry.id).unwrap_or_else(|| entry.path.clone());
+    if !path.is_file() {
+        return Err(format!("Book file missing: {}", path.display()));
+    }
+    let cache = Cache::open();
+    let input = settings.inputs_for(&path, Some(&entry.id));
+    let (zh_user_words, _) = hanstat::load_user_dict();
+    let known_seg_words = known_settings.segmenter_words();
+    let korean = entry.stats.language.is_korean();
+    let fold = !korean && knowledge.fold;
+    let options = AnalysisOptions {
+        llm_review: !korean && settings.llm_segmentation,
+    };
+
+    let mut analysed = profile::analyse_file_ext(
+        &path,
+        input,
+        seg_kind,
+        entry.sections.as_deref(),
+        &zh_user_words,
+        &known_settings.korean.names,
+        &known_seg_words,
+        options,
+        cache.as_ref(),
+        fold,
+        cancel,
+    )?;
+
+    let id = analysed.file_id.clone().unwrap_or_else(|| entry.id.clone());
+    if let Some(cover_bytes) = &analysed.book.cover {
+        let small = history::cover_path(&id);
+        if !small.is_file() {
+            let _ = history::save_cover(cover_bytes, &small);
+        }
+        let large = history::large_cover_path(&id);
+        if !large.is_file() {
+            let _ = history::save_large_cover(cover_bytes, &large);
+        }
+    }
+
+    let names_set: HashSet<String> = analysed.names.iter().cloned().collect();
+    if !knowledge.words.is_empty() {
+        analysed.report.anki = Some(BookCoverage::compute(
+            knowledge,
+            &analysed.report.char_freq,
+            &analysed.report.word_freq,
+            &names_set,
+            settings.skip_hapax,
+        ));
+    }
+
+    let prof = Profile::from_report(&id, &analysed.report, &analysed.names);
+    let _ = prof.save(&profile::path_in(&hist_path, &id));
+    let _ = analysed
+        .positions
+        .save(&profile::positions_path_in(&hist_path, &id), prof.digest());
+
+    let title = analysed
+        .report
+        .title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| entry.title.clone());
+    let sections = analysed
+        .report
+        .sections
+        .iter()
+        .map(|s| s.included)
+        .collect();
+
+    Ok(Entry {
         id,
-        book,
-        prep,
-        included,
-        report,
-        style_score,
-        suggestions,
-        knowledge,
+        path,
+        title,
+        analysed: entry.analysed,
+        stats: HistoryStats::from_report(&analysed.report),
+        sections: Some(sections),
+        inputs: inputs_joined.to_owned(),
     })
 }
 
-/// Rebuild a book's `Report` immediately after toggling section checkboxes.
-pub fn rebuild_book_report(analysis: &mut FullBookAnalysis, skip_hapax: bool) {
-    let fold = !analysis.book.korean && analysis.knowledge.fold;
+/// Rebuild a book's `Report`, `suggestions`, `Profile`, `Positions`, and `Entry`
+/// after toggling section checkboxes or `skip_hapax`.
+pub fn rebuild_book_report(
+    analysis: &mut FullBookAnalysis,
+    settings: &Settings,
+    known_settings: &known::Settings,
+) -> Entry {
+    let korean = analysis.book.korean;
+    let fold = !korean && analysis.knowledge.fold;
     let mut report =
         analyze::build_report(&analysis.book, &analysis.prep, &analysis.included, fold);
-    let (user_words, _) = hanstat::load_user_dict();
-    let names: HashSet<String> = user_words.into_iter().collect();
+
+    let user_words: Vec<String> = if korean {
+        known_settings.korean.names.clone()
+    } else {
+        hanstat::load_user_dict().0
+    };
+    let suggestions = if !korean {
+        let opts = analyze::discover_options(&report);
+        let mut have: HashSet<String> = user_words.iter().cloned().collect();
+        have.extend(report.auto_names.iter().cloned());
+        discover::discover(
+            &analysis.book,
+            &analysis.included,
+            &report.word_freq,
+            &have,
+            &opts,
+        )
+    } else {
+        korean_suggestions(&report, known_settings)
+    };
+
+    let mut all_names_vec: Vec<String> = user_words;
+    all_names_vec.extend(report.auto_names.iter().cloned());
+    if !korean {
+        all_names_vec.extend(
+            suggestions
+                .iter()
+                .filter(|c| c.recommended)
+                .map(|c| c.word.clone()),
+        );
+    }
+    let names_set: HashSet<String> = all_names_vec.iter().cloned().collect();
+
     if !analysis.knowledge.words.is_empty() {
         report.anki = Some(BookCoverage::compute(
             &analysis.knowledge,
             &report.char_freq,
             &report.word_freq,
-            &names,
-            skip_hapax,
+            &names_set,
+            settings.skip_hapax,
         ));
     }
+
+    let hist_path = History::path();
+    let prof = Profile::from_report(&analysis.id, &report, &all_names_vec);
+    let _ = prof.save(&profile::path_in(&hist_path, &analysis.id));
+    let positions = Positions::from_analysis(
+        &analysis.book,
+        &analysis.prep,
+        &analysis.included,
+        &report.word_freq,
+    );
+    let _ = positions.save(
+        &profile::positions_path_in(&hist_path, &analysis.id),
+        prof.digest(),
+    );
+
+    let inputs = lang_inputs_digest(korean, settings, known_settings, &analysis.knowledge).joined();
+    let title = report
+        .title
+        .clone()
+        .or_else(|| {
+            analysis
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "Untitled Book".to_owned());
+
+    let entry = Entry {
+        id: analysis.id.clone(),
+        path: analysis.path.clone(),
+        title,
+        analysed: crate::store::now_unix(),
+        stats: HistoryStats::from_report(&report),
+        sections: Some(analysis.included.clone()),
+        inputs,
+    };
+
     analysis.report = report;
+    analysis.suggestions = suggestions;
+    entry
 }

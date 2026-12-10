@@ -52,6 +52,7 @@ pub fn render_modal_overlay(
         ActiveModal::VoiceDesigner => {
             crate::views::extra_modals::render_voice_designer_modal(app, &th, window, cx)
         }
+        ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
     };
 
     Some(
@@ -88,6 +89,119 @@ pub fn render_modal_overlay(
                     ),
             ),
     )
+}
+
+fn render_reset_book_confirm_modal(
+    app: &YeduApp,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let Some(info) = app.reset_book_confirm.clone() else {
+        return div();
+    };
+    let has_stats =
+        info.read_secs >= 1.0 || info.read_chars > 0 || info.listen_secs >= 1.0 || info.finished;
+    let body = if has_stats {
+        let mut bits = Vec::new();
+        if info.read_secs >= 1.0 {
+            bits.push(crate::store::fmt_duration(info.read_secs));
+        }
+        if info.read_chars > 0 {
+            bits.push(format!("{} chars", fmt_int(info.read_chars)));
+        }
+        if info.listen_secs >= 1.0 {
+            bits.push(format!(
+                "{} listening",
+                crate::store::fmt_duration(info.listen_secs)
+            ));
+        }
+        let stats_note = if bits.is_empty() {
+            "all recorded reading stats".to_owned()
+        } else {
+            bits.join(" · ")
+        };
+        format!(
+            "Reset all reading data for “{}”? This removes {stats_note} and resets your saved page to the start. This can’t be undone.",
+            info.title
+        )
+    } else {
+        format!(
+            "Reset reading progress for “{}”? Your saved page will be reset to the start and it will be taken off Recently read.",
+            info.title
+        )
+    };
+
+    div()
+        .w(px(440.0))
+        .max_w(px(500.0))
+        .p(px(22.0))
+        .rounded(px(14.0))
+        .bg(th.base)
+        .border_1()
+        .border_color(th.hairline)
+        .shadow(th.popover_shadow())
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .text_size(th.sz(16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(th.text)
+                .child("Reset reading data"),
+        )
+        .child(
+            div()
+                .text_size(th.sz(13.0))
+                .line_height(px(20.0))
+                .text_color(th.subtext1)
+                .child(body),
+        )
+        .child(
+            div()
+                .text_size(th.sz(12.0))
+                .text_color(th.muted)
+                .child("The book stays in your Library."),
+        )
+        .child(
+            div()
+                .pt(px(4.0))
+                .flex()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    button(
+                        "reset-bk-cancel",
+                        "Cancel",
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .h(px(30.0))
+                    .px(px(14.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reset_book_confirm = None;
+                        this.active_modal = None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    button(
+                        "reset-bk-confirm",
+                        "Reset",
+                        None,
+                        ButtonVariant::Danger,
+                        false,
+                        th,
+                    )
+                    .h(px(30.0))
+                    .px(px(14.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_reset_book(cx);
+                    })),
+                ),
+        )
 }
 
 fn setting_row(
@@ -3679,21 +3793,63 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
     let (style_store, _) = hanstat::style::Store::load();
     let rated = app
         .store
-        .history
-        .entries
+        .books
         .iter()
-        .filter(|e| style_store.get(&e.id).is_some())
+        .filter(|b| style_store.get_for(&b.id, b.korean).is_some())
         .count();
-    let zh_total = app.store.books.iter().filter(|b| !b.korean).count();
+    let total_books = app.store.books.len();
     let weight = app.store.settings.style_weight;
 
-    let unrated = zh_total.saturating_sub(rated);
+    let unrated = total_books.saturating_sub(rated);
     let rating_active = app.style_rater.is_some();
+    let seg_cur = app.default_segmenter;
 
     div().flex().flex_col().gap(px(16.0)).child(
         card(th)
             .flex()
             .flex_col()
+            .child(setting_row(
+                "Chinese segmenter",
+                "Auto uses LTP for Simplified and Jieba for Traditional; Korean always uses Kiwi",
+                segmented_track(th)
+                    .child(
+                        segmented_item(
+                            "set-seg-auto",
+                            "Auto",
+                            seg_cur == hanstat::segment::SegmenterKind::Auto,
+                            th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.default_segmenter = hanstat::segment::SegmenterKind::Auto;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        segmented_item(
+                            "set-seg-ltp",
+                            "LTP",
+                            seg_cur == hanstat::segment::SegmenterKind::Ltp,
+                            th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.default_segmenter = hanstat::segment::SegmenterKind::Ltp;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        segmented_item(
+                            "set-seg-jieba",
+                            "Jieba",
+                            seg_cur == hanstat::segment::SegmenterKind::Jieba,
+                            th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.default_segmenter = hanstat::segment::SegmenterKind::Jieba;
+                            cx.notify();
+                        })),
+                    ),
+                th,
+            ))
             .child(setting_row(
                 "Leave out single-occurrence words",
                 "Exclude hapax legomena from known-word coverage and reading path",
@@ -3701,6 +3857,16 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                     cx.listener(|this, _, _, cx| {
                         this.store.settings.skip_hapax = !this.store.settings.skip_hapax;
                         let _ = this.store.settings.save();
+                        if let Some(a) = &mut this.full_analysis {
+                            let entry = crate::stats_engine::rebuild_book_report(
+                                a,
+                                &this.store.settings,
+                                &this.store.known,
+                            );
+                            let _ = this.store.history.refresh(entry);
+                            this.store.rebuild_books_from_history();
+                        }
+                        this.auto_refresh_done_key = None;
                         this.trigger_library_recompute(cx);
                     }),
                 ),
@@ -3709,7 +3875,7 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
             .child(setting_row(
                 "Rate writing style with local AI",
                 format!(
-                    "Use Qwen3.5-4B via llama.cpp to score prose difficulty ({rated} / {zh_total} Chinese books rated)"
+                    "Use Qwen3.5-4B via llama.cpp to score prose difficulty ({rated} / {total_books} books rated)"
                 ),
                 div()
                     .flex()
@@ -3757,6 +3923,11 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                                 this.store.settings.writing_style =
                                     !this.store.settings.writing_style;
                                 let _ = this.store.settings.save();
+                                if this.store.settings.writing_style {
+                                    this.start_style_rating_bg(cx);
+                                } else {
+                                    this.stop_style_rating(cx);
+                                }
                                 this.trigger_library_recompute(cx);
                             }),
                         ),
@@ -3826,7 +3997,11 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                         this.store.settings.llm_segmentation =
                             !this.store.settings.llm_segmentation;
                         let _ = this.store.settings.save();
-                        cx.notify();
+                        this.auto_refresh_done_key = None;
+                        if this.store.open_book.is_some() {
+                            this.trigger_book_analysis(cx);
+                        }
+                        this.trigger_library_recompute(cx);
                     }),
                 ),
                 th,

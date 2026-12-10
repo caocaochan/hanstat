@@ -143,6 +143,7 @@ pub struct TocItem {
 pub enum ChapterBlock {
     Heading {
         text: String,
+        uncounted: bool,
     },
     Paragraph {
         text: String,
@@ -170,6 +171,9 @@ pub struct OpenBook {
     pub chapters: Vec<ChapterView>,
     pub current_chapter: usize,
     pub current_page: usize,
+    /// Saved character offset inside `current_chapter` waiting to be mapped to a
+    /// page / VN slide once pagination or VN slicing runs.
+    pub pending_restore_offset: Option<usize>,
     pub word_freq: Vec<(String, u64)>,
     pub char_freq: Vec<(char, u64)>,
     pub images: HashMap<String, (Arc<RenderImage>, f32, f32)>,
@@ -206,10 +210,40 @@ impl OpenBook {
 
 #[derive(Clone)]
 pub struct ChapterView {
+    pub spine_idx: usize,
+    pub spine_href: Option<String>,
     pub label: String,
     pub paragraphs: Vec<String>,
     pub blocks: Vec<ChapterBlock>,
+    /// Exact counted characters (Han characters for Chinese, Hangul syllables for Korean,
+    /// matching Library `han_total` and `tree::Chapter::han_len`).
     pub char_count: usize,
+}
+
+impl ChapterView {
+    /// Paragraphs aligned by original `para_idx` with spoiler translations and
+    /// non-target-language paragraphs blanked out so Read Aloud never reads
+    /// English translations while keeping exact `para_idx` highlighting aligned.
+    pub fn speakable_paragraphs(&self, korean: bool) -> Vec<String> {
+        let mut out = vec![String::new(); self.paragraphs.len()];
+        for blk in &self.blocks {
+            if let ChapterBlock::Paragraph {
+                text,
+                para_idx,
+                spoiler,
+                ..
+            } = blk
+                && !*spoiler
+                && *para_idx < out.len()
+                && text
+                    .chars()
+                    .any(|c| hanstat_reading_core::tree::counted(korean, c))
+            {
+                out[*para_idx] = text.clone();
+            }
+        }
+        out
+    }
 }
 
 /// Snapshot of user's real Hanstat workspace state.
@@ -335,6 +369,42 @@ impl YeduStore {
         self.heatmap_days = build_heatmap(&self.summary, &self.day_books, 36);
     }
 
+    /// Rebuild `self.books` from `self.history` + `reading_stats` + `known.read`
+    /// (loading any newly saved covers from disk as well).
+    pub fn rebuild_books_from_history(&mut self) {
+        let now = now_unix();
+        let (summary, book_stats_map) = rs::with(|st| {
+            let today = rs::day_of(now, &st.settings);
+            (st.summary(today), st.books.clone())
+        });
+        self.summary = summary;
+        let marked_read_ids: HashSet<String> =
+            self.known.read.iter().map(|r| r.id.clone()).collect();
+        let mut books = Vec::new();
+        for entry in self
+            .history
+            .entries
+            .iter()
+            .chain(self.history.korean.iter())
+        {
+            let bs = book_stats_map.get(&entry.id);
+            books.push(build_book_row(
+                entry,
+                bs,
+                marked_read_ids.contains(&entry.id),
+                &self.settings,
+            ));
+            if !self.covers.contains_key(&entry.id)
+                && let Some(asset) = load_cover_from_disk(&entry.id)
+            {
+                self.covers.insert(entry.id.clone(), asset);
+            }
+        }
+        self.books = books;
+        self.day_books = collect_day_books();
+        self.heatmap_days = build_heatmap(&self.summary, &self.day_books, 36);
+    }
+
     /// Hero book: most recently read (not hidden from Home), else newest analyzed book.
     pub fn hero_book(&self) -> Option<&BookRow> {
         let hidden = rs::with(|st| st.hidden_recent.clone());
@@ -397,6 +467,7 @@ impl YeduStore {
             .unwrap_or_else(|| "Untitled Book".to_owned());
         let id = existing_id
             .map(str::to_owned)
+            .or_else(|| hanstat::history::file_id(path).ok())
             .unwrap_or_else(|| format!("local:{}", path.display()));
 
         // Decode cover from EPUB if not already cached
@@ -433,15 +504,35 @@ impl YeduStore {
                 let ch_dom = tree::build(&epub, spine_path, &mut sheets);
                 let mut blocks = Vec::new();
                 let mut paragraphs = Vec::new();
-                flatten_block(&ch_dom.root, &mut blocks, &mut paragraphs);
+                flatten_block(&ch_dom.root, false, false, &mut blocks, &mut paragraphs);
 
-                let char_count: usize = paragraphs.iter().map(|p| p.chars().count()).sum();
-                let has_images = blocks
-                    .iter()
-                    .any(|b| matches!(b, ChapterBlock::Image { .. }));
-                if char_count == 0 && !has_images {
+                if blocks.is_empty() {
                     continue;
                 }
+
+                // Exact counted Han/Hangul characters (excludes punctuation, spaces,
+                // ruby, spoilers, and `data-yedu-uncounted` blocks), matching Library `han_total`.
+                let char_count = if book.korean == ch_dom.korean {
+                    ch_dom.han_len as usize
+                } else {
+                    blocks
+                        .iter()
+                        .map(|b| match b {
+                            ChapterBlock::Heading { text, uncounted } if !uncounted => {
+                                crate::reader_state::count_counted_chars(text, book.korean) as usize
+                            }
+                            ChapterBlock::Paragraph {
+                                text,
+                                uncounted,
+                                spoiler,
+                                ..
+                            } if !uncounted && !spoiler => {
+                                crate::reader_state::count_counted_chars(text, book.korean) as usize
+                            }
+                            _ => 0,
+                        })
+                        .sum()
+                };
 
                 for para in &paragraphs {
                     count_preview_freq(para, &mut char_counts, &mut token_counts);
@@ -454,13 +545,15 @@ impl YeduStore {
                     .cloned()
                     .or_else(|| {
                         blocks.iter().find_map(|b| match b {
-                            ChapterBlock::Heading { text } => Some(text.clone()),
+                            ChapterBlock::Heading { text, .. } => Some(text.clone()),
                             _ => None,
                         })
                     })
                     .unwrap_or_else(|| format!("Chapter {}", ch_idx + 1));
 
                 chapters.push(ChapterView {
+                    spine_idx: si,
+                    spine_href: Some(spine_path.clone()),
                     label,
                     paragraphs,
                     blocks,
@@ -482,11 +575,16 @@ impl YeduStore {
 
         // Fallback to plain extract::Book sections if EPUB DOM produced no chapters
         if chapters.is_empty() {
-            for sec in &book.sections {
-                let char_count: usize = sec.paragraphs.iter().map(|p| p.chars().count()).sum();
-                if char_count == 0 {
+            for (si, sec) in book.sections.iter().enumerate() {
+                let raw_chars: usize = sec.paragraphs.iter().map(|p| p.chars().count()).sum();
+                if raw_chars == 0 {
                     continue;
                 }
+                let char_count: usize = sec
+                    .paragraphs
+                    .iter()
+                    .map(|p| crate::reader_state::count_counted_chars(p, book.korean) as usize)
+                    .sum();
                 for para in &sec.paragraphs {
                     count_preview_freq(para, &mut char_counts, &mut token_counts);
                 }
@@ -502,6 +600,8 @@ impl YeduStore {
                     })
                     .collect();
                 chapters.push(ChapterView {
+                    spine_idx: si,
+                    spine_href: None,
                     label: if sec.label.trim().is_empty() {
                         format!("Section {}", chapters.len() + 1)
                     } else {
@@ -524,6 +624,8 @@ impl YeduStore {
 
         if chapters.is_empty() {
             chapters.push(ChapterView {
+                spine_idx: 0,
+                spine_href: None,
                 label: "Chapter 1".to_owned(),
                 paragraphs: vec!["(No readable text sections found in this file.)".to_owned()],
                 blocks: vec![ChapterBlock::Paragraph {
@@ -549,7 +651,7 @@ impl YeduStore {
         }
 
         let mut open = OpenBook {
-            id,
+            id: id.clone(),
             title,
             path: path.to_path_buf(),
             korean: book.korean,
@@ -559,11 +661,29 @@ impl YeduStore {
             chapters,
             current_chapter: 0,
             current_page: 0,
+            pending_restore_offset: None,
             word_freq,
             char_freq,
             images: HashMap::new(),
         };
-        open.ensure_chapter_images(0);
+        // Always restore the saved reading place (`LeftAt`) whenever opening a book
+        // so entering the Reader via Home, Library, Book Analysis, or Shortcuts resumes
+        // where the user left off.
+        if let Some(place) = rs::left_at(&id) {
+            let spine = place.spine as usize;
+            let ch_idx = open
+                .chapters
+                .iter()
+                .position(|c| c.spine_idx == spine)
+                .or_else(|| open.chapters.iter().rposition(|c| c.spine_idx <= spine))
+                .unwrap_or_else(|| spine.min(open.chapters.len().saturating_sub(1)));
+            open.current_chapter = ch_idx;
+            open.current_page = 0;
+            open.pending_restore_offset = Some(place.offset as usize);
+            open.ensure_chapter_images(ch_idx);
+        } else {
+            open.ensure_chapter_images(0);
+        }
         self.open_book = Some(open);
         Ok(())
     }
@@ -610,7 +730,7 @@ impl YeduStore {
         if new_state {
             let percent = self.plan_settings.read_percent;
             let min_count = self.plan_settings.read_min_count;
-            let profile_path = hanstat::profile::path_in(&hanstat::models::app_dir(), id);
+            let profile_path = hanstat::profile::path_in(&History::path(), id);
             let words: Vec<String> = hanstat::profile::Profile::load(&profile_path)
                 .map(|p| {
                     known::read_selection(&p.words, percent, min_count)
@@ -742,7 +862,16 @@ fn count_preview_freq(
     }
 }
 
-fn flatten_block(block: &Block, out_blocks: &mut Vec<ChapterBlock>, out_paras: &mut Vec<String>) {
+fn flatten_block(
+    block: &Block,
+    parent_uncounted: bool,
+    parent_spoiler: bool,
+    out_blocks: &mut Vec<ChapterBlock>,
+    out_paras: &mut Vec<String>,
+) {
+    let uncounted = parent_uncounted || block.uncounted;
+    let spoiler = parent_spoiler || block.spoiler.is_some();
+
     match &block.kind {
         BlockKind::Rule => {
             out_blocks.push(ChapterBlock::Rule);
@@ -767,15 +896,18 @@ fn flatten_block(block: &Block, out_blocks: &mut Vec<ChapterBlock>, out_paras: &
                 return;
             }
             if block.heading {
-                out_blocks.push(ChapterBlock::Heading { text: cleaned });
+                out_blocks.push(ChapterBlock::Heading {
+                    text: cleaned,
+                    uncounted: uncounted || spoiler,
+                });
             } else {
                 let para_idx = out_paras.len();
                 out_paras.push(cleaned.clone());
                 out_blocks.push(ChapterBlock::Paragraph {
                     text: cleaned,
                     para_idx,
-                    uncounted: block.uncounted,
-                    spoiler: block.spoiler.is_some(),
+                    uncounted,
+                    spoiler,
                 });
             }
         };
@@ -784,7 +916,7 @@ fn flatten_block(block: &Block, out_blocks: &mut Vec<ChapterBlock>, out_paras: &
         match child {
             Child::Block(sub) => {
                 flush_text(&mut pending_text, out_blocks, out_paras);
-                flatten_block(sub, out_blocks, out_paras);
+                flatten_block(sub, uncounted, spoiler, out_blocks, out_paras);
             }
             Child::Inline(inlines) => {
                 collect_inlines(inlines, &mut pending_text, out_blocks);

@@ -28,8 +28,9 @@ use crate::reader_state::{
     WordHighlightMode, paginate_chapter, search_book,
 };
 use crate::stats_engine::{
-    ComputedPlan, FullBookAnalysis, LibraryVocabStats, analyze_book_full,
-    compute_library_stats_and_plan, rebuild_book_report,
+    ComputedPlan, FullBookAnalysis, InputsDigest, LibraryVocabStats, analyze_book_full,
+    compute_library_stats_and_plan, coverage_only_refresh, lang_inputs_digest,
+    reanalyse_library_entry, rebuild_book_report,
 };
 use crate::store::YeduStore;
 use crate::sync_backend::{
@@ -52,6 +53,7 @@ use hanstat::reading_stats as rs;
 use hanstat::settings::Theme as SavedTheme;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +141,23 @@ pub enum ActiveModal {
     WhatsNew,
     CustomThemeEditor,
     VoiceDesigner,
+    ResetBookConfirm,
+}
+
+#[derive(Clone, Debug)]
+pub struct HomeCoverMenu {
+    pub book_id: String,
+    pub position: gpui::Point<gpui::Pixels>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ResetBookConfirm {
+    pub id: String,
+    pub title: String,
+    pub read_secs: f64,
+    pub read_chars: u64,
+    pub listen_secs: f64,
+    pub finished: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,6 +414,20 @@ pub fn format_keystroke(ev: &KeyDownEvent) -> Option<String> {
     Some(parts.join("+"))
 }
 
+enum BatchJob {
+    CoverageOnly {
+        entry: hanstat::history::Entry,
+        inputs_joined: String,
+    },
+    Full {
+        entry: hanstat::history::Entry,
+        inputs_joined: String,
+    },
+    Import {
+        path: std::path::PathBuf,
+    },
+}
+
 pub struct YeduApp {
     pub focus_handle: FocusHandle,
     pub store: YeduStore,
@@ -405,6 +438,10 @@ pub struct YeduApp {
     pub open_menu: Option<OpenMenu>,
     pub active_modal: Option<ActiveModal>,
     pub modal_epoch: usize,
+    pub home_hovered_cover: Option<String>,
+    pub home_cover_menu: Option<HomeCoverMenu>,
+    pub reset_book_confirm: Option<ResetBookConfirm>,
+    pub pending_book_undo: Option<(usize, hanstat::history::Entry, Instant)>,
 
     // Library state
     pub library_tab: LibraryTab,
@@ -448,6 +485,11 @@ pub struct YeduApp {
     pub user_names: HashSet<String>,
     pub book_analyzing: bool,
     pub book_analysis_gen: u64,
+    pub default_segmenter: hanstat::segment::SegmenterKind,
+    pub batch_status: Option<String>,
+    pub batch_cancel: Option<Arc<AtomicBool>>,
+    pub auto_refresh_done_key: Option<String>,
+    pub style_auto_started: bool,
 
     // Reader state
     pub reader_theme_id: String,
@@ -883,8 +925,10 @@ impl YeduApp {
                         let cheering = app.mascot.cheer_until.is_some_and(|u| Instant::now() < u);
                         let celebrating =
                             app.goal_celebrate_until.is_some_and(|u| Instant::now() < u);
+                        let in_settings = app.active_modal == Some(ActiveModal::Settings);
                         let visible = app.store.settings.mascot
-                            && (app.route != Route::Reader
+                            && (in_settings
+                                || app.route != Route::Reader
                                 || app.store.settings.mascot_in_reader
                                 || cheering);
                         if visible || celebrating {
@@ -943,6 +987,17 @@ impl YeduApp {
                             if app.check_goal_celebration() {
                                 changed = true;
                             }
+                            if let Some((_, ref entry, until)) = app.pending_book_undo
+                                && Instant::now() >= until
+                            {
+                                let dead_id = entry.id.clone();
+                                app.pending_book_undo = None;
+                                app.store.history.forget(&dead_id);
+                                app.store.covers.remove(&dead_id);
+                                app.store.columns.forget(&dead_id);
+                                let _ = app.store.columns.save();
+                                changed = true;
+                            }
                         }
                         if changed {
                             cx.notify();
@@ -998,6 +1053,10 @@ impl YeduApp {
             open_menu: None,
             active_modal: None,
             modal_epoch: 1,
+            home_hovered_cover: None,
+            home_cover_menu: None,
+            reset_book_confirm: None,
+            pending_book_undo: None,
             library_tab: LibraryTab::Books,
             library_stats_sub: LibraryStatsSub::Collection,
             library_korean,
@@ -1037,6 +1096,11 @@ impl YeduApp {
             user_names,
             book_analyzing: false,
             book_analysis_gen: 0,
+            default_segmenter: hanstat::segment::SegmenterKind::Auto,
+            batch_status: None,
+            batch_cancel: None,
+            auto_refresh_done_key: None,
+            style_auto_started: false,
             reader_theme_id,
             reader_layout,
             reader_font_size,
@@ -1307,6 +1371,11 @@ impl YeduApp {
                     app.user_names = fresh_names;
                     crate::reader_state::invalidate_word_mark_cache();
                     app.lib_stats_loading = false;
+                    app.start_auto_refresh_if_needed(cx);
+                    if !app.style_auto_started && app.store.settings.writing_style {
+                        app.style_auto_started = true;
+                        app.start_style_rating_bg_inner(true, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -1326,32 +1395,59 @@ impl YeduApp {
 
         let id = open.id;
         let path = open.path;
+        let saved_sections = self
+            .store
+            .history
+            .find(&id)
+            .and_then(|e| e.sections.clone());
+        let seg_kind = self.default_segmenter;
         let settings = self.store.settings.clone();
         let known_settings = self.store.known.clone();
 
         cx.spawn(async move |this, cx| {
+            let orig_id = id.clone();
+            let orig_path = path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { analyze_book_full(id, &path, &settings, &known_settings) })
+                .spawn(async move {
+                    analyze_book_full(
+                        Some(id),
+                        &path,
+                        saved_sections,
+                        seg_kind,
+                        &settings,
+                        &known_settings,
+                    )
+                })
                 .await;
 
             let _ = this.update(cx, |app, cx| {
                 if app.book_analysis_gen == run_gen {
                     app.book_analyzing = false;
                     match result {
-                        Ok(full) => {
-                            if app.book_word_counts.is_none() {
-                                let mut wc = crate::dict_popup::WordCounts::default();
-                                let pairs: Vec<(String, u32)> = full
-                                    .report
-                                    .word_freq
-                                    .iter()
-                                    .map(|(w, n)| (w.clone(), *n))
-                                    .collect();
-                                wc.add(&pairs);
-                                app.book_word_counts = Some(std::sync::Arc::new(wc));
+                        Ok((full, entry)) => {
+                            let canonical_id = full.id.clone();
+                            let canonical_path = full.path.clone();
+                            if let Some(ob) = &mut app.store.open_book
+                                && (ob.id == orig_id || ob.path == orig_path)
+                            {
+                                ob.id = canonical_id.clone();
+                                ob.path = canonical_path;
                             }
+                            let _ = app.store.history.record(entry, false);
+                            app.store.covers.remove(&canonical_id);
+                            app.store.rebuild_books_from_history();
+                            let mut wc = crate::dict_popup::WordCounts::default();
+                            let pairs: Vec<(String, u32)> = full
+                                .report
+                                .word_freq
+                                .iter()
+                                .map(|(w, n)| (w.clone(), *n))
+                                .collect();
+                            wc.add(&pairs);
+                            app.book_word_counts = Some(std::sync::Arc::new(wc));
                             app.full_analysis = Some(full);
+                            app.trigger_library_recompute(cx);
                         }
                         Err(e) => {
                             app.push_toast(format!("Analysis failed: {e}"), cx);
@@ -1363,6 +1459,323 @@ impl YeduApp {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Check every book in the Library against the current analysis & coverage
+    /// fingerprint (`HANSTAT_LIBRARY_FINGERPRINT`, `HANSTAT_COVERAGE_FINGERPRINT`,
+    /// user dict, Anki/known words, and analysis settings) and silently queue
+    /// any stale books for background re-analysis — matching pre-GPUI behavior.
+    pub fn start_auto_refresh_if_needed(&mut self, cx: &mut Context<Self>) {
+        let (Some(know_zh), Some(know_ko)) = (
+            self.reader_knowledge_zh.clone(),
+            self.reader_knowledge_ko.clone(),
+        ) else {
+            return;
+        };
+        if self.batch_cancel.is_some() {
+            return;
+        }
+        let zh_digest =
+            lang_inputs_digest(false, &self.store.settings, &self.store.known, &know_zh);
+        let ko_digest = lang_inputs_digest(true, &self.store.settings, &self.store.known, &know_ko);
+        let combined_key = format!("{}|{}", zh_digest.joined(), ko_digest.joined());
+        if self.auto_refresh_done_key.as_deref() == Some(combined_key.as_str()) {
+            return;
+        }
+        self.auto_refresh_done_key = Some(combined_key);
+
+        let hist_path = hanstat::history::History::path();
+        let books_dir = hanstat::books::dir_in(&hist_path);
+        let mut jobs: Vec<BatchJob> = Vec::new();
+        for e in self.store.history.all() {
+            let korean = e.stats.language.is_korean();
+            let d = if korean { &ko_digest } else { &zh_digest };
+            let joined = d.joined();
+            let has_profile = self.store.history.profile(&e.id).is_file();
+            let has_positions = self.store.history.positions(&e.id).is_file();
+            let book_exists = hanstat::books::stored(&books_dir, &e.id)
+                .unwrap_or_else(|| e.path.clone())
+                .is_file();
+            let needs_full = !has_profile
+                || !has_positions
+                || InputsDigest::analysis_of(&e.inputs) != Some(d.analysis.as_str());
+            if needs_full && book_exists {
+                jobs.push(BatchJob::Full {
+                    entry: e.clone(),
+                    inputs_joined: joined,
+                });
+            } else if has_profile && e.inputs != joined {
+                jobs.push(BatchJob::CoverageOnly {
+                    entry: e.clone(),
+                    inputs_joined: joined,
+                });
+            }
+        }
+        if !jobs.is_empty() {
+            self.run_batch_jobs("Updating the Library", jobs, cx);
+        }
+    }
+
+    /// Manually re-analyse selected Library books, or all books in the active
+    /// language tab when `ids` is `None`.
+    pub fn start_reanalyse_books(&mut self, ids: Option<HashSet<String>>, cx: &mut Context<Self>) {
+        if self.batch_cancel.is_some() {
+            self.push_toast("A Library analysis batch is already running", cx);
+            return;
+        }
+        let know_zh = self.reader_knowledge_zh.clone().unwrap_or_else(|| {
+            crate::stats_engine::load_combined_knowledge(&self.store.known, false).0
+        });
+        let know_ko = self.reader_knowledge_ko.clone().unwrap_or_else(|| {
+            crate::stats_engine::load_combined_knowledge(&self.store.known, true).0
+        });
+        let zh_digest =
+            lang_inputs_digest(false, &self.store.settings, &self.store.known, &know_zh);
+        let ko_digest = lang_inputs_digest(true, &self.store.settings, &self.store.known, &know_ko);
+        let entries: Vec<hanstat::history::Entry> = match ids {
+            Some(ref set) => self
+                .store
+                .history
+                .all()
+                .filter(|e| set.contains(&e.id))
+                .cloned()
+                .collect(),
+            None => self.store.history.rows(self.library_korean).to_vec(),
+        };
+        let jobs: Vec<BatchJob> = entries
+            .into_iter()
+            .map(|entry| {
+                let joined = if entry.stats.language.is_korean() {
+                    ko_digest.joined()
+                } else {
+                    zh_digest.joined()
+                };
+                BatchJob::Full {
+                    entry,
+                    inputs_joined: joined,
+                }
+            })
+            .collect();
+        if jobs.is_empty() {
+            self.push_toast("No books to re-analyse", cx);
+            return;
+        }
+        let n = jobs.len();
+        self.push_toast(format!("Re-analysing {n} book(s) in background…"), cx);
+        self.run_batch_jobs("Re-analysing", jobs, cx);
+    }
+
+    /// Import and analyse a list of local book files in the background, adding
+    /// each one to the Library as it completes.
+    pub fn enqueue_import_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let jobs: Vec<BatchJob> = paths
+            .into_iter()
+            .map(|path| BatchJob::Import { path })
+            .collect();
+        if self.batch_cancel.is_none() {
+            self.run_batch_jobs("Importing books", jobs, cx);
+            return;
+        }
+        // If another batch (e.g. auto-refresh) is active, still import these
+        // user-selected files sequentially without cancelling the first batch.
+        let seg_kind = self.default_segmenter;
+        let settings = self.store.settings.clone();
+        let known_settings = self.store.known.clone();
+        cx.spawn(async move |this, cx| {
+            let mut added = 0usize;
+            for job in jobs {
+                let BatchJob::Import { path } = job else {
+                    continue;
+                };
+                let s = settings.clone();
+                let k = known_settings.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { analyze_book_full(None, &path, None, seg_kind, &s, &k) })
+                    .await;
+                if let Ok((_, entry)) = res {
+                    added += 1;
+                    let _ = this.update(cx, |app, cx| {
+                        let _ = app.store.history.record(entry, false);
+                        app.store.rebuild_books_from_history();
+                        cx.notify();
+                    });
+                }
+            }
+            if added > 0 {
+                let _ = this.update(cx, |app, cx| {
+                    app.trigger_library_recompute(cx);
+                    app.push_toast(format!("Imported & analysed {added} book(s)"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn stop_batch_analysis(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.batch_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.batch_status = None;
+        self.push_toast("Stopped background book analysis", cx);
+    }
+
+    fn run_batch_jobs(&mut self, label: &'static str, jobs: Vec<BatchJob>, cx: &mut Context<Self>) {
+        let total = jobs.len();
+        if total == 0 {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.batch_cancel = Some(cancel.clone());
+        let seg_kind = self.default_segmenter;
+        let settings = self.store.settings.clone();
+        let known_settings = self.store.known.clone();
+        let know_zh = self.reader_knowledge_zh.clone().unwrap_or_else(|| {
+            crate::stats_engine::load_combined_knowledge(&self.store.known, false).0
+        });
+        let know_ko = self.reader_knowledge_ko.clone().unwrap_or_else(|| {
+            crate::stats_engine::load_combined_knowledge(&self.store.known, true).0
+        });
+
+        self.batch_status = Some(format!("{label}: 1 of {total}…"));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let mut updated_any = false;
+            let mut failed = 0usize;
+            for (idx, job) in jobs.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let title = match &job {
+                    BatchJob::CoverageOnly { entry, .. } | BatchJob::Full { entry, .. } => {
+                        entry.title.clone()
+                    }
+                    BatchJob::Import { path } => path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("book")
+                        .to_owned(),
+                };
+                let status_line = format!("{label}: {} of {total}: {title}", idx + 1);
+                let alive = this
+                    .update(cx, |app, cx| {
+                        app.batch_status = Some(status_line);
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+
+                let s = settings.clone();
+                let k = known_settings.clone();
+                let kz = know_zh.clone();
+                let kk = know_ko.clone();
+                let c = cancel.clone();
+                let outcome: Option<(hanstat::history::Entry, bool)> = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if c.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        match job {
+                            BatchJob::CoverageOnly {
+                                entry,
+                                inputs_joined,
+                            } => {
+                                let know = if entry.stats.language.is_korean() {
+                                    &kk
+                                } else {
+                                    &kz
+                                };
+                                coverage_only_refresh(&entry, &s, know, &inputs_joined)
+                                    .map(|e| (e, false))
+                            }
+                            BatchJob::Full {
+                                entry,
+                                inputs_joined,
+                            } => {
+                                let know = if entry.stats.language.is_korean() {
+                                    &kk
+                                } else {
+                                    &kz
+                                };
+                                match reanalyse_library_entry(
+                                    &entry,
+                                    seg_kind,
+                                    &s,
+                                    &k,
+                                    know,
+                                    &inputs_joined,
+                                    &c,
+                                ) {
+                                    Ok(e) => Some((e, false)),
+                                    Err(_) => None,
+                                }
+                            }
+                            BatchJob::Import { path } => {
+                                match analyze_book_full(None, &path, None, seg_kind, &s, &k) {
+                                    Ok((_, e)) => Some((e, true)),
+                                    Err(_) => None,
+                                }
+                            }
+                        }
+                    })
+                    .await;
+
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                match outcome {
+                    Some((entry, is_import)) => {
+                        updated_any = true;
+                        let eid = entry.id.clone();
+                        let _ = this.update(cx, |app, cx| {
+                            if is_import {
+                                let _ = app.store.history.record(entry, false);
+                            } else {
+                                let _ = app.store.history.refresh(entry);
+                            }
+                            app.store.covers.remove(&eid);
+                            app.store.rebuild_books_from_history();
+                            cx.notify();
+                        });
+                    }
+                    None => {
+                        failed += 1;
+                    }
+                }
+            }
+
+            let cancelled = cancel.load(Ordering::Relaxed);
+            let _ = this.update(cx, |app, cx| {
+                if app
+                    .batch_cancel
+                    .as_ref()
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &cancel))
+                {
+                    app.batch_cancel = None;
+                    app.batch_status = None;
+                }
+                if updated_any {
+                    app.trigger_library_recompute(cx);
+                }
+                if !cancelled && failed > 0 && label != "Updating the Library" {
+                    app.push_toast(
+                        format!("{label} finished ({failed} file(s) could not be analysed)"),
+                        cx,
+                    );
+                } else if !cancelled && label != "Updating the Library" && updated_any {
+                    app.push_toast(format!("{label} complete ({total} book(s))"), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn step_reading_period(&mut self, dir: i32, cx: &mut Context<Self>) {
@@ -1420,17 +1833,34 @@ impl YeduApp {
     }
 
     pub fn add_user_name(&mut self, word: &str, cx: &mut Context<Self>) {
-        let (mut words, _) = hanstat::load_user_dict();
-        if !words.iter().any(|w| w == word) {
-            words.push(word.to_owned());
-            let _ = hanstat::save_user_dict(&words);
+        let korean = self.full_analysis.as_ref().is_some_and(|a| a.book.korean);
+        if korean {
+            if !self.store.known.korean.names.iter().any(|w| w == word) {
+                self.store.known.korean.names.push(word.to_owned());
+                let _ = self.store.known.save();
+            }
+        } else {
+            let (mut words, _) = hanstat::load_user_dict();
+            if !words.iter().any(|w| w == word) {
+                words.push(word.to_owned());
+                let _ = hanstat::save_user_dict(&words);
+            }
         }
         self.user_names.insert(word.to_owned());
+        self.auto_refresh_done_key = None;
         crate::reader_state::invalidate_word_mark_cache();
         if let Some(a) = &mut self.full_analysis {
             a.suggestions.retain(|c| c.word != word);
         }
-        self.push_toast(format!("Added “{word}” to Names & terms"), cx);
+        self.push_toast(
+            format!("Added “{word}” to Names & terms — re-analysing…"),
+            cx,
+        );
+        if self.store.open_book.is_some() {
+            self.trigger_book_analysis(cx);
+        } else {
+            self.trigger_library_recompute(cx);
+        }
     }
 
     pub fn toggle_book_section(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -1438,7 +1868,10 @@ impl YeduApp {
             && let Some(slot) = a.included.get_mut(idx)
         {
             *slot = !*slot;
-            rebuild_book_report(a, self.store.settings.skip_hapax);
+            let entry = rebuild_book_report(a, &self.store.settings, &self.store.known);
+            let _ = self.store.history.refresh(entry);
+            self.store.rebuild_books_from_history();
+            self.trigger_library_recompute(cx);
             cx.notify();
         }
     }
@@ -1706,6 +2139,7 @@ impl YeduApp {
                     app.active_modal = None;
                     match app.store.open_book_from_path(&path, None, Some(&title)) {
                         Ok(()) => {
+                            app.trigger_book_analysis(cx);
                             app.navigate(Route::Reader, cx);
                             app.push_toast(format!("Imported “{title}”"), cx);
                         }
@@ -1794,6 +2228,7 @@ impl YeduApp {
                     app.active_modal = None;
                     match app.store.open_book_from_path(&path, None, Some(&title)) {
                         Ok(()) => {
+                            app.trigger_book_analysis(cx);
                             app.navigate(Route::Reader, cx);
                             app.push_toast(format!("Imported DuChinese “{title}”"), cx);
                         }
@@ -1869,6 +2304,7 @@ impl YeduApp {
                     app.active_modal = None;
                     match app.store.open_book_from_path(&path, None, Some(&title)) {
                         Ok(()) => {
+                            app.trigger_book_analysis(cx);
                             app.navigate(Route::Reader, cx);
                             app.push_toast(format!("Downloaded “{title}”"), cx);
                         }
@@ -1930,6 +2366,7 @@ impl YeduApp {
                     app.active_modal = None;
                     match app.store.open_book_from_path(&path, None, Some(&title)) {
                         Ok(()) => {
+                            app.trigger_book_analysis(cx);
                             app.navigate(Route::Reader, cx);
                             app.push_toast(format!("Downloaded “{title}”"), cx);
                         }
@@ -1983,18 +2420,20 @@ impl YeduApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                let mut added = 0usize;
-                for (title, path) in results {
-                    if app
-                        .store
-                        .open_book_from_path(&path, None, Some(&title))
-                        .is_ok()
-                    {
-                        added += 1;
+                let mut paths: Vec<std::path::PathBuf> =
+                    results.into_iter().map(|(_, p)| p).collect();
+                let n = paths.len();
+                if n == 0 {
+                    app.push_toast("Could not download selected 두루책방 books", cx);
+                } else {
+                    let first = paths.remove(0);
+                    let _ = app.store.open_book_from_path(&first, None, None);
+                    app.trigger_book_analysis(cx);
+                    if !paths.is_empty() {
+                        app.enqueue_import_paths(paths, cx);
                     }
+                    app.push_toast(format!("Downloaded {n} 두루책방 book(s) — analysing…"), cx);
                 }
-                app.trigger_library_recompute(cx);
-                app.push_toast(format!("Downloaded & added {added} 두루책방 books"), cx);
             });
         })
         .detach();
@@ -2084,6 +2523,121 @@ impl YeduApp {
             self.load_slow_chinese_catalogue(cx);
         }
         cx.notify();
+    }
+
+    pub fn open_reset_book_modal(&mut self, book_id: &str, cx: &mut Context<Self>) {
+        self.home_cover_menu = None;
+        let title = self
+            .store
+            .books
+            .iter()
+            .find(|b| b.id == book_id)
+            .map(|b| b.title.clone())
+            .unwrap_or_else(|| "this book".to_owned());
+        let (read_secs, read_chars, listen_secs, finished) = rs::with(|st| {
+            st.books
+                .get(book_id)
+                .map(|b| {
+                    let t = b.totals();
+                    (
+                        t.read_secs,
+                        t.read_chars,
+                        t.listen_secs,
+                        b.finished.is_some(),
+                    )
+                })
+                .unwrap_or((0.0, 0, 0.0, false))
+        });
+        self.reset_book_confirm = Some(ResetBookConfirm {
+            id: book_id.to_owned(),
+            title,
+            read_secs,
+            read_chars,
+            listen_secs,
+            finished,
+        });
+        self.active_modal = Some(ActiveModal::ResetBookConfirm);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn confirm_reset_book(&mut self, cx: &mut Context<Self>) {
+        let Some(info) = self.reset_book_confirm.take() else {
+            return;
+        };
+        self.active_modal = None;
+        rs::reset_book(&info.id);
+        let _ = rs::save();
+        // Clear any legacy position saved in `reader.json`.
+        if let Some(pos_map) = self
+            .reader_prefs
+            .extra
+            .get_mut("positions")
+            .and_then(|v| v.as_object_mut())
+            && pos_map.remove(&info.id).is_some()
+        {
+            self.reader_prefs.save();
+        }
+        if let Some(ob) = &mut self.store.open_book
+            && ob.id == info.id
+        {
+            ob.current_chapter = 0;
+            ob.current_page = 0;
+            ob.pending_restore_offset = None;
+        }
+        self.store.refresh_reading_summary();
+        self.trigger_library_recompute(cx);
+        self.push_toast(format!("Reset reading data for “{}”", info.title), cx);
+    }
+
+    pub fn remove_book_from_library(&mut self, book_id: &str, cx: &mut Context<Self>) {
+        self.home_cover_menu = None;
+        // Finalize any prior pending undo first.
+        if let Some((_, prev_entry, _)) = self.pending_book_undo.take() {
+            self.store.history.forget(&prev_entry.id);
+            self.store.covers.remove(&prev_entry.id);
+            self.store.columns.forget(&prev_entry.id);
+            let _ = self.store.columns.save();
+        }
+        match self.store.history.take(book_id) {
+            Ok(Some((idx, entry))) => {
+                let title = entry.title.clone();
+                self.store.books.retain(|b| b.id != book_id);
+                self.lib_selected_ids.remove(book_id);
+                if self
+                    .store
+                    .open_book
+                    .as_ref()
+                    .is_some_and(|b| b.id == book_id)
+                {
+                    self.store.open_book = None;
+                    if matches!(self.route, Route::Book | Route::Reader) {
+                        self.route = Route::Home;
+                    }
+                }
+                self.pending_book_undo =
+                    Some((idx, entry, Instant::now() + Duration::from_secs(8)));
+                self.store.refresh_reading_summary();
+                self.trigger_library_recompute(cx);
+                self.push_toast(format!("Removed “{title}” from Library"), cx);
+            }
+            Ok(None) => {}
+            Err(e) => self.push_toast(format!("Remove failed: {e}"), cx),
+        }
+    }
+
+    pub fn undo_remove_book(&mut self, cx: &mut Context<Self>) {
+        let Some((idx, entry, _)) = self.pending_book_undo.take() else {
+            return;
+        };
+        let title = entry.title.clone();
+        if let Err(e) = self.store.history.restore(idx, entry.clone()) {
+            self.push_toast(format!("Undo failed: {e}"), cx);
+            return;
+        }
+        self.store.rebuild_books_from_history();
+        self.trigger_library_recompute(cx);
+        self.push_toast(format!("Restored “{title}”"), cx);
     }
 
     pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
@@ -2240,6 +2794,7 @@ impl YeduApp {
         self.active_modal = None;
         match self.store.open_book_from_path(&dest, None, Some(stem)) {
             Ok(()) => {
+                self.trigger_book_analysis(cx);
                 self.navigate(Route::Reader, cx);
                 let msg = if extracted_clips > 0 {
                     format!("Imported .hbook “{stem}” with {extracted_clips} audio files")
@@ -2409,6 +2964,7 @@ impl YeduApp {
             }
         }
         self.user_names.insert(w.to_owned());
+        self.auto_refresh_done_key = None;
         crate::reader_state::invalidate_word_mark_cache();
         self.trigger_library_recompute(cx);
         self.push_toast(format!("Added “{w}” as a name/term"), cx);
@@ -2447,6 +3003,10 @@ impl YeduApp {
     }
 
     pub fn flush_reading_session(&mut self) {
+        // Always persist the exact reading place first (even if the user read
+        // for < 5 seconds or had the reading timer paused!).
+        self.save_reading_position();
+
         let secs = self.reader_timer.active_secs;
         let chars = self.reader_timer.chars_read;
         if secs < 5.0 && chars == 0 {
@@ -2471,7 +3031,7 @@ impl YeduApp {
             if korean {
                 b.korean = true;
             }
-            if b.han_total == 0 && total_chars > 0 {
+            if total_chars > 0 && b.han_total != total_chars {
                 b.han_total = total_chars;
             }
             if b.first_read.is_none() {
@@ -3332,22 +3892,36 @@ impl YeduApp {
     }
 
     pub fn start_style_rating_bg(&mut self, cx: &mut Context<Self>) {
+        self.start_style_rating_bg_inner(false, cx);
+    }
+
+    fn start_style_rating_bg_inner(&mut self, silent: bool, cx: &mut Context<Self>) {
+        if self.style_rater.is_some() {
+            return;
+        }
         let (style_store, _) = hanstat::style::Store::load();
+        let hist_path = hanstat::history::History::path();
+        let books_dir = hanstat::books::dir_in(&hist_path);
         let jobs: Vec<hanstat::style::Job> = self
             .store
             .books
             .iter()
-            .filter(|b| !b.korean && style_store.get(&b.id).is_none())
-            .filter(|b| b.path.exists())
-            .map(|b| hanstat::style::Job {
-                id: b.id.clone(),
-                path: b.path.clone(),
-                title: b.title.clone(),
-                korean: false,
+            .filter(|b| style_store.get_for(&b.id, b.korean).is_none())
+            .filter_map(|b| {
+                let path =
+                    hanstat::books::stored(&books_dir, &b.id).unwrap_or_else(|| b.path.clone());
+                path.is_file().then(|| hanstat::style::Job {
+                    id: b.id.clone(),
+                    path,
+                    title: b.title.clone(),
+                    korean: b.korean,
+                })
             })
             .collect();
         if jobs.is_empty() {
-            self.push_toast("All Chinese books in your library are already rated", cx);
+            if !silent {
+                self.push_toast("All books in your library are already rated", cx);
+            }
             return;
         }
         let n = jobs.len();
@@ -3357,10 +3931,12 @@ impl YeduApp {
         }
         self.style_rater = Some(rater);
         self.style_rater_status = Some(format!("Queued {n} book(s) for Qwen3.5-4B style rating…"));
-        self.push_toast(
-            format!("Started AI writing-style rating for {n} book(s)"),
-            cx,
-        );
+        if !silent {
+            self.push_toast(
+                format!("Started AI writing-style rating for {n} book(s)"),
+                cx,
+            );
+        }
     }
 
     pub fn stop_style_rating(&mut self, cx: &mut Context<Self>) {
@@ -3580,15 +4156,29 @@ impl YeduApp {
         let ch_idx = open
             .current_chapter
             .min(open.chapters.len().saturating_sub(1));
-        let paras = open.chapters[ch_idx].paragraphs.clone();
+        let ch = &open.chapters[ch_idx];
+        let paras = ch.speakable_paragraphs(open.korean);
+        let native = crate::tts_engine::NativeAudioCtx {
+            book_path: open.path.clone(),
+            epub: open.epub.clone(),
+            spine_idx: ch.spine_idx,
+            spine_href: ch.spine_href.clone(),
+        };
         let book_id = open.id.clone();
         let korean = open.korean;
         let traditional = self.tts.config.active_slot
             == crate::tts_engine::VoiceLangSlot::Traditional
             || self.store.settings.duchinese.traditional;
         self.tts.config.pause_for_popup = self.tts_pause_for_popup;
-        self.tts
-            .start_chapter(book_id, ch_idx, paras, start_para, korean, traditional);
+        self.tts.start_chapter(
+            book_id,
+            ch_idx,
+            paras,
+            start_para,
+            korean,
+            traditional,
+            Some(native),
+        );
         self.reader_tts_playing = self.tts.is_playing();
         cx.notify();
     }
@@ -3759,15 +4349,24 @@ impl YeduApp {
 
         if self.reader_layout == ReaderLayoutMode::VisualNovel {
             self.ensure_vn_slides();
-            let cur_slide = self
+            let (cur_slide, native) = self
                 .store
                 .open_book
                 .as_ref()
                 .map(|b| {
-                    b.current_page
-                        .min(self.vn_slides_cache.len().saturating_sub(1))
+                    let ch = &b.chapters[ch_idx];
+                    (
+                        b.current_page
+                            .min(self.vn_slides_cache.len().saturating_sub(1)),
+                        crate::tts_engine::NativeAudioCtx {
+                            book_path: b.path.clone(),
+                            epub: b.epub.clone(),
+                            spine_idx: ch.spine_idx,
+                            spine_href: ch.spine_href.clone(),
+                        },
+                    )
                 })
-                .unwrap_or(0);
+                .unwrap_or((0, crate::tts_engine::NativeAudioCtx::default()));
             if self.reader_prefs.vn.voice_on_step {
                 self.vn_speak_slide_idx(cur_slide, cx);
                 return;
@@ -3777,8 +4376,15 @@ impl YeduApp {
                 .iter()
                 .map(|s| s.text().unwrap_or("").to_owned())
                 .collect();
-            self.tts
-                .start_chapter(book_id, ch_idx, slide_texts, cur_slide, korean, traditional);
+            self.tts.start_chapter(
+                book_id,
+                ch_idx,
+                slide_texts,
+                cur_slide,
+                korean,
+                traditional,
+                Some(native),
+            );
             self.reader_tts_playing = self.tts.is_playing();
             cx.notify();
             return;
@@ -3789,14 +4395,30 @@ impl YeduApp {
             .get(open.current_page)
             .and_then(|p| {
                 p.items.iter().find_map(|it| match it {
-                    crate::reader_state::PageItem::Paragraph { para_idx, .. } => Some(*para_idx),
+                    crate::reader_state::PageItem::Paragraph {
+                        para_idx, spoiler, ..
+                    } if !*spoiler => Some(*para_idx),
                     _ => None,
                 })
             })
             .unwrap_or(0);
-        let paras = open.chapters[ch_idx].paragraphs.clone();
-        self.tts
-            .start_chapter(book_id, ch_idx, paras, start_para, korean, traditional);
+        let ch = &open.chapters[ch_idx];
+        let paras = ch.speakable_paragraphs(korean);
+        let native = crate::tts_engine::NativeAudioCtx {
+            book_path: open.path.clone(),
+            epub: open.epub.clone(),
+            spine_idx: ch.spine_idx,
+            spine_href: ch.spine_href.clone(),
+        };
+        self.tts.start_chapter(
+            book_id,
+            ch_idx,
+            paras,
+            start_para,
+            korean,
+            traditional,
+            Some(native),
+        );
         self.reader_tts_playing = self.tts.is_playing();
         cx.notify();
     }
@@ -3834,8 +4456,10 @@ impl YeduApp {
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         self.open_menu = None;
+        self.home_cover_menu = None;
         if self.route == Route::Reader && route != Route::Reader {
             self.tts.stop();
+            self.tts.clear_error();
             self.reader_tts_playing = false;
             self.flush_reading_session();
             self.trigger_library_recompute(cx);
@@ -3994,7 +4618,7 @@ impl YeduApp {
         let ch_idx = open
             .current_chapter
             .min(open.chapters.len().saturating_sub(1));
-        let paras = open.chapters[ch_idx].paragraphs.clone();
+        let paras = open.chapters[ch_idx].speakable_paragraphs(open.korean);
         let traditional = self.tts.config.active_slot
             == crate::tts_engine::VoiceLangSlot::Traditional
             || self.store.settings.duchinese.traditional;
@@ -4015,7 +4639,7 @@ impl YeduApp {
         let paras: Vec<String> = open
             .chapters
             .iter()
-            .flat_map(|c| c.paragraphs.iter().cloned())
+            .flat_map(|c| c.speakable_paragraphs(open.korean))
             .collect();
         let traditional = self.tts.config.active_slot
             == crate::tts_engine::VoiceLangSlot::Traditional
@@ -4041,10 +4665,57 @@ impl YeduApp {
         self.close_all_popups();
     }
 
+    /// Persist the current book's exact `(raw_spine, char_offset)` reading place
+    /// to `reading-stats.sqlite` (compatible with pre-GPUI desktop & Android sync).
+    pub fn save_reading_position(&self) {
+        if self.reader_peek_return.is_some() {
+            return;
+        }
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        if open.chapters.is_empty() {
+            return;
+        }
+        let ch_idx = open.current_chapter.min(open.chapters.len() - 1);
+        let ch = &open.chapters[ch_idx];
+        let spine = ch.spine_idx;
+        let char_offset = if let Some(pending) = open.pending_restore_offset {
+            pending
+        } else {
+            match self.reader_layout {
+                ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => self
+                    .reader_pages_cache
+                    .get(open.current_page)
+                    .map(|p| p.chars_before as usize)
+                    .unwrap_or(0),
+                ReaderLayoutMode::VisualNovel => self
+                    .vn_slides_cache
+                    .get(open.current_page)
+                    .map(|s| s.chars_before as usize)
+                    .unwrap_or(0),
+                ReaderLayoutMode::Vertical => {
+                    let col_chars = 24usize;
+                    let cols: usize = ch
+                        .paragraphs
+                        .iter()
+                        .map(|p| (p.chars().count() + 2).div_ceil(col_chars).max(1))
+                        .sum();
+                    let total_pages = cols.div_ceil(18).max(1);
+                    let cur = open.current_page.min(total_pages - 1);
+                    ((cur as u64 * ch.char_count as u64) / total_pages as u64) as usize
+                }
+                ReaderLayoutMode::ContinuousScroll => 0,
+            }
+        };
+        rs::set_left_at(&open.id, spine, char_offset, None);
+        let _ = rs::save();
+    }
+
     pub fn jump_reader_chapter(&mut self, chapter: usize, is_peek: bool, cx: &mut Context<Self>) {
         if let Some(b) = &mut self.store.open_book {
             let clamped = chapter.min(b.chapters.len().saturating_sub(1));
-            if clamped != b.current_chapter {
+            if clamped != b.current_chapter || !is_peek {
                 if is_peek && self.reader_peek_return.is_none() {
                     self.reader_peek_return = Some(b.current_chapter);
                 } else if !is_peek {
@@ -4052,6 +4723,7 @@ impl YeduApp {
                 }
                 b.current_chapter = clamped;
                 b.current_page = 0;
+                b.pending_restore_offset = None;
                 b.ensure_chapter_images(clamped);
                 self.reader_pages_cache_key.clear();
                 self.vn_slides_cache_key.clear();
@@ -4064,9 +4736,7 @@ impl YeduApp {
                     tr.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 if !is_peek {
-                    let book_id = b.id.clone();
-                    rs::set_left_at(&book_id, clamped, 0, None);
-                    let _ = rs::save();
+                    self.save_reading_position();
                 }
                 cx.notify();
             }
@@ -4074,17 +4744,12 @@ impl YeduApp {
     }
 
     pub fn open_book_in_reader(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.tts.stop();
+        self.tts.clear_error();
+        self.reader_tts_playing = false;
         self.flush_reading_session();
         match self.store.open_book_by_id(id) {
             Ok(()) => {
-                if let Some(b) = &mut self.store.open_book
-                    && let Some(place) = rs::left_at(&b.id)
-                {
-                    let clamped = (place.spine as usize).min(b.chapters.len().saturating_sub(1));
-                    b.current_chapter = clamped;
-                    b.current_page = place.offset as usize;
-                    b.ensure_chapter_images(clamped);
-                }
                 self.reader_pages_cache_key.clear();
                 self.vn_slides_cache_key.clear();
                 self.vn_reveal_start = None;
@@ -4122,7 +4787,8 @@ impl YeduApp {
     }
 
     pub fn handle_dropped_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        let Some(path) = paths.paths().first().cloned() else {
+        let all: Vec<std::path::PathBuf> = paths.paths().to_vec();
+        let Some(path) = all.first().cloned() else {
             return;
         };
         let ext = path
@@ -4131,15 +4797,35 @@ impl YeduApp {
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
         match ext.as_str() {
-            "epub" | "txt" => match self.store.open_book_from_path(&path, None, None) {
-                Ok(()) => {
-                    self.book_tab = BookTab::Overview;
-                    self.navigate(Route::Book, cx);
-                    self.trigger_book_analysis(cx);
-                    self.push_toast("Dropped book opened — analysing…", cx);
+            "epub" | "txt" => {
+                let extra: Vec<std::path::PathBuf> = all
+                    .into_iter()
+                    .skip(1)
+                    .filter(|p| {
+                        p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            e.eq_ignore_ascii_case("epub") || e.eq_ignore_ascii_case("txt")
+                        })
+                    })
+                    .collect();
+                let extra_n = extra.len();
+                match self.store.open_book_from_path(&path, None, None) {
+                    Ok(()) => {
+                        self.book_tab = BookTab::Overview;
+                        self.navigate(Route::Book, cx);
+                        self.trigger_book_analysis(cx);
+                        if !extra.is_empty() {
+                            self.enqueue_import_paths(extra, cx);
+                            self.push_toast(
+                                format!("Opened first book & queued {extra_n} more for analysis…"),
+                                cx,
+                            );
+                        } else {
+                            self.push_toast("Dropped book opened — analysing…", cx);
+                        }
+                    }
+                    Err(e) => self.push_toast(e, cx),
                 }
-                Err(e) => self.push_toast(e, cx),
-            },
+            }
             "zip" => {
                 self.push_toast("Importing dropped Yomitan dictionary…", cx);
                 cx.spawn(async move |this, cx| {
@@ -4196,6 +4882,7 @@ impl YeduApp {
                         .open_book_from_path(&dest, None, Some(stem))
                         .is_ok()
                 {
+                    self.trigger_book_analysis(cx);
                     self.navigate(Route::Reader, cx);
                     self.push_toast(format!("Imported .hbook “{stem}”"), cx);
                 }
@@ -4206,16 +4893,27 @@ impl YeduApp {
 
     pub fn pick_and_open_book(&mut self, cx: &mut Context<Self>) {
         self.open_menu = None;
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(mut paths) = rfd::FileDialog::new()
             .add_filter("Books (EPUB, TXT)", &["epub", "txt"])
-            .pick_file()
+            .pick_files()
+            && !paths.is_empty()
         {
-            match self.store.open_book_from_path(&path, None, None) {
+            let first = paths.remove(0);
+            let extra_n = paths.len();
+            match self.store.open_book_from_path(&first, None, None) {
                 Ok(()) => {
                     self.book_tab = BookTab::Overview;
                     self.navigate(Route::Book, cx);
                     self.trigger_book_analysis(cx);
-                    self.push_toast("Book opened — analysing…", cx);
+                    if !paths.is_empty() {
+                        self.enqueue_import_paths(paths, cx);
+                        self.push_toast(
+                            format!("Opened first book & queued {extra_n} more for analysis…"),
+                            cx,
+                        );
+                    } else {
+                        self.push_toast("Book opened — analysing…", cx);
+                    }
                 }
                 Err(e) => self.push_toast(e, cx),
             }
@@ -4270,6 +4968,26 @@ impl YeduApp {
             self.reader_line_height,
         );
         self.reader_pages_cache_key = key;
+
+        // Resolve saved character offset (`LeftAt.offset`) into the exact page index
+        // for paginated layouts (works across font-size changes & pre-GPUI/Android places).
+        if matches!(
+            self.reader_layout,
+            ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread
+        ) && let Some(open) = &mut self.store.open_book
+            && let Some(char_off) = open.pending_restore_offset.take()
+        {
+            let target = self
+                .reader_pages_cache
+                .iter()
+                .rposition(|p| p.chars_before <= char_off as u64)
+                .unwrap_or(0);
+            open.current_page = if self.reader_layout == ReaderLayoutMode::TwoPageSpread {
+                target - (target % 2)
+            } else {
+                target
+            };
+        }
     }
 
     /// Ensure cached VN slides match the active book, chapter, and VN slicing options.
@@ -4288,11 +5006,21 @@ impl YeduApp {
             "{}|{}|{:?}|{}",
             open.id, ch_idx, vn.grouping, vn.keep_dialogue
         );
-        if self.vn_slides_cache_key == key && !self.vn_slides_cache.is_empty() {
-            return;
+        if self.vn_slides_cache_key != key || self.vn_slides_cache.is_empty() {
+            self.vn_slides_cache =
+                crate::vn::build_vn_slides(&open.chapters[ch_idx], open.korean, vn);
+            self.vn_slides_cache_key = key;
         }
-        self.vn_slides_cache = crate::vn::build_vn_slides(&open.chapters[ch_idx], open.korean, vn);
-        self.vn_slides_cache_key = key;
+        if let Some(open) = &mut self.store.open_book
+            && let Some(char_off) = open.pending_restore_offset.take()
+        {
+            let target = self
+                .vn_slides_cache
+                .iter()
+                .rposition(|s| s.chars_before <= char_off as u64)
+                .unwrap_or(0);
+            open.current_page = target;
+        }
     }
 
     /// Number of characters currently visible on the active VN slide (or `None` when fully revealed).
@@ -4394,13 +5122,9 @@ impl YeduApp {
         let target = slide_idx.min(max_idx);
         if let Some(b) = &mut self.store.open_book {
             b.current_page = target;
-            let book_id = b.id.clone();
-            let ch_idx = b.current_chapter;
-            if self.reader_peek_return.is_none() {
-                rs::set_left_at(&book_id, ch_idx, target, None);
-                let _ = rs::save();
-            }
+            b.pending_restore_offset = None;
         }
+        self.save_reading_position();
         self.vn_reveal_start = None;
         self.vn_card_hidden = false;
         self.vn_backlog_open = false;
@@ -4426,14 +5150,30 @@ impl YeduApp {
             return;
         };
         let book_id = open.id.clone();
-        let ch_idx = open.current_chapter;
+        let ch_idx = open
+            .current_chapter
+            .min(open.chapters.len().saturating_sub(1));
+        let ch = &open.chapters[ch_idx];
+        let native = crate::tts_engine::NativeAudioCtx {
+            book_path: open.path.clone(),
+            epub: open.epub.clone(),
+            spine_idx: ch.spine_idx,
+            spine_href: ch.spine_href.clone(),
+        };
         let korean = open.korean;
         let traditional = self.tts.config.active_slot
             == crate::tts_engine::VoiceLangSlot::Traditional
             || self.store.settings.duchinese.traditional;
         self.tts.config.pause_for_popup = self.tts_pause_for_popup;
-        self.tts
-            .start_chapter(book_id, ch_idx, vec![text], 0, korean, traditional);
+        self.tts.start_chapter(
+            book_id,
+            ch_idx,
+            vec![text],
+            0,
+            korean,
+            traditional,
+            Some(native),
+        );
         self.reader_tts_playing = self.tts.is_playing();
         cx.notify();
     }
@@ -4538,6 +5278,7 @@ impl YeduApp {
         }
 
         self.save_reader_prefs();
+        self.save_reading_position();
         self.active_lookup = None;
         cx.notify();
     }
@@ -4559,6 +5300,7 @@ impl YeduApp {
         }
         self.vn_reveal_start = None;
         self.save_reader_prefs();
+        self.save_reading_position();
         cx.notify();
     }
 
@@ -4639,12 +5381,9 @@ impl YeduApp {
         if target >= 0 && (target as usize) < total_pages {
             if let Some(b) = &mut self.store.open_book {
                 b.current_page = target as usize;
-                let book_id = b.id.clone();
-                if self.reader_peek_return.is_none() {
-                    rs::set_left_at(&book_id, ch_idx, b.current_page, None);
-                    let _ = rs::save();
-                }
+                b.pending_restore_offset = None;
             }
+            self.save_reading_position();
             self.reader_turn_epoch += 1;
             self.vn_reveal_start = None;
             self.close_all_popups();
@@ -4656,15 +5395,12 @@ impl YeduApp {
                 if let Some(b) = &mut self.store.open_book {
                     b.current_chapter = ch_idx + 1;
                     b.current_page = 0;
+                    b.pending_restore_offset = None;
                     b.ensure_chapter_images(ch_idx + 1);
-                    let book_id = b.id.clone();
-                    if self.reader_peek_return.is_none() {
-                        rs::set_left_at(&book_id, ch_idx + 1, 0, None);
-                        let _ = rs::save();
-                    }
                 }
                 self.reader_pages_cache_key.clear();
                 self.vn_slides_cache_key.clear();
+                self.save_reading_position();
                 self.vn_reveal_start = None;
                 self.reader_turn_epoch += 1;
                 self.active_lookup = None;
@@ -4676,12 +5412,8 @@ impl YeduApp {
             if let Some(b) = &mut self.store.open_book {
                 b.current_chapter = ch_idx - 1;
                 b.current_page = usize::MAX;
+                b.pending_restore_offset = None;
                 b.ensure_chapter_images(ch_idx - 1);
-                let book_id = b.id.clone();
-                if self.reader_peek_return.is_none() {
-                    rs::set_left_at(&book_id, ch_idx - 1, 0, None);
-                    let _ = rs::save();
-                }
             }
             self.reader_pages_cache_key.clear();
             self.vn_slides_cache_key.clear();
@@ -4792,6 +5524,9 @@ impl YeduApp {
         if matches_action(self, "close-window") || key == "escape" {
             if self.active_modal.is_some() {
                 self.active_modal = None;
+                cx.notify();
+            } else if self.home_cover_menu.is_some() {
+                self.home_cover_menu = None;
                 cx.notify();
             } else if self.open_menu.is_some() {
                 self.open_menu = None;
@@ -5367,7 +6102,13 @@ impl YeduApp {
                         .hover(|s| s.bg(hex(0xc42b1c)))
                         .on_click(cx.listener(|this, _, window, _| {
                             crate::store::persist_window_bounds(window);
+                            this.tts.stop();
+                            this.save_reading_position();
                             this.flush_reading_session();
+                            hanstat::reading_stats::flush();
+                            hanstat::saver::flush();
+                            hanstat::tts_core::local::shutdown();
+                            hanstat::llm::shutdown();
                             window.remove_window();
                         }))
                         .child(icon(Icon::X, 14.0, false, th.subtext1)),
@@ -5581,6 +6322,174 @@ impl YeduApp {
         )
     }
 
+    fn render_home_cover_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let menu = self.home_cover_menu.clone()?;
+        let book = self.store.books.iter().find(|b| b.id == menu.book_id)?;
+        let th = self.theme();
+        let reduce = self.reduce_motion;
+        let book_id = book.id.clone();
+        let marked_read = book.marked_read;
+        let has_place = rs::left_at(&book_id).is_some();
+        let has_stats = rs::with(|st| {
+            st.books.get(&book_id).is_some_and(|b| {
+                let t = b.totals();
+                t.read_secs >= 1.0
+                    || t.read_chars > 0
+                    || t.listen_secs >= 1.0
+                    || b.finished.is_some()
+            })
+        });
+        let show_recent_opt = has_place || book.last_read.is_some();
+        let show_reset_opt = has_place || has_stats;
+
+        let vp = window.viewport_size();
+        let vp_w: f32 = vp.width.into();
+        let vp_h: f32 = vp.height.into();
+        let menu_w = 228.0_f32;
+        let menu_h = 220.0_f32;
+        let left_px = f32::from(menu.position.x)
+            .min((vp_w - menu_w - 14.0).max(14.0))
+            .max(14.0);
+        let top_px = (f32::from(menu.position.y) + 6.0)
+            .min((vp_h - menu_h - 14.0).max(52.0))
+            .max(52.0);
+
+        let id_ov = book_id.clone();
+        let id_mark = book_id.clone();
+        let id_hide = book_id.clone();
+        let id_reset = book_id.clone();
+        let id_del = book_id.clone();
+
+        let mut pop = popover_surface(&th)
+            .w(px(menu_w))
+            .child(
+                menu_row("hc-overview", "Overview", Some(Icon::BookOpen), None, &th).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.home_cover_menu = None;
+                        this.open_book_in_analysis(&id_ov, cx);
+                    }),
+                ),
+            )
+            .child(
+                menu_row(
+                    "hc-mark",
+                    if marked_read {
+                        "Unmark as read"
+                    } else {
+                        "Mark as read"
+                    },
+                    Some(if marked_read {
+                        Icon::CheckCircle
+                    } else {
+                        Icon::Check
+                    }),
+                    None,
+                    &th,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.home_cover_menu = None;
+                    if let Some((t, st)) = this.store.toggle_book_read(&id_mark) {
+                        this.trigger_library_recompute(cx);
+                        this.push_toast(
+                            if st {
+                                format!("Marked “{t}” read")
+                            } else {
+                                format!("Unmarked “{t}”")
+                            },
+                            cx,
+                        );
+                    }
+                })),
+            );
+
+        if show_recent_opt || show_reset_opt {
+            pop = pop.child(divider_h(&th));
+        }
+        if show_recent_opt {
+            pop = pop.child(
+                menu_row(
+                    "hc-hide",
+                    "Remove from recently read",
+                    Some(Icon::EyeSlash),
+                    None,
+                    &th,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.home_cover_menu = None;
+                    this.hide_book_from_recent(&id_hide, cx);
+                })),
+            );
+        }
+        if show_reset_opt {
+            pop = pop.child(
+                menu_row(
+                    "hc-reset",
+                    "Reset reading data…",
+                    Some(Icon::ArrowCounterClockwise),
+                    None,
+                    &th,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_reset_book_modal(&id_reset, cx);
+                })),
+            );
+        }
+
+        pop = pop.child(divider_h(&th)).child(
+            div()
+                .id("hc-delete")
+                .w_full()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(7.0))
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(with_alpha(th.red, 0.14)))
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .text_size(th.sz(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(th.red_ink)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.remove_book_from_library(&id_del, cx);
+                }))
+                .child(icon(Icon::Trash, 14.5, false, th.red_ink))
+                .child("Delete from Library"),
+        );
+
+        Some(
+            div()
+                .id("home-cover-menu-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.home_cover_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(left_px))
+                        .top(px(top_px))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(pop.with_animation(
+                            "hc-menu-anim",
+                            motion::snappy(reduce),
+                            |el, t| el.opacity(t),
+                        )),
+                ),
+        )
+    }
+
     fn render_status_bar(&mut self, cx: &mut Context<Self>) -> Div {
         let th = self.theme();
         let left_text = if let Some(warn) = &self.store.load_warning {
@@ -5628,6 +6537,96 @@ impl YeduApp {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
+                    .when_some(self.batch_status.clone(), |d, st| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(9.0))
+                                .py(px(1.5))
+                                .rounded_full()
+                                .bg(with_alpha(th.blue, 0.16))
+                                .border_1()
+                                .border_color(with_alpha(th.blue, 0.36))
+                                .text_color(th.blue_ink)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(div().max_w(px(340.0)).truncate().child(st))
+                                .child(
+                                    div()
+                                        .id("status-batch-stop")
+                                        .px(px(6.0))
+                                        .py(px(0.5))
+                                        .rounded(px(4.0))
+                                        .bg(with_alpha(th.red, 0.20))
+                                        .text_color(th.red_ink)
+                                        .cursor(CursorStyle::PointingHand)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stop_batch_analysis(cx);
+                                        }))
+                                        .child("Stop"),
+                                ),
+                        )
+                    })
+                    .when(self.book_analyzing && self.batch_status.is_none(), |d| {
+                        d.child(
+                            div()
+                                .px(px(9.0))
+                                .py(px(1.5))
+                                .rounded_full()
+                                .bg(with_alpha(th.blue, 0.16))
+                                .border_1()
+                                .border_color(with_alpha(th.blue, 0.35))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(th.blue_ink)
+                                .child("Analysing book…"),
+                        )
+                    })
+                    .when_some(
+                        self.style_rater
+                            .as_ref()
+                            .and(self.style_rater_status.clone()),
+                        |d, st| {
+                            d.child(
+                                div()
+                                    .px(px(9.0))
+                                    .py(px(1.5))
+                                    .rounded_full()
+                                    .bg(with_alpha(th.peach, 0.16))
+                                    .border_1()
+                                    .border_color(with_alpha(th.peach, 0.35))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th.peach_ink)
+                                    .child(div().max_w(px(260.0)).truncate().child(st)),
+                            )
+                        },
+                    )
+                    .when_some(
+                        self.pending_book_undo
+                            .as_ref()
+                            .filter(|(_, _, u)| Instant::now() < *u)
+                            .map(|(_, e, _)| e.title.clone()),
+                        |d, removed_title| {
+                            d.child(
+                                div()
+                                    .id("status-undo-book")
+                                    .px(px(9.0))
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(with_alpha(th.peach, 0.18))
+                                    .border_1()
+                                    .border_color(with_alpha(th.peach, 0.42))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.peach_ink)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.undo_remove_book(cx);
+                                    }))
+                                    .child(format!("Undo remove “{removed_title}”")),
+                            )
+                        },
+                    )
                     .when_some(active_toast, |d, msg| {
                         d.child(
                             div()
@@ -5764,18 +6763,19 @@ impl Render for YeduApp {
             shell = shell.child(self.render_status_bar(cx));
         }
 
-        let mascot_th = if in_reader {
+        let mascot_above_settings = self.active_modal == Some(ActiveModal::Settings);
+        let mascot_th = if in_reader && !mascot_above_settings {
             let rth =
                 crate::theme::resolve_reader_theme(&self.reader_theme_id, &self.custom_themes);
             YeduTheme::for_reader_theme(&rth, self.store.settings.text_scale())
         } else {
             th
         };
-        if self.active_modal.is_none()
-            && let Some(mascot_el) = render_mascot_overlay(
+        let mascot_el = if self.active_modal.is_none() || mascot_above_settings {
+            render_mascot_overlay(
                 &mut self.mascot,
                 &self.store.settings,
-                in_reader,
+                in_reader && !mascot_above_settings,
                 self.reduce_motion,
                 window,
                 &mascot_th,
@@ -5789,12 +6789,33 @@ impl Render for YeduApp {
                 },
                 cx,
             )
-        {
-            shell = shell.child(mascot_el);
+        } else {
+            None
+        };
+
+        if !mascot_above_settings && let Some(m) = mascot_el {
+            shell = shell.child(m);
+        } else if mascot_above_settings {
+            // Render modal first, then float the mascot crisp & un-dimmed above Settings
+            // so users can judge size & design live and drag/click without closing Settings.
+            if let Some(dropdown) = self.render_open_dropdown(cx) {
+                shell = shell.child(dropdown);
+            }
+            if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
+                shell = shell.child(modal);
+            }
+            if let Some(m) = mascot_el {
+                shell = shell.child(m);
+            }
+            return shell;
         }
 
         if let Some(dropdown) = self.render_open_dropdown(cx) {
             shell = shell.child(dropdown);
+        }
+
+        if let Some(cover_menu) = self.render_home_cover_menu(window, cx) {
+            shell = shell.child(cover_menu);
         }
 
         if let Some(modal) = modals::render_modal_overlay(self, window, cx) {

@@ -775,16 +775,11 @@ pub struct PageSlice {
     pub chars_on_page: u64,
 }
 
-/// Count Han characters (or Hangul syllables for Korean) in `s`.
+/// Count Han characters (or Hangul syllables for Korean) in `s`, matching
+/// `hanstat_reading_core::tree::counted` and Library analysis.
 pub fn count_counted_chars(s: &str, korean: bool) -> u64 {
     s.chars()
-        .filter(|&c| {
-            if korean {
-                hanstat::korean::is_syllable(c)
-            } else {
-                hanstat::chars::is_han(c)
-            }
-        })
+        .filter(|&c| hanstat_reading_core::tree::counted(korean, c))
         .count() as u64
 }
 
@@ -941,7 +936,7 @@ pub fn paginate_chapter(
                 cur_items.push(PageItem::Rule);
                 cur_h += rh + para_gap;
             }
-            ChapterBlock::Heading { text } => {
+            ChapterBlock::Heading { text, uncounted } => {
                 let lines = estimate_wrapped_lines(text, false, usable_w, font_size + 3.0);
                 let hh = lines as f32 * (font_size + 3.0) * 1.35 + 14.0;
                 if !cur_items.is_empty() && cur_h + hh + line_h * 2.0 > usable_h {
@@ -955,6 +950,9 @@ pub fn paginate_chapter(
                 }
                 cur_items.push(PageItem::Heading(text.clone()));
                 cur_h += hh + para_gap;
+                if !*uncounted {
+                    cur_chars += count_counted_chars(text, korean);
+                }
             }
             ChapterBlock::Image { path, fit_page } => {
                 let img_h = if *fit_page {
@@ -984,7 +982,10 @@ pub fn paginate_chapter(
                 spoiler,
             } => {
                 if *spoiler {
-                    let sh = 42.0;
+                    let trans_size = (font_size * 0.80).clamp(13.5, 19.5);
+                    let trans_lh = (trans_size * 1.52).round();
+                    let lines = estimate_wrapped_lines(text, false, usable_w, trans_size).max(1);
+                    let sh = lines as f32 * trans_lh + 6.0;
                     if !cur_items.is_empty() && cur_h + sh > usable_h {
                         flush_page(
                             &mut pages,
@@ -1137,6 +1138,8 @@ mod tests {
             })
             .collect();
         let ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
             label: "Chapter 1".to_owned(),
             paragraphs: paras,
             blocks,

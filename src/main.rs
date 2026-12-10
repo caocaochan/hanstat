@@ -115,16 +115,35 @@ fn main() -> std::process::ExitCode {
                     app
                 });
                 let app_for_close = app_entity.clone();
-                // Persist window size and live reading session on OS close (Alt+F4 / taskbar)
+                // Persist window size, reading place, and live reading session on window close.
                 window.on_window_should_close(cx, move |window, cx| {
                     persist_window_bounds(window);
                     app_for_close.update(cx, |app, _| {
                         app.tts.stop();
+                        app.save_reading_position();
                         app.flush_reading_session();
                     });
+                    hanstat::reading_stats::flush();
+                    hanstat::saver::flush();
                     hanstat::tts_core::local::shutdown();
+                    hanstat::llm::shutdown();
                     true
                 });
+                let app_for_quit = app_entity.clone();
+                // On macOS Cmd+Q / Dock Quit, `on_app_quit` fires even when window close doesn't.
+                cx.on_app_quit(move |cx| {
+                    app_for_quit.update(cx, |app, _| {
+                        app.tts.stop();
+                        app.save_reading_position();
+                        app.flush_reading_session();
+                    });
+                    hanstat::reading_stats::flush();
+                    hanstat::saver::flush();
+                    hanstat::tts_core::local::shutdown();
+                    hanstat::llm::shutdown();
+                    async {}
+                })
+                .detach();
                 app_entity
             })
             .expect("open 夜读 GPUI window");
@@ -132,5 +151,8 @@ fn main() -> std::process::ExitCode {
         let _ = handle;
         cx.activate(true);
     });
+    hanstat::reading_stats::flush();
+    hanstat::saver::flush();
+    hanstat::llm::shutdown();
     std::process::ExitCode::SUCCESS
 }

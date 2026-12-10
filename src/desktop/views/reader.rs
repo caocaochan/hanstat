@@ -133,6 +133,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             ob.current_page = last;
         }
         open.current_page = last;
+        app.save_reading_position();
         last
     } else {
         open.current_page
@@ -151,12 +152,21 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         .iter()
         .map(|c| c.char_count as u64)
         .sum();
-    let ch_total_chars: u64 = pages
-        .last()
-        .map(|p| p.chars_before + p.chars_on_page)
-        .filter(|&n| n > 0)
-        .unwrap_or(chapter.char_count as u64)
-        .max(1);
+    let ch_total_chars: u64 = match app.reader_layout {
+        ReaderLayoutMode::VisualNovel => app
+            .vn_slides_cache
+            .last()
+            .map(|s| s.chars_before + s.chars_on_slide)
+            .filter(|&n| n > 0)
+            .unwrap_or(chapter.char_count as u64),
+        ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => pages
+            .last()
+            .map(|p| p.chars_before + p.chars_on_page)
+            .filter(|&n| n > 0)
+            .unwrap_or(chapter.char_count as u64),
+        _ => chapter.char_count as u64,
+    }
+    .max(1);
     let last_visible_page = if app.reader_layout == ReaderLayoutMode::TwoPageSpread {
         (page_idx + 1).min(total_pages - 1)
     } else {
@@ -1187,26 +1197,22 @@ fn render_stage(
                 spoiler,
             } => {
                 let p_idx = *para_idx;
-                let revealed = !*spoiler || app.reader_revealed_spoilers.contains(&(ch_idx, p_idx));
-                if !revealed {
-                    return div()
-                        .id(("spoiler-blk", bi))
-                        .w_full()
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
-                        .bg(with_alpha(rth.muted(), 0.14))
-                        .border_1()
-                        .border_color(rth.border())
-                        .cursor(CursorStyle::PointingHand)
-                        .text_size(px(12.5))
-                        .text_color(rth.muted())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.reader_revealed_spoilers.insert((ch_idx, p_idx));
-                            cx.notify();
-                        }))
-                        .child("Click to reveal translation")
-                        .into_any_element();
+                if *spoiler {
+                    let revealed = app.reader_revealed_spoilers.contains(&(ch_idx, p_idx));
+                    let trans_size = (font_size * 0.80).clamp(13.5, 19.5);
+                    return render_spoiler_translation(
+                        ("spoiler-blk", bi),
+                        text,
+                        revealed,
+                        trans_size,
+                        open.korean,
+                        false,
+                        ch_idx,
+                        p_idx,
+                        rth,
+                        cx,
+                    )
+                    .into_any_element();
                 }
                 let el = make_para(p_idx, text, *indent);
                 if *uncounted {
@@ -2176,55 +2182,22 @@ fn render_stage(
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.0));
+                            let trans_size = (font_size * 0.78).clamp(13.5, 18.0);
                             for (sp_pi, sp_txt) in spoilers {
                                 let revealed =
                                     app.reader_revealed_spoilers.contains(&(ch_idx, *sp_pi));
-                                let sp_pi_copy = *sp_pi;
-                                sp_box = sp_box.child(
-                                    div()
-                                        .id(("vn-spoiler", sp_pi_copy))
-                                        .px(px(12.0))
-                                        .py(px(8.0))
-                                        .rounded(px(8.0))
-                                        .bg(if revealed {
-                                            with_alpha(rth.desk(), 0.55)
-                                        } else {
-                                            with_alpha(rth.accent(), 0.10)
-                                        })
-                                        .border_1()
-                                        .border_color(if revealed {
-                                            rth.border()
-                                        } else {
-                                            with_alpha(rth.accent(), 0.32)
-                                        })
-                                        .cursor(CursorStyle::PointingHand)
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_mouse_up(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let key = (ch_idx, sp_pi_copy);
-                                            if !this.reader_revealed_spoilers.remove(&key) {
-                                                this.reader_revealed_spoilers.insert(key);
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .text_size(px(13.5))
-                                        .line_height(px(20.0))
-                                        .text_color(if revealed {
-                                            rth.subtle()
-                                        } else {
-                                            rth.accent()
-                                        })
-                                        .child(if revealed {
-                                            sp_txt.clone()
-                                        } else {
-                                            "Translation hidden — click or press T to reveal"
-                                                .to_owned()
-                                        }),
-                                );
+                                sp_box = sp_box.child(render_spoiler_translation(
+                                    ("vn-spoiler", *sp_pi),
+                                    sp_txt,
+                                    revealed,
+                                    trans_size,
+                                    open.korean,
+                                    true,
+                                    ch_idx,
+                                    *sp_pi,
+                                    rth,
+                                    cx,
+                                ));
                             }
                             card_body = card_body.child(sp_box);
                         }
@@ -2885,14 +2858,7 @@ fn render_contents_drawer(
     let tab = app.reader_contents_tab;
     let book_id = open.id.clone();
 
-    let mut list = div()
-        .id("reader-toc-scroll")
-        .flex_1()
-        .overflow_y_scroll()
-        .p(px(10.0))
-        .flex()
-        .flex_col()
-        .gap(px(4.0));
+    let mut list_inner = div().w_full().p(px(10.0)).flex().flex_col().gap(px(4.0));
 
     match tab {
         ContentsTab::Chapters => {
@@ -2906,9 +2872,11 @@ fn render_contents_drawer(
                 };
                 let hover = with_alpha(rth.muted(), 0.14);
                 let indent = (toc_item.depth.min(4) as f32) * 14.0;
-                list = list.child(
+                list_inner = list_inner.child(
                     div()
                         .id(("toc-row", i))
+                        .flex_none()
+                        .w_full()
                         .pl(px(10.0 + indent))
                         .pr(px(10.0))
                         .py(px(8.0))
@@ -2921,15 +2889,20 @@ fn render_contents_drawer(
                             this.reader_contents_open = false;
                             cx.notify();
                         }))
-                        .text_size(px(13.0))
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if selected { rth.accent() } else { rth.text() })
-                        .truncate()
-                        .child(toc_item.label.clone()),
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(13.0))
+                                .line_height(px(19.0))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if selected { rth.accent() } else { rth.text() })
+                                .truncate()
+                                .child(toc_item.label.clone()),
+                        ),
                 );
             }
         }
@@ -2941,8 +2914,9 @@ fn render_contents_drawer(
                 .cloned()
                 .unwrap_or_default();
             if items.is_empty() {
-                list = list.child(
+                list_inner = list_inner.child(
                     div()
+                        .flex_none()
                         .p(px(16.0))
                         .text_size(px(12.5))
                         .text_color(rth.muted())
@@ -2951,9 +2925,11 @@ fn render_contents_drawer(
             } else {
                 for (i, bm) in items.iter().enumerate() {
                     let target = bm.chapter;
-                    list = list.child(
+                    list_inner = list_inner.child(
                         div()
                             .id(("bm-row", i))
+                            .flex_none()
+                            .w_full()
                             .p(px(10.0))
                             .rounded(px(8.0))
                             .bg(with_alpha(rth.page(), 0.55))
@@ -2970,7 +2946,9 @@ fn render_contents_drawer(
                             .gap(px(4.0))
                             .child(
                                 div()
+                                    .w_full()
                                     .text_size(px(12.5))
+                                    .line_height(px(18.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rth.accent())
                                     .truncate()
@@ -2978,7 +2956,9 @@ fn render_contents_drawer(
                             )
                             .child(
                                 div()
+                                    .w_full()
                                     .text_size(px(12.0))
+                                    .line_height(px(17.0))
                                     .text_color(rth.subtle())
                                     .truncate()
                                     .child(bm.excerpt.clone()),
@@ -2995,8 +2975,9 @@ fn render_contents_drawer(
                 .cloned()
                 .unwrap_or_default();
             if items.is_empty() {
-                list = list.child(
+                list_inner = list_inner.child(
                     div()
+                        .flex_none()
                         .p(px(16.0))
                         .text_size(px(12.5))
                         .text_color(rth.muted())
@@ -3006,9 +2987,11 @@ fn render_contents_drawer(
                 for (i, ps) in items.iter().enumerate() {
                     let target = ps.chapter;
                     let bid_del = book_id.clone();
-                    list = list.child(
+                    list_inner = list_inner.child(
                         div()
                             .id(("ps-row", i))
+                            .flex_none()
+                            .w_full()
                             .p(px(10.0))
                             .rounded(px(8.0))
                             .bg(with_alpha(rth.page(), 0.55))
@@ -3061,6 +3044,14 @@ fn render_contents_drawer(
         }
     }
 
+    let list = div()
+        .id("reader-toc-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scroll()
+        .child(list_inner);
+
     div()
         .id("reader-drawer")
         .occlude()
@@ -3078,6 +3069,7 @@ fn render_contents_drawer(
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(
             div()
+                .flex_none()
                 .px(px(14.0))
                 .py(px(12.0))
                 .border_b_1()
@@ -3175,19 +3167,15 @@ fn render_search_popover(
     });
     let hit_count = app.reader_search_hits.len();
 
-    let mut results = div()
-        .id("reader-search-results")
-        .max_h(px(320.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(4.0));
+    let mut results_inner = div().w_full().flex().flex_col().gap(px(4.0));
 
     for (i, hit) in app.reader_search_hits.iter().take(40).enumerate() {
         let target_ch = hit.chapter;
-        results = results.child(
+        results_inner = results_inner.child(
             div()
                 .id(("srch-hit", i))
+                .flex_none()
+                .w_full()
                 .p(px(8.0))
                 .rounded(px(7.0))
                 .bg(with_alpha(rth.page(), 0.55))
@@ -3202,7 +3190,9 @@ fn render_search_popover(
                 .gap(px(2.0))
                 .child(
                     div()
+                        .w_full()
                         .text_size(px(11.0))
+                        .line_height(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.accent())
                         .truncate()
@@ -3211,11 +3201,19 @@ fn render_search_popover(
                 .child(
                     div()
                         .text_size(px(12.5))
+                        .line_height(px(18.0))
                         .text_color(rth.text())
                         .child(hit.snippet.clone()),
                 ),
         );
     }
+
+    let results = div()
+        .id("reader-search-results")
+        .max_h(px(320.0))
+        .w_full()
+        .overflow_y_scroll()
+        .child(results_inner);
 
     div()
         .id("reader-search-pop")
@@ -6478,15 +6476,7 @@ fn render_vn_backlog_drawer(
     cx: &mut Context<YeduApp>,
 ) -> impl IntoElement {
     let total_shown = (cur_slide + 1).min(app.vn_slides_cache.len());
-    let mut rows = div()
-        .id("vn-backlog-scroll")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p(px(14.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0));
+    let mut rows_inner = div().w_full().p(px(14.0)).flex().flex_col().gap(px(8.0));
 
     // Show most-recent entries at the top so the user immediately sees the last lines read.
     for idx in (0..total_shown).rev() {
@@ -6498,9 +6488,10 @@ fn render_vn_backlog_drawer(
         let preview = slide.preview_text();
         let hover_bg = with_alpha(rth.accent(), 0.12);
 
-        rows = rows.child(
+        rows_inner = rows_inner.child(
             div()
                 .id(("vn-bl-row", idx))
+                .flex_none()
                 .relative()
                 .w_full()
                 .px(px(14.0))
@@ -6597,6 +6588,14 @@ fn render_vn_backlog_drawer(
         );
     }
 
+    let rows = div()
+        .id("vn-backlog-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scroll()
+        .child(rows_inner);
+
     div()
         .id("vn-backlog-scrim")
         .occlude()
@@ -6679,4 +6678,202 @@ fn render_vn_backlog_drawer(
                     el.opacity(t)
                 }),
         )
+}
+
+fn erf_approx(x: f32) -> f32 {
+    let sign = x.signum();
+    let x = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * x);
+    let y = 1.0
+        - (((((1.0614054 * t - 1.453152) * t) + 1.4214137) * t - 0.28449674) * t + 0.2548296)
+            * t
+            * (-x * x).exp();
+    sign * y
+}
+
+fn gaussian_box(t: f32, a: f32, sigma: f32) -> f32 {
+    let s = sigma * std::f32::consts::SQRT_2;
+    let raw = 0.5 * (erf_approx((t - a) / s) - erf_approx((t - (1.0 - a)) / s));
+    let edge = (t.min(1.0 - t) / 0.08).clamp(0.0, 1.0);
+    let smooth_edge = edge * edge * (3.0 - 2.0 * edge);
+    (raw * smooth_edge).max(0.0)
+}
+
+/// Cached 64×32 Gaussian-feathered blur cloud (`RenderImage` in BGRA byte order)
+/// tinted to the active reader theme's muted ink colour.
+fn spoiler_blur_image(rgb: u32, dark: bool) -> Arc<gpui::RenderImage> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    type BlurMap = HashMap<(u32, bool), Arc<gpui::RenderImage>>;
+    static CACHE: OnceLock<Mutex<BlurMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(g) = cache.lock()
+        && let Some(hit) = g.get(&(rgb, dark))
+    {
+        return hit.clone();
+    }
+
+    const W: usize = 64;
+    const H: usize = 32;
+    let mut vals = vec![0.0f32; W * H];
+    let mut peak = 0.0f32;
+    for y in 0..H {
+        let v = (y as f32 + 0.5) / H as f32;
+        let gy = gaussian_box(v, 0.30, 0.145);
+        for x in 0..W {
+            let u = (x as f32 + 0.5) / W as f32;
+            let gx = gaussian_box(u, 0.24, 0.11);
+            let val = gx * gy;
+            vals[y * W + x] = val;
+            peak = peak.max(val);
+        }
+    }
+    let scale = if peak > 0.0 { 1.0 / peak } else { 1.0 };
+    let max_alpha = if dark { 0.52 } else { 0.44 };
+    let r = ((rgb >> 16) & 0xff) as u8;
+    let g = ((rgb >> 8) & 0xff) as u8;
+    let b = (rgb & 0xff) as u8;
+
+    let mut rgba = image::RgbaImage::new(W as u32, H as u32);
+    for y in 0..H {
+        for x in 0..W {
+            let a = (vals[y * W + x] * scale * max_alpha * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            // GPUI RenderImage expects BGRA byte order
+            rgba.put_pixel(x as u32, y as u32, image::Rgba([b, g, r, a]));
+        }
+    }
+    let render_img = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(rgba)]));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert((rgb, dark), render_img.clone());
+    }
+    render_img
+}
+
+/// Group words in `text` into organic phrase-length runs (in estimated em units)
+/// so the blurred spoiler silhouette matches the revealed translation's length & lines.
+fn spoiler_blob_widths(text: &str, font_size: f32) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    let mut cur_em = 0.0f32;
+    let mut idx = 0usize;
+    let flush = |em: &mut f32, idx: &mut usize, out: &mut Vec<(f32, f32)>| {
+        if *em > 0.0 {
+            let w = (*em * font_size + font_size * 0.72).clamp(font_size * 1.5, font_size * 11.5);
+            let weight = match *idx % 4 {
+                0 => 0.96,
+                1 => 0.80,
+                2 => 0.90,
+                _ => 0.74,
+            };
+            out.push((w, weight));
+            *em = 0.0;
+            *idx += 1;
+        }
+    };
+
+    for word in text.split_whitespace() {
+        let word_em: f32 = word
+            .chars()
+            .map(|c| if c.is_ascii() { 0.52 } else { 1.0 })
+            .sum();
+        if cur_em > 0.0 && cur_em + 0.35 + word_em > 6.8 {
+            flush(&mut cur_em, &mut idx, &mut out);
+        }
+        if cur_em > 0.0 {
+            cur_em += 0.35;
+        }
+        cur_em += word_em;
+        if cur_em >= 4.2 {
+            flush(&mut cur_em, &mut idx, &mut out);
+        }
+    }
+    flush(&mut cur_em, &mut idx, &mut out);
+    if out.is_empty() {
+        out.push((font_size * 6.0, 0.88));
+    }
+    out
+}
+
+/// Render a spoiler translation paragraph (e.g. DuChinese English translations):
+/// blurred soft Gaussian clouds when hidden, clean regular sans-serif when revealed,
+/// toggling cleanly on click.
+#[allow(clippy::too_many_arguments)]
+fn render_spoiler_translation(
+    id: impl Into<ElementId>,
+    text: &str,
+    revealed: bool,
+    trans_size: f32,
+    korean: bool,
+    stop_prop: bool,
+    ch_idx: usize,
+    p_idx: usize,
+    rth: &ReaderTheme,
+    cx: &Context<YeduApp>,
+) -> Stateful<Div> {
+    let trans_lh = (trans_size * 1.52).round();
+    let mut el = div()
+        .id(id)
+        .w_full()
+        .py(px(2.0))
+        .cursor(CursorStyle::PointingHand)
+        .tooltip(tip(
+            if revealed {
+                "Click to hide translation"
+            } else {
+                "Click to reveal translation"
+            },
+            rth.dark,
+        ))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let key = (ch_idx, p_idx);
+            if !this.reader_revealed_spoilers.remove(&key) {
+                this.reader_revealed_spoilers.insert(key);
+            }
+            cx.notify();
+        }));
+
+    if stop_prop {
+        el = el
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+
+    if revealed {
+        el.font_family(SharedString::from(FONT_UI))
+            .map(|mut d| {
+                d.style().text.get_or_insert_default().font_fallbacks =
+                    Some(crate::icons::cjk_sans_fallbacks(korean));
+                d
+            })
+            .text_size(px(trans_size))
+            .line_height(px(trans_lh))
+            .text_color(rth.subtle())
+            .child(text.to_owned())
+    } else {
+        let blur_tex = spoiler_blur_image(rth.muted, rth.dark);
+        let blob_h = (trans_lh * 0.94).max(16.0);
+        let blobs = spoiler_blob_widths(text, trans_size);
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(1.5))
+            .gap_y(px(2.0))
+            .opacity(0.84)
+            .hover(|s| s.opacity(1.0));
+        for (bw, weight) in blobs {
+            row = row.child(
+                div().opacity(weight).child(
+                    img(blur_tex.clone())
+                        .w(px(bw))
+                        .h(px(blob_h))
+                        .object_fit(ObjectFit::Fill),
+                ),
+            );
+        }
+        el.child(row)
+    }
 }
