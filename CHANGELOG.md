@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.10.11] - 2026-12-10
+
+### Changed
+
+- **Desktop dictionary popup performance overhaul (12×–20× faster UI rendering, 4.4× faster cold lookups).** Virtualized the popup body with `gpui::list` so off-screen dictionary entries cost zero text shaping or layout, switched the popup body to CJK-native primary fonts (`Microsoft YaHei` / `Malgun Gothic` on Windows, `PingFang SC` / `Apple SD Gothic Neo` on macOS) with startup font pre-resolution to eliminate DirectWrite custom font-fallback overhead, and replaced per-line `gpui::canvas` hitboxes and listeners with prepaint bounds tracking and a single container-level mouse handler (`src/desktop/views/reader.rs`, `src/desktop/icons.rs`, `src/main.rs`).
+- **Faster desktop dictionary lookup backend & coalesced sweeps.** Capped popup glossary decoding to the top 5 match groups while deferring hidden groups until expanded, eliminated redundant JSON re-serialization in popup lookups, added atomic request coalescing so rapid Shift-hover sweeps skip superseded lookups before locking the engine, and moved nested child popup lookups off the UI thread (`src/dict/lookup.rs`, `src/desktop/dict_popup.rs`, `src/desktop/app.rs`).
+- **Improved desktop text input selection & Windows Credential Manager storage.** Upgraded desktop `TextInput` cursor placement and click/drag selection to use exact `ShapedLine` metrics with CJK-aware grapheme/word boundaries (`src/desktop/text_input.rs`), and migrated Windows secret storage to Windows Credential Manager with automatic legacy DPAPI migration (`src/secret.rs`).
+
+### Fixed
+
+- **Per-frame vocabulary scan stalls in the desktop dictionary popup.** Resolved `word_known_state` in O(1) against `reader_knowledge_*` instead of running `Known::knows()` linear scans across all known/read-book words on every render frame for non-Anki words, and made `Known::knows()` zero-allocation (`src/desktop/app.rs`, `src/known.rs`).
+- **First-hover ~90 ms UI stall on Chinese books.** Fixed `prewarm_reader_jieba()` to also warm lazy idiom/known-word tables via `cut_many` off-thread at startup and made `segmented_word_len_at()` non-blocking while startup prewarm finishes (`src/desktop/reader_state.rs`).
+
 ## [2026.12.10.10] - 2026-12-10
 
 ### Added
