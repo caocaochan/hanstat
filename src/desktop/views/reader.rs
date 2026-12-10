@@ -34,17 +34,244 @@ use crate::vn::{VnGrouping, VnPlacement, VnSlideKind};
 use gpui::{
     AnimationExt, AnyElement, App, AvailableSpace, Bounds, Context, CursorStyle, Decorations, Div,
     Element, ElementId, Entity, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollDelta,
-    ScrollWheelEvent, SharedString, Stateful, Style, StyledText, Window, WindowControlArea,
-    WindowControls, div, fill, font, img, linear_color_stop, linear_gradient, point, prelude::*,
-    px, size,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollDelta, ScrollWheelEvent, SharedString,
+    Stateful, Style, StyledText, TextLayout, Window, WindowControlArea, WindowControls, div, fill,
+    font, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 use hanstat::anki::Status;
 use hanstat::reading_stats as rs;
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+enum ReaderHoverTarget {
+    Paragraph {
+        hitbox: Hitbox,
+        bounds: Bounds<Pixels>,
+        chapter_idx: usize,
+        para_idx: usize,
+        text: SharedString,
+        font_size: Pixels,
+        line_height: Pixels,
+        typeset: Arc<TypesetParagraph>,
+    },
+    VerticalPage {
+        hitbox: Hitbox,
+        bounds: Bounds<Pixels>,
+        chapter_idx: usize,
+        all_columns: Arc<Vec<Vec<VCellBase>>>,
+        col_range: Range<usize>,
+        font_size: f32,
+    },
+}
+
+#[derive(Clone)]
+struct PopupGlossTarget {
+    hitbox: Hitbox,
+    level: usize,
+    text: String,
+    text_layout: TextLayout,
+}
+
+/// Painted Reader text & popup-gloss hit targets for modifier-only (`Shift`/`Alt`/`Ctrl`) lookup.
+///
+/// GPUI dispatches `ModifiersChangedEvent` only along the focused element's ancestor dispatch path,
+/// not to unfocused sibling elements like `ReaderParagraph` or `VerticalPageElement`. Registering
+/// painted hitboxes here lets the root shell (`yedu-root`) trigger hover lookup immediately when
+/// the modifier key is pressed without waiting for a `MouseMoveEvent`.
+#[derive(Clone, Default)]
+pub struct ReaderModifierLookupTargets {
+    reader: Rc<RefCell<Vec<ReaderHoverTarget>>>,
+    popup_gloss: Rc<RefCell<Vec<PopupGlossTarget>>>,
+}
+
+impl ReaderModifierLookupTargets {
+    pub fn clear_reader(&self) {
+        self.reader.borrow_mut().clear();
+    }
+
+    pub fn clear_popup_gloss(&self) {
+        self.popup_gloss.borrow_mut().clear();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_paragraph(
+        &self,
+        hitbox: Hitbox,
+        bounds: Bounds<Pixels>,
+        chapter_idx: usize,
+        para_idx: usize,
+        text: SharedString,
+        font_size: Pixels,
+        line_height: Pixels,
+        typeset: Arc<TypesetParagraph>,
+    ) {
+        let mut list = self.reader.borrow_mut();
+        if list.len() >= 128 {
+            list.drain(..64);
+        }
+        list.push(ReaderHoverTarget::Paragraph {
+            hitbox,
+            bounds,
+            chapter_idx,
+            para_idx,
+            text,
+            font_size,
+            line_height,
+            typeset,
+        });
+    }
+
+    fn register_vertical(
+        &self,
+        hitbox: Hitbox,
+        bounds: Bounds<Pixels>,
+        chapter_idx: usize,
+        all_columns: Arc<Vec<Vec<VCellBase>>>,
+        col_range: Range<usize>,
+        font_size: f32,
+    ) {
+        let mut list = self.reader.borrow_mut();
+        list.retain(|t| !matches!(t, ReaderHoverTarget::VerticalPage { .. }));
+        list.push(ReaderHoverTarget::VerticalPage {
+            hitbox,
+            bounds,
+            chapter_idx,
+            all_columns,
+            col_range,
+            font_size,
+        });
+    }
+
+    fn register_popup_gloss(
+        &self,
+        hitbox: Hitbox,
+        level: usize,
+        text: String,
+        text_layout: TextLayout,
+    ) {
+        let mut list = self.popup_gloss.borrow_mut();
+        if list.len() >= 256 {
+            list.drain(..128);
+        }
+        list.push(PopupGlossTarget {
+            hitbox,
+            level,
+            text,
+            text_layout,
+        });
+    }
+
+    /// Look up whichever character is currently under `window.mouse_position()` when the lookup
+    /// modifier key is pressed without moving the pointer.
+    pub fn trigger_lookup_at_mouse(
+        &self,
+        app: &mut YeduApp,
+        window: &Window,
+        cx: &mut Context<YeduApp>,
+    ) {
+        let mouse_pos = window.mouse_position();
+
+        if app.active_lookup.is_some() {
+            let popup_hit = self
+                .popup_gloss
+                .borrow()
+                .iter()
+                .rev()
+                .find(|t| t.hitbox.is_hovered(window))
+                .cloned();
+            if let Some(hit) = popup_hit {
+                if let Ok(mut idx) = hit.text_layout.index_for_position(mouse_pos)
+                    && idx < hit.text.len()
+                {
+                    while idx > 0 && !hit.text.is_char_boundary(idx) {
+                        idx -= 1;
+                    }
+                    app.open_child_popup(hit.level, &hit.text, idx, mouse_pos, cx);
+                }
+                return;
+            }
+        }
+
+        let reader_hit = self
+            .reader
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| match t {
+                ReaderHoverTarget::Paragraph { hitbox, .. }
+                | ReaderHoverTarget::VerticalPage { hitbox, .. } => hitbox.is_hovered(window),
+            })
+            .cloned();
+
+        match reader_hit {
+            Some(ReaderHoverTarget::Paragraph {
+                bounds,
+                chapter_idx,
+                para_idx,
+                text,
+                font_size,
+                line_height,
+                typeset,
+                ..
+            }) => {
+                let local = point(mouse_pos.x - bounds.origin.x, mouse_pos.y - bounds.origin.y);
+                if let Some(byte_idx) = typeset.char_start_at(local) {
+                    app.note_pointer_on_text(mouse_pos);
+                    app.trigger_reader_hover_lookup(
+                        chapter_idx,
+                        para_idx,
+                        byte_idx,
+                        &text,
+                        Bounds::new(mouse_pos, size(font_size, line_height)),
+                        Some((typeset, bounds)),
+                        cx,
+                    );
+                }
+            }
+            Some(ReaderHoverTarget::VerticalPage {
+                bounds,
+                chapter_idx,
+                all_columns,
+                col_range,
+                font_size,
+                ..
+            }) => {
+                if let Some((cell, cell_rect)) = VerticalPageElement::hit_test(
+                    &all_columns,
+                    &col_range,
+                    bounds,
+                    mouse_pos,
+                    font_size,
+                ) && let Some(byte_idx) = cell.byte_off
+                    && let Some(text) = app
+                        .store
+                        .open_book
+                        .as_ref()
+                        .and_then(|b| b.chapters.get(chapter_idx))
+                        .and_then(|c| c.paragraphs.get(cell.para_idx))
+                        .cloned()
+                {
+                    app.note_pointer_on_text(mouse_pos);
+                    app.trigger_reader_hover_lookup(
+                        chapter_idx,
+                        cell.para_idx,
+                        byte_idx,
+                        &text,
+                        cell_rect,
+                        None,
+                        cx,
+                    );
+                }
+            }
+            None => {}
+        }
+    }
+}
 
 #[derive(Clone)]
 struct VCellBase {
@@ -1306,6 +1533,7 @@ fn render_stage(
     };
     let entity = cx.entity().clone();
     let modifier = app.dict_engine.modifier;
+    let hover_targets = app.reader_hover_targets.clone();
     let active_lookup = app.active_lookup.clone();
     let active_selection = app.reader_selection.clone();
     let highlight_mode = app.reader_word_highlights;
@@ -1387,6 +1615,7 @@ fn render_stage(
             highlights,
             word_marks,
             modifier,
+            hover_targets: hover_targets.clone(),
         }
     };
 
@@ -1663,6 +1892,7 @@ fn render_stage(
             let rth_c = *rth;
             let reader_font_c = reader_font.clone();
             let entity_c = entity.clone();
+            let hover_targets_c = hover_targets.clone();
             let knowledge_c = knowledge.clone();
             let user_names_c = app.user_names.clone();
             let active_lookup_c = active_lookup.clone();
@@ -1869,6 +2099,7 @@ fn render_stage(
                                     highlights,
                                     word_marks,
                                     modifier,
+                                    hover_targets: hover_targets_c.clone(),
                                 };
                                 let mut wrap = div().w_full().pb(px(para_gap));
                                 if *uncounted {
@@ -2081,6 +2312,7 @@ fn render_stage(
                 word_colors,
                 active_hl,
                 modifier: app.dict_engine.modifier,
+                hover_targets: hover_targets.clone(),
             };
 
             div()
@@ -2955,6 +3187,7 @@ struct VerticalPageElement {
     word_colors: [Hsla; 5],
     active_hl: Option<(usize, Vec<Range<usize>>)>,
     modifier: LookupModifier,
+    hover_targets: ReaderModifierLookupTargets,
 }
 
 impl VerticalPageElement {
@@ -3163,6 +3396,14 @@ impl Element for VerticalPageElement {
         });
 
         // Two O(1) window mouse listeners total instead of ~1,800 per-cell listeners.
+        self.hover_targets.register_vertical(
+            hitbox.clone(),
+            bounds,
+            self.chapter_idx,
+            Arc::clone(&self.all_columns),
+            self.col_range.clone(),
+            fs,
+        );
         let hb_hover = hitbox.clone();
         let ent_hover = self.entity.clone();
         let cols_hover = Arc::clone(&self.all_columns);
@@ -3285,6 +3526,7 @@ struct ReaderParagraph {
     highlights: Vec<Range<usize>>,
     word_marks: Arc<Vec<WordMark>>,
     modifier: LookupModifier,
+    hover_targets: ReaderModifierLookupTargets,
 }
 
 struct ParagraphPrepaint {
@@ -3531,31 +3773,16 @@ impl Element for ReaderParagraph {
             });
         });
 
-        let entity_mod = self.entity.clone();
-        let hitbox_mod = prepaint.hitbox.clone();
-        let ts_for_mod = typeset.clone();
-        let text_for_mod = self.text.clone();
-        window.on_modifiers_changed(move |ev: &ModifiersChangedEvent, window, cx| {
-            if !hitbox_mod.is_hovered(window) || !modifier.is_held(&ev.modifiers) {
-                return;
-            }
-            let mouse_pos = window.mouse_position();
-            let local = point(mouse_pos.x - bounds.origin.x, mouse_pos.y - bounds.origin.y);
-            let Some(byte_idx) = ts_for_mod.char_start_at(local) else {
-                return;
-            };
-            entity_mod.update(cx, |app, cx| {
-                app.trigger_reader_hover_lookup(
-                    chapter_idx,
-                    para_idx,
-                    byte_idx,
-                    &text_for_mod,
-                    Bounds::new(mouse_pos, size(font_size, line_height)),
-                    Some((Arc::clone(&ts_for_mod), bounds)),
-                    cx,
-                );
-            });
-        });
+        self.hover_targets.register_paragraph(
+            prepaint.hitbox.clone(),
+            bounds,
+            chapter_idx,
+            para_idx,
+            self.text.clone(),
+            font_size,
+            line_height,
+            typeset.clone(),
+        );
 
         let entity_click = self.entity.clone();
         let hitbox_click = prepaint.hitbox.clone();
@@ -4105,8 +4332,9 @@ fn render_search_popover(
                     div()
                         .id("search-pop-close")
                         .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.reader_search_open = false;
+                            this.focus_handle.focus(window);
                             cx.notify();
                         }))
                         .child(icon(Icon::X, 14.0, false, rth.subtle())),
@@ -6670,6 +6898,7 @@ impl gpui::Render for DictPopupOverlay {
             return div().into_any_element();
         };
         let app = app_ent.read(cx);
+        app.reader_hover_targets.clear_popup_gloss();
         let (Some(lookup), Some(open)) = (app.active_lookup.as_ref(), app.store.open_book.as_ref())
         else {
             return div().into_any_element();
@@ -7880,7 +8109,28 @@ fn render_gloss_lines(
         } else if level < 2 {
             let app_h = app_ent.clone();
             let app_cl = app_ent.clone();
+            let probe_targets = app.reader_hover_targets.clone();
+            let probe_text = nested_text_hover.clone();
+            let probe_layout = text_layout_hover.clone();
             row = row
+                .relative()
+                .child(
+                    gpui::canvas(
+                        move |bounds, window, _| {
+                            window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                        },
+                        move |_bounds, hitbox, _window, _| {
+                            probe_targets.register_popup_gloss(
+                                hitbox,
+                                level,
+                                probe_text.clone(),
+                                probe_layout.clone(),
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
                     let pos = ev.position;
                     let mods = ev.modifiers;

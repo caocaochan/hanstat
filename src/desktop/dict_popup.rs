@@ -266,6 +266,8 @@ pub struct DictMetaRow {
     pub rev: String,
     pub is_korean: bool,
     pub description: Option<String>,
+    pub has_update_url: bool,
+    pub update_check: Option<dict_format::CheckResult>,
 }
 
 pub struct DictEngineInner {
@@ -350,6 +352,8 @@ fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String
                     rev: m.revision.clone(),
                     is_korean: m.is_korean(),
                     description: (!tip_parts.is_empty()).then(|| tip_parts.join("\n")),
+                    has_update_url: m.update.is_some(),
+                    update_check: entry.check.map(|c| c.result),
                 });
             }
             None => rows.push(DictMetaRow {
@@ -362,6 +366,8 @@ fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String
                 rev: String::new(),
                 is_korean: false,
                 description: None,
+                has_update_url: false,
+                update_check: entry.check.map(|c| c.result),
             }),
         }
     }
@@ -488,6 +494,14 @@ impl DictPopupEngine {
     /// Cached metadata for every installed dictionary (zero disk I/O in `render`).
     pub fn list_dicts_meta(&self) -> Vec<DictMetaRow> {
         self.meta_rows.clone()
+    }
+
+    /// Re-read `dictionaries.json` metadata rows (e.g. after checking for updates) without
+    /// reloading all memory-mapped dictionary files.
+    pub fn refresh_meta_rows(&mut self) {
+        let (meta_rows, anki_markers) = build_meta_and_markers(&hanstat::dict::root());
+        self.meta_rows = meta_rows;
+        self.anki_markers = anki_markers;
     }
 
     /// Lazily parse `GlossLine`s for a collapsed dictionary entry when the user expands it.
@@ -1261,6 +1275,108 @@ pub fn import_yomitan_zip_blocking(zip: &Path) -> Result<String, String> {
         return Err(e);
     }
     Ok(format!("Imported {} ({} entries)", meta.title, meta.terms))
+}
+
+/// Download a dictionary's updated zip over HTTPS, import it to a staging directory while the
+/// existing dictionary stays usable, briefly drop active memory maps to swap the folder safely
+/// on Windows, and reload the engine off the UI thread.
+pub fn update_dict_blocking(
+    shared_inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
+    id: &str,
+    title: &str,
+    url: &str,
+    expected_rev: &str,
+    freq_sort: Option<&str>,
+    on_status: impl Fn(String),
+) -> (Result<String, String>, Option<LoadedDictEngine>) {
+    let root = hanstat::dict::root();
+    if let Err(e) = std::fs::create_dir_all(&root) {
+        return (Err(format!("{}: {e}", root.display())), None);
+    }
+    let known_size = dict_manage::read_meta(&root.join(id)).and_then(|m| m.source.map(|s| s.size));
+    let zip = dict_manage::download_path(&root, id);
+    let room = |len: Option<u64>| -> Result<(), String> {
+        let need = dict_manage::space_needed(len.or(known_size).unwrap_or(300 << 20));
+        match dict_manage::free_space(&root) {
+            Some(free) if free < need => Err(format!(
+                "not enough disk space: {} MB needed, {} MB free",
+                need >> 20,
+                free >> 20
+            )),
+            _ => Ok(()),
+        }
+    };
+    on_status(format!("Downloading {title}…"));
+    let last_tick = std::sync::Mutex::new(std::time::Instant::now());
+    let progress = |done: u64, total: Option<u64>| {
+        if let Ok(mut t) = last_tick.lock()
+            && t.elapsed().as_millis() >= 150
+        {
+            *t = std::time::Instant::now();
+            let done_mb = done as f64 / (1024.0 * 1024.0);
+            let msg = match total {
+                Some(tot) if tot > 0 => {
+                    format!(
+                        "Downloading {title} ({done_mb:.1} / {:.1} MB)…",
+                        tot as f64 / (1024.0 * 1024.0)
+                    )
+                }
+                _ => format!("Downloading {title} ({done_mb:.1} MB)…"),
+            };
+            on_status(msg);
+        }
+    };
+    let cancel = AtomicBool::new(false);
+    let agent = hanstat::dict::update::agent(true);
+    if let Err(e) = hanstat::dict::update::download(&agent, url, &zip, &room, &progress, &cancel) {
+        let _ = std::fs::remove_file(&zip);
+        return (Err(e), None);
+    }
+
+    on_status(format!("Importing {title}…"));
+    let tmp = dict_manage::tmp_dir(&root, id);
+    let import_progress = dict_import::Progress::default();
+    let meta = match dict_import::import(&zip, &tmp, &import_progress, &cancel) {
+        Ok(m) => {
+            let _ = std::fs::remove_file(&zip);
+            m
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&zip);
+            let _ = std::fs::remove_dir_all(&tmp);
+            return (Err(e), None);
+        }
+    };
+
+    // Drop active memory maps before swapping folders (required on Windows).
+    hanstat::dict::service::stop_prefetch_threads();
+    if let Ok(mut guard) = shared_inner.lock() {
+        guard.engine = Engine::empty();
+    }
+    let placed = dict_manage::swap(&root, id).and_then(|_| dict_manage::add_to_manifest(&root, id));
+    if placed.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    let reloaded = load_dict_engine_blocking(freq_sort);
+    match placed {
+        Ok(()) => {
+            let got = dict_manage::read_meta(&root.join(id))
+                .map(|m| m.revision)
+                .unwrap_or_else(|| meta.revision.clone());
+            let msg = if !expected_rev.is_empty() && got != expected_rev {
+                format!(
+                    "Updated {} (rev {}; index announced {})",
+                    meta.title, got, expected_rev
+                )
+            } else if !got.is_empty() {
+                format!("Updated {} (rev {})", meta.title, got)
+            } else {
+                format!("Updated {}", meta.title)
+            };
+            (Ok(msg), Some(reloaded))
+        }
+        Err(e) => (Err(e), Some(reloaded)),
+    }
 }
 
 fn parse_entry_glossaries(

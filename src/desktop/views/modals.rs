@@ -1825,62 +1825,140 @@ fn render_settings_dictionary(
     let cfg = &app.dict_engine.config;
     let cur_mod = cfg.lookup_key;
     let dicts = app.dict_engine.list_dicts_meta();
+    let available_updates: Vec<(String, String, String, String)> = dicts
+        .iter()
+        .filter_map(|d| match &d.update_check {
+            Some(hanstat::dict::format::CheckResult::Available {
+                revision,
+                download_url,
+            }) if !download_url.is_empty() => Some((
+                d.id.clone(),
+                d.title.clone(),
+                download_url.clone(),
+                revision.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let busy_updating = !app.dict_updating_ids.is_empty();
+    let checking_updates = app.dict_checking_updates;
+
+    let mut header_actions = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            button(
+                "btn-dict-import",
+                "Import .zip…",
+                Some(Icon::Download),
+                ButtonVariant::Primary,
+                false,
+                th,
+            )
+            .h(th.sz(26.0))
+            .px(px(10.0))
+            .text_size(th.sz(11.5))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.import_yomitan_zip_dialog(cx);
+            })),
+        )
+        .child(
+            button(
+                "btn-dict-check-updates",
+                if checking_updates {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                },
+                Some(Icon::ArrowClockwise),
+                ButtonVariant::Secondary,
+                dicts.is_empty() || checking_updates || busy_updating,
+                th,
+            )
+            .h(th.sz(26.0))
+            .px(px(10.0))
+            .text_size(th.sz(11.5))
+            .tooltip(tip(
+                "Check installed dictionaries that publish an update URL for newer revisions",
+                th.dark,
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.check_dict_updates_bg(cx);
+            })),
+        );
+
+    if available_updates.len() >= 2 {
+        let all_updates = available_updates.clone();
+        header_actions = header_actions.child(
+            button(
+                "btn-dict-update-all",
+                if busy_updating {
+                    "Updating…".to_owned()
+                } else {
+                    format!("Update all ({})", all_updates.len())
+                },
+                Some(Icon::Download),
+                ButtonVariant::Primary,
+                checking_updates || busy_updating,
+                th,
+            )
+            .h(th.sz(26.0))
+            .px(px(10.0))
+            .text_size(th.sz(11.5))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.update_dicts_bg(all_updates.clone(), cx);
+            })),
+        );
+    }
+
+    header_actions = header_actions.child(
+        button(
+            "btn-dict-reload",
+            "Reload",
+            Some(Icon::ArrowClockwise),
+            ButtonVariant::Secondary,
+            busy_updating,
+            th,
+        )
+        .h(th.sz(26.0))
+        .px(px(10.0))
+        .text_size(th.sz(11.5))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.dict_engine.reload();
+            this.push_toast(
+                format!(
+                    "Loaded {} enabled dictionaries",
+                    this.dict_engine.installed_dict_titles().len()
+                ),
+                cx,
+            );
+        })),
+    );
 
     let mut list_card = card(th).p(px(16.0)).flex().flex_col().gap(px(8.0)).child(
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap(px(8.0))
             .child(kicker(
                 format!("INSTALLED YOMITAN DICTIONARIES ({})", dicts.len()),
                 th.muted,
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        button(
-                            "btn-dict-import",
-                            "Import .zip…",
-                            Some(Icon::Download),
-                            ButtonVariant::Primary,
-                            false,
-                            th,
-                        )
-                        .h(th.sz(26.0))
-                        .px(px(10.0))
-                        .text_size(th.sz(11.5))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.import_yomitan_zip_dialog(cx);
-                        })),
-                    )
-                    .child(
-                        button(
-                            "btn-dict-reload",
-                            "Reload",
-                            Some(Icon::ArrowClockwise),
-                            ButtonVariant::Secondary,
-                            false,
-                            th,
-                        )
-                        .h(th.sz(26.0))
-                        .px(px(10.0))
-                        .text_size(th.sz(11.5))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.dict_engine.reload();
-                            this.push_toast(
-                                format!(
-                                    "Loaded {} enabled dictionaries",
-                                    this.dict_engine.installed_dict_titles().len()
-                                ),
-                                cx,
-                            );
-                        })),
-                    ),
-            ),
+            .child(header_actions),
     );
+
+    if let Some(status) = &app.dict_update_status {
+        list_card = list_card.child(
+            div()
+                .text_size(th.sz(11.5))
+                .text_color(th.subtext1)
+                .child(status.clone()),
+        );
+    }
 
     if dicts.is_empty() {
         list_card = list_card.child(
@@ -1937,7 +2015,87 @@ fn render_settings_dictionary(
                 let title_del = d.title.clone();
                 let enabled = d.enabled;
                 let collapsed = d.collapsed;
-                let desc_tip = d.description.clone().unwrap_or_else(|| d.title.clone());
+                let is_updating = app.dict_updating_ids.contains(&d.id);
+                let update_avail = match &d.update_check {
+                    Some(hanstat::dict::format::CheckResult::Available {
+                        revision,
+                        download_url,
+                    }) if !download_url.is_empty() => {
+                        Some((revision.clone(), download_url.clone()))
+                    }
+                    _ => None,
+                };
+                let mut desc_tip = d.description.clone().unwrap_or_else(|| d.title.clone());
+                if let Some(hanstat::dict::format::CheckResult::Failed(err)) = &d.update_check {
+                    desc_tip.push_str(&format!("\nUpdate check failed: {err}"));
+                }
+
+                let base_sub = if d.rev.is_empty() {
+                    format!("{} entries", fmt_int(d.count as u64))
+                } else {
+                    format!("{} entries · rev {}", fmt_int(d.count as u64), d.rev)
+                };
+                let mut sub_row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(th.sz(11.0))
+                    .text_color(th.muted)
+                    .child(base_sub);
+                match &d.update_check {
+                    Some(hanstat::dict::format::CheckResult::Available { revision, .. }) => {
+                        sub_row = sub_row.child(
+                            div()
+                                .text_color(th.green_ink)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("· Update available (rev {revision})")),
+                        );
+                    }
+                    Some(hanstat::dict::format::CheckResult::UpToDate) => {
+                        sub_row =
+                            sub_row.child(div().text_color(th.green_ink).child("· Up to date"));
+                    }
+                    Some(hanstat::dict::format::CheckResult::Failed(_)) => {
+                        sub_row = sub_row
+                            .child(div().text_color(th.red_ink).child("· Update check failed"));
+                    }
+                    None => {}
+                }
+
+                let mut row_controls = div().flex().items_center().gap(px(4.0));
+                if let Some((new_rev, dl_url)) = update_avail {
+                    let id_upd = d.id.clone();
+                    let title_upd = d.title.clone();
+                    row_controls = row_controls.child(
+                        button(
+                            ("d-upd", uid),
+                            if is_updating { "Updating…" } else { "Update" },
+                            Some(Icon::Download),
+                            ButtonVariant::Primary,
+                            is_updating || checking_updates,
+                            th,
+                        )
+                        .h(th.sz(24.0))
+                        .px(px(8.0))
+                        .text_size(th.sz(11.0))
+                        .tooltip(tip(
+                            format!("Download and install revision {new_rev}"),
+                            th.dark,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_dicts_bg(
+                                vec![(
+                                    id_upd.clone(),
+                                    title_upd.clone(),
+                                    dl_url.clone(),
+                                    new_rev.clone(),
+                                )],
+                                cx,
+                            );
+                        })),
+                    );
+                }
 
                 list_card = list_card.child(
                     div()
@@ -1993,26 +2151,10 @@ fn render_settings_dictionary(
                                             th.dark,
                                         )),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(th.sz(11.0))
-                                        .text_color(th.muted)
-                                        .child(if d.rev.is_empty() {
-                                            format!("{} entries", fmt_int(d.count as u64))
-                                        } else {
-                                            format!(
-                                                "{} entries · rev {}",
-                                                fmt_int(d.count as u64),
-                                                d.rev
-                                            )
-                                        }),
-                                ),
+                                .child(sub_row),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
+                            row_controls
                                 .child(
                                     button(
                                         ("d-up", uid),
@@ -2081,7 +2223,7 @@ fn render_settings_dictionary(
                                         })),
                                 )
                                 .child(
-                                    button(("d-del", uid), "×", None, ButtonVariant::Ghost, false, th)
+                                    button(("d-del", uid), "×", None, ButtonVariant::Ghost, is_updating, th)
                                         .h(th.sz(24.0))
                                         .px(px(6.0))
                                         .tooltip(tip("Remove this dictionary from disk", th.dark))
