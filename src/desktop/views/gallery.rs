@@ -36,7 +36,7 @@ pub fn render_gallery(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(gpui::rems(11.0 / 16.0))
                     .text_color(th.subtext1)
                     .child(name),
             )
@@ -208,7 +208,7 @@ pub fn render_gallery(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<
                                 .child(kicker("DESIGN SYSTEM · GPUI FROM SCRATCH", th.mauve_ink))
                                 .child(
                                     div()
-                                        .text_size(px(26.0))
+                                        .text_size(gpui::rems(26.0 / 16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(th.text)
                                         .child("夜读 UI Gallery"),
@@ -447,14 +447,14 @@ pub fn render_gallery(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<
                                         .items_center()
                                         .child(
                                             div()
-                                                .text_size(px(22.0))
+                                                .text_size(gpui::rems(22.0 / 16.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(th.text)
                                                 .child("22"),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
+                                                .text_size(gpui::rems(11.0 / 16.0))
                                                 .text_color(th.muted)
                                                 .child("min"),
                                         ),

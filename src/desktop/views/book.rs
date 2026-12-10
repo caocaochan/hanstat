@@ -41,14 +41,14 @@ pub fn render_book(
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(17.0))
+                            .text_size(gpui::rems(17.0 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(th.text)
                             .child("No book selected"),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(gpui::rems(13.0 / 16.0))
                             .text_color(th.muted)
                             .child("Pick a book from Home or Library, or add one from files."),
                     )
@@ -133,7 +133,7 @@ pub fn render_book(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(20.0))
+                                .text_size(gpui::rems(20.0 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
                                 .truncate()
@@ -253,6 +253,40 @@ pub fn render_book(
                         this.trigger_book_analysis(cx);
                     })),
                 )
+                .child({
+                    let is_marked = row.as_ref().is_some_and(|r| r.marked_read);
+                    let mark_id = open.id.clone();
+                    button(
+                        "book-mark-read",
+                        if is_marked { "Read ✓" } else { "Mark read" },
+                        Some(Icon::Check),
+                        ButtonVariant::Secondary,
+                        false,
+                        &th,
+                    )
+                    .tooltip(tip(
+                        if is_marked {
+                            "Marked as read — click to unmark"
+                        } else {
+                            "Mark as read — adds this book's frequent words to known vocabulary"
+                        },
+                        th.dark,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some((title, now_read)) = this.store.toggle_book_read(&mark_id) {
+                            this.trigger_library_recompute(cx);
+                            this.trigger_book_analysis(cx);
+                            this.push_toast(
+                                if now_read {
+                                    format!("Marked “{title}” as read")
+                                } else {
+                                    format!("Unmarked “{title}”")
+                                },
+                                cx,
+                            );
+                        }
+                    }))
+                })
                 .child(
                     button(
                         "book-open-reader",
@@ -526,7 +560,7 @@ pub fn render_book(
             .gap(px(8.0))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(gpui::rems(15.0 / 16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(th.text)
                     .child(if app.book_analyzing {
@@ -537,7 +571,7 @@ pub fn render_book(
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(gpui::rems(13.0 / 16.0))
                     .text_color(th.muted)
                     .child("Using your cached LTP / Kiwi / Jieba segmentation and Anki + HSK/TOCFL vocabulary."),
             )
@@ -604,12 +638,12 @@ fn render_full_overview(
             .child(kicker(label, th.muted))
             .child(
                 div()
-                    .text_size(px(22.0))
+                    .text_size(gpui::rems(22.0 / 16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(col)
                     .child(val),
             )
-            .child(div().text_size(px(12.0)).text_color(th.muted).child(sub))
+            .child(div().text_size(gpui::rems(12.0 / 16.0)).text_color(th.muted).child(sub))
     };
 
     // Real cumulative word coverage curve
@@ -732,7 +766,7 @@ fn render_full_overview(
                         .child(kicker("KNOWN WORD BREAKDOWN (RUNNING WORDS)", th.subtext1))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(th.muted)
                                 .child(format!(
                                     "Unique words known: {:.1}% ({} of {})",
@@ -785,14 +819,14 @@ fn render_full_overview(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(gpui::rems(10.5 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(th.muted)
                         .child(format!("{pct}% COVERAGE")),
                 )
                 .child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(gpui::rems(15.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(th.mauve_ink)
                         .child(format!("{} words", fmt_int(words_needed))),
@@ -818,7 +852,7 @@ fn render_full_overview(
                     .when_some(r.anki.as_ref(), |d, cov| {
                         d.child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(th.muted)
                                 .child(format!(
                                     "Unique chars known: {:.1}% ({} / {})",
@@ -991,7 +1025,7 @@ fn render_full_words(
             .bg(with_alpha(th.mantle, 0.72))
             .border_b_1()
             .border_color(th.hairline)
-            .text_size(px(11.0))
+            .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
             .child(div().w(px(52.0)).child("#"))
@@ -1029,7 +1063,7 @@ fn render_full_words(
                 .child(
                     div()
                         .w(px(52.0))
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{}", i + 1)),
                 )
@@ -1041,7 +1075,7 @@ fn render_full_words(
                         .gap(px(12.0))
                         .child(
                             div()
-                                .text_size(px(15.0))
+                                .text_size(gpui::rems(15.0 / 16.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(th.text)
                                 .child(word.clone()),
@@ -1058,7 +1092,7 @@ fn render_full_words(
                     div()
                         .w(px(80.0))
                         .text_right()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
                         .child(fmt_int(count as u64)),
                 )
@@ -1066,7 +1100,7 @@ fn render_full_words(
                     div()
                         .w(px(64.0))
                         .text_right()
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{pct:.2}%")),
                 )
@@ -1074,7 +1108,7 @@ fn render_full_words(
                     div()
                         .w(px(70.0))
                         .text_right()
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{cum_pct:.1}%")),
                 )
@@ -1120,7 +1154,7 @@ fn render_full_words(
                             )
                             .h(px(24.0))
                             .px(px(9.0))
-                            .text_size(px(11.5))
+                            .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.mark_word_known(&word_mark, cx);
@@ -1137,7 +1171,7 @@ fn render_full_words(
                             )
                             .h(px(24.0))
                             .px(px(8.0))
-                            .text_size(px(11.0))
+                            .text_size(gpui::rems(11.0 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.mark_word_unknown(&word_unmark, korean, cx);
@@ -1189,7 +1223,7 @@ fn render_full_words(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(18.0))
+                                .text_size(gpui::rems(18.0 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
                                 .child(lw.clone()),
@@ -1216,7 +1250,7 @@ fn render_full_words(
         if groups.is_empty() {
             lcard = lcard.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(gpui::rems(12.5 / 16.0))
                     .text_color(th.muted)
                     .child("No dictionary entry found for this word."),
             );
@@ -1232,7 +1266,7 @@ fn render_full_words(
                 if !r_str.is_empty() {
                     gcol = gcol.child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(gpui::rems(13.0 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(th.blue_ink)
                             .child(r_str),
@@ -1241,7 +1275,7 @@ fn render_full_words(
                 for e in g.entries.iter().take(3) {
                     gcol = gcol.child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(gpui::rems(12.5 / 16.0))
                             .text_color(th.subtext1)
                             .child(format!("{} — {}", e.dict_title, e.definitions.join(" · "))),
                     );
@@ -1271,7 +1305,7 @@ fn render_full_chars(
             .bg(with_alpha(th.mantle, 0.72))
             .border_b_1()
             .border_color(th.hairline)
-            .text_size(px(11.0))
+            .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
             .child(div().w(px(52.0)).child("#"))
@@ -1299,14 +1333,14 @@ fn render_full_chars(
                 .child(
                     div()
                         .w(px(52.0))
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{}", i + 1)),
                 )
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(16.0))
+                        .text_size(gpui::rems(1.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(th.text)
                         .child(ch.to_string()),
@@ -1315,7 +1349,7 @@ fn render_full_chars(
                     div()
                         .w(px(90.0))
                         .text_right()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
                         .child(fmt_int(count as u64)),
                 )
@@ -1323,7 +1357,7 @@ fn render_full_chars(
                     div()
                         .w(px(64.0))
                         .text_right()
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{pct:.2}%")),
                 )
@@ -1331,7 +1365,7 @@ fn render_full_chars(
                     div()
                         .w(px(72.0))
                         .text_right()
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{cum_pct:.1}%")),
                 )
@@ -1376,7 +1410,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
             .bg(with_alpha(th.mantle, 0.72))
             .border_b_1()
             .border_color(th.hairline)
-            .text_size(px(11.0))
+            .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
             .child(div().w(px(44.0)).child("INC"))
@@ -1428,7 +1462,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                 .child(
                     div()
                         .w(px(48.0))
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{}", i + 1)),
                 )
@@ -1436,7 +1470,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.5))
+                        .text_size(gpui::rems(13.5 / 16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if inc { th.text } else { th.muted })
                         .truncate()
@@ -1446,7 +1480,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                     div()
                         .w(px(110.0))
                         .text_right()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
                         .child(fmt_int(chars as u64)),
                 )
@@ -1462,7 +1496,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                         )
                         .h(px(26.0))
                         .px(px(10.0))
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.jump_reader_chapter(i, false, cx);
                             this.navigate(Route::Reader, cx);
@@ -1478,7 +1512,7 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
     if a.suggestions.is_empty() {
         return card(th)
             .p(px(28.0))
-            .text_size(px(13.5))
+            .text_size(gpui::rems(13.5 / 16.0))
             .text_color(th.subtext1)
             .child("No split character names or custom book terms suggested for this book.");
     }
@@ -1492,7 +1526,7 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
             .bg(with_alpha(th.mantle, 0.72))
             .border_b_1()
             .border_color(th.hairline)
-            .text_size(px(11.0))
+            .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
             .child(div().w(px(48.0)).child("#"))
@@ -1515,14 +1549,14 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
                 .child(
                     div()
                         .w(px(48.0))
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{}", i + 1)),
                 )
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(15.0))
+                        .text_size(gpui::rems(15.0 / 16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(th.text)
                         .child(cand.word.clone()),
@@ -1531,7 +1565,7 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
                     div()
                         .w(px(100.0))
                         .text_right()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
                         .child(fmt_int(cand.occurrences as u64)),
                 )
@@ -1539,7 +1573,7 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
                     div()
                         .w(px(100.0))
                         .text_right()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.peach_ink)
                         .child(fmt_int(cand.split_occurrences() as u64)),
                 )
@@ -1555,7 +1589,7 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
                         )
                         .h(px(26.0))
                         .px(px(10.0))
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(11.5 / 16.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.add_user_name(&word_add, cx);
                         })),

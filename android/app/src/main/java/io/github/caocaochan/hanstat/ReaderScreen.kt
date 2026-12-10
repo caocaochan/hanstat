@@ -969,7 +969,7 @@ internal fun ReaderScreen(
                         }
                         // Common actions stay one tap away; the rest are under Reading tools.
                         GlyphButton(Glyph.Search, "Find in book") { panel = ReaderPanel.Find }
-                        if (book.imported != null) {
+                        if (book.imported != null && !liveAudioActive && spoken == null) {
                             GlyphButton(Glyph.Play, "Read aloud") { startLiveReadAloud(startOfPage.chapter, startOfPage.offset) }
                         }
                         GlyphButton(Glyph.Contents, "Contents") { panel = ReaderPanel.Contents }
@@ -1703,9 +1703,19 @@ internal fun ReaderScreen(
                     ActionRow("Saved passages and bookmarks", glyph = Glyph.Books) { panel = ReaderPanel.SavedItems }
                     // Read aloud works from any page (it moves on to the next text), so it never hides.
                     if (book.imported != null) {
-                        ActionRow("Read aloud", glyph = Glyph.Play) {
-                            panel = null
-                            startLiveReadAloud(startOfPage.chapter, startOfPage.offset)
+                        if (liveAudioActive) {
+                            ActionRow(
+                                "Read aloud controls",
+                                if (liveAudio.playing) "Playing" else "Paused",
+                                glyph = if (liveAudio.playing) Glyph.Pause else Glyph.Play,
+                            ) {
+                                panel = ReaderPanel.Playback
+                            }
+                        } else {
+                            ActionRow("Read aloud", glyph = Glyph.Play) {
+                                panel = null
+                                startLiveReadAloud(startOfPage.chapter, startOfPage.offset)
+                            }
                         }
                     }
                     if (entry.paragraphs.isNotEmpty()) {
@@ -1993,7 +2003,7 @@ private fun SlidingReaderControls(
             WindowInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Horizontal + verticalInset),
         )
     } else {
-        Modifier
+        Modifier.background(LocalYedu.current.base)
     }
     Box(Modifier.fillMaxWidth().clipToBounds()) {
         val accessibility = if (hidden) {

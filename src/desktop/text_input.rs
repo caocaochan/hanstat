@@ -207,7 +207,7 @@ impl TextInput {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.0))
+                .text_size(gpui::rems(13.0 / 16.0))
                 .text_color(th.muted)
                 .child(self.placeholder.clone())
         } else if self.select_all && focused {
@@ -216,7 +216,7 @@ impl TextInput {
                     .px(px(2.0))
                     .rounded(px(3.0))
                     .bg(with_alpha(th.mauve, 0.30))
-                    .text_size(px(13.0))
+                    .text_size(gpui::rems(13.0 / 16.0))
                     .text_color(th.text)
                     .child(self.value.clone()),
             )
@@ -230,7 +230,7 @@ impl TextInput {
                 .overflow_hidden()
                 .flex()
                 .items_center()
-                .text_size(px(13.0))
+                .text_size(gpui::rems(13.0 / 16.0))
                 .text_color(th.text)
                 .child(before)
                 .child(div().w(px(1.5)).h(px(15.0)).rounded_full().bg(th.mauve))
@@ -240,7 +240,7 @@ impl TextInput {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.0))
+                .text_size(gpui::rems(13.0 / 16.0))
                 .text_color(th.text)
                 .child(self.value.clone())
         };
@@ -260,8 +260,8 @@ impl TextInput {
                 }),
             )
             .w_full()
-            .h(px(32.0))
-            .px(px(10.0))
+            .h(th.sz(32.0))
+            .px(th.sz(10.0))
             .rounded(px(8.0))
             .bg(th.crust)
             .border_1()

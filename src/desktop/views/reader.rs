@@ -15,8 +15,11 @@ use crate::components::{
     ButtonVariant, button, divider_v, pill_badge, segmented_item, segmented_track, tip,
 };
 use crate::dict_popup::{ActiveLookup, LookupModifier};
+use crate::fonts::{
+    ReaderFontSlot, active_reader_font, chosen_slot_font_name, default_font_for_slot,
+};
 use crate::gloss::{GlossLine, GlossPill, GlossSpan, GlossTone};
-use crate::icons::{FONT_UI, Icon, active_reader_font, icon};
+use crate::icons::{FONT_UI, Icon, icon};
 use crate::motion;
 use crate::reader_state::{
     ContentsTab, PageItem, PageSlice, WordHighlightMode, WordMark, compute_word_marks,
@@ -29,12 +32,13 @@ use crate::typography::{
 };
 use crate::vn::{VnGrouping, VnPlacement, VnSlideKind};
 use gpui::{
-    AnimationExt, AnyElement, App, AvailableSpace, Bounds, Context, CursorStyle, Div, Element,
-    ElementId, Entity, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
+    AnimationExt, AnyElement, App, AvailableSpace, Bounds, Context, CursorStyle, Decorations, Div,
+    Element, ElementId, Entity, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollDelta,
-    ScrollWheelEvent, SharedString, Stateful, Style, StyledText, Window, div, fill, font, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    ScrollWheelEvent, SharedString, Stateful, Style, StyledText, Window, WindowControlArea,
+    WindowControls, div, fill, font, img, linear_color_stop, linear_gradient, point, prelude::*,
+    px, size,
 };
 use hanstat::anki::Status;
 use hanstat::reading_stats as rs;
@@ -75,7 +79,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(16.0))
+                            .text_size(gpui::rems(1.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rth.text())
                             .child("No book open in the Reader"),
@@ -213,6 +217,10 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         book_pct as f32,
         is_bookmarked,
         window.is_fullscreen(),
+        window.is_maximized(),
+        cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Client { .. }),
+        window.window_controls(),
         rth,
         &app_th,
         cx,
@@ -337,7 +345,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .text_size(px(12.0))
+                            .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(app_th.red_ink)
                             .child(icon(Icon::Info, 14.0, false, app_th.red_ink))
                             .child(err),
@@ -372,7 +380,14 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     }
 
     if app.reader_aa_open {
-        root = root.child(render_aa_popover(app, rth, &app_th, reduce, cx));
+        root = root.child(render_aa_popover(
+            app,
+            window.viewport_size(),
+            rth,
+            &app_th,
+            reduce,
+            cx,
+        ));
     }
 
     if app.reader_tts_open {
@@ -449,6 +464,9 @@ fn render_reader_bar(
     progress_pct: f32,
     is_bookmarked: bool,
     is_fullscreen: bool,
+    is_maximized: bool,
+    linux_csd: bool,
+    win_controls: WindowControls,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
     cx: &mut Context<YeduApp>,
@@ -471,7 +489,7 @@ fn render_reader_bar(
             .rounded(px(7.0))
             .bg(bg)
             .cursor(CursorStyle::PointingHand)
-            .text_size(px(12.5))
+            .text_size(gpui::rems(12.5 / 16.0))
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -498,11 +516,19 @@ fn render_reader_bar(
         14.0
     };
 
+    let right_inset = if cfg!(windows) || linux_csd {
+        0.0
+    } else {
+        14.0
+    };
+    let cap_hover = with_alpha(rth.muted(), 0.16);
+    let cap_fg = rth.subtle();
+
     div()
         .w_full()
         .h(px(44.0))
         .pl(px(left_inset))
-        .pr(px(14.0))
+        .pr(px(right_inset))
         .bg(rth.bar())
         .border_b_1()
         .border_color(rth.border())
@@ -527,7 +553,7 @@ fn render_reader_bar(
                 .child(divider_v(16.0, app_th))
                 .child(
                     div()
-                        .text_size(px(14.0))
+                        .text_size(gpui::rems(14.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.text())
                         .truncate()
@@ -535,7 +561,7 @@ fn render_reader_bar(
                 )
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(rth.muted())
                         .child(format!("{progress_pct:.0}%")),
                 )
@@ -553,7 +579,7 @@ fn render_reader_bar(
                             .border_1()
                             .border_color(with_alpha(rth.accent(), 0.40))
                             .cursor(CursorStyle::PointingHand)
-                            .text_size(px(11.5))
+                            .text_size(gpui::rems(11.5 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rth.accent())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -569,16 +595,35 @@ fn render_reader_bar(
                     )
                 }),
         )
-        .child(
+        .child(if cfg!(windows) {
             div()
-                .id("reader-titlebar-drag")
                 .flex_1()
                 .min_w(px(16.0))
                 .h_full()
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.start_window_move();
-                }),
-        )
+                .pt(if is_maximized { px(0.0) } else { px(5.0) })
+                .child(
+                    div()
+                        .id("reader-titlebar-drag")
+                        .size_full()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+        } else {
+            div().flex_1().min_w(px(16.0)).h_full().child(
+                div()
+                    .id("reader-titlebar-drag")
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                        if ev.click_count == 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Right, |ev, window, _| {
+                        window.show_window_menu(ev.position);
+                    }),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -755,7 +800,121 @@ fn render_reader_bar(
                             this.reader_aa_open = next;
                             cx.notify();
                         })),
-                ),
+                )
+                .when(cfg!(windows), |d| {
+                    d.child(divider_v(16.0, app_th))
+                        .child(
+                            div()
+                                .id("reader-win-min")
+                                .w(px(44.0))
+                                .h(px(44.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(cap_hover))
+                                .window_control_area(WindowControlArea::Min)
+                                .child(icon(Icon::Minus, 14.0, false, cap_fg)),
+                        )
+                        .child(
+                            div()
+                                .id("reader-win-max")
+                                .w(px(44.0))
+                                .h(px(44.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(cap_hover))
+                                .window_control_area(WindowControlArea::Max)
+                                .child(icon(
+                                    if is_maximized {
+                                        Icon::Copy
+                                    } else {
+                                        Icon::Square
+                                    },
+                                    13.0,
+                                    false,
+                                    cap_fg,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("reader-win-close")
+                                .w(px(46.0))
+                                .h(px(44.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|s| s.bg(hex(0xc42b1c)))
+                                .window_control_area(WindowControlArea::Close)
+                                .child(icon(Icon::X, 14.0, false, cap_fg)),
+                        )
+                })
+                .when(linux_csd, |d| {
+                    d.child(divider_v(16.0, app_th))
+                        .when(win_controls.minimize, |d| {
+                            d.child(
+                                div()
+                                    .id("reader-win-min")
+                                    .w(px(40.0))
+                                    .h(px(44.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(cap_hover))
+                                    .tooltip(tip("Minimize", app_th.dark))
+                                    .on_click(|_, window, _| window.minimize_window())
+                                    .child(icon(Icon::Minus, 14.0, false, cap_fg)),
+                            )
+                        })
+                        .when(win_controls.maximize, |d| {
+                            d.child(
+                                div()
+                                    .id("reader-win-max")
+                                    .w(px(40.0))
+                                    .h(px(44.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(cap_hover))
+                                    .tooltip(tip(
+                                        if is_maximized { "Restore" } else { "Maximize" },
+                                        app_th.dark,
+                                    ))
+                                    .on_click(|_, window, _| window.zoom_window())
+                                    .child(icon(
+                                        if is_maximized {
+                                            Icon::Copy
+                                        } else {
+                                            Icon::Square
+                                        },
+                                        13.0,
+                                        false,
+                                        cap_fg,
+                                    )),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("reader-win-close")
+                                .w(px(44.0))
+                                .h(px(44.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|s| s.bg(hex(0xc42b1c)))
+                                .tooltip(tip("Close", app_th.dark))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_window(window, cx);
+                                }))
+                                .child(icon(Icon::X, 14.0, false, cap_fg)),
+                        )
+                }),
         )
 }
 
@@ -952,7 +1111,7 @@ fn render_reader_footer(
                 .items_center()
                 .justify_between()
                 .gap(px(16.0))
-                .text_size(px(11.5))
+                .text_size(gpui::rems(11.5 / 16.0))
                 .text_color(rth.muted())
                 .child(div().flex_1().min_w_0().truncate().child(left_text))
                 .child(
@@ -995,7 +1154,11 @@ fn render_stage(
         .paragraph_spacing
         .map(|m| (font_size * m).clamp(0.0, font_size * 2.5))
         .unwrap_or_else(|| (font_size * 0.65).clamp(10.0, 20.0));
-    let reader_font = SharedString::from(active_reader_font(&app.reader_prefs, open.korean));
+    let reader_font = SharedString::from(active_reader_font(
+        &app.reader_prefs,
+        &app.reader_fonts,
+        open.korean,
+    ));
     let typo_opts = TypographyOpts {
         korean: open.korean,
         squeeze_punct: app.reader_prefs.squeeze_punct,
@@ -1263,12 +1426,12 @@ fn render_stage(
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(gpui::rems(13.0 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rth.text())
                             .child("End of Book"),
                     )
-                    .child(div().text_size(px(11.5)).text_color(rth.subtle()).child(
+                    .child(div().text_size(gpui::rems(11.5 / 16.0)).text_color(rth.subtle()).child(
                         if book_already_read {
                             "Marked finished in your reading history."
                         } else {
@@ -1284,7 +1447,7 @@ fn render_stage(
                     .rounded(px(7.0))
                     .bg(rth.accent())
                     .cursor(CursorStyle::PointingHand)
-                    .text_size(px(12.0))
+                    .text_size(gpui::rems(12.0 / 16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if rth.dark {
                         hex(0x11111b)
@@ -1373,7 +1536,7 @@ fn render_stage(
                             .bg(with_alpha(rth.muted(), 0.12))
                             .border_1()
                             .border_color(rth.border())
-                            .text_size(px(12.5))
+                            .text_size(gpui::rems(12.5 / 16.0))
                             .text_color(if ch_idx > 0 { rth.text() } else { rth.muted() })
                             .when(ch_idx > 0, |d| {
                                 d.cursor(CursorStyle::PointingHand).on_click(cx.listener(
@@ -1401,7 +1564,7 @@ fn render_stage(
                             } else {
                                 rth.border()
                             })
-                            .text_size(px(12.5))
+                            .text_size(gpui::rems(12.5 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if ch_idx + 1 < total_chapters {
                                 rth.accent()
@@ -1704,7 +1867,7 @@ fn render_stage(
                         .pt(px(12.0))
                         .flex()
                         .justify_between()
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(rth.muted())
                         .child("竖排 · Vertical (← next · → prev)")
                         .child(chapter.label.clone()),
@@ -1882,7 +2045,7 @@ fn render_stage(
                         .bg(with_alpha(rth.bar(), 0.84))
                         .border_1()
                         .border_color(rth.border())
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(rth.subtle())
                         .child("Click anywhere or press H to show text"),
                 );
@@ -1983,7 +2146,7 @@ fn render_stage(
                         div()
                             .w_full()
                             .text_center()
-                            .text_size(px(13.0))
+                            .text_size(gpui::rems(13.0 / 16.0))
                             .text_color(rth.muted())
                             .child("•   •   •"),
                     );
@@ -1999,7 +2162,7 @@ fn render_stage(
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(gpui::rems(11.5 / 16.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rth.muted())
                             .truncate()
@@ -2013,7 +2176,7 @@ fn render_stage(
                             .child(
                                 div()
                                     .pr(px(4.0))
-                                    .text_size(px(11.0))
+                                    .text_size(gpui::rems(11.0 / 16.0))
                                     .text_color(rth.muted())
                                     .child(format!("{} / {}", page_idx + 1, total_pages)),
                             )
@@ -2098,7 +2261,7 @@ fn render_stage(
                             div()
                                 .py(px(40.0))
                                 .text_center()
-                                .text_size(px(13.0))
+                                .text_size(gpui::rems(13.0 / 16.0))
                                 .text_color(rth.muted())
                                 .child("[Illustration]")
                         };
@@ -2209,7 +2372,7 @@ fn render_stage(
                                     .w_full()
                                     .flex()
                                     .justify_end()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(with_alpha(rth.accent(), 0.72))
                                     .child("▾"),
                             );
@@ -2892,7 +3055,7 @@ fn render_contents_drawer(
                         .child(
                             div()
                                 .w_full()
-                                .text_size(px(13.0))
+                                .text_size(gpui::rems(13.0 / 16.0))
                                 .line_height(px(19.0))
                                 .font_weight(if selected {
                                     FontWeight::SEMIBOLD
@@ -2918,7 +3081,7 @@ fn render_contents_drawer(
                     div()
                         .flex_none()
                         .p(px(16.0))
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.muted())
                         .child("No bookmarks yet. Click the bookmark icon in the reader toolbar to save your place."),
                 );
@@ -2947,7 +3110,7 @@ fn render_contents_drawer(
                             .child(
                                 div()
                                     .w_full()
-                                    .text_size(px(12.5))
+                                    .text_size(gpui::rems(12.5 / 16.0))
                                     .line_height(px(18.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rth.accent())
@@ -2957,7 +3120,7 @@ fn render_contents_drawer(
                             .child(
                                 div()
                                     .w_full()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .line_height(px(17.0))
                                     .text_color(rth.subtle())
                                     .truncate()
@@ -2979,7 +3142,7 @@ fn render_contents_drawer(
                     div()
                         .flex_none()
                         .p(px(16.0))
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.muted())
                         .child("No saved passages yet. Hold Shift over a word and click the bookmark button in the popup to save its passage."),
                 );
@@ -3009,7 +3172,7 @@ fn render_contents_drawer(
                                         div()
                                             .id(("ps-jump", i))
                                             .cursor(CursorStyle::PointingHand)
-                                            .text_size(px(11.5))
+                                            .text_size(gpui::rems(11.5 / 16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rth.accent())
                                             .truncate()
@@ -3033,7 +3196,7 @@ fn render_contents_drawer(
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(gpui::rems(12.5 / 16.0))
                                     .line_height(px(18.0))
                                     .text_color(rth.text())
                                     .child(ps.excerpt.clone()),
@@ -3084,7 +3247,7 @@ fn render_contents_drawer(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(gpui::rems(13.5 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rth.text())
                                 .child("Contents"),
@@ -3191,7 +3354,7 @@ fn render_search_popover(
                 .child(
                     div()
                         .w_full()
-                        .text_size(px(11.0))
+                        .text_size(gpui::rems(11.0 / 16.0))
                         .line_height(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.accent())
@@ -3200,7 +3363,7 @@ fn render_search_popover(
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .line_height(px(18.0))
                         .text_color(rth.text())
                         .child(hit.snippet.clone()),
@@ -3238,7 +3401,7 @@ fn render_search_popover(
                 .child(div().flex_1().child(input_el))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(rth.muted())
                         .child(format!("{hit_count} hits")),
                 )
@@ -3320,7 +3483,7 @@ fn render_stats_popover(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.muted())
                         .child("READING STATISTICS"),
@@ -3342,7 +3505,7 @@ fn render_stats_popover(
                                 )
                                 .h(px(24.0))
                                 .px(px(7.0))
-                                .text_size(px(11.0))
+                                .text_size(gpui::rems(11.0 / 16.0))
                                 .tooltip(tip("Discard this session without saving it", app_th.dark))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -3373,7 +3536,7 @@ fn render_stats_popover(
                             )
                             .h(px(24.0))
                             .px(px(8.0))
-                            .text_size(px(11.5))
+                            .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.reader_timer.idle_paused && !this.reader_timer.paused {
                                     this.reader_timer.note_activity();
@@ -3398,7 +3561,7 @@ fn render_stats_popover(
                     rth.accent(),
                     with_alpha(rth.muted(), 0.25),
                     div()
-                        .text_size(px(15.0))
+                        .text_size(gpui::rems(15.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.text())
                         .child(format!("{:.0}%", frac * 100.0)),
@@ -3410,14 +3573,14 @@ fn render_stats_popover(
                         .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(gpui::rems(13.5 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rth.text())
                                 .child(format!("Today: {}", fmt_duration(total_today_secs))),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(rth.subtle())
                                 .child(format!(
                                     "Session: {}",
@@ -3426,7 +3589,7 @@ fn render_stats_popover(
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(gpui::rems(11.5 / 16.0))
                                 .text_color(rth.muted())
                                 .child(format!(
                                     "Chapter {} of {}",
@@ -3446,7 +3609,7 @@ fn render_stats_popover(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(gpui::rems(10.5 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.muted())
                         .child("BOTTOM BAR"),
@@ -3467,7 +3630,7 @@ fn render_stats_popover(
                             .border_1()
                             .border_color(if on { rth.accent() } else { rth.border() })
                             .cursor(CursorStyle::PointingHand)
-                            .text_size(px(11.0))
+                            .text_size(gpui::rems(11.0 / 16.0))
                             .font_weight(if on {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -3569,7 +3732,7 @@ fn render_stats_popover(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(gpui::rems(10.5 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.muted())
                         .child("TIMING SETTINGS"),
@@ -3582,7 +3745,7 @@ fn render_stats_popover(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(gpui::rems(11.5 / 16.0))
                                 .text_color(rth.subtle())
                                 .child("Start timing"),
                         )
@@ -3621,7 +3784,7 @@ fn render_stats_popover(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(gpui::rems(11.5 / 16.0))
                                 .text_color(rth.subtle())
                                 .child("Pause after idle"),
                         )
@@ -3657,7 +3820,7 @@ fn render_stats_popover(
                                     div()
                                         .w(px(44.0))
                                         .text_center()
-                                        .text_size(px(11.5))
+                                        .text_size(gpui::rems(11.5 / 16.0))
                                         .text_color(rth.text())
                                         .child(format!("{idle_mins} min")),
                                 )
@@ -3694,7 +3857,7 @@ fn render_stats_popover(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(gpui::rems(11.5 / 16.0))
                                 .text_color(rth.subtle())
                                 .child("Days start at"),
                         )
@@ -3731,7 +3894,7 @@ fn render_stats_popover(
                                     div()
                                         .w(px(44.0))
                                         .text_center()
-                                        .text_size(px(11.5))
+                                        .text_size(gpui::rems(11.5 / 16.0))
                                         .text_color(rth.text())
                                         .child(format!("{day_start_hour:02}:00")),
                                 )
@@ -3767,6 +3930,7 @@ fn render_stats_popover(
 
 fn render_aa_popover(
     app: &YeduApp,
+    viewport: gpui::Size<Pixels>,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
     reduce: bool,
@@ -3805,7 +3969,7 @@ fn render_aa_popover(
             } else {
                 gpui::transparent_black()
             })
-            .text_size(px(11.5))
+            .text_size(gpui::rems(11.5 / 16.0))
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -3828,7 +3992,7 @@ fn render_aa_popover(
             .justify_center()
             .cursor(CursorStyle::PointingHand)
             .hover(|s| s.border_color(rth.accent()))
-            .text_size(px(12.0))
+            .text_size(gpui::rems(12.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rth.text())
             .child(label)
@@ -3836,8 +4000,6 @@ fn render_aa_popover(
 
     let mut swatches = div()
         .id("aa-theme-swatches")
-        .max_h(px(210.0))
-        .overflow_y_scroll()
         .flex()
         .flex_wrap()
         .gap(px(7.0));
@@ -3864,14 +4026,14 @@ fn render_aa_popover(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink())
                         .child("夜读 Aa"),
                 )
                 .child(
                     div()
-                        .text_size(px(9.5))
+                        .text_size(gpui::rems(9.5 / 16.0))
                         .text_color(t.muted())
                         .truncate()
                         .child(t.name),
@@ -3904,14 +4066,14 @@ fn render_aa_popover(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink())
                         .child("夜读 ★"),
                 )
                 .child(
                     div()
-                        .text_size(px(9.5))
+                        .text_size(gpui::rems(9.5 / 16.0))
                         .text_color(t.muted())
                         .truncate()
                         .child(name_str),
@@ -3920,7 +4082,6 @@ fn render_aa_popover(
     }
 
     let korean_book = app.store.open_book.as_ref().is_some_and(|b| b.korean);
-    let cur_font = active_reader_font(&app.reader_prefs, korean_book);
     let is_custom_active = app
         .custom_themes
         .iter()
@@ -3934,7 +4095,7 @@ fn render_aa_popover(
         .top(px(52.0))
         .right(px(14.0))
         .w(px(336.0))
-        .max_h(px(620.0))
+        .max_h(px((f32::from(viewport.height) - 72.0).max(240.0)))
         .overflow_y_scroll()
         .p(px(16.0))
         .rounded(px(12.0))
@@ -3949,7 +4110,7 @@ fn render_aa_popover(
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(gpui::rems(11.0 / 16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rth.muted())
                 .child("LAYOUT"),
@@ -4028,7 +4189,7 @@ fn render_aa_popover(
                     })
                     .border_1()
                     .border_color(if on { rth.accent() } else { rth.border() })
-                    .text_size(px(11.0))
+                    .text_size(gpui::rems(11.0 / 16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if on { rth.accent() } else { rth.muted() })
                     .child(if on { "On" } else { "Off" })
@@ -4045,7 +4206,7 @@ fn render_aa_popover(
                     .gap(px(9.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(gpui::rems(11.0 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rth.muted())
                             .child("VISUAL NOVEL"),
@@ -4058,7 +4219,7 @@ fn render_aa_popover(
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
                                     .child("Per screen"),
                             )
@@ -4124,7 +4285,7 @@ fn render_aa_popover(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
                                     .child("Keep quoted dialogue"),
                             )
@@ -4144,7 +4305,7 @@ fn render_aa_popover(
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
                                     .child("Card position"),
                             )
@@ -4191,7 +4352,7 @@ fn render_aa_popover(
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
                                     .child("Context lines"),
                             )
@@ -4229,7 +4390,7 @@ fn render_aa_popover(
                             .items_center()
                             .justify_between()
                             .gap(px(6.0))
-                            .child(div().text_size(px(12.0)).text_color(rth.text()).child(
+                            .child(div().text_size(gpui::rems(12.0 / 16.0)).text_color(rth.text()).child(
                                 if vn.typewriter {
                                     format!("Typewriter · {cps}/s")
                                 } else {
@@ -4281,7 +4442,7 @@ fn render_aa_popover(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
                                     .child("Click card or stage to advance"),
                             )
@@ -4301,7 +4462,7 @@ fn render_aa_popover(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
                                     .child("Stage illustrations"),
                             )
@@ -4321,7 +4482,7 @@ fn render_aa_popover(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
                                     .child("Speak each line & wait"),
                             )
@@ -4341,7 +4502,7 @@ fn render_aa_popover(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
                                     .child(format!("Card width · {card_w} px")),
                             )
@@ -4373,7 +4534,7 @@ fn render_aa_popover(
         })
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(gpui::rems(11.0 / 16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rth.muted())
                 .child("WORD HIGHLIGHTING"),
@@ -4424,7 +4585,7 @@ fn render_aa_popover(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.text())
                         .child(format!("Text size · {:.0} px", app.reader_font_size)),
                 )
@@ -4463,7 +4624,7 @@ fn render_aa_popover(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.text())
                         .child(format!("Popup text · {:.0} px", pop_fs)),
                 )
@@ -4496,7 +4657,7 @@ fn render_aa_popover(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.text())
                         .child(format!("Line spacing · {:.1}×", app.reader_line_height)),
                 )
@@ -4533,7 +4694,7 @@ fn render_aa_popover(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.text())
                         .child(format!("Margins · {:.1}×", app.reader_prefs.margins)),
                 )
@@ -4563,93 +4724,277 @@ fn render_aa_popover(
                         ),
                 ),
         )
-        .child(
-            div()
+        .child({
+            let slots = [
+                ReaderFontSlot::Serif,
+                ReaderFontSlot::Sans,
+                ReaderFontSlot::Kai,
+            ];
+            let mut font_section = div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rth.text())
-                        .truncate()
-                        .child(format!("Font · {cur_font}")),
-                )
+                .flex_col()
+                .gap(px(7.0))
                 .child(
                     div()
                         .flex()
-                        .flex_none()
-                        .gap(px(5.0))
+                        .items_center()
+                        .justify_between()
                         .child(
-                            r_step(
-                                "rfont-style-tog",
-                                if app.reader_prefs.sans_default {
-                                    "Sans"
-                                } else {
-                                    "Serif"
-                                },
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_prefs.sans_default = !this.reader_prefs.sans_default;
-                                this.save_reader_prefs();
-                                this.reader_pages_cache_key.clear();
-                                cx.notify();
-                            })),
+                            div()
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rth.muted())
+                                .child("FONTS"),
                         )
-                        .child(r_step("rfont-prev", "‹").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                if this.reader_fonts.is_empty() {
-                                    return;
-                                }
-                                let ko = this.store.open_book.as_ref().is_some_and(|b| b.korean);
-                                let cur = active_reader_font(&this.reader_prefs, ko);
-                                let idx = this
-                                    .reader_fonts
-                                    .iter()
-                                    .position(|f| f == &cur)
-                                    .unwrap_or(0);
-                                let prev =
-                                    (idx + this.reader_fonts.len() - 1) % this.reader_fonts.len();
-                                let picked = this.reader_fonts[prev].clone();
-                                match (ko, this.reader_prefs.sans_default) {
-                                    (true, true) => this.reader_prefs.ko_sans = Some(picked),
-                                    (true, false) => this.reader_prefs.ko_serif = Some(picked),
-                                    (false, true) => this.reader_prefs.sans = Some(picked),
-                                    (false, false) => this.reader_prefs.serif = Some(picked),
-                                }
-                                this.save_reader_prefs();
-                                this.reader_pages_cache_key.clear();
-                                cx.notify();
-                            },
+                        .child(
+                            r_track()
+                                .child(
+                                    r_seg("rfont-body-serif", "Serif", !app.reader_prefs.sans_default)
+                                        .px(px(8.0))
+                                        .h(px(22.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if this.reader_prefs.sans_default {
+                                                this.reader_prefs.sans_default = false;
+                                                this.save_reader_prefs();
+                                                this.reader_pages_cache_key.clear();
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    r_seg("rfont-body-sans", "Sans", app.reader_prefs.sans_default)
+                                        .px(px(8.0))
+                                        .h(px(22.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if !this.reader_prefs.sans_default {
+                                                this.reader_prefs.sans_default = true;
+                                                this.save_reader_prefs();
+                                                this.reader_pages_cache_key.clear();
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        ),
+                );
+
+            for slot in slots {
+                let is_open = app.reader_font_dropdown == Some(slot);
+                let want_ko = korean_book && slot != ReaderFontSlot::Kai;
+                let explicit = match (slot, korean_book) {
+                    (ReaderFontSlot::Serif, false) => app.reader_prefs.serif.as_deref(),
+                    (ReaderFontSlot::Sans, false) => app.reader_prefs.sans.as_deref(),
+                    (ReaderFontSlot::Serif, true) => app.reader_prefs.ko_serif.as_deref(),
+                    (ReaderFontSlot::Sans, true) => app.reader_prefs.ko_sans.as_deref(),
+                    (ReaderFontSlot::Kai, _) => app.reader_prefs.kai.as_deref(),
+                }
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+                let active_name =
+                    chosen_slot_font_name(&app.reader_prefs, &app.reader_fonts, slot, korean_book);
+                let default_name = default_font_for_slot(&app.reader_fonts, slot, korean_book);
+                let shown_label = app
+                    .reader_fonts
+                    .iter()
+                    .find(|f| f.name.eq_ignore_ascii_case(&active_name))
+                    .map(|f| f.label())
+                    .unwrap_or_else(|| active_name.clone());
+                let btn_hover = with_alpha(rth.muted(), 0.16);
+                let item_hover = with_alpha(rth.muted(), 0.16);
+                let item_active_bg = with_alpha(rth.accent(), 0.16);
+
+                let mut row_wrap = div().flex().flex_col().gap(px(4.0)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id(("rfont-lbl", slot as usize))
+                                .w(px(68.0))
+                                .flex_none()
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .text_color(rth.subtle())
+                                .when(slot == ReaderFontSlot::Kai, |d| {
+                                    d.tooltip(tip(
+                                        "For Kai (楷), Fangsong (仿宋), and Chinese emphasis",
+                                        app_th.dark,
+                                    ))
+                                })
+                                .child(slot.label()),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("rfont-dd-{}", slot.id_suffix())))
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(28.0))
+                                .px(px(9.0))
+                                .rounded(px(7.0))
+                                .bg(rth.desk())
+                                .border_1()
+                                .border_color(if is_open { rth.accent() } else { rth.border() })
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(btn_hover))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.reader_font_dropdown =
+                                        if this.reader_font_dropdown == Some(slot) {
+                                            None
+                                        } else {
+                                            Some(slot)
+                                        };
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .text_color(rth.text())
+                                        .child(shown_label),
+                                )
+                                .child(icon(
+                                    if is_open {
+                                        Icon::CaretUp
+                                    } else {
+                                        Icon::CaretDown
+                                    },
+                                    11.0,
+                                    false,
+                                    rth.muted(),
+                                )),
+                        ),
+                );
+
+                if is_open {
+                    let matching: Vec<_> = app
+                        .reader_fonts
+                        .iter()
+                        .filter(|f| f.fits(want_ko))
+                        .collect();
+                    let is_default_sel = explicit.is_none();
+                    let mut menu = div()
+                        .id(SharedString::from(format!(
+                            "rfont-menu-{}",
+                            slot.id_suffix()
                         )))
-                        .child(r_step("rfont-next", "›").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                if this.reader_fonts.is_empty() {
-                                    return;
-                                }
-                                let ko = this.store.open_book.as_ref().is_some_and(|b| b.korean);
-                                let cur = active_reader_font(&this.reader_prefs, ko);
-                                let idx = this
-                                    .reader_fonts
-                                    .iter()
-                                    .position(|f| f == &cur)
-                                    .unwrap_or(0);
-                                let next = (idx + 1) % this.reader_fonts.len();
-                                let picked = this.reader_fonts[next].clone();
-                                match (ko, this.reader_prefs.sans_default) {
-                                    (true, true) => this.reader_prefs.ko_sans = Some(picked),
-                                    (true, false) => this.reader_prefs.ko_serif = Some(picked),
-                                    (false, true) => this.reader_prefs.sans = Some(picked),
-                                    (false, false) => this.reader_prefs.serif = Some(picked),
-                                }
-                                this.save_reader_prefs();
-                                this.reader_pages_cache_key.clear();
-                                cx.notify();
-                            },
-                        ))),
-                ),
-        )
+                        .max_h(px(210.0))
+                        .overflow_y_scroll()
+                        .p(px(4.0))
+                        .rounded(px(8.0))
+                        .bg(rth.desk())
+                        .border_1()
+                        .border_color(rth.border())
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "rfont-opt-default-{}",
+                                    slot.id_suffix()
+                                )))
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .bg(if is_default_sel {
+                                    item_active_bg
+                                } else {
+                                    with_alpha(rth.desk(), 0.0)
+                                })
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(item_hover))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_reader_font(slot, None, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .font_weight(if is_default_sel {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if is_default_sel {
+                                            rth.accent()
+                                        } else {
+                                            rth.subtle()
+                                        })
+                                        .child(format!("Default ({default_name})")),
+                                )
+                                .when(is_default_sel, |d| {
+                                    d.child(icon(Icon::Check, 11.0, false, rth.accent()))
+                                }),
+                        );
+
+                    for (fi, fam) in matching.iter().enumerate() {
+                        let fam_name = fam.name.clone();
+                        let fam_label = fam.label();
+                        let selected = explicit.is_some_and(|e| e.eq_ignore_ascii_case(&fam_name));
+                        menu = menu.child(
+                            div()
+                                .id((
+                                    SharedString::from(format!(
+                                        "rfont-opt-{}",
+                                        slot.id_suffix()
+                                    )),
+                                    fi,
+                                ))
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .bg(if selected {
+                                    item_active_bg
+                                } else {
+                                    with_alpha(rth.desk(), 0.0)
+                                })
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(item_hover))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_reader_font(slot, Some(fam_name.clone()), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if selected { rth.accent() } else { rth.text() })
+                                        .child(fam_label),
+                                )
+                                .when(selected, |d| {
+                                    d.child(icon(Icon::Check, 11.0, false, rth.accent()))
+                                }),
+                        );
+                    }
+                    row_wrap = row_wrap.child(menu);
+                }
+
+                font_section = font_section.child(row_wrap);
+            }
+            font_section
+        })
         .child(
             div()
                 .flex()
@@ -4657,7 +5002,7 @@ fn render_aa_popover(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(gpui::rems(11.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.muted())
                         .child(format!(
@@ -4724,7 +5069,7 @@ fn render_tts_popover(
             .items_center()
             .justify_center()
             .cursor(CursorStyle::PointingHand)
-            .text_size(px(11.5))
+            .text_size(gpui::rems(11.5 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(if primary {
                 if rth.dark {
@@ -4764,12 +5109,12 @@ fn render_tts_popover(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(gpui::rems(11.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.muted())
                         .child("READ ALOUD"),
                 )
-                .child(div().text_size(px(11.0)).text_color(rth.accent()).child(
+                .child(div().text_size(gpui::rems(11.0 / 16.0)).text_color(rth.accent()).child(
                     if src == crate::tts_engine::TtsSource::Local {
                         if let Some(ref did) = app.tts.config.local_designed {
                             app.tts
@@ -4877,7 +5222,7 @@ fn render_tts_popover(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(rth.text())
                         .child(format!("Speed · {spd:.2}× (pitch-preserved)")),
                 )
@@ -4918,7 +5263,7 @@ fn render_tts_popover(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(gpui::rems(10.5 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.muted())
                         .child("PRE-GENERATE & AUDIOBOOK"),
@@ -4961,7 +5306,7 @@ fn render_tts_popover(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(11.0))
+                                    .text_size(gpui::rems(11.0 / 16.0))
                                     .text_color(if err.is_some() {
                                         app_th.red_ink
                                     } else {
@@ -5069,7 +5414,7 @@ fn render_reader_context_menu(
             .gap(px(8.0))
             .cursor(CursorStyle::PointingHand)
             .hover(|s| s.bg(with_alpha(rth.accent(), 0.14)))
-            .text_size(px(12.5))
+            .text_size(gpui::rems(12.5 / 16.0))
             .text_color(rth.text())
             .child(icon(ic, 14.0, false, rth.subtle()))
             .child(lbl)
@@ -5798,7 +6143,7 @@ fn render_lookup_popup(
                     .py(px(2.0))
                     .rounded(px(999.0))
                     .bg(with_alpha(rth.muted(), if rth.dark { 0.16 } else { 0.12 }))
-                    .text_size(px(11.0))
+                    .text_size(gpui::rems(11.0 / 16.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rth.subtle())
                     .tooltip(tip(
@@ -5877,7 +6222,7 @@ fn render_lookup_popup(
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(div().text_size(px(11.5)).text_color(rth.subtle()).child(
+                .child(div().text_size(gpui::rems(11.5 / 16.0)).text_color(rth.subtle()).child(
                     "Not in your dictionaries. Enter an optional reading & definition for Anki:",
                 ));
             if app.popup_unlisted_word == g.book_word {
@@ -5956,7 +6301,7 @@ fn render_lookup_popup(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.5))
+                .text_size(gpui::rems(11.5 / 16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rth.subtle())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -6538,7 +6883,7 @@ fn render_vn_backlog_drawer(
                         .gap(px(3.0))
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(gpui::rems(10.5 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if is_cur { rth.accent() } else { rth.muted() })
                                 .child(if is_cur {
@@ -6644,12 +6989,12 @@ fn render_vn_backlog_drawer(
                                 .gap(px(8.0))
                                 .child(
                                     div()
-                                        .text_size(px(14.5))
+                                        .text_size(gpui::rems(14.5 / 16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rth.text())
                                         .child("Backlog"),
                                 )
-                                .child(div().text_size(px(11.5)).text_color(rth.muted()).child(
+                                .child(div().text_size(gpui::rems(11.5 / 16.0)).text_color(rth.muted()).child(
                                     format!(
                                         "{total_shown} {} · click any line to jump",
                                         if total_shown == 1 { "line" } else { "lines" }

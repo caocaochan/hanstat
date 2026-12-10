@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
@@ -243,7 +245,11 @@ internal fun LivePlaybackControls(
                 onClick = onPlayPause,
             )
             GlyphButton(Glyph.Next, "Next sentence", state.sentenceIndex + 1 < state.totalSentences, onClick = onNext)
-            TextButton(onClick = onSettings, modifier = Modifier.weight(1f)) {
+            TextButton(
+                onClick = onSettings,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp),
+            ) {
                 val statusText = buildString {
                     append(if (state.loading) "Loading…" else state.sourceLabel.ifBlank { "Read aloud" })
                     if (state.totalSentences > 0) {
@@ -253,7 +259,7 @@ internal fun LivePlaybackControls(
                         append(" · ${state.speed.toString().removeSuffix(".0")}×")
                     }
                 }
-                Text(statusText, color = p.accentText, maxLines = 1)
+                Text(statusText, color = p.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             GlyphButton(Glyph.Close, "Stop read aloud", onClick = onStop)
         }
@@ -276,8 +282,12 @@ internal fun PreviewPlaybackControls(
         GlyphButton(Glyph.Previous, "Previous sentence", hasPrevious, onClick = onPrevious)
         GlyphButton(if (playing) Glyph.Pause else Glyph.Play, if (playing) "Pause preview" else "Resume preview", onClick = onPlayPause)
         GlyphButton(Glyph.Next, "Next sentence", hasNext, onClick = onNext)
-        TextButton(onClick = onSettings, modifier = Modifier.weight(1f)) {
-            Text("Sample playback", color = p.accentText, maxLines = 1)
+        TextButton(
+            onClick = onSettings,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 4.dp),
+        ) {
+            Text("Sample playback", color = p.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         GlyphButton(Glyph.Close, "Stop preview", onClick = onStop)
     }

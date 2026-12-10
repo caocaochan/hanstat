@@ -41,6 +41,45 @@ impl Drop for Advertiser {
     }
 }
 
+fn send_announcement_on_all_interfaces(
+    socket: &UdpSocket,
+    dest: SocketAddrV4,
+    device_id: &str,
+    port: u16,
+    ttl: u32,
+) {
+    let ips = private_ipv4s();
+    if ips.is_empty() {
+        return;
+    }
+    let mut sent_any = false;
+    for &ip in &ips {
+        // Advertise this interface's own IP first (followed by other private LAN IPs)
+        // and send the multicast packet explicitly out this interface so an active VPN
+        // default route does not swallow LAN mDNS packets.
+        let mut ordered = Vec::with_capacity(ips.len());
+        ordered.push(ip);
+        for &other in &ips {
+            if other != ip {
+                ordered.push(other);
+            }
+        }
+        let pkt = build_announcement(device_id, port, &ordered, ttl);
+        // Binding an ephemeral UDP socket to `ip` forces the OS to transmit multicast
+        // packets out that specific LAN interface rather than a VPN default route.
+        if let Ok(tx) = UdpSocket::bind(SocketAddrV4::new(ip, 0)) {
+            let _ = tx.set_multicast_ttl_v4(255);
+            if tx.send_to(&pkt, dest).is_ok() {
+                sent_any = true;
+            }
+        }
+    }
+    if !sent_any {
+        let pkt = build_announcement(device_id, port, &ips, ttl);
+        let _ = socket.send_to(&pkt, dest);
+    }
+}
+
 fn run_mdns(device_id: &str, port: u16, stop: &AtomicBool) {
     let dest = SocketAddrV4::new(MDNS_ADDR, MDNS_PORT);
     // Try listening on UDP 5353 to answer active queries; if the OS mDNS daemon holds it
@@ -48,6 +87,9 @@ fn run_mdns(device_id: &str, port: u16, stop: &AtomicBool) {
     let (socket, listening) =
         match UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)) {
             Ok(sock) => {
+                for ip in private_ipv4s() {
+                    let _ = sock.join_multicast_v4(&MDNS_ADDR, &ip);
+                }
                 let _ = sock.join_multicast_v4(&MDNS_ADDR, &Ipv4Addr::UNSPECIFIED);
                 let _ = sock.set_multicast_ttl_v4(255);
                 let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
@@ -67,47 +109,71 @@ fn run_mdns(device_id: &str, port: u16, stop: &AtomicBool) {
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if now.duration_since(last_announce) >= ANNOUNCE_INTERVAL {
-            let ips = private_ipv4s();
-            if !ips.is_empty() {
-                let pkt = build_announcement(device_id, port, &ips, TTL_SECONDS);
-                let _ = socket.send_to(&pkt, dest);
-            }
+            send_announcement_on_all_interfaces(&socket, dest, device_id, port, TTL_SECONDS);
             last_announce = now;
         }
         if listening {
             if let Ok((n, _)) = socket.recv_from(&mut buf)
                 && is_yedu_query(&buf[..n], device_id)
             {
-                let ips = private_ipv4s();
-                if !ips.is_empty() {
-                    let pkt = build_announcement(device_id, port, &ips, TTL_SECONDS);
-                    let _ = socket.send_to(&pkt, dest);
-                }
+                send_announcement_on_all_interfaces(&socket, dest, device_id, port, TTL_SECONDS);
             }
         } else {
             std::thread::sleep(Duration::from_millis(400));
         }
     }
     // Send goodbye packet (TTL = 0) so Android's NsdManager drops the service promptly.
-    let ips = private_ipv4s();
-    if !ips.is_empty() {
-        let goodbye = build_announcement(device_id, port, &ips, 0);
-        let _ = socket.send_to(&goodbye, dest);
-    }
+    send_announcement_on_all_interfaces(&socket, dest, device_id, port, 0);
+}
+
+fn is_virtual_or_vpn_iface(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    [
+        "protun",
+        "proton",
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "virtual",
+        "vmware",
+        "vbox",
+        "docker",
+        "tailscale",
+        "wireguard",
+        "nordlynx",
+        "zerotier",
+        "utun",
+        "wg",
+        "tun",
+        "tap",
+        "loopback",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
 }
 
 fn private_ipv4s() -> Vec<Ipv4Addr> {
-    let mut ips: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|iface| match iface.ip() {
-            std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
-            _ => None,
-        })
-        .collect();
-    ips.sort();
-    ips.dedup();
-    ips
+    let mut physical = Vec::new();
+    let mut virtual_ips = Vec::new();
+    for iface in if_addrs::get_if_addrs().unwrap_or_default() {
+        if let std::net::IpAddr::V4(ip) = iface.ip()
+            && ip.is_private()
+        {
+            if is_virtual_or_vpn_iface(&iface.name) {
+                virtual_ips.push(ip);
+            } else {
+                physical.push(ip);
+            }
+        }
+    }
+    physical.sort();
+    physical.dedup();
+    if !physical.is_empty() {
+        return physical;
+    }
+    virtual_ips.sort();
+    virtual_ips.dedup();
+    virtual_ips
 }
 
 fn encode_dns_name(out: &mut Vec<u8>, name: &str) {

@@ -1,5 +1,29 @@
 # Changelog
 
+## [2026.12.10.02] - 2026-12-10
+
+### Added
+
+- **Three style font dropdowns with CJK/Korean-only scanning.** Replaced the Reader **Aa** single font cycler with a **Serif / Sans** body selector and three dropdowns (**Serif**, **Sans-serif**, **Kai**). Fonts are discovered by inspecting OpenType `cmap`/`name` tables across Windows, macOS, and Linux font folders (including `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts`, `~/.fonts`, and Flatpak host font dirs), listing only Chinese/Korean-capable fonts and loading user-installed fonts on demand.
+- **Linux client-side window decorations & resizing.** Added Minimize, Maximize/Restore, and Close caption buttons to both the main toolbar and Reader bar on Linux when running with client-side decorations, along with right-click titlebar window menus, 8-way perimeter resize edges, and clean exit when closing the last window.
+- **Mark as read controls in Library & Book overview.** Added labeled **Mark read / Read** toggle buttons in **Library › Books**, **Library › Reading Path**, and the **Book Analysis** header.
+
+### Changed
+
+- **Direct column-header sorting & full-row book hover in Library.** Removed the redundant sort button strip in **Library › Books** in favour of clicking column headers directly (`▲`/`▼`), and made entire book rows show a pointing-hand cursor and open Book details on click (while preserving checkbox, custom-field, **Mark read**, and **Read** controls).
+- **Unified scrolling in the Reader `Aa` popover.** Removed the nested scroll area around the theme swatches and matched the popover height to the window viewport so the entire **Aa** menu scrolls as one container.
+- **Android LAN Wi-Fi sync & QR pairing improvements.** Improved LAN interface selection, mDNS discovery, and QR code pairing controls in the Sync modal.
+
+### Fixed
+
+- **Windows window close, maximize/restore toggle, resizing, and geometry persistence.** Removed `track_focus` from the full-window root element (which was calling `prevent_default()` and swallowing `WM_NCLBUTTONDOWN` for caption controls, titlebar drag, and resize edges), added Windows caption controls to the Reader bar, and persisted restored normal bounds alongside maximized state across restarts.
+- **Interface scale across the entire desktop UI.** Converted hardcoded pixel font sizes and icon/control heights to `rems` / scaled units so changing **Interface scale** scales the whole main frame on Windows, macOS, and Linux.
+- **Linux taskbar UTF-8 app title.** Set `app_id` and explicitly called `set_window_title("夜读")` after window creation so X11 sets `_NET_WM_NAME` (`UTF8_STRING`) instead of mojibake Latin-1 `WM_NAME`.
+- **Pre-overhaul custom reader themes.** Loaded custom themes before resolving the saved reader theme on startup and hardened custom theme JSON parsing (BOM stripping, per-entry fallback, and `custom-` ID normalisation).
+- **Missing Reading Activity statistics restored.** Restored the Daily goal / Goal streak / Goal met tile, Books finished tile, Listening tile, period-aware Reading speed & Longest streak cards, and the full **Books read in the reader** table in **Library › Statistics › Reading activity**.
+- **Mascot click-to-speak & drag-and-drop.** Wired pointer up/move directly on the occluded mascot sprite so clicking plays voice lines and opens the speech bubble reliably while dragging repositions the mascot cleanly.
+- **Android continuous-scroll text clipping & duplicate playback controls.** Clipped `ReaderViewport` / `NativePageView` drawing strictly to bounds with opaque non-overlay reader bars so text never overlaps top/bottom controls, and hid the redundant top-bar Play icon while live audio controls are shown at the bottom.
+
 ## [2026.12.10.01] - 2026-12-10
 
 ### Added

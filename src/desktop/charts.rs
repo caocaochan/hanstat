@@ -210,7 +210,7 @@ pub fn activity_heatmap_interactive(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .text_size(px(11.0))
+        .text_size(gpui::rems(11.0 / 16.0))
         .text_color(th.muted)
         .child("Less");
     let level_tips = [
@@ -272,7 +272,7 @@ pub fn activity_heatmap(days: &[HeatmapDay], cell_px: f32, gap_px: f32, th: &Yed
         .flex()
         .items_center()
         .gap(px(4.0))
-        .text_size(px(11.0))
+        .text_size(gpui::rems(11.0 / 16.0))
         .text_color(th.muted)
         .child("Less");
     for lv in 0..=4 {
@@ -353,7 +353,7 @@ pub fn bar_chart(items: &[BarItem], height_px: f32, th: &YeduTheme) -> Div {
                 )
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(gpui::rems(10.5 / 16.0))
                         .text_color(th.muted)
                         .child(item.label.clone()),
                 ),
@@ -469,7 +469,7 @@ pub fn bar_chart_interactive(
 
         col = col.child(bar_el).child(
             div()
-                .text_size(px(10.5))
+                .text_size(gpui::rems(10.5 / 16.0))
                 .font_weight(if is_hov {
                     FontWeight::SEMIBOLD
                 } else {
@@ -581,7 +581,7 @@ pub fn coverage_curve(
                 .absolute()
                 .top(px(8.0))
                 .left(px(4.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child("100%"),
         )
@@ -590,7 +590,7 @@ pub fn coverage_curve(
                 .absolute()
                 .bottom(px(22.0))
                 .left(px(8.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child("0%"),
         )
@@ -602,7 +602,7 @@ pub fn coverage_curve(
                 .right(px(14.0))
                 .flex()
                 .gap(px(10.0))
-                .text_size(px(10.5))
+                .text_size(gpui::rems(10.5 / 16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .tooltip(rich_tip(
                     "Reading comprehension thresholds",
@@ -769,7 +769,7 @@ pub fn scatter_plot_interactive(
                 .absolute()
                 .top(px(8.0))
                 .left(px(4.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child("100%"),
         )
@@ -778,7 +778,7 @@ pub fn scatter_plot_interactive(
                 .absolute()
                 .bottom(px(16.0))
                 .left(px(6.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child("60%"),
         );
@@ -872,7 +872,7 @@ pub fn scatter_plot(dots: Vec<ScatterDot>, height_px: f32, th: &YeduTheme) -> Di
                 .absolute()
                 .top(px(8.0))
                 .left(px(4.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child("100%"),
         )
@@ -881,7 +881,7 @@ pub fn scatter_plot(dots: Vec<ScatterDot>, height_px: f32, th: &YeduTheme) -> Di
                 .absolute()
                 .bottom(px(18.0))
                 .left(px(8.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child("60%"),
         )
@@ -961,7 +961,7 @@ pub fn stacked_bar(segments: &[(String, u64, Hsla)], th: &YeduTheme) -> Div {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(px(12.0))
+                .text_size(gpui::rems(12.0 / 16.0))
                 .tooltip(rich_tip(label.clone(), lines, None, th.dark))
                 .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(*color))
                 .child(
@@ -1534,7 +1534,7 @@ pub fn running_total_chart(
                     with_alpha(th.base, 0.72)
                 })
                 .when(clickable, |d| d.cursor(CursorStyle::PointingHand))
-                .text_size(px(11.0))
+                .text_size(gpui::rems(11.0 / 16.0))
                 .font_weight(if is_hi {
                     FontWeight::SEMIBOLD
                 } else {
@@ -1574,7 +1574,7 @@ pub fn running_total_chart(
                 .absolute()
                 .right(px(8.0))
                 .top(px(top_y))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child(fmt_compact_count(yt)),
         );
@@ -1594,7 +1594,7 @@ pub fn running_total_chart(
                 .absolute()
                 .left(gpui::relative(fx.clamp(0.0, 0.92)))
                 .top(px(5.0))
-                .text_size(px(10.5))
+                .text_size(gpui::rems(10.5 / 16.0))
                 .text_color(th.muted)
                 .child(lbl),
         );
@@ -1696,7 +1696,7 @@ pub fn running_total_chart(
                         .flex_none()
                         .pr(px(8.0))
                         .text_right()
-                        .text_size(px(10.5))
+                        .text_size(gpui::rems(10.5 / 16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(th.muted)
                         .child("Books"),
@@ -1793,7 +1793,7 @@ pub fn speed_trend_chart(
                 .absolute()
                 .top(px(6.0))
                 .left(px(4.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child(top_lbl),
         )
@@ -1802,7 +1802,7 @@ pub fn speed_trend_chart(
                 .absolute()
                 .top(px(height_px * 0.45))
                 .left(px(4.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child(mid_lbl),
         )
@@ -1811,7 +1811,7 @@ pub fn speed_trend_chart(
                 .absolute()
                 .bottom(px(14.0))
                 .left(px(8.0))
-                .text_size(px(10.0))
+                .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
                 .child("0"),
         )

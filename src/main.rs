@@ -10,6 +10,8 @@ mod charts;
 mod components;
 #[path = "desktop/dict_popup.rs"]
 mod dict_popup;
+#[path = "desktop/fonts.rs"]
+mod fonts;
 #[path = "desktop/gloss.rs"]
 mod gloss;
 #[path = "desktop/icons.rs"]
@@ -42,7 +44,9 @@ mod views;
 mod vn;
 
 use crate::app::{Route, YeduApp};
-use crate::store::{load_window_geometry, persist_window_bounds};
+use crate::store::{
+    MIN_WINDOW_H, MIN_WINDOW_W, load_window_geometry, persist_window_bounds,
+};
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
     point, prelude::*, px, size,
@@ -78,16 +82,24 @@ fn main() -> std::process::ExitCode {
 
         let saved = load_window_geometry();
         let win_size = size(
-            px(saved.width.clamp(820.0, 3840.0)),
-            px(saved.height.clamp(560.0, 2400.0)),
+            px(saved.width.clamp(MIN_WINDOW_W, 3840.0)),
+            px(saved.height.clamp(MIN_WINDOW_H, 2400.0)),
         );
-        let bounds = match (saved.x, saved.y) {
-            (Some(x), Some(y))
-                if (-1600.0..=7680.0).contains(&x) && (-200.0..=4320.0).contains(&y) =>
-            {
-                Bounds::new(point(px(x), px(y)), win_size)
+        let (display_id, bounds) = match (saved.x, saved.y) {
+            (Some(x), Some(y)) => {
+                let candidate = Bounds::new(point(px(x), px(y)), win_size);
+                let center = candidate.center();
+                if let Some(display) = cx
+                    .displays()
+                    .into_iter()
+                    .find(|d| d.bounds().contains(&center))
+                {
+                    (Some(display.id()), candidate)
+                } else {
+                    (None, Bounds::centered(None, win_size, cx))
+                }
             }
-            _ => Bounds::centered(None, win_size, cx),
+            _ => (None, Bounds::centered(None, win_size, cx)),
         };
         let window_bounds = if saved.maximized {
             WindowBounds::Maximized(bounds)
@@ -97,8 +109,10 @@ fn main() -> std::process::ExitCode {
 
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
-            window_min_size: Some(size(px(820.0), px(560.0))),
+            display_id,
+            window_min_size: Some(size(px(MIN_WINDOW_W), px(MIN_WINDOW_H))),
             window_decorations: Some(WindowDecorations::Client),
+            app_id: Some("io.github.caocaochan.hanstat".to_owned()),
             titlebar: Some(TitlebarOptions {
                 title: Some("夜读".into()),
                 appears_transparent: true,
@@ -109,9 +123,13 @@ fn main() -> std::process::ExitCode {
 
         let handle = cx
             .open_window(options, |window, cx| {
+                // Explicitly set the window title after creation so GPUI's X11 backend
+                // writes `_NET_WM_NAME` (`UTF8_STRING`) instead of only Latin-1 `WM_NAME`.
+                window.set_window_title("夜读");
                 let app_entity = cx.new(|cx| {
-                    let app = YeduApp::new(initial_route, cx);
+                    let mut app = YeduApp::new(initial_route, cx);
                     app.focus_handle.focus(window);
+                    app.attach_window_observers(window, saved.maximized, cx);
                     app
                 });
                 let app_for_close = app_entity.clone();
@@ -149,6 +167,13 @@ fn main() -> std::process::ExitCode {
             .expect("open 夜读 GPUI window");
 
         let _ = handle;
+        #[cfg(target_os = "linux")]
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
     hanstat::reading_stats::flush();

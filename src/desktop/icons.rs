@@ -4,7 +4,7 @@
 //! families, completely preventing raw Private-Use-Area glyph leakage into
 //! prose strings.
 
-use gpui::{App, Div, Hsla, SharedString, div, prelude::*, px};
+use gpui::{App, Div, Hsla, SharedString, div, prelude::*};
 use std::borrow::Cow;
 
 static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
@@ -50,117 +50,6 @@ pub fn cjk_sans_fallbacks(korean: bool) -> gpui::FontFallbacks {
         &["Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR"]
     };
     gpui::FontFallbacks::from_fonts(list.iter().map(|s| (*s).to_owned()).collect())
-}
-
-/// Scan installed system + bundled fonts suitable for Chinese/Korean reading,
-/// putting the highest-quality literary & CJK sans/serif families first.
-pub fn scan_reader_fonts(cx: &App) -> Vec<String> {
-    let all = cx.text_system().all_font_names();
-    let preferred = [
-        FONT_LITERARY,
-        "Microsoft YaHei",
-        "Microsoft JhengHei",
-        "SimSun",
-        "NSimSun",
-        "KaiTi",
-        "FangSong",
-        "SimHei",
-        "DengXian",
-        "Source Han Serif SC",
-        "Source Han Serif TC",
-        "Source Han Sans SC",
-        "Noto Serif CJK SC",
-        "Noto Sans CJK SC",
-        "PingFang SC",
-        "Songti SC",
-        "Kaiti SC",
-        "Malgun Gothic",
-        "Batang",
-        "Gungsuh",
-        "Gowun Batang",
-        "Nanum Myeongjo",
-        "Nanum Gothic",
-        "Noto Serif KR",
-        "Noto Sans KR",
-    ];
-    let mut out: Vec<String> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    // Always ensure bundled LXGW WenKai is first
-    out.push(FONT_LITERARY.to_owned());
-    seen.insert(FONT_LITERARY.to_lowercase());
-
-    for &pref in &preferred {
-        if let Some(found) = all.iter().find(|f| f.eq_ignore_ascii_case(pref))
-            && seen.insert(found.to_lowercase())
-        {
-            out.push(found.clone());
-        }
-    }
-    // Include any other installed CJK / Song / Kai / Ming / Gothic / Serif fonts
-    let keywords = [
-        "cjk", "han", "song", "kai", "ming", "hei", "yahei", "jheng", "fang", "wenkai", "noto",
-        "source", "batang", "nanum", "gowun", "malgun", "maru", "serif", "georgia",
-    ];
-    for f in all {
-        let low = f.to_lowercase();
-        if !low.starts_with('@') && keywords.iter().any(|k| low.contains(k)) && seen.insert(low) {
-            out.push(f);
-        }
-    }
-    out
-}
-
-/// Resolve the active reader font family from `reader.json` preferences.
-pub fn active_reader_font(prefs: &crate::reader_state::ReaderPrefs, korean: bool) -> String {
-    if korean {
-        if prefs.sans_default {
-            prefs
-                .ko_sans
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    if cfg!(windows) {
-                        "Malgun Gothic".to_owned()
-                    } else if cfg!(target_os = "macos") {
-                        "Apple SD Gothic Neo".to_owned()
-                    } else {
-                        "Noto Sans CJK KR".to_owned()
-                    }
-                })
-        } else {
-            prefs
-                .ko_serif
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    if cfg!(windows) {
-                        "Batang".to_owned()
-                    } else {
-                        FONT_LITERARY.to_owned()
-                    }
-                })
-        }
-    } else if prefs.sans_default {
-        prefs
-            .sans
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                if cfg!(windows) {
-                    "Microsoft YaHei".to_owned()
-                } else if cfg!(target_os = "macos") {
-                    "PingFang SC".to_owned()
-                } else {
-                    "Noto Sans CJK SC".to_owned()
-                }
-            })
-    } else {
-        prefs
-            .serif
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| FONT_LITERARY.to_owned())
-    }
 }
 
 /// Register bundled Inter, LXGW WenKai, and Phosphor icon fonts into GPUI.
@@ -305,8 +194,8 @@ pub fn icon(which: Icon, size_px: f32, filled: bool, color: Hsla) -> Div {
         .justify_center()
         .flex_none()
         .font_family(SharedString::from(family))
-        .text_size(px(size_px))
-        .line_height(px(size_px))
+        .text_size(gpui::rems(size_px / 16.0))
+        .line_height(gpui::rems(size_px / 16.0))
         .text_color(color)
         .child(which.glyph())
 }

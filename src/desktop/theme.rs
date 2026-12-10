@@ -245,7 +245,7 @@ impl YeduTheme {
     }
 
     pub fn with_scale(mut self, scale: f32) -> Self {
-        self.ui_scale = scale.clamp(0.85, 1.40);
+        self.ui_scale = scale.clamp(0.75, 1.50);
         self
     }
 
@@ -701,10 +701,89 @@ pub fn custom_themes_path() -> std::path::PathBuf {
 }
 
 pub fn load_custom_themes() -> Vec<CustomThemeSpec> {
-    std::fs::read_to_string(custom_themes_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<CustomThemeSpec>>(&s).ok())
-        .unwrap_or_default()
+    let Ok(raw) = std::fs::read_to_string(custom_themes_path()) else {
+        return Vec::new();
+    };
+    let text = raw.trim_start_matches('\u{feff}');
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(text)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let spec = if let Ok(s) = serde_json::from_value::<CustomThemeSpec>(item.clone()) {
+            s
+        } else if let Some(obj) = item.as_object() {
+            // Tolerate partial / legacy entries (e.g. shorter `words` arrays) instead of dropping all themes.
+            let mut d = CustomThemeSpec::default();
+            let get = |k: &str| obj.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+            if let Some(v) = get("id") {
+                d.id = v;
+            }
+            if let Some(v) = get("name") {
+                d.name = v;
+            }
+            if let Some(v) = get("page") {
+                d.page = v;
+            }
+            if let Some(v) = get("desk") {
+                d.desk = v;
+            }
+            if let Some(v) = get("bar") {
+                d.bar = v;
+            }
+            if let Some(v) = get("ink") {
+                d.ink = v;
+            }
+            if let Some(v) = get("text") {
+                d.text = v;
+            }
+            if let Some(v) = get("subtle") {
+                d.subtle = v;
+            }
+            if let Some(v) = get("muted") {
+                d.muted = v;
+            }
+            if let Some(v) = get("accent") {
+                d.accent = v;
+            }
+            if let Some(v) = get("yellow") {
+                d.yellow = v;
+            }
+            if let Some(v) = get("cyan") {
+                d.cyan = v;
+            }
+            if let Some(v) = get("red") {
+                d.red = v;
+            }
+            if let Some(v) = get("orange") {
+                d.orange = v;
+            }
+            if let Some(arr) = obj.get("words").and_then(|v| v.as_array()) {
+                for (i, v) in arr.iter().take(5).enumerate() {
+                    if let Some(s) = v.as_str() {
+                        d.words[i] = s.to_owned();
+                    }
+                }
+            }
+            d
+        } else {
+            continue;
+        };
+        let mut normalized = spec;
+        if !normalized.id.starts_with("custom-") {
+            normalized.id = if normalized.id.trim().is_empty() {
+                make_custom_theme_id(&out, &normalized.name)
+            } else {
+                format!("custom-{}", normalized.id)
+            };
+        }
+        if normalized.name.trim().is_empty() {
+            normalized.name = "Custom".to_owned();
+        }
+        out.push(normalized);
+    }
+    out
 }
 
 pub fn save_custom_themes(themes: &[CustomThemeSpec]) -> Result<(), String> {

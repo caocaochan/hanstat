@@ -227,7 +227,7 @@ pub fn icon_button(
         .bg(bg)
         .cursor(CursorStyle::PointingHand)
         .hover(move |s| s.bg(hover_bg).text_color(text_hover))
-        .child(icon(which, 16.0 * th.ui_scale, active, fg));
+        .child(icon(which, 16.0, active, fg));
 
     if let Some(dot) = dot_color {
         el = el.child(
@@ -306,7 +306,7 @@ pub fn sub_tab(
                 } else {
                     with_alpha(th.surface0, 0.80)
                 })
-                .text_size(px(11.0))
+                .text_size(gpui::rems(11.0 / 16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if selected { th.mauve_ink } else { th.muted })
                 .child(count),
@@ -372,10 +372,10 @@ pub fn segmented_item(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(26.0))
-        .px(px(12.0))
+        .h(th.sz(26.0))
+        .px(th.sz(12.0))
         .rounded(px(6.5))
-        .text_size(px(12.5))
+        .text_size(gpui::rems(12.5 / 16.0))
         .font_weight(if selected {
             FontWeight::SEMIBOLD
         } else {
@@ -460,7 +460,7 @@ pub fn difficulty_pill(d: Difficulty, th: &YeduTheme) -> Div {
         .bg(fill)
         .border_1()
         .border_color(border)
-        .text_size(px(11.5))
+        .text_size(gpui::rems(11.5 / 16.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(text)
         .child(label)
@@ -477,7 +477,7 @@ pub fn pill_badge(label: impl Into<SharedString>, tint: Hsla, ink: Hsla, dark: b
         .bg(with_alpha(tint, if dark { 0.16 } else { 0.12 }))
         .border_1()
         .border_color(with_alpha(tint, if dark { 0.32 } else { 0.26 }))
-        .text_size(px(11.0))
+        .text_size(gpui::rems(11.0 / 16.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ink)
         .child(label.into())
@@ -494,7 +494,7 @@ pub fn keycap(label: impl Into<SharedString>, th: &YeduTheme) -> Div {
         .bg(th.crust)
         .border_1()
         .border_color(th.surface1)
-        .text_size(px(10.5))
+        .text_size(gpui::rems(10.5 / 16.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(th.muted)
         .child(label.into())
@@ -503,7 +503,7 @@ pub fn keycap(label: impl Into<SharedString>, th: &YeduTheme) -> Div {
 /// Uppercase editorial kicker label (`CONTINUE READING`).
 pub fn kicker(label: impl Into<SharedString>, color: Hsla) -> Div {
     div()
-        .text_size(px(11.0))
+        .text_size(gpui::rems(11.0 / 16.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
         .child(label.into())
@@ -642,7 +642,7 @@ pub fn menu_row(
         .px(px(10.0))
         .rounded(px(7.0))
         .cursor(CursorStyle::PointingHand)
-        .text_size(px(13.0))
+        .text_size(gpui::rems(13.0 / 16.0))
         .text_color(text_c)
         .hover(move |s| s.bg(hover_bg));
 
@@ -744,7 +744,7 @@ impl gpui::Render for YeduTooltip {
             .child(
                 div()
                     .w_full()
-                    .text_size(px(12.0))
+                    .text_size(gpui::rems(12.0 / 16.0))
                     .font_weight(if self.lines.is_empty() && self.hint.is_none() {
                         FontWeight::MEDIUM
                     } else {
@@ -759,7 +759,7 @@ impl gpui::Render for YeduTooltip {
             box_el = box_el.child(
                 div()
                     .w_full()
-                    .text_size(px(11.0))
+                    .text_size(gpui::rems(11.0 / 16.0))
                     .line_height(px(16.0))
                     .text_color(th.subtext1)
                     .child(line.clone()),
@@ -771,7 +771,7 @@ impl gpui::Render for YeduTooltip {
                 div()
                     .w_full()
                     .pt(px(2.0))
-                    .text_size(px(10.5))
+                    .text_size(gpui::rems(10.5 / 16.0))
                     .line_height(px(15.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(th.mauve_ink)

@@ -52,7 +52,7 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(28.0))
+                        .text_size(gpui::rems(28.0 / 16.0))
                         .line_height(px(34.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(th.text)
@@ -60,7 +60,7 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
                 )
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(gpui::rems(13.5 / 16.0))
                         .text_color(th.muted)
                         .child(date_str),
                 ),
@@ -75,7 +75,7 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
                 .py(px(6.0))
                 .rounded(px(8.0))
                 .cursor(CursorStyle::PointingHand)
-                .text_size(px(13.0))
+                .text_size(gpui::rems(13.0 / 16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(th.subtext1)
                 .hover(move |s| s.bg(th.hover_fill).text_color(th.text))
@@ -231,7 +231,7 @@ fn render_hero_card(
                         )
                         .child(
                             div()
-                                .text_size(px(22.0))
+                                .text_size(gpui::rems(22.0 / 16.0))
                                 .line_height(px(28.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
@@ -243,7 +243,7 @@ fn render_hero_card(
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
-                                .text_size(px(13.0))
+                                .text_size(gpui::rems(13.0 / 16.0))
                                 .text_color(th.subtext1)
                                 .child(format!(
                                     "{} {}",
@@ -433,7 +433,7 @@ fn render_today_card(
                             .flex()
                             .items_center()
                             .gap(px(4.0))
-                            .text_size(px(11.5))
+                            .text_size(gpui::rems(11.5 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(th.green_ink)
                             .child(icon(Icon::CheckCircle, 13.0, true, th.green_ink))
@@ -486,12 +486,12 @@ fn render_today_card(
                                 .items_center()
                                 .child(
                                     div()
-                                        .text_size(px(22.0))
+                                        .text_size(gpui::rems(22.0 / 16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(th.text)
                                         .child(format!("{mins}")),
                                 )
-                                .child(div().text_size(px(11.0)).text_color(th.muted).child("min")),
+                                .child(div().text_size(gpui::rems(11.0 / 16.0)).text_color(th.muted).child("min")),
                         )),
                 )
                 .child(
@@ -502,14 +502,14 @@ fn render_today_card(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(14.5))
+                                .text_size(gpui::rems(14.5 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
                                 .child(format!("{} chars", fmt_int(today.read_chars))),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(th.muted)
                                 .child(goal_text),
                         )
@@ -529,7 +529,7 @@ fn render_today_card(
                                 )
                                 .h(px(28.0))
                                 .px(px(10.0))
-                                .text_size(px(12.0))
+                                .text_size(gpui::rems(12.0 / 16.0))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.open_goal_modal(cx);
@@ -570,7 +570,7 @@ fn render_today_card(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(th.peach_ink)
                         .child(icon(Icon::Fire, 14.5, true, th.peach))
@@ -578,7 +578,7 @@ fn render_today_card(
                 )
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("best {best}")),
                 ),
@@ -724,7 +724,7 @@ fn render_cover_with_menu(
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
                     .hover(move |s| s.bg(btn_hover))
-                    .text_size(px(11.5))
+                    .text_size(gpui::rems(11.5 / 16.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(th.text)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -812,7 +812,7 @@ fn render_recent_shelf(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(gpui::rems(13.0 / 16.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(th.text)
                                 .truncate()
@@ -820,7 +820,7 @@ fn render_recent_shelf(
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(gpui::rems(11.5 / 16.0))
                                 .text_color(th.muted)
                                 .truncate()
                                 .child(sub),
@@ -845,14 +845,14 @@ fn render_recent_shelf(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(17.0))
+                                .text_size(gpui::rems(17.0 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
                                 .child("Recently read"),
                         )
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(gpui::rems(13.0 / 16.0))
                                 .text_color(th.muted)
                                 .child(format!("{}", recent.len())),
                         ),
@@ -867,7 +867,7 @@ fn render_recent_shelf(
                         .py(px(4.0))
                         .rounded(px(6.0))
                         .cursor(CursorStyle::PointingHand)
-                        .text_size(px(12.5))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
                         .hover(move |s| s.bg(th.hover_fill).text_color(th.text))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -908,10 +908,10 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(div().text_size(px(11.5)).text_color(th.muted).child(label))
+            .child(div().text_size(gpui::rems(11.5 / 16.0)).text_color(th.muted).child(label))
             .child(
                 div()
-                    .text_size(px(18.0))
+                    .text_size(gpui::rems(18.0 / 16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(accent)
                     .child(value),
@@ -944,7 +944,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                 .py(px(3.0))
                                 .rounded(px(6.0))
                                 .cursor(CursorStyle::PointingHand)
-                                .text_size(px(12.0))
+                                .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(th.blue_ink)
                                 .hover(move |s| s.bg(th.hover_fill))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1079,7 +1079,7 @@ fn render_empty_welcome(_app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         )
         .child(
             div()
-                .text_size(px(21.0))
+                .text_size(gpui::rems(21.0 / 16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(th.text)
                 .child(SharedString::from("Welcome to 夜读")),
@@ -1088,7 +1088,7 @@ fn render_empty_welcome(_app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
             div()
                 .max_w(px(460.0))
                 .text_center()
-                .text_size(px(13.5))
+                .text_size(gpui::rems(13.5 / 16.0))
                 .line_height(px(21.0))
                 .text_color(th.subtext1)
                 .child("Open a Chinese or Korean EPUB or TXT book to measure vocabulary coverage, plan your reading path, and read with Yomitan dictionary lookups."),

@@ -6,7 +6,7 @@
 use crate::motion;
 use crate::theme::{YeduTheme, with_alpha};
 use gpui::{
-    AnimationExt, Bounds, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit,
+    AnimationExt, Bounds, CursorStyle, Div, FontWeight, MouseButton, ObjectFit,
     PathBuilder, Pixels, RenderImage, Window, canvas, div, img, point, prelude::*, px,
 };
 use hanstat::settings::{MascotDesign, Settings};
@@ -834,12 +834,6 @@ pub fn render_mascot_overlay(
     reduce_motion: bool,
     window: &mut Window,
     th: &YeduTheme,
-    on_down: impl Fn(
-        &mut crate::app::YeduApp,
-        &MouseDownEvent,
-        &mut Window,
-        &mut gpui::Context<crate::app::YeduApp>,
-    ) + 'static,
     cx: &mut gpui::Context<crate::app::YeduApp>,
 ) -> Option<Div> {
     let cheering = mascot.cheer_until.is_some_and(|u| Instant::now() < u);
@@ -945,8 +939,8 @@ pub fn render_mascot_overlay(
             .left(px(rel_left))
             .w(px(bubble_w))
             .px(px(15.0))
-            .text_size(px(12.5))
-            .line_height(px(18.5))
+            .text_size(gpui::rems(12.5 / 16.0))
+            .line_height(gpui::rems(18.5 / 16.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(th.text)
             .child(bubble_bg)
@@ -977,14 +971,21 @@ pub fn render_mascot_overlay(
         .cursor(CursorStyle::PointingHand)
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, ev, win, cx| {
+            cx.listener(|this, ev, _, cx| {
                 cx.stop_propagation();
-                on_down(this, ev, win, cx);
+                this.begin_mascot_drag(ev);
             }),
         )
-        .on_click(|_, _, cx| {
-            cx.stop_propagation();
-        })
+        .on_mouse_move(cx.listener(|this, ev, win, cx| {
+            this.update_mascot_drag(ev, win, cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.finish_mascot_drag(cx);
+            }),
+        )
         .child(
             img(image)
                 .w(px(sprite_w))

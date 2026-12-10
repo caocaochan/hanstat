@@ -34,7 +34,7 @@ use crate::stats_engine::{
 };
 use crate::store::YeduStore;
 use crate::sync_backend::{
-    LanSyncServer, SyncConflict, disconnect_dropbox, resolve_conflict_keep_desktop,
+    LanReaderState, LanSyncServer, SyncConflict, disconnect_dropbox, resolve_conflict_keep_desktop,
     resolve_conflict_use_remote, start_dropbox_pkce_oauth, sync_dropbox_now_blocking,
 };
 use crate::text_input::TextInput;
@@ -42,9 +42,10 @@ use crate::theme::{YeduTheme, hex, with_alpha};
 use crate::tts_engine::TtsController;
 use crate::views::{book, gallery, home, library, modals, reader};
 use gpui::{
-    AnimationExt, AnyElement, Context, CursorStyle, Div, Entity, ExternalPaths, FocusHandle,
-    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    RenderImage, SharedString, Stateful, Window, div, prelude::*, px,
+    AnimationExt, AnyElement, Context, CursorStyle, Decorations, Div, Entity, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, RenderImage, ResizeEdge, SharedString, Stateful, Subscription, Window,
+    WindowControlArea, div, prelude::*, px,
 };
 use hanstat::anki::{Difficulty, Status};
 use hanstat::library_columns::FieldType;
@@ -70,6 +71,21 @@ pub enum LibraryTab {
     Books,
     Path,
     Stats,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibrarySort {
+    Recent,
+    Title,
+    Length,
+    UniqueWords,
+    Progress,
+    TimeRead,
+    Known,
+    Difficulty,
+    Style,
+    EstTime,
+    Custom(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -448,7 +464,7 @@ pub struct YeduApp {
     pub library_stats_sub: LibraryStatsSub,
     pub library_korean: bool,
     pub library_diff_filter: Option<Difficulty>,
-    pub library_sort: usize,
+    pub library_sort: LibrarySort,
     pub library_sort_asc: bool,
     pub lib_books_limit: usize,
     pub lib_columns_open: bool,
@@ -555,7 +571,8 @@ pub struct YeduApp {
     pub chart_hovered_dot: Option<usize>,
     pub chart_hovered_running_book: Option<usize>,
     pub popup_resize_drag: Option<PopupResizeDrag>,
-    pub reader_fonts: Vec<String>,
+    pub reader_fonts: Vec<crate::fonts::ReaderFontFamily>,
+    pub reader_font_dropdown: Option<crate::fonts::ReaderFontSlot>,
     pub custom_themes: Vec<crate::theme::CustomThemeSpec>,
     pub custom_theme_draft: crate::theme::CustomThemeSpec,
     pub custom_theme_editing_id: Option<String>,
@@ -654,6 +671,8 @@ pub struct YeduApp {
     pub goal_was_met: bool,
     pub goal_celebrate_until: Option<Instant>,
     pub last_saved_bounds: Option<(i32, i32, i32, i32, bool)>,
+    pub pending_initial_maximize_until: Option<Instant>,
+    pub _window_bounds_sub: Option<Subscription>,
 
     // Toast feedback
     pub toast: Option<(String, Instant)>,
@@ -790,11 +809,17 @@ impl YeduApp {
             let chars_ok = goal.chars == 0 || today.read_chars >= goal.chars;
             (goal.minutes > 0 || goal.chars > 0) && mins_ok && chars_ok
         });
+        let custom_themes = crate::theme::load_custom_themes();
         let reader_theme_id = if crate::theme::READER_THEMES
             .iter()
             .any(|t| t.id == reader_prefs.theme)
         {
             reader_prefs.theme.clone()
+        } else if let Some(ct) = custom_themes.iter().find(|t| {
+            t.id == reader_prefs.theme
+                || t.id.strip_prefix("custom-") == Some(reader_prefs.theme.as_str())
+        }) {
+            ct.id.clone()
         } else if dark_mode {
             "catppuccin-mocha".to_owned()
         } else {
@@ -879,8 +904,8 @@ impl YeduApp {
                 },
             )
         });
-        let reader_fonts = crate::icons::scan_reader_fonts(cx);
-        let custom_themes = crate::theme::load_custom_themes();
+        let mut reader_fonts = crate::fonts::scan_reader_fonts(cx);
+        crate::fonts::ensure_prefs_fonts_loaded(&reader_prefs, &mut reader_fonts, cx);
         let custom_theme_draft = crate::theme::CustomThemeSpec::default();
         let parent_for_ct = cx.entity().downgrade();
         let custom_theme_name_input = cx.new(|cx| {
@@ -964,6 +989,9 @@ impl YeduApp {
                                 app.reader_turn_epoch += 1;
                                 changed = true;
                             }
+                        }
+                        if subtick.is_multiple_of(2) && app.poll_lan_sync(cx) {
+                            changed = true;
                         }
                         if is_second {
                             if app.route == Route::Reader {
@@ -1061,7 +1089,7 @@ impl YeduApp {
             library_stats_sub: LibraryStatsSub::Collection,
             library_korean,
             library_diff_filter: None,
-            library_sort: 0,
+            library_sort: LibrarySort::Recent,
             library_sort_asc: false,
             lib_books_limit: 200,
             lib_columns_open: false,
@@ -1165,6 +1193,7 @@ impl YeduApp {
             chart_hovered_running_book: None,
             popup_resize_drag: None,
             reader_fonts,
+            reader_font_dropdown: None,
             custom_themes,
             custom_theme_draft,
             custom_theme_editing_id: None,
@@ -1257,11 +1286,159 @@ impl YeduApp {
             goal_was_met,
             goal_celebrate_until: None,
             last_saved_bounds: None,
+            pending_initial_maximize_until: None,
+            _window_bounds_sub: None,
             toast: None,
         };
         app.trigger_library_recompute(cx);
         app.startup_updates_and_whats_new(cx);
+        app.init_lan_sync_background();
         app
+    }
+
+    /// Observe native move/resize/maximize/restore events so user-chosen window geometry
+    /// (including maximized state and its restored normal size) always persists accurately.
+    pub fn attach_window_observers(
+        &mut self,
+        window: &mut Window,
+        expect_maximized: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if expect_maximized {
+            self.pending_initial_maximize_until = Some(Instant::now() + Duration::from_millis(600));
+        }
+        let sub = cx.observe_window_bounds(window, |this, window, cx| {
+            this.record_window_bounds(window);
+            cx.notify();
+        });
+        self._window_bounds_sub = Some(sub);
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
+    }
+
+    pub fn record_window_bounds(&mut self, window: &Window) {
+        let snap = crate::store::window_bounds_snapshot(window);
+        if snap.2 < 300 || snap.3 < 240 {
+            return;
+        }
+        if let Some(deadline) = self.pending_initial_maximize_until {
+            if snap.4 {
+                self.pending_initial_maximize_until = None;
+            } else if Instant::now() < deadline {
+                // Ignore the transient pre-SW_MAXIMIZE normal placement on startup so we don't
+                // clobber `maximized: true` before Windows finishes maximizing asynchronously.
+                return;
+            } else {
+                self.pending_initial_maximize_until = None;
+            }
+        }
+        if self.last_saved_bounds != Some(snap) {
+            self.last_saved_bounds = Some(snap);
+            crate::store::persist_window_bounds(window);
+        }
+    }
+
+    fn lan_reader_state(&self) -> LanReaderState {
+        LanReaderState {
+            layout: self.reader_layout,
+            theme_id: self.reader_theme_id.clone(),
+            font_size: self.reader_font_size,
+            line_height: self.reader_line_height,
+            prefs: self.reader_prefs.clone(),
+        }
+    }
+
+    pub fn init_lan_sync_background(&mut self) {
+        if self.lan_server.is_some() {
+            return;
+        }
+        match LanSyncServer::start_background() {
+            Ok(srv) => {
+                self.lan_error = None;
+                self.lan_server = Some(srv);
+            }
+            Err(e) => {
+                self.lan_error = Some(e);
+            }
+        }
+    }
+
+    pub fn poll_lan_sync(&mut self, cx: &mut Context<Self>) -> bool {
+        let reader_state = self.lan_reader_state();
+        let outcome = match self.lan_server.as_mut() {
+            Some(srv) => srv.poll(&mut self.store, &reader_state),
+            None => return false,
+        };
+        if !outcome.changed {
+            return false;
+        }
+        if !outcome.resolved_conflict_ids.is_empty() {
+            self.sync_conflicts
+                .retain(|c| !outcome.resolved_conflict_ids.contains(&c.book_id));
+        }
+        for c in outcome.new_conflicts {
+            if let Some(existing) = self
+                .sync_conflicts
+                .iter_mut()
+                .find(|x| x.book_id == c.book_id)
+            {
+                *existing = c;
+            } else {
+                self.sync_conflicts.push(c);
+            }
+        }
+        if let Some((ps, choice)) = outcome.applied_reader_settings {
+            let mut prefs_dirty = false;
+            if choice.direction
+                && let Some(dir) = ps.direction
+            {
+                self.reader_layout = if dir.vertical {
+                    ReaderLayoutMode::Vertical
+                } else if dir.continuous_scroll {
+                    ReaderLayoutMode::ContinuousScroll
+                } else if dir.spread {
+                    ReaderLayoutMode::TwoPageSpread
+                } else {
+                    ReaderLayoutMode::SinglePage
+                };
+                prefs_dirty = true;
+            }
+            if choice.typography
+                && let Some(typo) = ps.typography
+            {
+                self.reader_font_size = f32::from(typo.font_size).clamp(12.0, 48.0);
+                self.reader_line_height =
+                    (f32::from(typo.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
+                self.reader_prefs.margins =
+                    (f32::from(typo.margins_hundredths) / 100.0).clamp(0.5, 1.8);
+                prefs_dirty = true;
+            }
+            if choice.theme
+                && let Some(th) = ps.theme
+                && !th.id.is_empty()
+            {
+                self.reader_theme_id = th.id;
+                prefs_dirty = true;
+            }
+            if prefs_dirty {
+                self.reader_pages_cache_key.clear();
+                self.save_reader_prefs();
+            }
+        }
+        if outcome.need_dict_reload {
+            self.dict_engine.reload();
+        }
+        if !outcome.import_paths.is_empty() {
+            self.enqueue_import_paths(outcome.import_paths, cx);
+        }
+        if outcome.need_recompute {
+            self.auto_refresh_done_key = None;
+            self.trigger_library_recompute(cx);
+        }
+        if let Some(msg) = outcome.toast {
+            self.push_toast(msg, cx);
+        }
+        true
     }
 
     fn startup_updates_and_whats_new(&mut self, cx: &mut Context<Self>) {
@@ -2014,10 +2191,22 @@ impl YeduApp {
     pub fn open_sync_modal(&mut self, tab: SyncTab, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.sync_tab = tab;
-        if self.lan_server.is_none() && self.lan_error.is_none() {
-            match LanSyncServer::start() {
-                Ok(srv) => self.lan_server = Some(srv),
+        if self.lan_server.is_none() {
+            match LanSyncServer::start_background() {
+                Ok(srv) => {
+                    self.lan_error = None;
+                    self.lan_server = Some(srv);
+                }
                 Err(e) => self.lan_error = Some(e),
+            }
+        }
+        if tab == SyncTab::AndroidLan {
+            let reader_state = self.lan_reader_state();
+            if let Some(srv) = self.lan_server.as_mut()
+                && srv.pairing.is_none()
+                && let Err(e) = srv.start_pairing(&self.store, &reader_state, None)
+            {
+                self.lan_error = Some(e);
             }
         }
         self.active_modal = Some(ActiveModal::Sync);
@@ -2253,13 +2442,35 @@ impl YeduApp {
     }
 
     pub fn refresh_lan_qr(&mut self, cx: &mut Context<Self>) {
+        let reader_state = self.lan_reader_state();
         if let Some(srv) = &mut self.lan_server {
-            match srv.refresh_pairing() {
+            match srv.start_pairing(&self.store, &reader_state, None) {
                 Ok(()) => {
+                    self.lan_error = None;
                     self.push_toast("Generated fresh LAN pairing QR code", cx);
                     cx.notify();
                 }
-                Err(e) => self.push_toast(format!("Refresh failed: {e}"), cx),
+                Err(e) => {
+                    self.lan_error = Some(e.clone());
+                    self.push_toast(format!("Refresh failed: {e}"), cx);
+                }
+            }
+        }
+    }
+
+    pub fn select_lan_ip(&mut self, ip: std::net::Ipv4Addr, cx: &mut Context<Self>) {
+        let reader_state = self.lan_reader_state();
+        if let Some(srv) = &mut self.lan_server {
+            match srv.start_pairing(&self.store, &reader_state, Some(ip)) {
+                Ok(()) => {
+                    self.lan_error = None;
+                    self.push_toast(format!("Switched LAN QR to {ip}"), cx);
+                    cx.notify();
+                }
+                Err(e) => {
+                    self.lan_error = Some(e.clone());
+                    self.push_toast(format!("Switch interface failed: {e}"), cx);
+                }
             }
         }
     }
@@ -4654,9 +4865,33 @@ impl YeduApp {
         self.push_toast("Pre-generating full book audio in background…", cx);
     }
 
+    pub fn set_reader_font(
+        &mut self,
+        slot: crate::fonts::ReaderFontSlot,
+        chosen: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
+        if let Some(ref name) = chosen {
+            let _ = crate::fonts::ensure_reader_font_loaded(&mut self.reader_fonts, name, cx);
+        }
+        match (slot, ko) {
+            (crate::fonts::ReaderFontSlot::Serif, false) => self.reader_prefs.serif = chosen,
+            (crate::fonts::ReaderFontSlot::Sans, false) => self.reader_prefs.sans = chosen,
+            (crate::fonts::ReaderFontSlot::Serif, true) => self.reader_prefs.ko_serif = chosen,
+            (crate::fonts::ReaderFontSlot::Sans, true) => self.reader_prefs.ko_sans = chosen,
+            (crate::fonts::ReaderFontSlot::Kai, _) => self.reader_prefs.kai = chosen,
+        }
+        self.save_reader_prefs();
+        self.reader_pages_cache_key.clear();
+        self.reader_font_dropdown = None;
+        cx.notify();
+    }
+
     pub fn close_reader_overlays(&mut self) {
         self.reader_contents_open = false;
         self.reader_aa_open = false;
+        self.reader_font_dropdown = None;
         self.reader_search_open = false;
         self.reader_stats_open = false;
         self.reader_tts_open = false;
@@ -5805,6 +6040,76 @@ impl YeduApp {
         cx.notify();
     }
 
+    pub fn begin_mascot_drag(&mut self, ev: &MouseDownEvent) {
+        let start_pos = self.store.settings.mascot_pos.unwrap_or([1.0, 1.0]);
+        self.mascot_drag = Some(MascotDragState {
+            start_mouse: (ev.position.x.into(), ev.position.y.into()),
+            start_pos,
+            moved: false,
+        });
+    }
+
+    pub fn update_mascot_drag(
+        &mut self,
+        ev: &MouseMoveEvent,
+        win: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mascot_drag.is_some() && ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_mascot_drag(cx);
+            return;
+        }
+        if let Some(drag) = &mut self.mascot_drag {
+            let mx: f32 = ev.position.x.into();
+            let my: f32 = ev.position.y.into();
+            let dx = mx - drag.start_mouse.0;
+            let dy = my - drag.start_mouse.1;
+            if dx.hypot(dy) > 6.0 {
+                drag.moved = true;
+            }
+            if drag.moved {
+                let vp = win.viewport_size();
+                let vp_w: f32 = vp.width.into();
+                let vp_h: f32 = vp.height.into();
+                let (sprite_w, sprite_h) =
+                    crate::mascot::sprite_logical_size(&self.store.settings, win.scale_factor());
+                let room_x = (vp_w - sprite_w - 36.0).max(1.0);
+                let room_y = (vp_h - sprite_h - 88.0).max(1.0);
+                let nx = (drag.start_pos[0] + dx / room_x).clamp(0.0, 1.0);
+                let ny = (drag.start_pos[1] + dy / room_y).clamp(0.0, 1.0);
+                self.store.settings.mascot_pos = Some([nx, ny]);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn finish_mascot_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.mascot_drag.take() {
+            if drag.moved {
+                let _ = self.store.settings.save();
+            } else {
+                self.mascot
+                    .on_click_for(&self.store.settings, &self.mascot_custom_lines);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::store::persist_window_bounds(window);
+        self.tts.stop();
+        self.save_reading_position();
+        self.flush_reading_session();
+        hanstat::reading_stats::flush();
+        hanstat::saver::flush();
+        hanstat::tts_core::local::shutdown();
+        hanstat::llm::shutdown();
+        window.remove_window();
+        if cfg!(target_os = "linux") {
+            cx.quit();
+        }
+    }
+
     pub fn push_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
         cx.notify();
@@ -5820,11 +6125,18 @@ impl YeduApp {
             12.0
         };
 
+        let linux_csd = cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Client { .. });
+
         let mut bar = div()
             .w_full()
             .h(th.sz(44.0))
             .pl(px(left_inset))
-            .pr(if cfg!(windows) { px(0.0) } else { px(12.0) })
+            .pr(if cfg!(windows) || linux_csd {
+                px(0.0)
+            } else {
+                px(12.0)
+            })
             .bg(th.crust)
             .border_b_1()
             .border_color(th.hairline)
@@ -5966,17 +6278,42 @@ impl YeduApp {
                 })),
             );
 
-        // Draggable spacer in the middle of the custom titlebar
-        let drag_spacer = div().id("titlebar-drag").flex_1().h_full().on_mouse_down(
-            MouseButton::Left,
-            |ev, window, _| {
-                if ev.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            },
-        );
+        // Draggable spacer in the middle of the custom titlebar.
+        // On Windows, GPUI's `WindowControlArea::Drag` returns `HTCAPTION` so dragging,
+        // Aero Snap, dragging down from maximized to restore, and double-click maximize/restore
+        // all work natively (and leaving a 5px top margin when windowed preserves `HTTOP` resize).
+        let is_max = window.is_maximized();
+        let drag_spacer = if cfg!(windows) {
+            div()
+                .flex_1()
+                .h_full()
+                .pt(if is_max { px(0.0) } else { px(5.0) })
+                .child(
+                    div()
+                        .id("titlebar-drag")
+                        .size_full()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+        } else {
+            div()
+                .flex_1()
+                .h_full()
+                .child(
+                    div()
+                        .id("titlebar-drag")
+                        .size_full()
+                        .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                            if ev.click_count == 2 {
+                                window.zoom_window();
+                            } else {
+                                window.start_window_move();
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Right, |ev, window, _| {
+                            window.show_window_menu(ev.position);
+                        }),
+                )
+        };
 
         // Right utility buttons (Theme toggle + Settings gear + Windows caption controls)
         let mut right = div()
@@ -6056,33 +6393,35 @@ impl YeduApp {
             );
 
         if cfg!(windows) {
-            let is_max = window.is_maximized();
+            // Use GPUI's native `WindowControlArea` without `.on_click` interception so
+            // `HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE` handle minimize, maximize/restore
+            // toggle (plus Windows 11 Snap Layouts), and `WM_CLOSE` (`on_window_should_close`).
             right = right
                 .child(divider_v(18.0, &th))
                 .child(
                     div()
                         .id("win-min")
                         .w(px(44.0))
-                        .h(px(44.0))
+                        .h(th.sz(44.0))
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor(CursorStyle::PointingHand)
                         .hover(move |s| s.bg(th.hover_fill))
-                        .on_click(|_, window, _| window.minimize_window())
+                        .window_control_area(WindowControlArea::Min)
                         .child(icon(Icon::Minus, 14.0, false, th.subtext1)),
                 )
                 .child(
                     div()
                         .id("win-max")
                         .w(px(44.0))
-                        .h(px(44.0))
+                        .h(th.sz(44.0))
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor(CursorStyle::PointingHand)
                         .hover(move |s| s.bg(th.hover_fill))
-                        .on_click(|_, window, _| window.zoom_window())
+                        .window_control_area(WindowControlArea::Max)
                         .child(icon(
                             if is_max { Icon::Copy } else { Icon::Square },
                             13.0,
@@ -6094,25 +6433,71 @@ impl YeduApp {
                     div()
                         .id("win-close")
                         .w(px(46.0))
-                        .h(px(44.0))
+                        .h(th.sz(44.0))
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor(CursorStyle::PointingHand)
                         .hover(|s| s.bg(hex(0xc42b1c)))
-                        .on_click(cx.listener(|this, _, window, _| {
-                            crate::store::persist_window_bounds(window);
-                            this.tts.stop();
-                            this.save_reading_position();
-                            this.flush_reading_session();
-                            hanstat::reading_stats::flush();
-                            hanstat::saver::flush();
-                            hanstat::tts_core::local::shutdown();
-                            hanstat::llm::shutdown();
-                            window.remove_window();
-                        }))
+                        .window_control_area(WindowControlArea::Close)
                         .child(icon(Icon::X, 14.0, false, th.subtext1)),
                 );
+        } else if linux_csd {
+            let controls = window.window_controls();
+            right = right.child(divider_v(18.0, &th));
+            if controls.minimize {
+                right = right.child(
+                    div()
+                        .id("win-min")
+                        .w(px(40.0))
+                        .h(th.sz(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(th.hover_fill))
+                        .tooltip(tip("Minimize", th.dark))
+                        .on_click(|_, window, _| window.minimize_window())
+                        .child(icon(Icon::Minus, 14.0, false, th.subtext1)),
+                );
+            }
+            if controls.maximize {
+                right = right.child(
+                    div()
+                        .id("win-max")
+                        .w(px(40.0))
+                        .h(th.sz(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(th.hover_fill))
+                        .tooltip(tip(if is_max { "Restore" } else { "Maximize" }, th.dark))
+                        .on_click(|_, window, _| window.zoom_window())
+                        .child(icon(
+                            if is_max { Icon::Copy } else { Icon::Square },
+                            13.0,
+                            false,
+                            th.subtext1,
+                        )),
+                );
+            }
+            right = right.child(
+                div()
+                    .id("win-close")
+                    .w(px(44.0))
+                    .h(th.sz(44.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(hex(0xc42b1c)))
+                    .tooltip(tip("Close", th.dark))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_window(window, cx);
+                    }))
+                    .child(icon(Icon::X, 14.0, false, th.subtext1)),
+            );
         }
 
         bar = bar.child(left).child(drag_spacer).child(right);
@@ -6529,7 +6914,7 @@ impl YeduApp {
             .flex()
             .items_center()
             .justify_between()
-            .text_size(px(11.5))
+            .text_size(gpui::rems(11.5 / 16.0))
             .text_color(th.muted)
             .child(div().truncate().child(left_text))
             .child(
@@ -6666,20 +7051,6 @@ impl Focusable for YeduApp {
 
 impl Render for YeduApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let b = window.bounds();
-        let max = window.is_maximized();
-        let snap = (
-            f32::from(b.origin.x).round() as i32,
-            f32::from(b.origin.y).round() as i32,
-            f32::from(b.size.width).round() as i32,
-            f32::from(b.size.height).round() as i32,
-            max,
-        );
-        if self.last_saved_bounds != Some(snap) && snap.2 >= 300 && snap.3 >= 240 {
-            self.last_saved_bounds = Some(snap);
-            crate::store::persist_window_bounds(window);
-        }
-
         let th = self.theme();
         window.set_rem_size(px(16.0 * th.ui_scale));
         let in_reader = self.route == Route::Reader;
@@ -6694,46 +7065,34 @@ impl Render for YeduApp {
 
         let mut shell = div()
             .id("yedu-root")
-            .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| {
+                    // Return keyboard focus to the root app when clicking outside any
+                    // `TextInput` (which calls `prevent_default` + `stop_propagation`),
+                    // WITHOUT calling `window.prevent_default()` — GPUI's `.track_focus()`
+                    // calls `prevent_default()` on every `MouseDown`, which causes GPUI's
+                    // Windows `WM_NCLBUTTONDOWN` handler to swallow native titlebar drag,
+                    // resize borders (`HTTOP`), and caption buttons (`Min`/`Max`/`Close`).
+                    if !window.default_prevented() {
+                        this.focus_handle.focus(window);
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, win, cx| {
-                if let Some(drag) = &mut this.mascot_drag {
-                    let mx: f32 = ev.position.x.into();
-                    let my: f32 = ev.position.y.into();
-                    let dx = mx - drag.start_mouse.0;
-                    let dy = my - drag.start_mouse.1;
-                    if dx.hypot(dy) > 6.0 {
-                        drag.moved = true;
-                    }
-                    if drag.moved {
-                        let vp = win.viewport_size();
-                        let vp_w: f32 = vp.width.into();
-                        let vp_h: f32 = vp.height.into();
-                        let (sprite_w, sprite_h) = crate::mascot::sprite_logical_size(
-                            &this.store.settings,
-                            win.scale_factor(),
-                        );
-                        let room_x = (vp_w - sprite_w - 36.0).max(1.0);
-                        let room_y = (vp_h - sprite_h - 88.0).max(1.0);
-                        let nx = (drag.start_pos[0] + dx / room_x).clamp(0.0, 1.0);
-                        let ny = (drag.start_pos[1] + dy / room_y).clamp(0.0, 1.0);
-                        this.store.settings.mascot_pos = Some([nx, ny]);
-                        cx.notify();
-                    }
-                }
+                this.update_mascot_drag(ev, win, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(drag) = this.mascot_drag.take() {
-                        if drag.moved {
-                            let _ = this.store.settings.save();
-                        } else {
-                            this.mascot
-                                .on_click_for(&this.store.settings, &this.mascot_custom_lines);
-                        }
-                        cx.notify();
-                    }
+                    this.finish_mascot_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.finish_mascot_drag(cx);
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
@@ -6751,7 +7110,18 @@ impl Render for YeduApp {
             })
             .text_size(th.sz(14.0))
             .bg(th.mantle)
-            .text_color(th.text);
+            .text_color(th.text)
+            .child(
+                // Zero-size off-screen anchor keeps `self.focus_handle` in the dispatch
+                // tree under `yedu-root` for global shortcuts without intercepting mouse hits.
+                div()
+                    .absolute()
+                    .top(px(-10.0))
+                    .left(px(-10.0))
+                    .w(px(0.0))
+                    .h(px(0.0))
+                    .track_focus(&self.focus_handle),
+            );
 
         if !in_reader {
             shell = shell.child(self.render_toolbar(window, cx));
@@ -6779,23 +7149,13 @@ impl Render for YeduApp {
                 self.reduce_motion,
                 window,
                 &mascot_th,
-                |this, ev: &MouseDownEvent, _, _| {
-                    let start_pos = this.store.settings.mascot_pos.unwrap_or([1.0, 1.0]);
-                    this.mascot_drag = Some(MascotDragState {
-                        start_mouse: (ev.position.x.into(), ev.position.y.into()),
-                        start_pos,
-                        moved: false,
-                    });
-                },
                 cx,
             )
         } else {
             None
         };
 
-        if !mascot_above_settings && let Some(m) = mascot_el {
-            shell = shell.child(m);
-        } else if mascot_above_settings {
+        if mascot_above_settings {
             // Render modal first, then float the mascot crisp & un-dimmed above Settings
             // so users can judge size & design live and drag/click without closing Settings.
             if let Some(dropdown) = self.render_open_dropdown(cx) {
@@ -6807,19 +7167,159 @@ impl Render for YeduApp {
             if let Some(m) = mascot_el {
                 shell = shell.child(m);
             }
-            return shell;
+        } else {
+            if let Some(m) = mascot_el {
+                shell = shell.child(m);
+            }
+            if let Some(dropdown) = self.render_open_dropdown(cx) {
+                shell = shell.child(dropdown);
+            }
+            if let Some(cover_menu) = self.render_home_cover_menu(window, cx) {
+                shell = shell.child(cover_menu);
+            }
+            if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
+                shell = shell.child(modal);
+            }
         }
 
-        if let Some(dropdown) = self.render_open_dropdown(cx) {
-            shell = shell.child(dropdown);
-        }
-
-        if let Some(cover_menu) = self.render_home_cover_menu(window, cx) {
-            shell = shell.child(cover_menu);
-        }
-
-        if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
-            shell = shell.child(modal);
+        if cfg!(target_os = "linux")
+            && let Decorations::Client { tiling } = window.window_decorations()
+            && !window.is_fullscreen()
+            && !window.is_maximized()
+        {
+            let edge = 5.0_f32;
+            let corner = 10.0_f32;
+            if !tiling.top && !tiling.bottom && !tiling.left && !tiling.right {
+                shell = shell.border_1().border_color(th.hairline);
+            }
+            if !tiling.top {
+                shell = shell.child(
+                    div()
+                        .id("linux-resize-top")
+                        .absolute()
+                        .top_0()
+                        .left(px(corner))
+                        .right(px(corner))
+                        .h(px(edge))
+                        .cursor(CursorStyle::ResizeUpDown)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_resize(ResizeEdge::Top);
+                        }),
+                );
+            }
+            if !tiling.bottom {
+                shell = shell.child(
+                    div()
+                        .id("linux-resize-bottom")
+                        .absolute()
+                        .bottom_0()
+                        .left(px(corner))
+                        .right(px(corner))
+                        .h(px(edge))
+                        .cursor(CursorStyle::ResizeUpDown)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_resize(ResizeEdge::Bottom);
+                        }),
+                );
+            }
+            if !tiling.left {
+                shell = shell.child(
+                    div()
+                        .id("linux-resize-left")
+                        .absolute()
+                        .left_0()
+                        .top(px(corner))
+                        .bottom(px(corner))
+                        .w(px(edge))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_resize(ResizeEdge::Left);
+                        }),
+                );
+            }
+            if !tiling.right {
+                shell = shell.child(
+                    div()
+                        .id("linux-resize-right")
+                        .absolute()
+                        .right_0()
+                        .top(px(corner))
+                        .bottom(px(corner))
+                        .w(px(edge))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_resize(ResizeEdge::Right);
+                        }),
+                );
+            }
+            if !tiling.top && !tiling.left {
+                shell = shell.child(
+                    div()
+                        .id("linux-resize-tl")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(corner))
+                        .h(px(corner))
+                        .cursor(CursorStyle::ResizeUpLeftDownRight)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_resize(ResizeEdge::TopLeft);
+                        }),
+                );
+            }
+            if !tiling.top && !tiling.right {
+                shell = shell.child(
+                    div()
+                        .id("linux-resize-tr")
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(px(corner))
+                        .h(px(corner))
+                        .cursor(CursorStyle::ResizeUpRightDownLeft)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_resize(ResizeEdge::TopRight);
+                        }),
+                );
+            }
+            if !tiling.bottom && !tiling.left {
+                shell = shell.child(
+                    div()
+                        .id("linux-resize-bl")
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(corner))
+                        .h(px(corner))
+                        .cursor(CursorStyle::ResizeUpRightDownLeft)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_resize(ResizeEdge::BottomLeft);
+                        }),
+                );
+            }
+            if !tiling.bottom && !tiling.right {
+                shell = shell.child(
+                    div()
+                        .id("linux-resize-br")
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(corner))
+                        .h(px(corner))
+                        .cursor(CursorStyle::ResizeUpLeftDownRight)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_resize(ResizeEdge::BottomRight);
+                        }),
+                );
+            }
         }
 
         shell

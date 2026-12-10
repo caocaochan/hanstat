@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -140,7 +141,7 @@ internal fun ReaderViewport(
 ) {
     val density = LocalDensity.current
     val resources = LocalResources.current
-    BoxWithConstraints(modifier) {
+    BoxWithConstraints(modifier.clipToBounds()) {
         val widthPx = constraints.maxWidth
         val heightPx = constraints.maxHeight
         val fullPageDrawable = chapter.fullPageIllustration?.drawable
@@ -214,7 +215,7 @@ internal fun ReaderViewport(
                 factory = { ctx ->
                     NativePageView(ctx).also { controller?.view = it }
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().clipToBounds(),
                 onRelease = { view ->
                     if (controller?.view === view) controller.view = null
                     view.release()
@@ -830,19 +831,29 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(baseArgb)
-        val chapter = laidOut
-        if (chapter == null || !presenting || chapter.pages.isEmpty()) return
+        val clipSave = canvas.save()
+        try {
+            canvas.clipRect(0, 0, width, height)
+            canvas.drawColor(baseArgb)
+            val chapter = laidOut
+            if (chapter == null || !presenting || chapter.pages.isEmpty()) return
 
-        if (chapter.continuous) {
-            drawContinuous(canvas, chapter)
-            pendingPerfTrace?.let { trace ->
-                pendingPerfTrace = null
-                performance?.finish(trace)
+            if (chapter.continuous) {
+                drawContinuous(canvas, chapter)
+                pendingPerfTrace?.let { trace ->
+                    pendingPerfTrace = null
+                    performance?.finish(trace)
+                }
+                return
             }
-            return
-        }
 
+            drawPaged(canvas, chapter)
+        } finally {
+            canvas.restoreToCount(clipSave)
+        }
+    }
+
+    private fun drawPaged(canvas: Canvas, chapter: LaidOutChapter) {
         val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
         val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         val vocabRanges = vocabulary.ranges

@@ -21,6 +21,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Minimum persisted/restored desktop window dimensions (logical px).
+pub const MIN_WINDOW_W: f32 = 820.0;
+pub const MIN_WINDOW_H: f32 = 560.0;
+
 /// Persisted GPUI desktop window geometry (`gpui-window.json` in `hanstat` app dir).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,6 +64,23 @@ pub fn save_window_geometry(w: SavedWindow) {
     }
 }
 
+/// Snapshot of a window's bounds + maximized flag suitable for change detection.
+pub fn window_bounds_snapshot(window: &gpui::Window) -> (i32, i32, i32, i32, bool) {
+    let wb = window.window_bounds();
+    let (maximized, b) = match wb {
+        gpui::WindowBounds::Maximized(b) => (true, b),
+        gpui::WindowBounds::Fullscreen(b) => (true, b),
+        gpui::WindowBounds::Windowed(b) => (window.is_maximized(), b),
+    };
+    (
+        f32::from(b.origin.x).round() as i32,
+        f32::from(b.origin.y).round() as i32,
+        f32::from(b.size.width).round() as i32,
+        f32::from(b.size.height).round() as i32,
+        maximized,
+    )
+}
+
 /// Persist the live GPUI window position, size, and maximized state cleanly.
 pub fn persist_window_bounds(window: &gpui::Window) {
     let wb = window.window_bounds();
@@ -75,19 +96,39 @@ pub fn persist_window_bounds(window: &gpui::Window) {
     }
     let prev = load_window_geometry();
     let saved = if maximized {
+        // `WindowBounds::Maximized(b)` carries the platform's restored normal rect
+        // (`rcNormalPosition` on Windows), so persist it when valid rather than stale disk state.
+        let (rx, ry, rw, rh) = if matches!(wb, gpui::WindowBounds::Maximized(_))
+            && w >= MIN_WINDOW_W
+            && h >= MIN_WINDOW_H
+        {
+            (
+                Some(f32::from(b.origin.x)),
+                Some(f32::from(b.origin.y)),
+                w.clamp(MIN_WINDOW_W, 3840.0),
+                h.clamp(MIN_WINDOW_H, 2400.0),
+            )
+        } else {
+            (
+                prev.x,
+                prev.y,
+                prev.width.clamp(MIN_WINDOW_W, 3840.0),
+                prev.height.clamp(MIN_WINDOW_H, 2400.0),
+            )
+        };
         SavedWindow {
-            x: prev.x,
-            y: prev.y,
-            width: prev.width.clamp(820.0, 3840.0),
-            height: prev.height.clamp(560.0, 2400.0),
+            x: rx,
+            y: ry,
+            width: rw,
+            height: rh,
             maximized: true,
         }
     } else {
         SavedWindow {
             x: Some(f32::from(b.origin.x)),
             y: Some(f32::from(b.origin.y)),
-            width: w.clamp(820.0, 3840.0),
-            height: h.clamp(560.0, 2400.0),
+            width: w.clamp(MIN_WINDOW_W, 3840.0),
+            height: h.clamp(MIN_WINDOW_H, 2400.0),
             maximized: false,
         }
     };
