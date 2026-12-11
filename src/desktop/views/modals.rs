@@ -4056,6 +4056,25 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         };
         let border = if is_sel { th.mauve } else { th.hairline };
         let hover_bg = th.hover_fill;
+        let (exp_bg, exp_border, exp_fg, exp_hover_bg, exp_hover_border, exp_hover_fg) = if is_sel {
+            (
+                with_alpha(th.mauve, if th.dark { 0.14 } else { 0.10 }),
+                with_alpha(th.mauve, if th.dark { 0.34 } else { 0.28 }),
+                th.mauve_ink,
+                with_alpha(th.mauve, if th.dark { 0.28 } else { 0.20 }),
+                with_alpha(th.mauve, 0.55),
+                th.mauve_ink,
+            )
+        } else {
+            (
+                with_alpha(th.surface1, if th.dark { 0.22 } else { 0.18 }),
+                with_alpha(th.hairline, 0.8),
+                th.subtext1,
+                th.hover_fill,
+                th.surface2,
+                th.text,
+            )
+        };
         voice_grid = voice_grid.child(
             div()
                 .id(("loc-saved-v", i))
@@ -4070,7 +4089,8 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 .hover(move |s| if !is_sel { s.bg(hover_bg) } else { s })
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .justify_between()
+                .gap(px(6.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.tts.config.source = TtsSource::Local;
                     this.tts.config.local_designed = Some(id_c.clone());
@@ -4080,12 +4100,12 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
+                        .flex_col()
+                        .gap(px(2.0))
+                        .min_w_0()
                         .child(
                             div()
-                                .flex_1()
+                                .w_full()
                                 .min_w_0()
                                 .text_size(th.sz(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -4093,17 +4113,9 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .truncate()
                                 .child(sv.name.clone()),
                         )
-                        .child(pill_badge("Custom", th.peach, th.peach_ink, th.dark)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
                         .child(
                             div()
-                                .flex_1()
+                                .w_full()
                                 .min_w_0()
                                 .text_size(th.sz(11.0))
                                 .text_color(th.muted)
@@ -4113,35 +4125,52 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 } else {
                                     sv.description.clone()
                                 }),
-                        )
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(pill_badge("Custom", th.peach, th.peach_ink, th.dark))
                         .child(
-                            button(
-                                ("loc-saved-v-export", i),
-                                "Export",
-                                Some(Icon::Export),
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .flex_none()
-                            .h(th.sz(22.0))
-                            .px(px(6.0))
-                            .gap(px(4.0))
-                            .text_size(th.sz(10.5))
-                            .tooltip(tip("Export as .voice file", th.dark))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            div()
+                                .id(("loc-saved-v-export", i))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(gpui::rems(7.0 / 16.0))
+                                .py(gpui::rems(2.0 / 16.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(exp_border)
+                                .bg(exp_bg)
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(exp_fg)
+                                .whitespace_nowrap()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| {
+                                    s.bg(exp_hover_bg)
+                                        .border_color(exp_hover_border)
+                                        .text_color(exp_hover_fg)
+                                })
+                                .tooltip(tip("Export as .voice file", th.dark))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.export_local_voice_dialog(
                                         id_exp.clone(),
                                         name_exp.clone(),
                                         cx,
                                     );
-                                },
-                            )),
+                                }))
+                                .child(icon(Icon::Export, 11.5, false, exp_fg))
+                                .child("Export"),
                         ),
                 ),
         );
@@ -5423,7 +5452,40 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(kicker("DATA FOLDERS & CACHES", th.muted))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(kicker("DATA FOLDERS & CACHES", th.muted))
+                                .when(hanstat::data_dir::is_custom(), |d| {
+                                    d.child(pill_badge("Custom", th.mauve, th.mauve_ink, th.dark))
+                                }),
+                        )
+                        .child(
+                            button(
+                                "st-change-data-dir",
+                                "Change in System…",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_page = SettingsPage::System;
+                                cx.notify();
+                            })),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
@@ -5543,6 +5605,211 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
         .as_ref()
         .map(|s| s.paired_peers().len())
         .unwrap_or(0);
+    let app_dir = hanstat::models::app_dir();
+    let app_dir_disp = app_dir.display().to_string();
+    let default_app_dir = hanstat::data_dir::default_app_dir();
+    let default_dir_tip = format!("Move all data back to {}", default_app_dir.display());
+    let is_custom_dir = hanstat::data_dir::is_custom();
+    let is_moving_dir = app.data_dir_moving.is_some();
+
+    let mut data_dir_card = card(th)
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(kicker("DATA FOLDER", th.muted))
+                .child(if is_moving_dir {
+                    pill_badge("Moving…", th.blue, th.blue_ink, th.dark)
+                } else if is_custom_dir {
+                    pill_badge("Custom", th.mauve, th.mauve_ink, th.dark)
+                } else {
+                    pill_badge("Default", th.surface2, th.muted, th.dark)
+                }),
+        )
+        .child(
+            div()
+                .text_size(th.sz(12.0))
+                .text_color(th.subtext1)
+                .child(
+                    "Where 夜读 stores books, reading stats, dictionaries, models, and caches. Choosing a new folder moves all existing data there.",
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(th.mantle)
+                .border_1()
+                .border_color(with_alpha(th.hairline, 0.7))
+                .child(
+                    div()
+                        .id("sys-data-dir-path")
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.text)
+                        .truncate()
+                        .tooltip(tip(app_dir_disp.clone(), th.dark))
+                        .child(app_dir_disp),
+                )
+                .child(
+                    button(
+                        "sys-open-data-dir",
+                        "Open folder",
+                        Some(Icon::FolderOpen),
+                        ButtonVariant::Secondary,
+                        is_moving_dir,
+                        th,
+                    )
+                    .h(th.sz(26.0))
+                    .px(px(9.0))
+                    .text_size(th.sz(11.5))
+                    .on_click(cx.listener(move |_, _, _, _| {
+                        YeduApp::open_folder_in_os(&app_dir);
+                    })),
+                ),
+        );
+
+    if let Some(moving) = &app.data_dir_moving {
+        use hanstat::data_dir::MovePhase;
+        let p = &moving.progress;
+        let frac = if p.bytes_total > 0 {
+            (p.bytes_done as f32 / p.bytes_total as f32).clamp(0.0, 1.0)
+        } else if p.files_total > 0 {
+            (p.files_done as f32 / p.files_total as f32).clamp(0.0, 1.0)
+        } else {
+            match p.phase {
+                MovePhase::Preparing => 0.05,
+                MovePhase::Moving => 0.25,
+                MovePhase::UpdatingPaths => 0.85,
+                MovePhase::CleaningUp => 0.95,
+                MovePhase::Done => 1.0,
+            }
+        };
+        let status_text = match p.phase {
+            MovePhase::Preparing => format!("Preparing move to {}…", moving.target.display()),
+            MovePhase::Moving => {
+                if p.files_total > 0 {
+                    format!(
+                        "Moving data… {} / {} files ({} / {})",
+                        fmt_int(p.files_done),
+                        fmt_int(p.files_total),
+                        fmt_mb(p.bytes_done),
+                        fmt_mb(p.bytes_total),
+                    )
+                } else {
+                    format!("Moving data to {}…", moving.target.display())
+                }
+            }
+            MovePhase::UpdatingPaths => "Updating saved library paths…".to_owned(),
+            MovePhase::CleaningUp => "Cleaning up previous data folder…".to_owned(),
+            MovePhase::Done => "Reloading workspace…".to_owned(),
+        };
+        data_dir_card = data_dir_card.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .px(px(12.0))
+                .py(px(9.0))
+                .rounded(px(8.0))
+                .bg(with_alpha(th.blue, if th.dark { 0.12 } else { 0.08 }))
+                .border_1()
+                .border_color(with_alpha(th.blue, 0.30))
+                .child(
+                    div()
+                        .text_size(th.sz(11.5))
+                        .text_color(th.text)
+                        .child(status_text),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(5.0))
+                        .rounded_full()
+                        .bg(with_alpha(th.surface2, 0.8))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(frac))
+                                .rounded_full()
+                                .bg(th.blue),
+                        ),
+                ),
+        );
+    }
+
+    if let Some(err) = &app.data_dir_error {
+        data_dir_card = data_dir_card.child(
+            div()
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(with_alpha(th.red, if th.dark { 0.14 } else { 0.09 }))
+                .border_1()
+                .border_color(with_alpha(th.red, 0.35))
+                .text_size(th.sz(11.5))
+                .text_color(th.red)
+                .child(err.clone()),
+        );
+    }
+
+    data_dir_card = data_dir_card.child(
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.0))
+            .child(
+                button(
+                    "sys-choose-data-dir",
+                    if is_moving_dir {
+                        "Moving data…"
+                    } else {
+                        "Choose folder…"
+                    },
+                    Some(Icon::FolderOpen),
+                    ButtonVariant::Secondary,
+                    is_moving_dir,
+                    th,
+                )
+                .h(th.sz(28.0))
+                .px(px(10.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.choose_custom_data_dir(cx);
+                })),
+            )
+            .when(is_custom_dir, |row| {
+                row.child(
+                    button(
+                        "sys-reset-data-dir",
+                        "Reset to default",
+                        None,
+                        ButtonVariant::Ghost,
+                        is_moving_dir,
+                        th,
+                    )
+                    .h(th.sz(28.0))
+                    .px(px(10.0))
+                    .tooltip(tip(default_dir_tip, th.dark))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reset_custom_data_dir(cx);
+                    })),
+                )
+            }),
+    );
 
     div()
         .flex()
@@ -5623,6 +5890,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     th,
                 )),
         )
+        .child(data_dir_card)
         .child(
             card(th).flex().flex_col().child(setting_row(
                 "Diagnostics",

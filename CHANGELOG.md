@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026.12.11.04] - 2026-12-11
+
+### Added
+
+- **Custom desktop data folder & crash-safe migration (Desktop).** Added **Move folder…** and **Reset to default** controls under **Settings → System → Data folders & caches** so desktop users can relocate books, dictionaries, TTS caches, and AI models to another folder or drive, with automatic handle/SQLite/mmap release, live progress reporting, crash-recovery journaling, stored-path rewriting, and atomic bootstrap pointer switching (`data-dir.json`).
+- **One-tap Anki add & long-press card editor in the mobile dictionary popup (Android standard & e-reader).** Short-tapping `+` in the popup dictionary now adds the word to AnkiDroid immediately in the background (with duplicate guard, instant checkmark state, and confirmation Toast), while long-pressing `+` opens the customizable card field editor dialog.
+
+### Fixed
+
+- **AnkiDroid card creation failing on mobile (Android standard & e-reader).** Fixed `AnkiDroidStore.addNoteFields` moving generated cards individually via `/notes/<id>/cards/<ord>` instead of updating `/notes/<id>/cards` (which AnkiDroid's `CardContentProvider` rejects with `UnsupportedOperationException`), sanitized stray `\u001f` field separators, avoided duplicate `.mp3` extensions on attached media, and unified deck/note-type destination resolution across quick-add, duplicate checks, and the card editor.
+- **Custom voice card Export button layout (Desktop).** Refined the custom voice row layout and Export button styling in **Settings → Audio** and **Voice Designer**.
+
 ## [2026.12.11.03] - 2026-12-11
 
 ### Added

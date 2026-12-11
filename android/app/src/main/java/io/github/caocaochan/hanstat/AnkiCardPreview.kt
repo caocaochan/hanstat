@@ -43,12 +43,9 @@ internal fun AnkiDroidCardSheet(
     }
 
     val korean = cardContext.korean
-    val profile = anki.config.profile(korean)
-    val activeModel = remember(anki.models, profile.modelId, profile.modelName) {
-        anki.models.firstOrNull { it.id == profile.modelId }
-            ?: anki.models.firstOrNull { it.name == profile.modelName }
-            ?: if (!korean) anki.models.firstOrNull() else null
-    }
+    val destination = remember(anki, korean) { anki.resolveCardDestination(korean) }
+    val profile = destination?.profile ?: anki.config.profile(korean)
+    val activeModel = destination?.model
     val initialFields = remember(cardContext, profile, activeModel) {
         if (activeModel != null) buildAnkiFields(profile, activeModel, cardContext) else emptyList()
     }
@@ -91,9 +88,7 @@ internal fun AnkiDroidCardSheet(
             }
         }
         AnkiConnectionState.Ready -> {
-            val activeDeck = profile.deckName.ifBlank {
-                if (!korean) anki.decks.firstOrNull()?.name ?: "Default" else ""
-            }
+            val activeDeck = destination?.deck?.name.orEmpty()
             if (activeModel == null || activeDeck.isBlank()) {
                 val langName = if (korean) "Korean" else "Chinese"
                 Text(

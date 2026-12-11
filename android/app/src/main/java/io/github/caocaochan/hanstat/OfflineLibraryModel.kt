@@ -2133,7 +2133,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     suspend fun hasAnkiDuplicate(word: String, korean: Boolean = false): Boolean = withContext(Dispatchers.IO) {
-        ankiStore.hasDuplicate(word, anki.config, korean)
+        val dest = anki.resolveCardDestination(korean)
+        if (dest != null) {
+            ankiStore.hasDuplicateForProfile(word, dest.profile, anki.config.wordFieldIndex)
+        } else {
+            ankiStore.hasDuplicate(word, anki.config, korean)
+        }
+    }
+
+    private suspend fun ensureFreshAnkiState(): AnkiDroidState {
+        val current = anki
+        if (current.connection == AnkiConnectionState.Ready && current.models.isNotEmpty() && current.decks.isNotEmpty()) {
+            return current
+        }
+        val refreshed = withContext(Dispatchers.IO) { loadAnkiStateInternal() }
+        anki = refreshed
+        return refreshed
     }
 
     suspend fun addAnkiNoteFields(
@@ -2143,20 +2158,25 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         cardContext: AnkiCardContext? = null,
         language: BookLanguage = if (korean) BookLanguage.Korean else BookLanguage.Simplified,
     ): AnkiAddResult {
-        val state = anki
-        val profile = state.config.profile(korean)
-        val model = (state.models.firstOrNull { it.id == profile.modelId }
-            ?: state.models.firstOrNull { it.name == profile.modelName }
-            ?: if (!korean) state.models.firstOrNull() else null)
-            ?: return AnkiAddResult.Failed(
-                "Select a ${if (korean) "Korean" else "Chinese"} note type in Vocabulary → Anki first.",
+        val state = ensureFreshAnkiState()
+        if (state.connection != AnkiConnectionState.Ready) {
+            return AnkiAddResult.Failed(
+                if (state.connection == AnkiConnectionState.PermissionNeeded) {
+                    "Grant AnkiDroid database access first."
+                } else {
+                    "AnkiDroid is not installed or its collection is unavailable."
+                },
             )
-        val resolvedProfile = if (profile.modelId <= 0L) profile.copy(modelId = model.id, modelName = model.name) else profile
+        }
+        val dest = state.resolveCardDestination(korean)
+            ?: return AnkiAddResult.Failed(
+                "Set up your ${if (korean) "Korean" else "Chinese"} deck and note type in Vocabulary → Anki → New cards first.",
+            )
         val finalFields = withContext(Dispatchers.IO) {
-            attachAnkiAudioIfNeeded(resolvedProfile, model, fields, cardContext, language)
+            attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, language)
         }
         val result = withContext(Dispatchers.IO) {
-            ankiStore.addNoteFields(resolvedProfile, model, finalFields)
+            ankiStore.addNoteFields(dest.profile, dest.model, finalFields)
         }
         if (result is AnkiAddResult.Added) {
             val clean = headword.trim().ifEmpty { finalFields.firstOrNull()?.trim().orEmpty() }
@@ -2178,15 +2198,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         cardContext: AnkiCardContext,
         language: BookLanguage,
     ): AnkiAddResult {
-        val state = anki
-        val profile = state.config.profile(cardContext.korean)
-        val model = (state.models.firstOrNull { it.id == profile.modelId }
-            ?: state.models.firstOrNull { it.name == profile.modelName }
-            ?: if (!cardContext.korean) state.models.firstOrNull() else null)
-            ?: return AnkiAddResult.Failed(
-                "Select a ${if (cardContext.korean) "Korean" else "Chinese"} note type in Vocabulary → Anki first.",
+        val state = ensureFreshAnkiState()
+        if (state.connection != AnkiConnectionState.Ready) {
+            return AnkiAddResult.Failed(
+                if (state.connection == AnkiConnectionState.PermissionNeeded) {
+                    "Grant AnkiDroid database access first."
+                } else {
+                    "AnkiDroid is not installed or its collection is unavailable."
+                },
             )
-        val fields = buildAnkiFields(profile, model, cardContext)
+        }
+        val dest = state.resolveCardDestination(cardContext.korean)
+            ?: return AnkiAddResult.Failed(
+                "Set up your ${if (cardContext.korean) "Korean" else "Chinese"} deck and note type in Vocabulary → Anki → New cards first.",
+            )
+        val fields = buildAnkiFields(dest.profile, dest.model, cardContext)
         return addAnkiNoteFields(cardContext.korean, fields, cardContext.word, cardContext, language)
     }
 
@@ -2210,7 +2236,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val dest = File(dir, "yedu_word_${ctx.word.hashCode().toUInt().toString(16)}.mp3")
             runCatching {
                 audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, ctx.word, dest)
-                ankiStore.addMediaFile(dest, "yedu_${ctx.word.take(24)}.mp3")?.let { wordTag = it }
+                ankiStore.addMediaFile(dest, "yedu_${ctx.word.take(24)}")?.let { wordTag = it }
             }
             dest.delete()
         }
@@ -2228,10 +2254,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     config = cfg,
                 )
                 if (fromBook && dest.isFile && dest.length() > 64L) {
-                    ankiStore.addMediaFile(dest, "yedu_sentence_$hashHex.mp3")?.let { sentenceTag = it }
+                    ankiStore.addMediaFile(dest, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                 } else if (cfg.hasAzure) {
                     audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, dest)
-                    ankiStore.addMediaFile(dest, "yedu_sentence_$hashHex.mp3")?.let { sentenceTag = it }
+                    ankiStore.addMediaFile(dest, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                 }
             }
             dest.delete()

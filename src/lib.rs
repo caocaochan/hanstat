@@ -16,6 +16,7 @@ pub mod books;
 pub mod cache;
 pub use hanstat_reading_core::chars;
 pub mod child_guard;
+pub mod data_dir;
 pub mod dict;
 pub use hanstat_analysis::discover;
 pub mod extract;

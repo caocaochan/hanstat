@@ -524,6 +524,22 @@ impl DictPopupEngine {
         self.lookup_cache.clear();
     }
 
+    /// Release all memory-mapped dictionary handles (e.g. before moving the
+    /// data folder on Windows). Callers should reload via `install_loaded`.
+    pub fn unload(&mut self) {
+        hanstat::dict::service::stop_prefetch_threads();
+        let empty_sheets = std::sync::Arc::new(Vec::new());
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.engine = Engine::empty();
+            guard.sheets = std::sync::Arc::clone(&empty_sheets);
+            guard.collapsed_titles.clear();
+            guard.dict_count = 0;
+        }
+        self.sheets = empty_sheets;
+        self.dict_count = 0;
+        self.lookup_cache.clear();
+    }
+
     pub fn shared_inner(&self) -> std::sync::Arc<std::sync::Mutex<DictEngineInner>> {
         std::sync::Arc::clone(&self.inner)
     }

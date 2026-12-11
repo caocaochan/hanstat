@@ -787,26 +787,15 @@ pub fn remove_retired() {
 }
 
 pub fn app_dir() -> PathBuf {
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
-    } else {
-        xdg_dir("XDG_DATA_HOME", ".local/share")
-    };
-    base.unwrap_or_else(std::env::temp_dir).join("hanstat")
+    crate::data_dir::app_dir()
 }
 
 /// hanstat's per-user folder for what can be downloaded or made again: the
-/// models and the saved analyses. [`app_dir`] on Windows and macOS; on Linux
+/// models and the saved analyses. [`app_dir`] on Windows and macOS (and on
+/// Linux whenever a custom data folder is configured); otherwise on Linux
 /// `$XDG_CACHE_HOME/hanstat`, normally `~/.cache/hanstat`.
 pub fn cache_dir() -> PathBuf {
-    if cfg!(any(windows, target_os = "macos")) {
-        return app_dir();
-    }
-    xdg_dir("XDG_CACHE_HOME", ".cache")
-        .unwrap_or_else(std::env::temp_dir)
-        .join("hanstat")
+    crate::data_dir::cache_dir()
 }
 
 /// An XDG base directory: `var` if it holds an absolute path (the spec says

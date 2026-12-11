@@ -110,7 +110,7 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
 
     SectionHeading("New cards")
     Text(
-        "Cards made with + in the dictionary popup. Chinese and Korean have separate decks, note types and field templates.",
+        "Tap + in the dictionary popup to add a card immediately, or long-press + to customize fields first. Chinese and Korean have separate decks, note types and field templates.",
         color = p.muted,
         style = MaterialTheme.typography.bodySmall,
     )
@@ -230,13 +230,6 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
         profile.checkAllModels,
     ) { on ->
         offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(checkAllModels = on) } }
-    }
-    AnalysisCheckRow(
-        "One-tap add from popup",
-        "Tapping + adds the card immediately in the background (when deck & note type are ready)",
-        profile.quickAdd,
-    ) { on ->
-        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(quickAdd = on) } }
     }
 
     markerTargetField?.let { targetField ->

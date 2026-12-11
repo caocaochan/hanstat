@@ -1603,7 +1603,7 @@ internal fun ReaderScreen(
                 onSampleMarkKnown = onKnownWord,
                 onAnki = { word, meaning -> openAnkiCard(word, meaning, ReaderPanel.Lookup) },
                 onAnkiGroup = { grp, typedR, typedD -> openAnkiGroupCard(grp, typedR, typedD, ReaderPanel.Lookup) },
-                quickAddAnki = ankiState.config.profile(book.language == BookLanguage.Korean).let { it.quickAdd && it.ready() },
+                quickAddAnki = ankiState.resolveCardDestination(book.language == BookLanguage.Korean) != null,
                 onQuickAddAnki = { grp, typedR, typedD ->
                     val matchLen = grp.matchedLength.takeIf { it > 0 } ?: grp.term.length
                     val cloze = selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term) }
@@ -1616,6 +1616,20 @@ internal fun ReaderScreen(
                         group = grp,
                         typedReading = typedR,
                         typedDefinition = typedD,
+                        frequencyDictTitles = dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title },
+                        bookId = book.id,
+                        chapterSpine = visible.chapter,
+                    )
+                    onQuickAddAnkiCard(ctx, book.language)
+                },
+                onQuickAddPlainAnki = { term ->
+                    val cloze = selectionPosition?.let { extractSurroundingCloze(entry, it.offset, term.length, term) }
+                        ?: AnkiSentenceCloze(body = term)
+                    val ctx = AnkiCardContext(
+                        word = term,
+                        korean = book.language == BookLanguage.Korean,
+                        bookTitle = book.title,
+                        cloze = cloze,
                         frequencyDictTitles = dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title },
                         bookId = book.id,
                         chapterSpine = visible.chapter,

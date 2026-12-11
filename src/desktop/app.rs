@@ -511,6 +511,12 @@ pub struct PendingBookUndo {
     pub until: Instant,
 }
 
+#[derive(Clone, Debug)]
+pub struct DataDirMoveState {
+    pub target: std::path::PathBuf,
+    pub progress: hanstat::data_dir::MoveProgress,
+}
+
 pub struct YeduApp {
     pub focus_handle: FocusHandle,
     pub store: YeduStore,
@@ -718,6 +724,8 @@ pub struct YeduApp {
     pub lookup_min_count: u32,
     pub lookup_hide_known: bool,
     pub model_downloading: Option<String>,
+    pub data_dir_moving: Option<DataDirMoveState>,
+    pub data_dir_error: Option<String>,
     pub update_status: Option<String>,
     pub pending_update: Option<hanstat::update::Release>,
     pub installed_update: Option<(hanstat::update::Version, String)>,
@@ -1677,6 +1685,8 @@ impl YeduApp {
             lookup_min_count: 1,
             lookup_hide_known: false,
             model_downloading: None,
+            data_dir_moving: None,
+            data_dir_error: None,
             update_status: None,
             pending_update: None,
             installed_update: None,
@@ -3614,7 +3624,11 @@ impl YeduApp {
     }
 
     pub fn maybe_auto_sync_dropbox(&mut self, cx: &mut Context<Self>) {
-        if self.dropbox_syncing || !self.dropbox_config.auto_sync || !is_dropbox_connected() {
+        if self.data_dir_moving.is_some()
+            || self.dropbox_syncing
+            || !self.dropbox_config.auto_sync
+            || !is_dropbox_connected()
+        {
             return;
         }
         let elapsed = self.dropbox_last_auto_sync.elapsed();
@@ -6408,6 +6422,242 @@ impl YeduApp {
         let _ = std::process::Command::new("open").arg(path).spawn();
         #[cfg(target_os = "linux")]
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+
+    fn data_dir_busy_reason(&self) -> Option<&'static str> {
+        if self.model_downloading.is_some() {
+            Some("Wait for the model download to finish before moving the data folder.")
+        } else if self.dropbox_syncing {
+            Some("Wait for Dropbox sync to finish before moving the data folder.")
+        } else if self.book_analyzing || self.batch_status.is_some() {
+            Some("Wait for book analysis to finish before moving the data folder.")
+        } else if self.style_rater.is_some() {
+            Some("Wait for writing-style rating to finish before moving the data folder.")
+        } else if self.dict_checking_updates || !self.dict_updating_ids.is_empty() {
+            Some("Wait for dictionary updates to finish before moving the data folder.")
+        } else if self.vd_busy {
+            Some("Wait for voice synthesis to finish before moving the data folder.")
+        } else if self.update_installing {
+            Some("Wait for the update install to finish before moving the data folder.")
+        } else if self.du_loading || self.slow_loading || self.jj_loading {
+            Some("Wait for the catalogue operation to finish before moving the data folder.")
+        } else {
+            None
+        }
+    }
+
+    /// Open a native folder picker to choose a custom data folder and move all
+    /// existing data there.
+    pub fn choose_custom_data_dir(&mut self, cx: &mut Context<Self>) {
+        if self.data_dir_moving.is_some() {
+            return;
+        }
+        if let Some(reason) = self.data_dir_busy_reason() {
+            self.data_dir_error = Some(reason.to_owned());
+            self.push_toast(reason, cx);
+            cx.notify();
+            return;
+        }
+        let current = hanstat::models::app_dir();
+        let initial_dir = current
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(std::path::Path::to_path_buf);
+        cx.spawn(async move |this, cx| {
+            let mut dialog = rfd::AsyncFileDialog::new().set_title("Choose custom data folder");
+            if let Some(dir) = initial_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(handle) = dialog.pick_folder().await else {
+                return;
+            };
+            let picked = handle.path().to_path_buf();
+            let _ = this.update(cx, |app, cx| {
+                app.begin_data_dir_move(picked, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Move all existing data back to the default OS app data folder and clear
+    /// the custom data folder override.
+    pub fn reset_custom_data_dir(&mut self, cx: &mut Context<Self>) {
+        if !hanstat::data_dir::is_custom() {
+            return;
+        }
+        self.begin_data_dir_move(hanstat::data_dir::default_app_dir(), cx);
+    }
+
+    fn reload_dict_engine_bg(&mut self, cx: &mut Context<Self>) {
+        let freq_sort = self.dict_engine.config.freq_sort.clone();
+        cx.spawn(async move |this, cx| {
+            let loaded =
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::dict_popup::load_dict_engine_blocking(freq_sort.as_deref())
+                    })
+                    .await;
+            let _ = this.update(cx, |app, cx| {
+                app.dict_engine.install_loaded(loaded);
+                app.notify_dict_popup(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn begin_data_dir_move(&mut self, target: std::path::PathBuf, cx: &mut Context<Self>) {
+        if self.data_dir_moving.is_some() {
+            return;
+        }
+        if let Some(reason) = self.data_dir_busy_reason() {
+            self.data_dir_error = Some(reason.to_owned());
+            self.push_toast(reason, cx);
+            cx.notify();
+            return;
+        }
+        if hanstat::data_dir::same_path(&target, &hanstat::models::app_dir()) {
+            self.data_dir_error = None;
+            self.push_toast("That is already the active data folder", cx);
+            cx.notify();
+            return;
+        }
+
+        self.data_dir_error = None;
+        self.data_dir_moving = Some(DataDirMoveState {
+            target: target.clone(),
+            progress: hanstat::data_dir::MoveProgress::default(),
+        });
+
+        // Quiesce active I/O and release open file handles (EPUBs, memory-mapped
+        // dictionaries, LAN server) before transferring files on disk.
+        self.tts.stop();
+        self.save_reading_position();
+        self.flush_reading_session();
+        let reopen_book_id = self.store.open_book.as_ref().map(|b| b.id.clone());
+        self.store.open_book = None;
+        self.lan_server = None;
+        self.dict_engine.unload();
+        self.active_lookup = None;
+        self.popup_children.clear();
+        cx.notify();
+
+        let shared_prog = std::sync::Arc::new(std::sync::Mutex::new(
+            hanstat::data_dir::MoveProgress::default(),
+        ));
+        let done_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let prog_bg = std::sync::Arc::clone(&shared_prog);
+        let prog_poll = std::sync::Arc::clone(&shared_prog);
+        let done_poll = std::sync::Arc::clone(&done_flag);
+
+        cx.spawn(async move |this, cx| {
+            let poller = cx.spawn({
+                let this = this.clone();
+                async move |cx| {
+                    while !done_poll.load(std::sync::atomic::Ordering::Acquire) {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await;
+                        let snap = prog_poll.lock().ok().map(|g| g.clone());
+                        if let Some(p) = snap {
+                            let ok = this.update(cx, |app, cx| {
+                                if let Some(st) = &mut app.data_dir_moving
+                                    && st.progress != p
+                                {
+                                    st.progress = p;
+                                    cx.notify();
+                                }
+                            });
+                            if ok.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    hanstat::saver::flush();
+                    hanstat::reading_stats::close_connection();
+                    hanstat::tts_core::local::shutdown();
+                    hanstat::llm::shutdown();
+                    hanstat::data_dir::migrate_to(&target, |p| {
+                        if let Ok(mut g) = prog_bg.lock() {
+                            *g = p.clone();
+                        }
+                    })
+                })
+                .await;
+
+            done_flag.store(true, std::sync::atomic::Ordering::Release);
+            drop(poller);
+
+            let _ = this.update(cx, |app, cx| {
+                app.data_dir_moving = None;
+                match res {
+                    Ok(moved) => {
+                        hanstat::reading_stats::reload_from_disk();
+                        let old_covers = std::mem::take(&mut app.store.covers);
+                        app.store = YeduStore::load();
+                        app.store.covers = old_covers;
+                        app.plan_settings = app.store.plan_settings.clone();
+                        app.bookmarks = crate::reader_state::BookmarksStore::load();
+                        app.reader_prefs = crate::reader_state::ReaderPrefs::load();
+                        app.custom_themes = crate::theme::load_custom_themes();
+                        app.mascot_custom_lines = load_custom_lines();
+                        app.dropbox_config = load_dropbox_config();
+                        app.reader_fonts_scanned = false;
+                        #[cfg(feature = "lastingtales")]
+                        {
+                            app.lt.store = hanstat::lastingtales::store::Store::load();
+                        }
+                        let tts_cfg = crate::tts_engine::TtsConfig::load();
+                        app.tts_pause_for_popup = tts_cfg.pause_for_popup;
+                        app.tts.apply_loaded_config(tts_cfg);
+                        app.dict_engine.config = crate::dict_popup::PopupConfig::load();
+                        app.dict_engine.modifier = app.dict_engine.config.lookup_key;
+                        app.reload_dict_engine_bg(cx);
+                        app.init_lan_sync_async(cx);
+                        app.load_missing_covers_async(cx);
+                        app.trigger_library_recompute(cx);
+                        if app.route == Route::Reader
+                            && let Some(bid) = reopen_book_id
+                        {
+                            app.open_book_in_reader(&bid, cx);
+                        }
+                        if !moved.cleanup_warnings.is_empty() {
+                            app.data_dir_error = Some(format!(
+                                "Data moved, but some old files could not be removed:\n{}",
+                                moved.cleanup_warnings.join("\n")
+                            ));
+                        } else {
+                            app.data_dir_error = None;
+                        }
+                        let msg = if moved.is_custom {
+                            format!("Data folder moved to {}", moved.new_dir.display())
+                        } else {
+                            format!("Data folder reset to default ({})", moved.new_dir.display())
+                        };
+                        app.push_toast(msg, cx);
+                    }
+                    Err(err) => {
+                        app.data_dir_error = Some(err.clone());
+                        app.reload_dict_engine_bg(cx);
+                        app.init_lan_sync_async(cx);
+                        if app.route == Route::Reader
+                            && let Some(bid) = reopen_book_id
+                        {
+                            app.open_book_in_reader(&bid, cx);
+                        }
+                        app.push_toast(format!("Could not move data folder: {err}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn download_model_bg(

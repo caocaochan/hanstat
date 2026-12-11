@@ -1,7 +1,10 @@
 package io.github.caocaochan.hanstat
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -4729,6 +4732,138 @@ class ReaderNativeTest {
             .readPortableSettings()
         assertEquals(6_000L, roundTrippedSettings.customColumns?.deletedColumns?.get(canonicalKey))
         assertEquals(5_000L, roundTrippedSettings.customColumns?.updated?.get(bookB)?.get("c1"))
+    }
+
+    @Test
+    fun ankiAddNoteMovesCardsByOrdinalAndResolvesDestination() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val ankiPrefsName = "anki_ipc_test_${UUID.randomUUID()}"
+        val tempRoot = Files.createTempDirectory("yedu-anki-ipc-").toFile()
+        val isolated = object : ContextWrapper(baseContext) {
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String?, mode: Int) =
+                baseContext.getSharedPreferences(ankiPrefsName, mode)
+        }
+        try {
+            val insertedNotes = mutableListOf<Triple<Long, String, String>>()
+            val cardDecks = mutableMapOf<Int, Long>()
+            val updatedUris = mutableListOf<String>()
+            val fakeGateway = object : AnkiContentGateway {
+                override fun query(
+                    uri: Uri,
+                    projection: Array<String>?,
+                    selection: String?,
+                ): Cursor? {
+                    val segs = uri.pathSegments
+                    if (segs.size == 1 && segs[0] == "notes") {
+                        val cursor = MatrixCursor(arrayOf("mid", "flds", "sfld"))
+                        for ((mid, flds, _) in insertedNotes) {
+                            val first = flds.substringBefore('\u001f')
+                            if (selection == null || selection.contains("\"$first\"")) {
+                                cursor.addRow(arrayOf<Any>(mid, flds, first))
+                            }
+                        }
+                        return cursor
+                    }
+                    if (segs.size == 3 && segs[0] == "notes" && segs[2] == "cards") {
+                        val cursor = MatrixCursor(arrayOf("ord", "deck_id"))
+                        cardDecks.entries.sortedBy { it.key }.forEach { (ord, deckId) ->
+                            cursor.addRow(arrayOf<Any>(ord, deckId))
+                        }
+                        return cursor
+                    }
+                    return null
+                }
+
+                override fun insert(uri: Uri, values: ContentValues): Uri {
+                    assertEquals("notes", uri.lastPathSegment)
+                    val mid = values.getAsLong("mid")!!
+                    val flds = values.getAsString("flds")!!
+                    val tags = values.getAsString("tags")!!
+                    val splitFields = flds.split('\u001f')
+                    assertEquals("AnkiDroid rejects mismatched field count", 3, splitFields.size)
+                    insertedNotes.add(Triple(mid, flds, tags))
+                    cardDecks.clear()
+                    cardDecks[0] = 1L
+                    cardDecks[1] = 1L
+                    return Uri.withAppendedPath(uri, "9001")
+                }
+
+                override fun update(uri: Uri, values: ContentValues): Int {
+                    val segs = uri.pathSegments
+                    // Enforce real AnkiDroid CardContentProvider behavior: /notes/<id>/cards throws!
+                    if (segs.size == 3 && segs[0] == "notes" && segs[2] == "cards") {
+                        throw UnsupportedOperationException("Not yet implemented")
+                    }
+                    if (segs.size == 4 && segs[0] == "notes" && segs[2] == "cards") {
+                        val ord = segs[3].toInt()
+                        val deckId = values.getAsLong("deck_id")!!
+                        cardDecks[ord] = deckId
+                        updatedUris.add(uri.toString())
+                        return 1
+                    }
+                    throw IllegalArgumentException("Unexpected URI: $uri")
+                }
+            }
+
+            val store = AnkiDroidStore(isolated, gateway = fakeGateway, connectionOverride = { AnkiConnectionState.Ready })
+
+            val model = AnkiModelInfo(100L, "Lapis", listOf("Expression", "Reading", "Meaning"))
+            val profile = AnkiCardProfile(
+                deckId = 42L,
+                deckName = "Chinese::Mining",
+                modelId = 100L,
+                modelName = "Lapis",
+                fields = listOf("Expression" to "{expression}", "Reading" to "{reading}", "Meaning" to "{main-definition}"),
+                tags = "yedu mining",
+            )
+            // Include a stray U+001F in the meaning to ensure sanitization preserves the 3-field count.
+            val firstRes = store.addNoteFields(profile, model, listOf("渡口", "dùkǒu", "ferry\u001fcrossing"))
+            assertEquals(AnkiAddResult.Added, firstRes)
+            assertEquals(1, insertedNotes.size)
+            assertEquals("yedu mining", insertedNotes.single().third)
+            assertEquals(42L, cardDecks[0])
+            assertEquals(42L, cardDecks[1])
+            assertEquals(
+                listOf(
+                    "content://com.ichi2.anki.flashcards/notes/9001/cards/0",
+                    "content://com.ichi2.anki.flashcards/notes/9001/cards/1",
+                ),
+                updatedUris,
+            )
+
+            // Duplicate check should prevent inserting the same headword a second time.
+            val dupRes = store.addNoteFields(profile, model, listOf("渡口", "dùkǒu", "ferry crossing"))
+            assertEquals(AnkiAddResult.Duplicate, dupRes)
+            assertEquals(1, insertedNotes.size)
+
+            // Destination resolution & ready() check (including default-template empty fields).
+            val deckZh = AnkiDeckInfo(42L, "Chinese::Mining")
+            val deckKo = AnkiDeckInfo(77L, "Korean")
+            val modelKo = AnkiModelInfo(200L, "KoNote", listOf("Word", "Meaning"))
+            val readyState = AnkiDroidState(
+                connection = AnkiConnectionState.Ready,
+                decks = listOf(deckZh, deckKo),
+                models = listOf(model, modelKo),
+                config = AnkiDroidConfig(
+                    chinese = AnkiCardProfile(deckId = 42L, deckName = "Chinese::Mining", modelId = 100L, modelName = "Lapis"),
+                    korean = AnkiCardProfile(),
+                ),
+            )
+            assertTrue(readyState.config.chinese.ready())
+            assertFalse(readyState.config.korean.ready())
+            val zhDest = readyState.resolveCardDestination(korean = false)
+            assertNotNull(zhDest)
+            assertEquals(42L, zhDest!!.deck.id)
+            assertEquals(100L, zhDest.model.id)
+            assertNull(readyState.resolveCardDestination(korean = true))
+
+            val disconnected = readyState.copy(connection = AnkiConnectionState.PermissionNeeded)
+            assertNull(disconnected.resolveCardDestination(korean = false))
+        } finally {
+            baseContext.deleteSharedPreferences(ankiPrefsName)
+            tempRoot.deleteRecursively()
+        }
     }
 
     private fun writeEpub(file: File) {

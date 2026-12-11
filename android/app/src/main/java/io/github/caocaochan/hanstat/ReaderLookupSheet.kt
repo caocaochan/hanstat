@@ -1,14 +1,17 @@
 package io.github.caocaochan.hanstat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +30,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -52,11 +57,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -98,6 +106,7 @@ internal fun ReaderLookupSheet(
     onAnki: (String, String) -> Unit,
     onAnkiGroup: ((DictionaryLookupGroup, String, String) -> Unit)? = null,
     onQuickAddAnki: (suspend (DictionaryLookupGroup, String, String) -> AnkiAddResult)? = null,
+    onQuickAddPlainAnki: (suspend (String) -> AnkiAddResult)? = null,
     quickAddAnki: Boolean = false,
     checkAnkiDuplicate: (suspend (String, Boolean) -> Boolean)? = null,
     ankiReady: Boolean = false,
@@ -140,8 +149,32 @@ internal fun ReaderLookupSheet(
     val openFolds = remember(orderedGroups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val openDictBars = remember(orderedGroups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val ankiDuplicates = remember(orderedGroups, ankiReady) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val ankiAddingTerms = remember(orderedGroups, activeSelectedText) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val sheetScope = rememberCoroutineScope()
     val sheetContext = androidx.compose.ui.platform.LocalContext.current
+    fun runQuickAdd(term: String, action: suspend () -> AnkiAddResult) {
+        if (ankiAddingTerms[term] == true) return
+        ankiAddingTerms[term] = true
+        sheetScope.launch {
+            try {
+                when (val res = action()) {
+                    AnkiAddResult.Added -> {
+                        ankiDuplicates[term] = true
+                        android.widget.Toast.makeText(sheetContext, "Added \"$term\" to AnkiDroid", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    AnkiAddResult.Duplicate -> {
+                        ankiDuplicates[term] = true
+                        android.widget.Toast.makeText(sheetContext, "\"$term\" is already in AnkiDroid", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    is AnkiAddResult.Failed -> {
+                        android.widget.Toast.makeText(sheetContext, res.message, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            } finally {
+                ankiAddingTerms.remove(term)
+            }
+        }
+    }
     val handleCrossRef: ((String) -> Unit)? = if (onLookupCrossRef != null && nestedStack.size < MAX_NESTED_LOOKUP_DEPTH) {
         { query ->
             val trimmed = query.trim()
@@ -326,36 +359,32 @@ internal fun ReaderLookupSheet(
                             val status = remember(term, korean, vocabVersion) { knowledgeStatus(term, korean) }
                             val named = remember(term, korean, vocabVersion) { isName(term, korean) }
                             val info = remember(term, korean, wordInfoVersion) { wordInfo(term, korean) }
+                            val openAnkiDialog: () -> Unit = {
+                                val typed = typedUnlisted[term]
+                                if (onAnkiGroup != null) {
+                                    onAnkiGroup(group, typed?.first.orEmpty(), typed?.second.orEmpty())
+                                } else {
+                                    onAnki(term, if (group.unlisted) typed.ankiMeaning() else group.ankiMeaning())
+                                }
+                            }
                             LookupTerm(
                                 group, korean, status, named, info, popupSettings,
                                 ankiDuplicate = ankiDuplicates[term] == true,
+                                ankiAdding = ankiAddingTerms[term] == true,
                                 Modifier.measureLookupResult(performance, performanceId.takeIf { index == 0 }),
                                 onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
                                 onToggleName = { onToggleName(term, korean) },
                                 onAnki = {
                                     val typed = typedUnlisted[term]
-                                    if (quickAddAnki && ankiReady && !group.unlisted && onQuickAddAnki != null) {
-                                        sheetScope.launch {
-                                            when (val res = onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty())) {
-                                                AnkiAddResult.Added -> {
-                                                    ankiDuplicates[term] = true
-                                                    android.widget.Toast.makeText(sheetContext, "Added \"$term\" to AnkiDroid", android.widget.Toast.LENGTH_SHORT).show()
-                                                }
-                                                AnkiAddResult.Duplicate -> {
-                                                    ankiDuplicates[term] = true
-                                                    android.widget.Toast.makeText(sheetContext, "\"$term\" is already in AnkiDroid", android.widget.Toast.LENGTH_SHORT).show()
-                                                }
-                                                is AnkiAddResult.Failed -> {
-                                                    android.widget.Toast.makeText(sheetContext, res.message, android.widget.Toast.LENGTH_LONG).show()
-                                                }
-                                            }
+                                    if (quickAddAnki && ankiReady && onQuickAddAnki != null) {
+                                        runQuickAdd(term) {
+                                            onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty())
                                         }
-                                    } else if (onAnkiGroup != null) {
-                                        onAnkiGroup(group, typed?.first.orEmpty(), typed?.second.orEmpty())
                                     } else {
-                                        onAnki(term, if (group.unlisted) typed.ankiMeaning() else group.ankiMeaning())
+                                        openAnkiDialog()
                                     }
                                 },
+                                onAnkiLongPress = openAnkiDialog,
                             )
                         }
                         if (group.unlisted) {
@@ -477,8 +506,16 @@ internal fun ReaderLookupSheet(
                                         named = named,
                                         onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
                                         onToggleName = { onToggleName(term, korean) },
-                                        onAnki = { onAnki(term, "") },
+                                        onAnki = {
+                                            if (quickAddAnki && ankiReady && onQuickAddPlainAnki != null) {
+                                                runQuickAdd(term) { onQuickAddPlainAnki(term) }
+                                            } else {
+                                                onAnki(term, "")
+                                            }
+                                        },
+                                        onAnkiLongPress = { onAnki(term, "") },
                                         ankiDuplicate = ankiDuplicates[term] == true,
+                                        ankiAdding = ankiAddingTerms[term] == true,
                                     )
                                 }
                             }
@@ -589,10 +626,12 @@ private fun LookupTerm(
     info: String?,
     popupSettings: PopupSettings,
     ankiDuplicate: Boolean = false,
+    ankiAdding: Boolean = false,
     termModifier: Modifier,
     onMarkKnown: () -> Unit,
     onToggleName: () -> Unit,
     onAnki: () -> Unit,
+    onAnkiLongPress: () -> Unit,
 ) {
     val palette = LocalYedu.current
     val levels = remember(group.term, korean) { wordLevelBadges(group.term, korean) }
@@ -653,7 +692,16 @@ private fun LookupTerm(
                     }
                 }
             }
-            LookupActions(status, named, onMarkKnown, onToggleName, onAnki, ankiDuplicate)
+            LookupActions(
+                status = status,
+                named = named,
+                onMarkKnown = onMarkKnown,
+                onToggleName = onToggleName,
+                onAnki = onAnki,
+                onAnkiLongPress = onAnkiLongPress,
+                ankiDuplicate = ankiDuplicate,
+                ankiAdding = ankiAdding,
+            )
         }
         if (group.forms.isNotEmpty()) {
             // The Traditional / Simplified forms, in place of the dictionaries' 【…】 lines and pills.
@@ -688,17 +736,21 @@ internal fun isWordInAnki(status: WordKnowledgeStatus, ankiDuplicate: Boolean): 
 internal fun isWordAnkiStudied(status: WordKnowledgeStatus): Boolean =
     status == WordKnowledgeStatus.ANKI_YOUNG || status == WordKnowledgeStatus.ANKI_MATURE
 
-/** Known, name and Anki actions matching desktop 2026.12.10.03: non-interactive Anki badge for Young/Mature, disabled + for duplicates. */
+/** Known, name and Anki actions matching desktop 2026.12.10.03: non-interactive Anki badge for Young/Mature, short tap adds to Anki immediately, long tap opens the customizable card dialog. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LookupActions(
+internal fun LookupActions(
     status: WordKnowledgeStatus,
     named: Boolean,
     onMarkKnown: () -> Unit,
     onToggleName: () -> Unit,
     onAnki: () -> Unit,
+    onAnkiLongPress: () -> Unit = onAnki,
     ankiDuplicate: Boolean = false,
+    ankiAdding: Boolean = false,
 ) {
     val palette = LocalYedu.current
+    val haptics = LocalHapticFeedback.current
     val ankiStudied = isWordAnkiStudied(status)
     val inAnki = isWordInAnki(status, ankiDuplicate)
     val known = status.listedOrStudied
@@ -731,16 +783,38 @@ private fun LookupActions(
             GlyphToggle(Glyph.CheckCircle, known, if (known) "Known (tap to unmark)" else "Mark known", size, onMarkKnown)
         }
         GlyphToggle(Glyph.Person, named, if (named) "Name (tap to unmark)" else "Mark as a name", size, onToggleName)
-        androidx.compose.material3.IconButton(
-            onClick = onAnki,
-            enabled = !inAnki,
-            modifier = size.semantics {
-                contentDescription = if (inAnki) "Already in Anki" else "Add to Anki"
-            },
+        Box(
+            modifier = size
+                .clip(CircleShape)
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = if (BuildConfig.EREADER_BUILD) null else ripple(bounded = true),
+                    enabled = !inAnki && !ankiAdding,
+                    role = Role.Button,
+                    onClickLabel = "Add to Anki",
+                    onClick = onAnki,
+                    onLongClickLabel = "Customize Anki card",
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onAnkiLongPress()
+                    },
+                )
+                .semantics {
+                    contentDescription = when {
+                        inAnki -> "Already in Anki"
+                        ankiAdding -> "Adding to Anki"
+                        else -> "Add to Anki"
+                    }
+                },
+            contentAlignment = Alignment.Center,
         ) {
             Symbol(
                 if (inAnki) Glyph.Check else Glyph.Add,
-                if (inAnki) palette.muted.copy(alpha = 0.55f) else palette.text,
+                when {
+                    inAnki -> palette.muted.copy(alpha = 0.55f)
+                    ankiAdding -> palette.muted.copy(alpha = 0.7f)
+                    else -> palette.text
+                },
             )
         }
     }

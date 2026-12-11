@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 /// `urn:hanstat:…` need no entry (see [`is_word`]).
 const ALLOWED: &[(&str, &str)] = &[
     // The app folders.
-    ("src/models.rs", "hanstat"),
+    ("src/data_dir.rs", "hanstat"),
     ("src/books.rs", "hanstat"),
     // Vulkan's application name.
     ("src/gpu.rs", "hanstat"),

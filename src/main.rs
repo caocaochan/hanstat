@@ -135,6 +135,15 @@ fn main() -> std::process::ExitCode {
                 let app_for_close = app_entity.clone();
                 // Persist window size, reading place, and live reading session on window close.
                 window.on_window_should_close(cx, move |window, cx| {
+                    if app_for_close.read(cx).data_dir_moving.is_some() {
+                        app_for_close.update(cx, |app, cx| {
+                            app.push_toast(
+                                "Wait for the data folder move to finish before closing",
+                                cx,
+                            );
+                        });
+                        return false;
+                    }
                     persist_window_bounds(window);
                     app_for_close.update(cx, |app, _| {
                         app.tts.stop();

@@ -1,9 +1,11 @@
 package io.github.caocaochan.hanstat
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -41,11 +43,14 @@ internal data class AnkiCardProfile(
     /** Check duplicates across all note types rather than only [modelId]. */
     val checkAllModels: Boolean = false,
     /** Add directly from the popup + icon without opening the field editor sheet. */
-    val quickAdd: Boolean = false,
+    val quickAdd: Boolean = true,
 ) {
     val isEmpty: Boolean get() = deckId <= 0L && deckName.isBlank() && modelId <= 0L && modelName.isBlank() && fields.isEmpty()
 
-    fun ready(): Boolean = deckId > 0L && modelId > 0L && fields.firstOrNull()?.second?.isNotBlank() == true
+    fun ready(): Boolean =
+        (deckId > 0L || deckName.isNotBlank()) &&
+            (modelId > 0L || modelName.isNotBlank()) &&
+            (fields.isEmpty() || fields.firstOrNull()?.second?.isNotBlank() == true)
 }
 
 /**
@@ -95,6 +100,12 @@ internal data class AnkiCardSnapshot(
     val totalCount: Int get() = newWords.size + learningWords.size + youngWords.size + matureWords.size
 }
 
+internal data class ResolvedAnkiDestination(
+    val profile: AnkiCardProfile,
+    val deck: AnkiDeckInfo,
+    val model: AnkiModelInfo,
+)
+
 internal data class AnkiDroidState(
     val connection: AnkiConnectionState = AnkiConnectionState.Unavailable,
     val decks: List<AnkiDeckInfo> = emptyList(),
@@ -104,7 +115,43 @@ internal data class AnkiDroidState(
     val syncing: Boolean = false,
     val statusMessage: String? = null,
     val error: String? = null,
-)
+) {
+    /**
+     * Resolve the concrete AnkiDroid deck and note type for new cards in [korean] or Chinese.
+     * Returns null when AnkiDroid is not connected or no deck/note type is available for the language.
+     */
+    fun resolveCardDestination(korean: Boolean): ResolvedAnkiDestination? {
+        if (connection != AnkiConnectionState.Ready) return null
+        val profile = config.profile(korean)
+        val deck = decks.firstOrNull { it.id == profile.deckId }
+            ?: profile.deckName.takeIf { it.isNotBlank() }?.let { name -> decks.firstOrNull { it.name == name } }
+            ?: if (!korean) {
+                decks.firstOrNull { it.id == config.deckId }
+                    ?: config.deckName.takeIf { it.isNotBlank() }?.let { name -> decks.firstOrNull { it.name == name } }
+                    ?: decks.firstOrNull()
+            } else {
+                null
+            }
+            ?: return null
+        val model = models.firstOrNull { it.id == profile.modelId }
+            ?: profile.modelName.takeIf { it.isNotBlank() }?.let { name -> models.firstOrNull { it.name == name } }
+            ?: if (!korean) {
+                models.firstOrNull { it.id == config.modelId }
+                    ?: config.modelName.takeIf { it.isNotBlank() }?.let { name -> models.firstOrNull { it.name == name } }
+                    ?: models.firstOrNull()
+            } else {
+                null
+            }
+            ?: return null
+        val resolvedProfile = profile.copy(
+            deckId = deck.id,
+            deckName = deck.name,
+            modelId = model.id,
+            modelName = model.name,
+        )
+        return ResolvedAnkiDestination(resolvedProfile, deck, model)
+    }
+}
 
 internal sealed interface AnkiAddResult {
     data object Added : AnkiAddResult
@@ -112,7 +159,28 @@ internal sealed interface AnkiAddResult {
     data class Failed(val message: String) : AnkiAddResult
 }
 
-internal class AnkiDroidStore(private val context: Context) {
+internal interface AnkiContentGateway {
+    fun query(uri: Uri, projection: Array<String>?, selection: String?): Cursor?
+    fun insert(uri: Uri, values: ContentValues): Uri?
+    fun update(uri: Uri, values: ContentValues): Int
+}
+
+private class ContentResolverAnkiGateway(private val resolver: ContentResolver) : AnkiContentGateway {
+    override fun query(uri: Uri, projection: Array<String>?, selection: String?): Cursor? =
+        resolver.query(uri, projection, selection, null, null)
+
+    override fun insert(uri: Uri, values: ContentValues): Uri? =
+        resolver.insert(uri, values)
+
+    override fun update(uri: Uri, values: ContentValues): Int =
+        resolver.update(uri, values, null, null)
+}
+
+internal class AnkiDroidStore(
+    private val context: Context,
+    private val gateway: AnkiContentGateway = ContentResolverAnkiGateway(context.contentResolver),
+    private val connectionOverride: (() -> AnkiConnectionState)? = null,
+) {
     private val prefs = context.getSharedPreferences("ankidroid", Context.MODE_PRIVATE)
     private val cacheDir = File(context.filesDir, "vocabulary")
     private val snapshotFile = File(cacheDir, "anki_snapshot.json")
@@ -124,6 +192,7 @@ internal class AnkiDroidStore(private val context: Context) {
     private val mediaUri: Uri = Uri.parse("content://$ANKI_AUTHORITY/media")
 
     fun connectionState(): AnkiConnectionState {
+        connectionOverride?.let { return it() }
         val provider = runCatching {
             context.packageManager.resolveContentProvider(ANKI_AUTHORITY, 0)
         }.getOrNull()
@@ -183,7 +252,7 @@ internal class AnkiDroidStore(private val context: Context) {
             fields = fields,
             tags = obj.optString("tags", "yedu"),
             checkAllModels = obj.optBoolean("check_all_models", false),
-            quickAdd = obj.optBoolean("quick_add", false),
+            quickAdd = obj.optBoolean("quick_add", true),
         )
     }
 
@@ -452,12 +521,10 @@ internal class AnkiDroidStore(private val context: Context) {
         val fieldIdx = if (profile.fields.isNotEmpty()) 0 else fallbackWordFieldIndex.coerceAtLeast(0)
         return runCatching {
             var found = false
-            context.contentResolver.query(
+            gateway.query(
                 notesUri,
                 arrayOf("mid", "flds", "sfld"),
                 query,
-                null,
-                null,
             )?.use { cursor ->
                 val midIdx = cursor.getColumnIndex("mid")
                 val fldsIdx = cursor.getColumnIndex("flds")
@@ -492,7 +559,8 @@ internal class AnkiDroidStore(private val context: Context) {
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
             context.grantUriPermission("com.ichi2.anki", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            val safeName = preferredBaseName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifBlank { "yedu_audio" }
+            val stem = preferredBaseName.substringBeforeLast('.').ifBlank { preferredBaseName }
+            val safeName = stem.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifBlank { "yedu_audio" }
             val values = ContentValues().apply {
                 put("file_uri", uri.toString())
                 put("preferred_name", safeName)
@@ -515,7 +583,9 @@ internal class AnkiDroidStore(private val context: Context) {
         if (firstVal.isEmpty()) return AnkiAddResult.Failed("First field cannot be empty.")
         if (hasDuplicateForProfile(firstVal, profile)) return AnkiAddResult.Duplicate
 
-        val sized = List(model.fields.size) { idx -> fields.getOrElse(idx) { "" } }
+        val sized = List(model.fields.size) { idx ->
+            fields.getOrElse(idx) { "" }.replace(FIELD_SEPARATOR, " ")
+        }
         val cleanTags = profile.tags.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.joinToString(" ")
         return runCatching {
             val values = ContentValues().apply {
@@ -523,12 +593,26 @@ internal class AnkiDroidStore(private val context: Context) {
                 put("flds", sized.joinToString(FIELD_SEPARATOR))
                 put("tags", cleanTags.ifEmpty { "yedu" })
             }
-            val noteUri = context.contentResolver.insert(notesUri, values)
+            val noteUri = gateway.insert(notesUri, values)
                 ?: return AnkiAddResult.Failed("AnkiDroid did not accept the note.")
             if (profile.deckId > 0L) {
+                // AnkiDroid's CardContentProvider rejects updates on /notes/<id>/cards; move each
+                // generated card via /notes/<id>/cards/<ord> (matching AddContentApi.addNote).
                 val cardsUri = Uri.withAppendedPath(noteUri, "cards")
                 val cardValues = ContentValues().apply { put("deck_id", profile.deckId) }
-                context.contentResolver.update(cardsUri, cardValues, null, null)
+                gateway.query(cardsUri, arrayOf("ord", "deck_id"), null)?.use { cursor ->
+                    val ordIdx = cursor.getColumnIndex("ord")
+                    val deckIdx = cursor.getColumnIndex("deck_id")
+                    if (ordIdx >= 0) {
+                        while (cursor.moveToNext()) {
+                            val currentDeckId = if (deckIdx >= 0) cursor.getLong(deckIdx) else -1L
+                            if (currentDeckId == profile.deckId) continue
+                            val ord = cursor.getString(ordIdx)?.takeIf { it.isNotBlank() } ?: continue
+                            val cardUri = Uri.withAppendedPath(cardsUri, ord)
+                            gateway.update(cardUri, cardValues)
+                        }
+                    }
+                }
             }
             AnkiAddResult.Added
         }.getOrElse { err ->

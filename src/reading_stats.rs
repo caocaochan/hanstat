@@ -1564,6 +1564,21 @@ pub fn flush() {
     writer::flush();
 }
 
+/// Flush any pending reading-stats changes to disk and close the background
+/// SQLite connection so `reading-stats.sqlite` can be moved cleanly on Windows.
+pub fn close_connection() {
+    let _ = save();
+    writer::close_connection();
+}
+
+/// Drop the in-memory cache so the next access reloads `reading-stats.sqlite`
+/// from the current [`crate::models::app_dir`].
+pub fn reload_from_disk() {
+    writer::close_connection();
+    let mut s = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    *s = Store::new();
+}
+
 /// The database: one row per book, per book and day, per session and per
 /// goal change, and the settings as JSON (new fields need no migration).
 mod db {
@@ -1998,6 +2013,8 @@ mod writer {
     struct State {
         queue: VecDeque<(PathBuf, db::Batch)>,
         busy: bool,
+        close_requested: bool,
+        started: bool,
         error: Option<String>,
     }
 
@@ -2007,6 +2024,7 @@ mod writer {
 
     pub fn queue(path: PathBuf, batch: db::Batch) {
         START.call_once(|| {
+            STATE.0.lock().unwrap_or_else(|e| e.into_inner()).started = true;
             let _ = std::thread::Builder::new()
                 .name("reading-stats".into())
                 .spawn(run);
@@ -2036,17 +2054,45 @@ mod writer {
         }
     }
 
+    pub fn close_connection() {
+        let (m, cv) = &*STATE;
+        let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.started {
+            return;
+        }
+        st.close_requested = true;
+        cv.notify_all();
+        while !st.queue.is_empty() || st.busy || st.close_requested {
+            st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
     fn run() {
         let (m, cv) = &*STATE;
         let mut conn: Option<(PathBuf, rusqlite::Connection)> = None;
         loop {
-            let (path, batch) = {
+            let next = {
                 let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
-                while st.queue.is_empty() {
+                while st.queue.is_empty() && !st.close_requested {
                     st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
                 }
-                st.busy = true;
-                st.queue.pop_front().unwrap()
+                if let Some(item) = st.queue.pop_front() {
+                    st.busy = true;
+                    Some(item)
+                } else {
+                    st.busy = true;
+                    None
+                }
+            };
+            let Some((path, batch)) = next else {
+                // Drain complete and close requested: drop SQLite handle so the
+                // file and any WAL sidecars are released before moving app_dir.
+                conn = None;
+                let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+                st.close_requested = false;
+                st.busy = false;
+                cv.notify_all();
+                continue;
             };
             if conn.as_ref().is_none_or(|(p, _)| *p != path) {
                 if let Some(d) = path.parent() {
