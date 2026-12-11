@@ -42,6 +42,7 @@ const LINUX_CACHE_SUBDIRS: &[&str] = &[
     "slow-chinese",
     "duru",
     "cover-thumbs",
+    "voice-previews",
 ];
 
 /// Top-level subdirectories holding purely regenerable caches that don't need
@@ -52,6 +53,7 @@ const SKIP_PER_FILE_SYNC_DIRS: &[&str] = &[
     "gpui-tts-cache",
     "cache",
     "cover-thumbs",
+    "voice-previews",
     "anki-copy",
 ];
 

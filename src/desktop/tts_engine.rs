@@ -1356,6 +1356,194 @@ pub fn fetch_azure_voices_blocking(
         .collect())
 }
 
+/// Fixed short sentence spoken when auditioning voices on selection.
+pub const VOICE_PREVIEW_SIMPLIFIED: &str = "夏夜的风轻轻吹过窗台，远处的灯火如同散落的星辰。";
+pub const VOICE_PREVIEW_TRADITIONAL: &str = "夏夜的風輕輕吹過窗台，遠處的燈火如同散落的星辰。";
+pub const VOICE_PREVIEW_KOREAN: &str =
+    "여름밤 바람이 창가를 스치고, 멀리 불빛이 별처럼 반짝입니다.";
+
+#[derive(Clone, Debug)]
+pub enum VoicePreviewTarget {
+    Local(hanstat::tts_core::local::LocalSettings),
+    Azure {
+        region: String,
+        voice: String,
+        rate_pct: i32,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct VoicePreviewRequest {
+    pub id: String,
+    pub sentence: &'static str,
+    pub target: VoicePreviewTarget,
+}
+
+pub fn voice_preview_sentence(slot: VoiceLangSlot) -> &'static str {
+    match slot {
+        VoiceLangSlot::Simplified => VOICE_PREVIEW_SIMPLIFIED,
+        VoiceLangSlot::Traditional => VOICE_PREVIEW_TRADITIONAL,
+        VoiceLangSlot::Korean => VOICE_PREVIEW_KOREAN,
+    }
+}
+
+pub fn voice_preview_sentence_for_azure(voice: &str, slot: VoiceLangSlot) -> &'static str {
+    if voice.starts_with("ko-") {
+        VOICE_PREVIEW_KOREAN
+    } else if voice.starts_with("zh-TW") || voice.starts_with("zh-HK") {
+        VOICE_PREVIEW_TRADITIONAL
+    } else if voice.starts_with("zh-CN") {
+        VOICE_PREVIEW_SIMPLIFIED
+    } else {
+        voice_preview_sentence(slot)
+    }
+}
+
+pub fn voice_preview_cache_dir() -> PathBuf {
+    hanstat::models::cache_dir().join("voice-previews")
+}
+
+pub fn voice_preview_request_for_config(cfg: &TtsConfig) -> VoicePreviewRequest {
+    match cfg.source {
+        TtsSource::Local => {
+            let slot = cfg.active_slot;
+            let ls = hanstat::tts_core::local::LocalSettings {
+                speaker: cfg.local_speaker.clone(),
+                designed: cfg.local_designed.clone(),
+                instruct: cfg.local_instruct.clone(),
+                temperature: cfg.local_temperature,
+                top_k: cfg.local_top_k,
+                top_p: cfg.local_top_p,
+                repetition_penalty: cfg.local_repetition_penalty,
+                chunk_chars: cfg.local_chunk_chars,
+                parallel: cfg.local_parallel,
+                seed: cfg.local_seed,
+                korean: slot == VoiceLangSlot::Korean,
+                ..Default::default()
+            };
+            let id = match &ls.designed {
+                Some(did) => format!("local:designed:{did}"),
+                None => format!("local:speaker:{}", ls.speaker),
+            };
+            VoicePreviewRequest {
+                id,
+                sentence: voice_preview_sentence(slot),
+                target: VoicePreviewTarget::Local(ls),
+            }
+        }
+        TtsSource::Azure => {
+            let voice = cfg.active_azure_voice().to_owned();
+            let sentence = voice_preview_sentence_for_azure(&voice, cfg.active_slot);
+            VoicePreviewRequest {
+                id: format!("azure:{voice}"),
+                sentence,
+                target: VoicePreviewTarget::Azure {
+                    region: cfg.region.clone(),
+                    voice,
+                    rate_pct: cfg.azure_rate,
+                },
+            }
+        }
+    }
+}
+
+fn voice_preview_cache_path_in(dir: &std::path::Path, req: &VoicePreviewRequest) -> PathBuf {
+    match &req.target {
+        VoicePreviewTarget::Local(ls) => local_clip_path(dir, &ls.key_text(), req.sentence),
+        VoicePreviewTarget::Azure {
+            voice, rate_pct, ..
+        } => {
+            let h = azure_clip_hash(voice, *rate_pct, req.sentence);
+            dir.join(format!("{h:016x}.mp3"))
+        }
+    }
+}
+
+pub fn voice_preview_cache_path(req: &VoicePreviewRequest) -> PathBuf {
+    voice_preview_cache_path_in(&voice_preview_cache_dir(), req)
+}
+
+pub fn voice_preview_is_cached(req: &VoicePreviewRequest) -> bool {
+    std::fs::metadata(voice_preview_cache_path(req))
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
+}
+
+fn write_preview_cache_atomic(path: &std::path::Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!(
+        "{}.tmp.{}",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("bin"),
+        std::process::id()
+    ));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::write(path, bytes);
+        }
+    } else {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
+fn prepare_voice_preview_in(
+    dir: &std::path::Path,
+    req: &VoicePreviewRequest,
+) -> Result<(Vec<f32>, u32), String> {
+    let path = voice_preview_cache_path_in(dir, req);
+    if let Ok(bytes) = std::fs::read(&path)
+        && !bytes.is_empty()
+    {
+        return match &req.target {
+            VoicePreviewTarget::Local(_) => {
+                let mut out = Vec::new();
+                hanstat::tts_core::opus::decode_into(&bytes, &mut out).map(|r| (out, r))
+            }
+            VoicePreviewTarget::Azure { .. } => decode_mp3_mono(bytes),
+        };
+    }
+
+    match &req.target {
+        VoicePreviewTarget::Local(ls) => {
+            let pcm = hanstat::tts_core::local::preview(req.sentence, ls)?;
+            if pcm.is_empty() {
+                return Err("Local TTS returned empty preview audio".to_owned());
+            }
+            if let Ok(encoded) = hanstat::tts_core::opus::encode(&pcm) {
+                write_preview_cache_atomic(&path, &encoded);
+            }
+            let f32s: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32768.0).collect();
+            Ok((f32s, hanstat::tts_core::opus::RATE))
+        }
+        VoicePreviewTarget::Azure {
+            region,
+            voice,
+            rate_pct,
+        } => {
+            let key = AZURE_SLOT
+                .load()?
+                .ok_or_else(|| "Save an Azure Speech key first".to_owned())?;
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(20)))
+                .http_status_as_error(false)
+                .build()
+                .into();
+            let bytes = synthesize_azure_mp3(&agent, region, &key, voice, *rate_pct, req.sentence)?;
+            write_preview_cache_atomic(&path, &bytes);
+            decode_mp3_mono(bytes)
+        }
+    }
+}
+
+/// Load a cached voice preview clip from disk, or synthesize and persist it on first use.
+pub fn prepare_voice_preview_blocking(
+    req: &VoicePreviewRequest,
+) -> Result<(Vec<f32>, u32), String> {
+    prepare_voice_preview_in(&voice_preview_cache_dir(), req)
+}
+
 pub fn design_voice_preview_blocking(
     description: &str,
     sample_text: &str,
@@ -1878,38 +2066,14 @@ pub fn export_hbook_package(
     Ok(audio_count)
 }
 
-fn fetch_or_cache_mp3(
+fn synthesize_azure_mp3(
     agent: &ureq::Agent,
-    dir: &std::path::Path,
     region: &str,
     key: &str,
     voice: &str,
     rate_pct: i32,
     text: &str,
 ) -> Result<Vec<u8>, String> {
-    let canonical_h = azure_clip_hash(voice, rate_pct, text);
-    let file = dir.join(format!("{canonical_h:016x}.mp3"));
-    if let Ok(bytes) = std::fs::read(&file)
-        && !bytes.is_empty()
-    {
-        return Ok(bytes);
-    }
-    // Check legacy desktop `|`-hashed filename and migrate on hit so synced devices can share it.
-    let legacy_input = if rate_pct == 0 {
-        format!("{voice}|{text}")
-    } else {
-        format!("{voice}|{rate_pct}|{text}")
-    };
-    let legacy_h = hanstat_reading_core::xxh64::xxh64(legacy_input.as_bytes(), 0);
-    let legacy_file = dir.join(format!("{legacy_h:016x}.mp3"));
-    if let Ok(bytes) = std::fs::read(&legacy_file)
-        && !bytes.is_empty()
-    {
-        let _ = std::fs::write(&file, &bytes);
-        save_azure_speech_profile(dir, voice, rate_pct);
-        return Ok(bytes);
-    }
-
     let url = format!("https://{region}.tts.speech.microsoft.com/cognitiveservices/v1");
     let escaped = text
         .replace('&', "&amp;")
@@ -1955,6 +2119,42 @@ fn fetch_or_cache_mp3(
     if bytes.is_empty() {
         return Err("Azure TTS returned empty audio".to_owned());
     }
+    Ok(bytes)
+}
+
+fn fetch_or_cache_mp3(
+    agent: &ureq::Agent,
+    dir: &std::path::Path,
+    region: &str,
+    key: &str,
+    voice: &str,
+    rate_pct: i32,
+    text: &str,
+) -> Result<Vec<u8>, String> {
+    let canonical_h = azure_clip_hash(voice, rate_pct, text);
+    let file = dir.join(format!("{canonical_h:016x}.mp3"));
+    if let Ok(bytes) = std::fs::read(&file)
+        && !bytes.is_empty()
+    {
+        return Ok(bytes);
+    }
+    // Check legacy desktop `|`-hashed filename and migrate on hit so synced devices can share it.
+    let legacy_input = if rate_pct == 0 {
+        format!("{voice}|{text}")
+    } else {
+        format!("{voice}|{rate_pct}|{text}")
+    };
+    let legacy_h = hanstat_reading_core::xxh64::xxh64(legacy_input.as_bytes(), 0);
+    let legacy_file = dir.join(format!("{legacy_h:016x}.mp3"));
+    if let Ok(bytes) = std::fs::read(&legacy_file)
+        && !bytes.is_empty()
+    {
+        let _ = std::fs::write(&file, &bytes);
+        save_azure_speech_profile(dir, voice, rate_pct);
+        return Ok(bytes);
+    }
+
+    let bytes = synthesize_azure_mp3(agent, region, key, voice, rate_pct, text)?;
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::write(&file, &bytes);
     save_azure_speech_profile(dir, voice, rate_pct);
@@ -2816,5 +3016,77 @@ mod tests {
             .as_deref(),
             Some("Imported 2 voices · 1 already imported · failed bad.voice: not a voice")
         );
+    }
+
+    #[test]
+    fn voice_preview_sentences_and_cache_paths() {
+        assert_eq!(
+            voice_preview_sentence(VoiceLangSlot::Simplified),
+            VOICE_PREVIEW_SIMPLIFIED
+        );
+        assert_eq!(
+            voice_preview_sentence(VoiceLangSlot::Traditional),
+            VOICE_PREVIEW_TRADITIONAL
+        );
+        assert_eq!(
+            voice_preview_sentence(VoiceLangSlot::Korean),
+            VOICE_PREVIEW_KOREAN
+        );
+        assert_eq!(
+            voice_preview_sentence_for_azure("ko-KR-SunHiNeural", VoiceLangSlot::Simplified),
+            VOICE_PREVIEW_KOREAN
+        );
+        assert_eq!(
+            voice_preview_sentence_for_azure("zh-TW-HsiaoChenNeural", VoiceLangSlot::Simplified),
+            VOICE_PREVIEW_TRADITIONAL
+        );
+        assert_eq!(
+            voice_preview_sentence_for_azure("zh-CN-XiaoxiaoNeural", VoiceLangSlot::Traditional),
+            VOICE_PREVIEW_SIMPLIFIED
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_a = TtsConfig {
+            source: TtsSource::Local,
+            local_speaker: "vivian".into(),
+            ..Default::default()
+        };
+        let mut cfg_a_batch = cfg_a.clone();
+        cfg_a_batch.local_parallel = 4;
+        let mut cfg_b = cfg_a.clone();
+        cfg_b.local_speaker = "serena".into();
+        let mut cfg_custom = cfg_a.clone();
+        cfg_custom.local_designed = Some("my-custom-voice".into());
+
+        let req_a = voice_preview_request_for_config(&cfg_a);
+        let req_a_batch = voice_preview_request_for_config(&cfg_a_batch);
+        let req_b = voice_preview_request_for_config(&cfg_b);
+        let req_custom = voice_preview_request_for_config(&cfg_custom);
+
+        let p_a = voice_preview_cache_path_in(dir.path(), &req_a);
+        let p_a_batch = voice_preview_cache_path_in(dir.path(), &req_a_batch);
+        let p_b = voice_preview_cache_path_in(dir.path(), &req_b);
+        let p_custom = voice_preview_cache_path_in(dir.path(), &req_custom);
+
+        assert_eq!(p_a, p_a_batch);
+        assert_ne!(p_a, p_b);
+        assert_ne!(p_a, p_custom);
+        assert_eq!(p_a.extension().and_then(|e| e.to_str()), Some("opus"));
+
+        // Verify cached Opus file loads directly from disk without touching GPU/server.
+        let pcm = vec![0i16; hanstat::tts_core::opus::RATE as usize / 10];
+        let encoded = hanstat::tts_core::opus::encode(&pcm).unwrap();
+        write_preview_cache_atomic(&p_a, &encoded);
+        let (decoded, rate) = prepare_voice_preview_in(dir.path(), &req_a).unwrap();
+        assert_eq!(rate, hanstat::tts_core::opus::RATE);
+        assert!(!decoded.is_empty());
+
+        let cfg_az = TtsConfig {
+            source: TtsSource::Azure,
+            ..Default::default()
+        };
+        let req_az = voice_preview_request_for_config(&cfg_az);
+        let p_az = voice_preview_cache_path_in(dir.path(), &req_az);
+        assert_eq!(p_az.extension().and_then(|e| e.to_str()), Some("mp3"));
     }
 }

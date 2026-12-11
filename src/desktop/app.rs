@@ -720,6 +720,10 @@ pub struct YeduApp {
     pub vd_text_input: Entity<TextInput>,
     pub vd_busy: bool,
     pub vd_sample: Option<(Vec<u8>, Vec<i16>, u64)>,
+    pub voice_preview_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub voice_preview_gen: u64,
+    pub voice_preview_active: Option<String>,
+    pub voice_preview_generating: bool,
     pub add_word_input: Entity<TextInput>,
     pub lookup_min_count: u32,
     pub lookup_hide_known: bool,
@@ -1681,6 +1685,10 @@ impl YeduApp {
             vd_text_input,
             vd_busy: false,
             vd_sample: None,
+            voice_preview_stop: None,
+            voice_preview_gen: 0,
+            voice_preview_active: None,
+            voice_preview_generating: false,
             add_word_input,
             lookup_min_count: 1,
             lookup_hide_known: false,
@@ -7584,6 +7592,7 @@ impl YeduApp {
     }
 
     pub fn toggle_reader_tts(&mut self, cx: &mut Context<Self>) {
+        self.stop_voice_preview();
         if self.tts.is_active() {
             self.tts.stop();
             self.reader_tts_playing = false;
@@ -7804,7 +7813,120 @@ impl YeduApp {
         .detach();
     }
 
+    pub fn stop_voice_preview(&mut self) {
+        self.voice_preview_gen = self.voice_preview_gen.wrapping_add(1);
+        if let Some(flag) = self.voice_preview_stop.take() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.voice_preview_active = None;
+        self.voice_preview_generating = false;
+    }
+
+    pub fn preview_selected_voice(&mut self, cx: &mut Context<Self>) {
+        self.stop_voice_preview();
+        let req = crate::tts_engine::voice_preview_request_for_config(&self.tts.config);
+        let cached = crate::tts_engine::voice_preview_is_cached(&req);
+        if !cached {
+            match &req.target {
+                crate::tts_engine::VoicePreviewTarget::Azure { .. } => {
+                    if !self.tts.config.has_azure_key {
+                        return;
+                    }
+                }
+                crate::tts_engine::VoicePreviewTarget::Local(ls) => {
+                    let ready = if ls.designed.is_some() {
+                        hanstat::tts_core::local::design_downloaded()
+                    } else {
+                        hanstat::tts_core::local::downloaded()
+                    };
+                    if !ready {
+                        return;
+                    }
+                }
+            }
+        }
+        if self.tts.is_playing() {
+            self.tts.stop();
+            self.reader_tts_playing = false;
+        }
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.voice_preview_stop = Some(stop.clone());
+        let preview_gen = self.voice_preview_gen;
+        self.voice_preview_active = Some(req.id.clone());
+        self.voice_preview_generating = !cached;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let prep = cx
+                .background_executor()
+                .spawn(async move { crate::tts_engine::prepare_voice_preview_blocking(&req) })
+                .await;
+
+            let (samples, rate) = match prep {
+                Ok(audio) => audio,
+                Err(e) => {
+                    let _ = this.update(cx, |app, cx| {
+                        if app.voice_preview_gen == preview_gen {
+                            app.voice_preview_stop = None;
+                            app.voice_preview_active = None;
+                            app.voice_preview_generating = false;
+                            app.push_toast(format!("Voice preview failed: {e}"), cx);
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let still_current = this
+                .update(cx, |app, cx| {
+                    if app.voice_preview_gen != preview_gen {
+                        return false;
+                    }
+                    app.voice_preview_generating = false;
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+
+            let stop_play = stop.clone();
+            let play_res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::tts_engine::play_f32_samples_with_start(
+                        &samples,
+                        rate,
+                        &stop_play,
+                        || {},
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.voice_preview_gen == preview_gen {
+                    app.voice_preview_stop = None;
+                    app.voice_preview_active = None;
+                    app.voice_preview_generating = false;
+                    if let Err(e) = play_res
+                        && !stop.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        app.push_toast(format!("Audio playback failed: {e}"), cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn open_voice_designer(&mut self, cx: &mut Context<Self>) {
+        self.stop_voice_preview();
         self.vd_sample = None;
         self.vd_busy = false;
         self.active_modal = Some(ActiveModal::VoiceDesigner);
@@ -7823,6 +7945,7 @@ impl YeduApp {
             return;
         }
         let seed = crate::store::now_unix();
+        self.stop_voice_preview();
         self.vd_busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -7852,6 +7975,7 @@ impl YeduApp {
     }
 
     pub fn audition_designed_voice_sample(&mut self, cx: &mut Context<Self>) {
+        self.stop_voice_preview();
         let Some((_, ref pcm, _)) = self.vd_sample else {
             return;
         };
@@ -9419,6 +9543,7 @@ impl YeduApp {
                 self.pending_delete_books = None;
                 cx.notify();
             } else if self.active_modal.is_some() {
+                self.stop_voice_preview();
                 self.active_modal = None;
                 self.focus_handle.focus(window);
                 cx.notify();
@@ -10128,6 +10253,7 @@ impl YeduApp {
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.active_modal == Some(ActiveModal::Settings) {
+                        this.stop_voice_preview();
                         this.active_modal = None;
                         cx.notify();
                     } else {

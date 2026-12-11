@@ -76,6 +76,7 @@ pub fn render_modal_overlay(
                 cx.stop_propagation();
             })
             .on_click(cx.listener(|this, _, _, cx| {
+                this.stop_voice_preview();
                 this.active_modal = None;
                 this.reset_stats_armed = false;
                 cx.notify();
@@ -525,6 +526,7 @@ fn render_settings_modal(
                                 .cursor(CursorStyle::PointingHand)
                                 .hover(|s| s.bg(th.hover_fill))
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    this.stop_voice_preview();
                                     this.active_modal = None;
                                     this.reset_stats_armed = false;
                                     cx.notify();
@@ -3989,6 +3991,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     this.tts.config.source = TtsSource::Azure;
                     this.tts.config.set_active_azure_voice(vid_c.clone());
                     this.tts.config.save();
+                    this.preview_selected_voice(cx);
                     cx.notify();
                 })),
             );
@@ -4016,6 +4019,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     this.tts.config.source = TtsSource::Azure;
                     this.tts.config.set_active_azure_voice(vid.to_owned());
                     this.tts.config.save();
+                    this.preview_selected_voice(cx);
                     cx.notify();
                 })),
             );
@@ -4075,10 +4079,12 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 th.text,
             )
         };
+        let card_w = th.sz(210.0);
+        let text_w = (card_w - px(22.0)).max(px(0.0));
         voice_grid = voice_grid.child(
             div()
                 .id(("loc-saved-v", i))
-                .w(th.sz(210.0))
+                .w(card_w)
                 .overflow_hidden()
                 .p(px(10.0))
                 .rounded(px(9.0))
@@ -4095,18 +4101,18 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     this.tts.config.source = TtsSource::Local;
                     this.tts.config.local_designed = Some(id_c.clone());
                     this.tts.config.save();
+                    this.preview_selected_voice(cx);
                     cx.notify();
                 }))
                 .child(
                     div()
+                        .w(text_w)
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .min_w_0()
                         .child(
                             div()
-                                .w_full()
-                                .min_w_0()
+                                .w(text_w)
                                 .text_size(th.sz(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if is_sel { th.mauve_ink } else { th.text })
@@ -4115,8 +4121,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         )
                         .child(
                             div()
-                                .w_full()
-                                .min_w_0()
+                                .w(text_w)
                                 .text_size(th.sz(11.0))
                                 .text_color(th.muted)
                                 .truncate()
@@ -4205,6 +4210,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     this.tts.config.local_designed = None;
                     this.tts.config.local_speaker = sp_id.to_owned();
                     this.tts.config.save();
+                    this.preview_selected_voice(cx);
                     cx.notify();
                 }))
                 .child(
@@ -4432,7 +4438,24 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     th.mauve,
                                     th.mauve_ink,
                                     th.dark,
-                                )),
+                                ))
+                                .when(
+                                    app.voice_preview_active
+                                        .as_deref()
+                                        .is_some_and(|id| id.starts_with("local:")),
+                                    |row| {
+                                        row.child(pill_badge(
+                                            if app.voice_preview_generating {
+                                                "Generating preview…"
+                                            } else {
+                                                "Playing preview"
+                                            },
+                                            th.blue,
+                                            th.blue_ink,
+                                            th.dark,
+                                        ))
+                                    },
+                                ),
                         ),
                 )
                 .child(voice_grid)
@@ -4554,24 +4577,47 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .items_center()
                         .justify_between()
                         .child(kicker("AZURE AI SPEECH CONFIGURATION", th.muted))
-                        .child(pill_badge(
-                            if cfg.has_azure_key {
-                                "Key stored securely"
-                            } else {
-                                "No key saved"
-                            },
-                            if cfg.has_azure_key {
-                                th.green
-                            } else {
-                                th.surface2
-                            },
-                            if cfg.has_azure_key {
-                                th.green_ink
-                            } else {
-                                th.muted
-                            },
-                            th.dark,
-                        )),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(
+                                    app.voice_preview_active
+                                        .as_deref()
+                                        .is_some_and(|id| id.starts_with("azure:")),
+                                    |row| {
+                                        row.child(pill_badge(
+                                            if app.voice_preview_generating {
+                                                "Generating preview…"
+                                            } else {
+                                                "Playing preview"
+                                            },
+                                            th.blue,
+                                            th.blue_ink,
+                                            th.dark,
+                                        ))
+                                    },
+                                )
+                                .child(pill_badge(
+                                    if cfg.has_azure_key {
+                                        "Key stored securely"
+                                    } else {
+                                        "No key saved"
+                                    },
+                                    if cfg.has_azure_key {
+                                        th.green
+                                    } else {
+                                        th.surface2
+                                    },
+                                    if cfg.has_azure_key {
+                                        th.green_ink
+                                    } else {
+                                        th.muted
+                                    },
+                                    th.dark,
+                                )),
+                        ),
                 )
                 .child(
                     div()

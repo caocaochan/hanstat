@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.11.05] - 2026-12-11
+
+### Added
+
+- **Cached voice audition previews on selection (Desktop).** Clicking any Local Qwen3-TTS (custom or built-in) or Azure Neural voice in **Settings → Audio** now speaks a fixed short preview sentence for the active language profile and caches the generated audio under `voice-previews/` (`.opus` / `.mp3`) so subsequent clicks play immediately from disk without regenerating, with instant cancellation when switching voices or closing Settings and a live preview status pill.
+
+### Fixed
+
+- **Custom voice card names & descriptions collapsing to `…` (Desktop).** Gave each custom Qwen3-TTS voice card's text column and truncated lines an explicit inner pixel width in **Settings → Audio** so Taffy's initial `MinContent` pass no longer clamps the available width to `0px` and caches a zero-width ellipsis in GPUI.
+
 ## [2026.12.11.04] - 2026-12-11
 
 ### Added
