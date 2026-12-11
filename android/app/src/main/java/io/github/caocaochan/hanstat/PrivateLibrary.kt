@@ -210,14 +210,21 @@ internal data class ImportedBook(
     )
 }
 
+internal fun appendPlaceHistory(history: List<String>, rev: String?): List<String> {
+    if (rev == null || rev.length != 64 || !rev.all { it in '0'..'9' || it in 'a'..'f' }) return history
+    val next = history.filterNot { it == rev } + rev
+    return if (next.size > MaxLanPlaceHistory) next.takeLast(MaxLanPlaceHistory) else next
+}
+
 internal data class ImportedPlace(
     val position: SourcePosition,
     val progress: Int,
     val openedAt: Long,
     val revision: String,
     val base: String?,
+    val history: List<String> = emptyList(),
 ) {
-    val portable get() = LanPlace(position, revision, base)
+    val portable get() = LanPlace(position, revision, base, history = history)
 }
 
 internal fun newPlaceRevision(): String = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "")
@@ -242,13 +249,19 @@ internal class PrivateLibrary(context: Context) {
         val revision = fields.getOrNull(4)?.takeIf(idPattern::matches)
             ?: MessageDigest.getInstance("SHA-256").digest("${book.positionKey}/$spine/$source/$opened".encodeToByteArray()).toHexString()
         val base = fields.getOrNull(5)?.takeIf(idPattern::matches)
-        return ImportedPlace(SourcePosition(spine, source), progress, opened, revision, base)
+        val history = fields.getOrNull(6)
+            ?.split(',')
+            ?.filter(idPattern::matches)
+            ?.takeLast(MaxLanPlaceHistory)
+            .orEmpty()
+        return ImportedPlace(SourcePosition(spine, source), progress, opened, revision, base, history)
     }
 
     fun savePlace(book: ImportedBook, place: ImportedPlace, commit: Boolean = false) {
         val (spine, source) = place.position
+        val histStr = place.history.takeLast(MaxLanPlaceHistory).joinToString(",")
         places.edit(commit = commit) {
-            putString(book.positionKey, "$spine:$source:${place.progress}:${place.openedAt}:${place.revision}:${place.base.orEmpty()}")
+            putString(book.positionKey, "$spine:$source:${place.progress}:${place.openedAt}:${place.revision}:${place.base.orEmpty()}:$histStr")
         }
     }
 

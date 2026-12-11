@@ -62,6 +62,67 @@ impl LookupModifier {
     }
 }
 
+/// Action returned by [`LookupKeyCloseTracker::on_modifier_state`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookupKeyAction {
+    None,
+    TriggerLookup,
+    DismissPopup,
+}
+
+/// Tracks a fresh lookup-key press (e.g. Shift) started while the dictionary popup
+/// was already open: if released without opening a different lookup or pressing
+/// another key / mouse button, the popup closes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LookupKeyCloseTracker {
+    prev_held: bool,
+    watch: Option<(u64, u64, usize, bool)>,
+}
+
+impl LookupKeyCloseTracker {
+    pub fn reset(&mut self) {
+        self.prev_held = false;
+        self.watch = None;
+    }
+
+    pub fn on_other_input(&mut self) {
+        if let Some(w) = &mut self.watch {
+            w.3 = true;
+        }
+    }
+
+    pub fn on_modifier_state(
+        &mut self,
+        held: bool,
+        dismiss_enabled: bool,
+        popup_open: bool,
+        rev: (u64, u64, usize),
+    ) -> LookupKeyAction {
+        let was_held = self.prev_held;
+        self.prev_held = held;
+        if held && !was_held {
+            if dismiss_enabled && popup_open {
+                self.watch = Some((rev.0, rev.1, rev.2, false));
+            } else {
+                self.watch = None;
+            }
+            LookupKeyAction::TriggerLookup
+        } else if !held && was_held {
+            if let Some((r0, r1, r2, other_input)) = self.watch.take()
+                && dismiss_enabled
+                && popup_open
+                && !other_input
+                && (r0, r1, r2) == rev
+            {
+                return LookupKeyAction::DismissPopup;
+            }
+            LookupKeyAction::None
+        } else {
+            LookupKeyAction::None
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnkiCardProfile {
@@ -127,6 +188,7 @@ impl AnkiCardSettings {
 #[serde(default)]
 pub struct PopupConfig {
     pub lookup_key: LookupModifier,
+    pub dismiss_on_lookup_key: bool,
     pub scan_delay_ms: u32,
     pub auto_hide: bool,
     pub hide_delay_ms: u32,
@@ -151,6 +213,7 @@ impl Default for PopupConfig {
     fn default() -> Self {
         Self {
             lookup_key: LookupModifier::Shift,
+            dismiss_on_lookup_key: true,
             scan_delay_ms: 250,
             auto_hide: false,
             hide_delay_ms: 0,
@@ -555,6 +618,7 @@ impl DictPopupEngine {
             }
         })?;
         self.reload();
+        crate::sync_backend::touch_sync_settings(&["dict_enabled"]);
         Ok(())
     }
 
@@ -602,6 +666,7 @@ impl DictPopupEngine {
             }
         })?;
         self.reload();
+        crate::sync_backend::touch_sync_settings(&["dict_order"]);
         Ok(())
     }
 
@@ -1860,4 +1925,70 @@ fn is_non_word_punct(c: char) -> bool {
             | '('
             | ')'
     )
+}
+
+#[cfg(test)]
+mod lookup_key_close_tests {
+    use super::*;
+
+    #[test]
+    fn tap_shift_again_dismisses_unless_new_word_or_other_input_or_disabled() {
+        let mut t = LookupKeyCloseTracker::default();
+        // Press Shift while closed -> triggers lookup.
+        assert_eq!(
+            t.on_modifier_state(true, true, false, (0, 0, 0)),
+            LookupKeyAction::TriggerLookup
+        );
+        // Release Shift after popup opened -> keeps popup open.
+        assert_eq!(
+            t.on_modifier_state(false, true, true, (1, 1, 0)),
+            LookupKeyAction::None
+        );
+        // Press & release Shift again without changing word -> dismisses popup.
+        assert_eq!(
+            t.on_modifier_state(true, true, true, (1, 1, 0)),
+            LookupKeyAction::TriggerLookup
+        );
+        assert_eq!(
+            t.on_modifier_state(false, true, true, (1, 1, 0)),
+            LookupKeyAction::DismissPopup
+        );
+
+        // Press Shift over a new word (rev changes before release) -> keeps popup open.
+        assert_eq!(
+            t.on_modifier_state(true, true, true, (2, 2, 0)),
+            LookupKeyAction::TriggerLookup
+        );
+        assert_eq!(
+            t.on_modifier_state(false, true, true, (3, 3, 0)),
+            LookupKeyAction::None
+        );
+
+        // Press Shift + another key -> keeps popup open.
+        assert_eq!(
+            t.on_modifier_state(true, true, true, (3, 3, 0)),
+            LookupKeyAction::TriggerLookup
+        );
+        t.on_other_input();
+        assert_eq!(
+            t.on_modifier_state(false, true, true, (3, 3, 0)),
+            LookupKeyAction::None
+        );
+
+        // Disabled setting -> tapping Shift again never dismisses.
+        assert_eq!(
+            t.on_modifier_state(true, false, true, (3, 3, 0)),
+            LookupKeyAction::TriggerLookup
+        );
+        assert_eq!(
+            t.on_modifier_state(false, false, true, (3, 3, 0)),
+            LookupKeyAction::None
+        );
+    }
+
+    #[test]
+    fn popup_config_dismiss_on_lookup_key_defaults_true() {
+        let cfg: PopupConfig = serde_json::from_str("{}").unwrap();
+        assert!(cfg.dismiss_on_lookup_key);
+    }
 }

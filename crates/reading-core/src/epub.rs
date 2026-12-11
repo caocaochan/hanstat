@@ -69,6 +69,8 @@ pub struct Epub {
     /// Imported from DuChinese (`urn:hanstat:duchinese:…`).
     pub duchinese: bool,
     pub slow_chinese: bool,
+    /// Imported from 두루책방 (Duru Korean picture books).
+    pub duru: bool,
     /// A Korean book ([`extract::epub::is_korean`]): read, not
     /// analysed, with the Chinese-only reading aids off.
     pub korean: bool,
@@ -167,6 +169,7 @@ impl Epub {
             toc: Vec::new(),
             duchinese: false,
             slow_chinese: false,
+            duru: false,
             korean: false,
             overlays: HashMap::new(),
             entry_limit,
@@ -313,6 +316,7 @@ impl Epub {
             toc,
             duchinese: false,
             slow_chinese: false,
+            duru: false,
             korean,
             overlays: HashMap::new(),
             entry_limit: None,
@@ -368,6 +372,19 @@ impl Epub {
         {
             self.duchinese |= identifier.starts_with("urn:hanstat:duchinese:");
             self.slow_chinese |= identifier.starts_with(SLOW_CHINESE_ID_PREFIX);
+            self.duru |= identifier.contains("두루책방") || identifier.contains("see-art.org");
+        }
+        for meta_text in doc
+            .descendants()
+            .filter(|n| {
+                matches!(n.tag_name().name(), "publisher" | "creator" | "source")
+                    && n.ancestors().any(|a| a.tag_name().name() == "metadata")
+            })
+            .filter_map(|n| n.text().map(str::trim))
+        {
+            if meta_text.contains("두루책방") || meta_text.contains("see-art.org") {
+                self.duru = true;
+            }
         }
         // id → (path, media type, properties)
         let mut manifest: HashMap<&str, (String, &str, &str)> = HashMap::new();

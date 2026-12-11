@@ -174,6 +174,7 @@ internal fun ReadAloudPreview(
 @Composable
 internal fun LiveReadAloudSheet(
     state: ReadAloudState,
+    nativeAudioLabel: String? = null,
     tapToJump: Boolean = false,
     onTapToJump: ((Boolean) -> Unit)? = null,
     voiceProfiles: List<io.github.caocaochan.hanstat.readerbridge.AudioProfileSummary> = emptyList(),
@@ -188,9 +189,19 @@ internal fun LiveReadAloudSheet(
 ) {
     val p = LocalYedu.current
     SectionHeading("Read aloud")
-    if (state.sourceLabel.isNotBlank()) {
+    val usingNative = nativeAudioLabel != null && selectedProfileId == null &&
+        (state.sourceLabel == nativeAudioLabel || state.sourceLabel.contains("audio", ignoreCase = true) || state.sourceLabel.contains("narration", ignoreCase = true))
+    val activeSource = state.sourceLabel.ifBlank { nativeAudioLabel.orEmpty() }
+    if (activeSource.isNotBlank()) {
         val countLabel = if (state.totalSentences > 0) " · Sentence ${state.sentenceIndex + 1} of ${state.totalSentences}" else ""
-        Text("${state.sourceLabel}$countLabel", style = MaterialTheme.typography.labelLarge, color = p.accentText)
+        Text("$activeSource$countLabel", style = MaterialTheme.typography.labelLarge, color = p.accentText)
+        if (usingNative) {
+            Text(
+                "Using built-in $activeSource instead of TTS for this chapter.",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.muted,
+            )
+        }
     }
     if (state.sentenceText.isNotBlank()) {
         Text(state.sentenceText)
@@ -214,13 +225,13 @@ internal fun LiveReadAloudSheet(
             )
         }
     }
-    if (voiceProfiles.size > 1 && onSelectProfile != null) {
-        Text("Imported / cached book voices", style = MaterialTheme.typography.labelMedium, color = p.muted)
+    if ((voiceProfiles.size > 1 || (nativeAudioLabel != null && voiceProfiles.isNotEmpty())) && onSelectProfile != null) {
+        Text("Audio source", style = MaterialTheme.typography.labelMedium, color = p.muted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = selectedProfileId == null,
                 onClick = { onSelectProfile(null) },
-                label = { Text("Auto") },
+                label = { Text(nativeAudioLabel ?: "Auto") },
             )
             voiceProfiles.forEach { profile ->
                 FilterChip(

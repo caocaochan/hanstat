@@ -36,8 +36,11 @@ use crate::stats_engine::{
 };
 use crate::store::YeduStore;
 use crate::sync_backend::{
-    LanReaderState, LanSyncServer, SyncConflict, disconnect_dropbox, resolve_conflict_keep_desktop,
-    resolve_conflict_use_remote, start_dropbox_pkce_oauth, sync_dropbox_now_blocking,
+    DropboxDesktopConfig, DropboxSyncInput, DropboxSyncOutcome, LanReaderState, LanSyncServer,
+    SyncConflict, disconnect_dropbox, is_dropbox_connected, load_dropbox_config,
+    merge_custom_columns_sync, merge_vocabulary_config, resolve_conflict_keep_desktop,
+    resolve_conflict_use_remote, save_dropbox_config, start_dropbox_pkce_oauth,
+    sync_dropbox_now_blocking, touch_sync_settings,
 };
 use crate::text_input::TextInput;
 use crate::theme::{YeduTheme, hex, with_alpha};
@@ -606,6 +609,7 @@ pub struct YeduApp {
     pub popup_last_text_pos: Option<gpui::Point<gpui::Pixels>>,
     pub popup_auto_hide_seq: u64,
     pub popup_auto_hide_armed: bool,
+    pub lookup_key_close: crate::dict_popup::LookupKeyCloseTracker,
     pub popup_scan_seq: u64,
     pub dict_scan_delay_input: Entity<TextInput>,
     pub dict_hide_delay_input: Entity<TextInput>,
@@ -647,6 +651,8 @@ pub struct YeduApp {
     pub reader_fonts: Vec<crate::fonts::ReaderFontFamily>,
     pub reader_fonts_scanned: bool,
     pub reader_font_dropdown: Option<crate::fonts::ReaderFontSlot>,
+    pub chinese_ui_font_dropdown_open: bool,
+    pub pending_delete_books: Option<Vec<(String, String)>>,
     pub custom_themes: Vec<crate::theme::CustomThemeSpec>,
     pub custom_theme_draft: crate::theme::CustomThemeSpec,
     pub custom_theme_editing_id: Option<String>,
@@ -697,6 +703,9 @@ pub struct YeduApp {
     pub lan_error: Option<String>,
     pub dropbox_status: Option<String>,
     pub dropbox_syncing: bool,
+    pub dropbox_config: DropboxDesktopConfig,
+    pub dropbox_last_auto_sync: Instant,
+    pub dropbox_startup_done: bool,
     #[cfg(feature = "lastingtales")]
     pub lt: crate::lastingtales::LtState,
     #[cfg(feature = "lastingtales")]
@@ -1157,6 +1166,9 @@ impl YeduApp {
             let _ = this.update(cx, |app, cx| {
                 let mut fams = crate::fonts::finalize_scanned_fonts(scanned, cx);
                 crate::fonts::ensure_prefs_fonts_loaded(&app.reader_prefs, &mut fams, cx);
+                if let Some(ref zh_ui) = app.store.settings.chinese_ui_font {
+                    let _ = crate::fonts::ensure_reader_font_loaded(&mut fams, zh_ui, cx);
+                }
                 app.reader_fonts = fams;
                 app.reader_fonts_scanned = true;
                 cx.notify();
@@ -1333,6 +1345,7 @@ impl YeduApp {
                             app.lt_last_reader_pos = Some(cur);
                         }
                         if is_second {
+                            app.maybe_auto_sync_dropbox(cx);
                             if app.route == Route::Reader {
                                 let menus = app.active_modal.is_some()
                                     || app.reader_contents_open
@@ -1553,6 +1566,7 @@ impl YeduApp {
             popup_last_text_pos: None,
             popup_auto_hide_seq: 0,
             popup_auto_hide_armed: false,
+            lookup_key_close: crate::dict_popup::LookupKeyCloseTracker::default(),
             popup_scan_seq: 0,
             dict_scan_delay_input,
             dict_hide_delay_input,
@@ -1593,6 +1607,8 @@ impl YeduApp {
             reader_fonts,
             reader_fonts_scanned: false,
             reader_font_dropdown: None,
+            chinese_ui_font_dropdown_open: false,
+            pending_delete_books: None,
             custom_themes,
             custom_theme_draft,
             custom_theme_editing_id: None,
@@ -1641,6 +1657,9 @@ impl YeduApp {
             lan_error: None,
             dropbox_status: None,
             dropbox_syncing: false,
+            dropbox_config: load_dropbox_config(),
+            dropbox_last_auto_sync: Instant::now(),
+            dropbox_startup_done: false,
             #[cfg(feature = "lastingtales")]
             lt: crate::lastingtales::LtState::new(cx),
             #[cfg(feature = "lastingtales")]
@@ -1942,45 +1961,14 @@ impl YeduApp {
             }
         }
         if let Some((ps, choice)) = outcome.applied_reader_settings {
-            let mut prefs_dirty = false;
-            if choice.direction
-                && let Some(dir) = ps.direction
-            {
-                self.reader_layout = if dir.vertical {
-                    ReaderLayoutMode::Vertical
-                } else if dir.continuous_scroll {
-                    ReaderLayoutMode::ContinuousScroll
-                } else if dir.spread {
-                    ReaderLayoutMode::TwoPageSpread
-                } else {
-                    ReaderLayoutMode::SinglePage
-                };
-                prefs_dirty = true;
-            }
-            if choice.typography
-                && let Some(typo) = ps.typography
-            {
-                self.reader_font_size = f32::from(typo.font_size).clamp(12.0, 48.0);
-                self.reader_line_height =
-                    (f32::from(typo.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
-                self.reader_prefs.margins =
-                    (f32::from(typo.margins_hundredths) / 100.0).clamp(0.5, 1.8);
-                prefs_dirty = true;
-            }
-            if choice.theme
-                && let Some(th) = ps.theme
-                && !th.id.is_empty()
-            {
-                self.reader_theme_id = th.id;
-                prefs_dirty = true;
-            }
-            if prefs_dirty {
-                self.reader_pages_cache_key = None;
-                self.save_reader_prefs();
-            }
+            self.apply_synced_reader_settings(&ps, choice);
         }
         if outcome.need_dict_reload {
             self.dict_engine.reload();
+        }
+        #[cfg(feature = "lastingtales")]
+        if outcome.need_lt_reload {
+            self.lt.store = hanstat::lastingtales::store::Store::load();
         }
         if !outcome.import_paths.is_empty() {
             self.enqueue_import_paths(outcome.import_paths, cx);
@@ -3007,8 +2995,10 @@ impl YeduApp {
                     let _ = this.update(cx, |app, cx| {
                         match res {
                             Ok(msg) => {
+                                app.dropbox_config = load_dropbox_config();
                                 app.dropbox_status = Some(msg.clone());
                                 app.push_toast(msg, cx);
+                                app.sync_dropbox_now(cx);
                             }
                             Err(e) => {
                                 app.dropbox_status = Some(e.clone());
@@ -3426,43 +3416,294 @@ impl YeduApp {
         .detach();
     }
 
+    fn apply_synced_reader_settings(
+        &mut self,
+        ps: &hanstat_reading_core::lan::PortableSettings,
+        choice: hanstat_reading_core::lan::SettingsChoice,
+    ) {
+        let mut prefs_dirty = false;
+        if choice.direction
+            && let Some(dir) = ps.direction
+        {
+            self.reader_layout = if dir.vertical {
+                ReaderLayoutMode::Vertical
+            } else if dir.continuous_scroll {
+                ReaderLayoutMode::ContinuousScroll
+            } else if dir.spread {
+                ReaderLayoutMode::TwoPageSpread
+            } else {
+                ReaderLayoutMode::SinglePage
+            };
+            prefs_dirty = true;
+        }
+        if choice.typography
+            && let Some(typo) = ps.typography
+        {
+            self.reader_prefs.sans_default = typo.sans_default;
+            self.reader_font_size = f32::from(typo.font_size).clamp(12.0, 48.0);
+            self.reader_line_height =
+                (f32::from(typo.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
+            self.reader_prefs.margins =
+                (f32::from(typo.margins_hundredths) / 100.0).clamp(0.5, 1.8);
+            prefs_dirty = true;
+        }
+        if choice.theme
+            && let Some(th) = &ps.theme
+            && !th.id.is_empty()
+        {
+            self.reader_theme_id = th.id.clone();
+            prefs_dirty = true;
+        }
+        if prefs_dirty {
+            self.reader_pages_cache_key = None;
+            self.save_reader_prefs_inner(false);
+        }
+    }
+
+    pub fn set_dropbox_auto_sync(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.dropbox_config.auto_sync = enabled;
+        if let Err(e) = save_dropbox_config(&self.dropbox_config) {
+            self.push_toast(format!("Could not save Dropbox setting: {e}"), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn update_dropbox_prefs(
+        &mut self,
+        prefs: hanstat_reading_core::lan::PeerSyncPrefs,
+        cx: &mut Context<Self>,
+    ) {
+        self.dropbox_config.prefs = prefs;
+        if let Err(e) = save_dropbox_config(&self.dropbox_config) {
+            self.push_toast(format!("Could not save Dropbox preferences: {e}"), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn maybe_auto_sync_dropbox(&mut self, cx: &mut Context<Self>) {
+        if self.dropbox_syncing || !self.dropbox_config.auto_sync || !is_dropbox_connected() {
+            return;
+        }
+        let elapsed = self.dropbox_last_auto_sync.elapsed();
+        let due = if !self.dropbox_startup_done {
+            elapsed >= Duration::from_secs(4)
+        } else {
+            elapsed >= Duration::from_secs(180)
+        };
+        if due {
+            self.dropbox_startup_done = true;
+            self.dropbox_last_auto_sync = Instant::now();
+            self.sync_dropbox_internal(false, cx);
+        }
+    }
+
     pub fn sync_dropbox_now(&mut self, cx: &mut Context<Self>) {
+        self.dropbox_startup_done = true;
+        self.dropbox_last_auto_sync = Instant::now();
+        self.sync_dropbox_internal(true, cx);
+    }
+
+    fn sync_dropbox_internal(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.dropbox_syncing {
             return;
         }
         self.dropbox_syncing = true;
-        self.dropbox_status = Some("Syncing with Dropbox…".to_owned());
+        if manual {
+            self.dropbox_status = Some("Syncing with Dropbox…".to_owned());
+        }
         let books: Vec<(String, String, std::path::PathBuf)> = self
             .store
             .books
             .iter()
             .map(|b| (b.id.clone(), b.title.clone(), b.path.clone()))
             .collect();
+        let active_reader_book_id = (self.route == Route::Reader)
+            .then(|| self.store.open_book.as_ref().map(|b| b.id.clone()))
+            .flatten();
+        let input = DropboxSyncInput {
+            books,
+            reader: LanReaderState {
+                layout: self.reader_layout,
+                theme_id: self.reader_theme_id.clone(),
+                font_size: self.reader_font_size,
+                line_height: self.reader_line_height,
+                prefs: self.reader_prefs.clone(),
+            },
+            known: self.store.known.clone(),
+            columns: self.store.columns.clone(),
+            settings: self.store.settings.clone(),
+            prefs: self.dropbox_config.prefs,
+            manual,
+            active_reader_book_id,
+        };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { sync_dropbox_now_blocking(&books) })
+                .spawn(async move { sync_dropbox_now_blocking(input) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.dropbox_syncing = false;
                 match res {
-                    Ok((summary, conflicts)) => {
-                        app.dropbox_status = Some(summary.clone());
-                        app.sync_conflicts = conflicts;
-                        app.store.refresh_reading_summary();
-                        app.backfill_place_progress_async(cx);
-                        app.push_toast(summary, cx);
+                    Ok(outcome) => {
+                        app.apply_dropbox_outcome(outcome, manual, cx);
                     }
                     Err(e) => {
                         app.dropbox_status = Some(e.clone());
-                        app.push_toast(e, cx);
+                        if manual {
+                            app.push_toast(e, cx);
+                        }
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn apply_dropbox_outcome(
+        &mut self,
+        outcome: DropboxSyncOutcome,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.dropbox_config = load_dropbox_config();
+        self.dropbox_status = Some(outcome.summary.clone());
+        self.sync_conflicts = outcome.conflicts;
+
+        let mut settings_dirty = false;
+        for (id, opts) in outcome.applied_book_options {
+            let inp = hanstat::extract::InputOptions {
+                encoding: opts.encoding,
+                language: opts.language,
+            };
+            if self
+                .store
+                .settings
+                .book_inputs
+                .get(&id)
+                .copied()
+                .unwrap_or_default()
+                != inp
+            {
+                self.store.settings.set_inputs_for(&id, inp);
+                settings_dirty = true;
+            }
+        }
+        if let Some(skip) = outcome.applied_skip_hapax
+            && self.store.settings.skip_hapax != skip
+        {
+            self.store.settings.skip_hapax = skip;
+            settings_dirty = true;
+        }
+        #[cfg(feature = "lastingtales")]
+        if let Some((mode_opt, fetch_opt)) = outcome.applied_lt_settings {
+            if let Some(mode_str) = mode_opt {
+                let mode = match mode_str.as_str() {
+                    "on_book_close" => hanstat::settings::LastingTalesPostMode::OnBookClose,
+                    "on_chapter_finish" => hanstat::settings::LastingTalesPostMode::OnChapterFinish,
+                    _ => hanstat::settings::LastingTalesPostMode::Manual,
+                };
+                if self.store.settings.lastingtales.post_mode != mode {
+                    self.store.settings.lastingtales.post_mode = mode;
+                    settings_dirty = true;
+                }
+            }
+            if let Some(fetch) = fetch_opt
+                && self.store.settings.lastingtales.fetch_journeys_on_start != fetch
+            {
+                self.store.settings.lastingtales.fetch_journeys_on_start = fetch;
+                settings_dirty = true;
+            }
+        }
+        if settings_dirty {
+            let _ = self.store.settings.save();
+        }
+
+        let mut known_dirty = false;
+        for vcfg in &outcome.applied_vocab {
+            merge_vocabulary_config(&mut self.store.known, vcfg);
+            known_dirty = true;
+        }
+        let now_secs = crate::store::now_unix();
+        for (id, meta) in outcome.applied_shelf {
+            if let Some(mut entry) = self.store.history.find(&id).cloned() {
+                if let Some(title) = meta
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    && entry.title != title
+                {
+                    entry.title = title.to_owned();
+                    let _ = self.store.history.record(entry.clone(), false);
+                }
+                if let Some(read) = meta.read {
+                    if read && self.store.known.read_book(&id).is_none() {
+                        self.store.known.set_read(hanstat::known::ReadBook {
+                            id: id.clone(),
+                            korean: entry.stats.language.is_korean(),
+                            title: entry.title.clone(),
+                            read: now_secs,
+                            no_words: true,
+                            ..Default::default()
+                        });
+                        known_dirty = true;
+                    } else if !read && self.store.known.unset_read(&id) {
+                        known_dirty = true;
+                    }
+                }
+            } else if let Some(true) = meta.read
+                && self.store.known.read_book(&id).is_none()
+            {
+                self.store.known.set_read(hanstat::known::ReadBook {
+                    id: id.clone(),
+                    korean: false,
+                    title: meta.title.clone().unwrap_or_default(),
+                    read: now_secs,
+                    no_words: true,
+                    ..Default::default()
+                });
+                known_dirty = true;
+            }
+        }
+        if known_dirty {
+            let _ = self.store.known.save();
+        }
+
+        let mut cols_dirty = false;
+        for cols_sync in &outcome.applied_columns {
+            if merge_custom_columns_sync(&mut self.store.columns, cols_sync) {
+                cols_dirty = true;
+            }
+        }
+        if cols_dirty {
+            let _ = self.store.columns.save();
+        }
+
+        if let Some((ps, choice)) = outcome.applied_reader_settings {
+            self.apply_synced_reader_settings(&ps, choice);
+        }
+        if outcome.need_dict_reload {
+            self.dict_engine.reload();
+        }
+        #[cfg(feature = "lastingtales")]
+        if outcome.need_lt_reload {
+            self.lt.store = hanstat::lastingtales::store::Store::load();
+        }
+        if !outcome.import_paths.is_empty() {
+            self.enqueue_import_paths(outcome.import_paths, cx);
+        }
+        self.store.rebuild_books_from_history();
+        self.store.refresh_reading_summary();
+        if outcome.need_recompute || known_dirty {
+            self.auto_refresh_done_key = None;
+            self.trigger_library_recompute(cx);
+        }
+        self.backfill_place_progress_async(cx);
+        if manual {
+            self.push_toast(outcome.summary, cx);
+        }
     }
 
     pub fn resolve_sync_conflict(
@@ -3479,8 +3720,18 @@ impl YeduApp {
             return;
         };
         let conflict = self.sync_conflicts.remove(pos);
+        let book_path = self
+            .store
+            .books
+            .iter()
+            .find(|b| b.id == conflict.book_id)
+            .map(|b| b.path.clone());
         let res = if use_remote {
-            resolve_conflict_use_remote(&conflict.book_id, conflict.remote_place)
+            resolve_conflict_use_remote(
+                &conflict.book_id,
+                book_path.as_deref(),
+                conflict.remote_place,
+            )
         } else {
             resolve_conflict_keep_desktop(&conflict.book_id, &conflict.remote_place.revision)
         };
@@ -3601,9 +3852,50 @@ impl YeduApp {
         }
     }
 
-    pub fn remove_book_from_library(&mut self, book_id: &str, cx: &mut Context<Self>) {
+    pub fn request_remove_book_from_library(&mut self, book_id: &str, cx: &mut Context<Self>) {
         let mut ids = HashSet::with_capacity(1);
         ids.insert(book_id.to_owned());
+        self.request_remove_books_from_library(&ids, cx);
+    }
+
+    pub fn request_remove_books_from_library(
+        &mut self,
+        book_ids: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if book_ids.is_empty() {
+            return;
+        }
+        self.home_cover_menu = None;
+        self.book_export_open = false;
+        let mut targets: Vec<(String, String)> = self
+            .store
+            .books
+            .iter()
+            .filter(|b| book_ids.contains(&b.id))
+            .map(|b| (b.id.clone(), b.title.clone()))
+            .collect();
+        if targets.is_empty() {
+            for id in book_ids {
+                let title = self
+                    .store
+                    .open_book
+                    .as_ref()
+                    .filter(|b| &b.id == id)
+                    .map(|b| b.title.clone())
+                    .unwrap_or_else(|| id.clone());
+                targets.push((id.clone(), title));
+            }
+        }
+        self.pending_delete_books = Some(targets);
+        cx.notify();
+    }
+
+    pub fn confirm_pending_delete_books(&mut self, cx: &mut Context<Self>) {
+        let Some(targets) = self.pending_delete_books.take() else {
+            return;
+        };
+        let ids: HashSet<String> = targets.into_iter().map(|(id, _)| id).collect();
         self.remove_books_from_library(&ids, cx);
     }
 
@@ -3691,6 +3983,10 @@ impl YeduApp {
     }
 
     pub fn save_reader_prefs(&mut self) {
+        self.save_reader_prefs_inner(true);
+    }
+
+    fn save_reader_prefs_inner(&mut self, touch_sync_ts: bool) {
         self.reader_prefs.theme = self.reader_theme_id.clone();
         self.reader_prefs.size = self.reader_font_size;
         self.reader_prefs.line_spacing = self.reader_line_height;
@@ -3723,6 +4019,9 @@ impl YeduApp {
         }
         self.reader_prefs.bottom_bar = self.bottom_bar;
         self.reader_prefs.save();
+        if touch_sync_ts {
+            touch_sync_settings(&["direction", "typography", "theme"]);
+        }
     }
 
     pub fn import_hbook_dialog(&mut self, cx: &mut Context<Self>) {
@@ -6705,7 +7004,8 @@ impl YeduApp {
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.home_cover_menu = None;
-        if self.route == Route::Reader && route != Route::Reader {
+        let leaving_reader = self.route == Route::Reader && route != Route::Reader;
+        if leaving_reader {
             if let Some(b) = &self.store.open_book {
                 let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
                 self.lt_on_reader_close(&bid, sp);
@@ -6726,6 +7026,15 @@ impl YeduApp {
         if self.route != route {
             self.route = route;
             self.route_epoch += 1;
+        }
+        if leaving_reader
+            && self.dropbox_config.auto_sync
+            && is_dropbox_connected()
+            && !self.dropbox_syncing
+        {
+            self.dropbox_startup_done = true;
+            self.dropbox_last_auto_sync = Instant::now();
+            self.sync_dropbox_internal(false, cx);
         }
         cx.notify();
     }
@@ -6931,6 +7240,75 @@ impl YeduApp {
         self.reader_pages_cache_key = None;
         self.reader_font_dropdown = None;
         cx.notify();
+    }
+
+    /// Optional GPUI font family for Chinese UI text (book titles, TOC labels, etc.).
+    pub fn chinese_ui_font_family(&self) -> Option<SharedString> {
+        crate::fonts::resolve_chinese_ui_font(
+            self.store.settings.chinese_ui_font.as_deref(),
+            &self.reader_fonts,
+        )
+        .map(SharedString::from)
+    }
+
+    pub fn set_chinese_ui_font(&mut self, chosen: Option<String>, cx: &mut Context<Self>) {
+        if let Some(ref name) = chosen {
+            let _ = crate::fonts::ensure_reader_font_loaded(&mut self.reader_fonts, name, cx);
+        }
+        self.store.settings.chinese_ui_font = chosen;
+        let _ = self.store.settings.save();
+        self.chinese_ui_font_dropdown_open = false;
+        cx.notify();
+    }
+
+    pub fn copy_reader_toc(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.store.open_book.clone() else {
+            return;
+        };
+        let needs_bg = open
+            .chapters
+            .iter()
+            .any(|c| !c.loaded && c.char_count == 0 && c.spine_href.is_some())
+            && open.epub.is_some();
+        if !needs_bg {
+            let counts: Vec<usize> = open.chapters.iter().map(|c| c.char_count).collect();
+            let text = open.format_toc_with_counts(&counts);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            self.push_toast("Table of contents copied", cx);
+            return;
+        }
+        self.push_toast("Counting chapters…", cx);
+        let book_id = open.id.clone();
+        cx.spawn(async move |this, cx| {
+            let (counts, text) = cx
+                .background_executor()
+                .spawn(async move {
+                    let counts = open.compute_all_chapter_char_counts();
+                    let text = open.format_toc_with_counts(&counts);
+                    (counts, text)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(cur) = app.store.open_book.as_mut()
+                    && cur.id == book_id
+                    && cur.chapters.len() == counts.len()
+                {
+                    let mut updated = (*cur.chapters).clone();
+                    for (ch, cnt) in updated.iter_mut().zip(counts.iter().copied()) {
+                        if ch.char_count == 0 && cnt > 0 {
+                            ch.char_count = cnt;
+                        }
+                    }
+                    cur.chapter_prefix_chars = std::sync::Arc::new(
+                        crate::store::OpenBook::build_chapter_prefix_chars(&updated),
+                    );
+                    cur.chapters = std::sync::Arc::new(updated);
+                }
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                app.push_toast("Table of contents copied", cx);
+            });
+        })
+        .detach();
     }
 
     pub fn set_reader_body_weight(
@@ -8180,6 +8558,12 @@ impl YeduApp {
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        if !matches!(
+            key,
+            "shift" | "control" | "alt" | "platform" | "super" | "meta"
+        ) {
+            self.lookup_key_close.on_other_input();
+        }
         let mods = &ev.keystroke.modifiers;
         let cmd = mods.control || mods.platform;
 
@@ -8224,7 +8608,10 @@ impl YeduApp {
         };
 
         if matches_action(self, "close-window") || key == "escape" {
-            if self.active_modal.is_some() {
+            if self.pending_delete_books.is_some() {
+                self.pending_delete_books = None;
+                cx.notify();
+            } else if self.active_modal.is_some() {
                 self.active_modal = None;
                 self.focus_handle.focus(window);
                 cx.notify();
@@ -9391,7 +9778,7 @@ impl YeduApp {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(th.red_ink)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.remove_book_from_library(&id_del, cx);
+                    this.request_remove_book_from_library(&id_del, cx);
                 }))
                 .child(icon(Icon::Trash, 14.5, false, th.red_ink))
                 .child("Delete from Library"),
@@ -9422,6 +9809,126 @@ impl YeduApp {
                             motion::snappy(reduce),
                             |el, t| el.opacity(t),
                         )),
+                ),
+        )
+    }
+
+    fn render_delete_books_confirm(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let targets = self.pending_delete_books.as_ref()?;
+        let th = self.theme();
+        let n = targets.len();
+        let heading = if n == 1 {
+            "Delete book?".to_owned()
+        } else {
+            format!("Delete {n} books?")
+        };
+        let body = if n == 1 {
+            format!(
+                "Are you sure you want to delete “{}” from your library? Reading stats stay intact.",
+                targets[0].1
+            )
+        } else {
+            let preview: Vec<&str> = targets.iter().take(3).map(|(_, t)| t.as_str()).collect();
+            let extra = n.saturating_sub(3);
+            let list = if extra > 0 {
+                format!("{} and {extra} more", preview.join(", "))
+            } else {
+                preview.join(", ")
+            };
+            format!(
+                "Are you sure you want to delete {n} books ({list}) from your library? Reading stats stay intact."
+            )
+        };
+        Some(
+            div()
+                .id("delete-books-confirm-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .bg(th.scrim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.pending_delete_books = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("delete-books-confirm-card")
+                        .w(th.sz(420.0))
+                        .max_w_full()
+                        .p(px(22.0))
+                        .rounded(px(14.0))
+                        .bg(th.base)
+                        .border_1()
+                        .border_color(th.popover_border)
+                        .shadow(th.popover_shadow())
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .text_size(gpui::rems(1.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .child(heading),
+                        )
+                        .child(
+                            div()
+                                .when_some(self.chinese_ui_font_family(), |d, f| d.font_family(f))
+                                .text_size(gpui::rems(13.0 / 16.0))
+                                .line_height(gpui::rems(19.0 / 16.0))
+                                .text_color(th.subtext1)
+                                .child(body),
+                        )
+                        .child(
+                            div()
+                                .pt(px(4.0))
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    crate::components::button(
+                                        "del-confirm-cancel",
+                                        "Cancel",
+                                        None,
+                                        crate::components::ButtonVariant::Secondary,
+                                        false,
+                                        &th,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.pending_delete_books = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    crate::components::button(
+                                        "del-confirm-ok",
+                                        if n == 1 {
+                                            "Delete book"
+                                        } else {
+                                            "Delete books"
+                                        },
+                                        Some(Icon::Trash),
+                                        crate::components::ButtonVariant::Danger,
+                                        false,
+                                        &th,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.confirm_pending_delete_books(cx);
+                                        },
+                                    )),
+                                ),
+                        ),
                 ),
         )
     }
@@ -9605,14 +10112,38 @@ impl YeduApp {
             || self.reader_selecting
             || !self.focus_handle.is_focused(window)
         {
+            self.lookup_key_close.reset();
             return;
         }
         let modifier = self.dict_engine.modifier;
-        if modifier == crate::dict_popup::LookupModifier::None || !modifier.is_held(&ev.modifiers) {
+        if modifier == crate::dict_popup::LookupModifier::None {
+            self.lookup_key_close.reset();
             return;
         }
-        let targets = self.reader_hover_targets.clone();
-        targets.trigger_lookup_at_mouse(self, window, cx);
+        let held = modifier.is_held(&ev.modifiers);
+        let dismiss_enabled = self.dict_engine.config.dismiss_on_lookup_key;
+        let popup_open = self.active_lookup.is_some();
+        let rev = (
+            self.popup_lookup_rev[0],
+            self.popup_lookup_seq,
+            self.popup_children.len(),
+        );
+        match self
+            .lookup_key_close
+            .on_modifier_state(held, dismiss_enabled, popup_open, rev)
+        {
+            crate::dict_popup::LookupKeyAction::TriggerLookup => {
+                let targets = self.reader_hover_targets.clone();
+                targets.trigger_lookup_at_mouse(self, window, cx);
+            }
+            crate::dict_popup::LookupKeyAction::DismissPopup => {
+                if self.close_all_popups() {
+                    self.popup_dismissed_at = Instant::now();
+                    cx.notify();
+                }
+            }
+            crate::dict_popup::LookupKeyAction::None => {}
+        }
     }
 }
 
@@ -9654,6 +10185,7 @@ impl Render for YeduApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, _| {
+                    this.lookup_key_close.on_other_input();
                     // Return keyboard focus to the root app when clicking outside any
                     // `TextInput` (which calls `prevent_default` + `stop_propagation`),
                     // WITHOUT calling `window.prevent_default()` — GPUI's `.track_focus()`
@@ -9756,6 +10288,10 @@ impl Render for YeduApp {
             if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
                 shell = shell.child(modal);
             }
+        }
+
+        if let Some(confirm) = self.render_delete_books_confirm(cx) {
+            shell = shell.child(confirm);
         }
 
         if cfg!(target_os = "linux")

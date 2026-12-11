@@ -44,10 +44,15 @@ pub fn cjk_sans_fallbacks(korean: bool) -> gpui::FontFallbacks {
             ]
         };
         #[cfg(target_os = "macos")]
-        let list: &[&str] = if korean {
-            &["Apple SD Gothic Neo", "PingFang SC", "PingFang TC"]
-        } else {
-            &["PingFang SC", "PingFang TC", "Apple SD Gothic Neo"]
+        let list: &[&str] = {
+            // GPUI 0.2.2's macOS `open_type.rs` passes `FontFallbacks` entries into
+            // `CTFontDescriptorCreateWithNameAndSize` (which expects PostScript names rather
+            // than family names like "PingFang SC") and its `append_system_fallbacks` uses
+            // an unconsumed `.map(...)`, dropping all OS fallbacks. Leaving the fallback list
+            // empty skips `kCTFontCascadeListAttribute` so CoreText uses its intact native
+            // cascade list, and `warm_macos_cjk_fonts` pre-registers genuine CJK CTFonts.
+            let _ = korean;
+            &[]
         };
         #[cfg(not(any(windows, target_os = "macos")))]
         let list: &[&str] = if korean {
@@ -106,6 +111,25 @@ pub fn popup_body_fallbacks(korean: bool) -> gpui::FontFallbacks {
     }
 }
 
+/// Pre-load native macOS CJK font families via `load_family` so GPUI's
+/// `MacTextSystem.font_ids_by_postscript_name` holds genuine `CTFont` handles
+/// instead of creating corrupted `CGFont`-roundtripped faces inside
+/// `id_for_native_font` (which causes shifted/garbled CJK glyphs on `.ttc`
+/// fonts like `PingFang.ttc` / `PingFangUI.ttc` on macOS).
+#[cfg(target_os = "macos")]
+pub fn warm_macos_cjk_fonts(cx: &App) {
+    let ts = cx.text_system();
+    for family in [
+        "PingFang SC",
+        "PingFang TC",
+        "Hiragino Sans GB",
+        "Apple SD Gothic Neo",
+        "Songti SC",
+    ] {
+        let _ = ts.font_id(&gpui::font(family));
+    }
+}
+
 /// Register lightweight UI & Phosphor icon fonts (~1.8 MB, ~1.5 ms) before opening the window.
 pub fn register_ui_fonts(cx: &App) {
     let fonts = vec![
@@ -117,6 +141,8 @@ pub fn register_ui_fonts(cx: &App) {
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         eprintln!("hanstat-gpui: failed to register UI fonts: {err:#}");
     }
+    #[cfg(target_os = "macos")]
+    warm_macos_cjk_fonts(cx);
 }
 
 /// Register the 25.8 MB bundled `LXGW WenKai` literary font after window creation

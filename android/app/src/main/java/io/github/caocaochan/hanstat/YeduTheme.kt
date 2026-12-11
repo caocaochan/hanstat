@@ -19,10 +19,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 
 internal enum class Appearance(val title: String) { System("System"), Light("Light"), Dark("Dark") }
@@ -78,6 +80,8 @@ private val Latte = YeduPalette(
 )
 
 internal val LocalYedu = staticCompositionLocalOf { Mocha }
+internal val LocalBaseDensity = staticCompositionLocalOf { Density(1f, 1f) }
+internal val LocalChineseUiFont = staticCompositionLocalOf<FontFamily?> { null }
 
 internal val Inter = FontFamily(
     Font(R.font.inter_regular), Font(R.font.inter_semibold, FontWeight.SemiBold),
@@ -211,6 +215,7 @@ private fun colorScheme(p: YeduPalette) =
 internal fun YeduTheme(
     appearance: Appearance = Appearance.System,
     einkSettings: EInkSettings = EInkSettings(),
+    uiScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
     val dark = if (BuildConfig.EREADER_BUILD) {
@@ -232,9 +237,18 @@ internal fun YeduTheme(
         dark -> MochaScheme
         else -> LatteScheme
     }
+    val baseDensity = LocalDensity.current
+    val clampedScale = uiScale.coerceIn(0.75f, 1.50f)
+    val scaledDensity = remember(baseDensity, clampedScale) {
+        Density(baseDensity.density * clampedScale, baseDensity.fontScale)
+    }
+    val chineseUiFont = ReaderTypefaces.chineseUiFontFamily()
     CompositionLocalProvider(
         LocalYedu provides p,
         LocalEInkSettings provides einkSettings,
+        LocalBaseDensity provides baseDensity,
+        LocalDensity provides scaledDensity,
+        LocalChineseUiFont provides chineseUiFont,
     ) {
         MaterialTheme(colorScheme = scheme, typography = YeduType) {
             if (BuildConfig.EREADER_BUILD) {

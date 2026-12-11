@@ -1182,8 +1182,17 @@ pub fn chapter_native_narration(
                         text: sentence_text(&cached.tree.chars, &(src_start..src_end)),
                     });
                 }
+                let label = if book.epub.slow_chinese {
+                    "Slow Chinese audio"
+                } else if book.epub.duru {
+                    "두루책방 audio"
+                } else if book.epub.duchinese {
+                    "DuChinese audio"
+                } else {
+                    "EPUB narration"
+                };
                 (!clips.is_empty()).then_some(NativeChapterAudio {
-                    label: "EPUB narration".to_owned(),
+                    label: label.to_owned(),
                     clips,
                 })
             })

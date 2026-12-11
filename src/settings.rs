@@ -43,6 +43,8 @@ pub struct Settings {
     /// Size of the interface's text, as a factor of the default
     /// ([`Settings::text_scale`] keeps it in range).
     pub ui_text: f32,
+    /// Optional Chinese UI font family for Chinese titles & UI text (`None`: platform default).
+    pub chinese_ui_font: Option<String>,
     /// Show the mascot (the app's `mascot` module).
     pub mascot: bool,
     /// Which mascot design is shown.
@@ -230,6 +232,7 @@ impl Default for Settings {
             ko_cpm_by_hand: false,
             theme: Theme::System,
             ui_text: 1.0,
+            chinese_ui_font: None,
             mascot: true,
             mascot_design: MascotDesign::Design1,
             mascot_shuffle: false,

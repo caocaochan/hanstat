@@ -197,6 +197,17 @@ internal class LanClient(
         output.flush()
     }
 
+    fun uploadAudio(file: File, expectedBytes: Long) {
+        if (!file.isFile || file.length() != expectedBytes) {
+            throw IOException("A selected local audio file changed. Sync again.")
+        }
+        file.inputStream().use { source ->
+            val bounded = IncomingBook(source, expectedBytes)
+            bounded.copyTo(output, 64 * 1024)
+        }
+        output.flush()
+    }
+
     fun finish(plan: LanPlan, uploadedSessions: Int = 0): LanReceipt =
         read().receipt(plan.upload, plan.uploadSettings, if (plan.uploadSessions) uploadedSessions else 0)
 

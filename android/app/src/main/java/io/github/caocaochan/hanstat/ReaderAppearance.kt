@@ -528,14 +528,26 @@ internal class ReaderDefaultsStore(context: Context) {
         )
     }
 
+    private val syncTsPrefs = context.applicationContext.getSharedPreferences("sync_settings_ts", Context.MODE_PRIVATE)
+
+    private fun touchSyncTs(key: String) {
+        syncTsPrefs.edit { putLong(key, System.currentTimeMillis()) }
+    }
+
     fun desktopThemeId(): String? = preferences.getString("default_theme_id", null)
 
-    fun saveDirection(vertical: Boolean, spread: Boolean, continuousScroll: Boolean = false) {
+    fun saveDirection(
+        vertical: Boolean,
+        spread: Boolean,
+        continuousScroll: Boolean = false,
+        recordSyncTs: Boolean = true,
+    ) {
         preferences.edit {
             putBoolean("default_vertical", vertical)
             putBoolean("default_spread", spread)
             putBoolean("default_continuous_scroll", continuousScroll)
         }
+        if (recordSyncTs) touchSyncTs("direction")
     }
 
     fun saveTypography(
@@ -547,6 +559,7 @@ internal class ReaderDefaultsStore(context: Context) {
         paragraphSpacing: Float = spacing.paragraphs,
         marginH: Int = margins.horizontal,
         marginV: Int = margins.vertical,
+        recordSyncTs: Boolean = true,
     ) {
         preferences.edit {
             putString("default_font", font.name)
@@ -558,6 +571,7 @@ internal class ReaderDefaultsStore(context: Context) {
             putInt("default_margin_h", marginH.coerceIn(4, 64))
             putInt("default_margin_v", marginV.coerceIn(4, 48))
         }
+        if (recordSyncTs) touchSyncTs("typography")
     }
 
     fun saveLayout(layout: ReaderLayout) {
@@ -593,6 +607,7 @@ internal class ReaderDefaultsStore(context: Context) {
         ink: String,
         desktopThemeId: String?,
         customColors: CustomReaderColors? = null,
+        recordSyncTs: Boolean = true,
     ) {
         preferences.edit {
             putString("default_theme", theme.name)
@@ -601,6 +616,7 @@ internal class ReaderDefaultsStore(context: Context) {
             if (desktopThemeId == null) remove("default_theme_id") else putString("default_theme_id", desktopThemeId)
             if (customColors == null) remove("default_custom_colors") else putString("default_custom_colors", customColors.toJson().toString())
         }
+        if (recordSyncTs) touchSyncTs("theme")
     }
 }
 
@@ -928,10 +944,35 @@ internal fun ReadingAppearancePanel(
             modifier = Modifier.weight(1f),
         )
     }
-    TextButton(onClick = { showFineLayout = !showFineLayout }) {
-        Text(
-            if (showFineLayout) "Hide fine layout sliders"
-            else "Fine-tune spacing, margins & line width (${"%.2f".format(layout.effectiveLineSpacing)}× · ${layout.effectiveMarginH} dp)",
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (BuildConfig.EREADER_BUILD) p.base else p.surface)
+            .border(1.dp, if (showFineLayout) p.accent else p.border, RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button) { showFineLayout = !showFineLayout }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                if (showFineLayout) "Hide fine layout sliders" else "Fine-tune spacing, margins & line width",
+                style = MaterialTheme.typography.titleSmall,
+                color = if (showFineLayout) p.accentText else p.text,
+            )
+            Text(
+                "${"%.2f".format(layout.effectiveLineSpacing)}× line spacing · ${layout.effectiveMarginH} dp margins",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Symbol(
+            if (showFineLayout) Glyph.CaretUp else Glyph.CaretDown,
+            if (showFineLayout) p.accentText else p.muted,
+            16,
         )
     }
     if (showFineLayout) {

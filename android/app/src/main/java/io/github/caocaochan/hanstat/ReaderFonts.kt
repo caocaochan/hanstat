@@ -177,9 +177,11 @@ internal enum class ReaderFontSlot(val key: String, val title: String) {
 internal object ReaderTypefaces {
     private const val PREFS = "reader_fonts"
     private const val WEIGHT_PREFIX = "weight_"
+    private const val CHINESE_UI_KEY = "zh_ui"
     private val choices = ConcurrentHashMap<String, ChosenFont>()
     private val bodyWeights = ConcurrentHashMap<String, Int>()
     private val cache = ConcurrentHashMap<String, Typeface>()
+    private val uiFamilyCache = ConcurrentHashMap<String, FontFamily>()
     @Volatile private var loaded = false
 
     /** Bumped on every change, so composables that read it lay pages out again. */
@@ -232,6 +234,30 @@ internal object ReaderTypefaces {
 
     fun chosen(font: ReaderFont, korean: Boolean): ChosenFont? =
         chosen(if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans, if (korean) BookLanguage.Korean else BookLanguage.Simplified)
+
+    fun chosenChineseUi(): ChosenFont? {
+        version
+        return choices[CHINESE_UI_KEY]
+    }
+
+    fun chooseChineseUi(context: Context, family: ChosenFont?) {
+        if (family == null) choices.remove(CHINESE_UI_KEY) else choices[CHINESE_UI_KEY] = family
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            if (family == null) remove(CHINESE_UI_KEY) else putString(CHINESE_UI_KEY, family.toJson().toString())
+        }
+        uiFamilyCache.clear()
+        version++
+    }
+
+    fun chineseUiFontFamily(): FontFamily? {
+        version
+        val chosen = choices[CHINESE_UI_KEY] ?: return null
+        uiFamilyCache[chosen.family]?.let { return it }
+        val tf = build(chosen, serif = false, bold = false) ?: return null
+        val ff = FontFamily(tf)
+        uiFamilyCache[chosen.family] = ff
+        return ff
+    }
 
     fun bodyWeight(family: String): Int = bodyWeights[family.lowercase()] ?: 0
 

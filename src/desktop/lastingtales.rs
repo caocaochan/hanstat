@@ -2207,6 +2207,7 @@ mod imp {
                             this.store.settings.lastingtales.post_mode =
                                 LastingTalesPostMode::Manual;
                             let _ = this.store.settings.save();
+                            crate::sync_backend::touch_sync_settings(&["lastingtales"]);
                             cx.notify();
                         })),
                     )
@@ -2222,6 +2223,7 @@ mod imp {
                             this.store.settings.lastingtales.post_mode =
                                 LastingTalesPostMode::OnBookClose;
                             let _ = this.store.settings.save();
+                            crate::sync_backend::touch_sync_settings(&["lastingtales"]);
                             cx.notify();
                         })),
                     )
@@ -2237,6 +2239,7 @@ mod imp {
                             this.store.settings.lastingtales.post_mode =
                                 LastingTalesPostMode::OnChapterFinish;
                             let _ = this.store.settings.save();
+                            crate::sync_backend::touch_sync_settings(&["lastingtales"]);
                             cx.notify();
                         })),
                     ),
@@ -2281,6 +2284,7 @@ mod imp {
                                 this.store.settings.lastingtales.fetch_journeys_on_start =
                                     !this.store.settings.lastingtales.fetch_journeys_on_start;
                                 let _ = this.store.settings.save();
+                                crate::sync_backend::touch_sync_settings(&["lastingtales"]);
                                 cx.notify();
                             },
                         )),

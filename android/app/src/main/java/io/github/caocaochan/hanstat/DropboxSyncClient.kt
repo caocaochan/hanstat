@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import android.net.Uri
 import android.util.Base64
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -20,7 +21,50 @@ internal const val DropboxOAuthScopes = "files.metadata.read files.content.read 
 internal const val DropboxStateVersion = 1
 internal const val DropboxDevicesFolder = "/devices"
 internal const val DropboxBooksFolder = "/books"
+internal const val DropboxAudioFolder = "/audio"
 internal const val DropboxMaxStateBytes = 16 * 1024 * 1024L
+internal const val DropboxMaxAudioPackBytes = 100L * 1024 * 1024
+internal const val DropboxMaxAudioPacksPerBook = 64
+
+internal data class CloudAudioPack(
+    val hash: String,
+    val bytes: Long,
+    val files: List<String> = emptyList(),
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("hash", hash)
+        .put("bytes", bytes)
+        .put("files", JSONArray(files))
+
+    companion object {
+        fun fromJson(obj: JSONObject): CloudAudioPack {
+            val hash = obj.optString("hash").trim()
+            if (hash.length != 16 || !hash.all { it in '0'..'9' || it in 'a'..'f' }) {
+                throw IOException("Invalid Dropbox audio pack hash.")
+            }
+            val bytes = obj.optLong("bytes", 0L)
+            if (bytes !in 1L..DropboxMaxAudioPackBytes) {
+                throw IOException("Invalid Dropbox audio pack size.")
+            }
+            val filesArr = obj.optJSONArray("files")
+            val files = buildList {
+                if (filesArr != null) {
+                    if (filesArr.length() > MaxLanAudioFilesPerBook) {
+                        throw IOException("Too many files in Dropbox audio pack.")
+                    }
+                    for (i in 0 until filesArr.length()) {
+                        val rel = filesArr.optString(i)
+                        if (!isValidAudioRelPath(rel)) {
+                            throw IOException("Invalid audio path in Dropbox audio pack.")
+                        }
+                        add(rel)
+                    }
+                }
+            }
+            return CloudAudioPack(hash, bytes, files)
+        }
+    }
+}
 
 internal class DropboxAuthExpiredException(message: String) : IOException(message)
 
@@ -40,6 +84,7 @@ internal data class CloudBookState(
     val options: ImportOptions? = null,
     val shelf: LanShelfMeta? = null,
     val savedItems: List<LanSavedItem> = emptyList(),
+    val audioPacks: List<CloudAudioPack> = emptyList(),
 ) {
     fun toOffer(): LanOffer = LanOffer(
         id = id,
@@ -64,6 +109,11 @@ internal data class CloudBookState(
         .put("options", options?.lanJson() ?: JSONObject.NULL)
         .put("shelf", shelf?.json() ?: JSONObject.NULL)
         .put("saved_items", JSONArray(savedItems.map(LanSavedItem::json)))
+        .apply {
+            if (audioPacks.isNotEmpty()) {
+                put("audio_packs", JSONArray(audioPacks.map(CloudAudioPack::json)))
+            }
+        }
 
     companion object {
         fun fromJson(expectedId: String, obj: JSONObject): CloudBookState {
@@ -79,6 +129,18 @@ internal data class CloudBookState(
             val options = obj.optJSONObject("options")?.readOptions()
             val shelf = obj.optJSONObject("shelf")?.readShelfMeta()
             val savedItems = obj.optJSONArray("saved_items")?.readSavedItems().orEmpty()
+            val audioPacks = buildList {
+                val arr = obj.optJSONArray("audio_packs")
+                if (arr != null) {
+                    if (arr.length() > DropboxMaxAudioPacksPerBook) {
+                        throw IOException("Too many Dropbox audio packs for one book.")
+                    }
+                    for (i in 0 until arr.length()) {
+                        val row = arr.optJSONObject(i) ?: continue
+                        add(CloudAudioPack.fromJson(row))
+                    }
+                }
+            }
             if (title.encodeToByteArray().size > 1024 ||
                 filename.encodeToByteArray().size > 255 ||
                 filename.isBlank() ||
@@ -98,6 +160,7 @@ internal data class CloudBookState(
                 options = options,
                 shelf = shelf,
                 savedItems = savedItems,
+                audioPacks = audioPacks,
             )
         }
     }
@@ -176,6 +239,9 @@ internal object DropboxSyncClient {
 
     fun cloudBookPath(bookId: String, format: ImportFormat): String =
         "$DropboxBooksFolder/$bookId.${format.extension}"
+
+    fun cloudAudioPackPath(bookId: String, hash: String): String =
+        "$DropboxAudioFolder/$bookId/$hash.zip"
 
     fun base64UrlNoPad(bytes: ByteArray): String =
         Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -295,7 +361,7 @@ internal object DropboxSyncClient {
         }
     }
 
-    fun listFolderPaths(accessToken: String, folder: String): List<String> {
+    fun listFolderPaths(accessToken: String, folder: String, recursive: Boolean = false): List<String> {
         val out = mutableListOf<String>()
         var cursor: String? = null
         while (true) {
@@ -305,11 +371,13 @@ internal object DropboxSyncClient {
                 "https://api.dropboxapi.com/2/files/list_folder/continue"
             }
             val payload = if (cursor == null) {
-                JSONObject().put("path", folder)
+                JSONObject().put("path", folder).apply {
+                    if (recursive) put("recursive", true)
+                }
             } else {
                 JSONObject().put("cursor", cursor)
             }
-            val (status, body) = postBytes(
+            val (status, body) = postBytesWithRetry(
                 url = endpoint,
                 headers = mapOf(
                     "Authorization" to "Bearer $accessToken",
@@ -351,7 +419,7 @@ internal object DropboxSyncClient {
 
     fun downloadBytes(accessToken: String, path: String, maxBytes: Long): ByteArray {
         val arg = apiArgHeader(JSONObject().put("path", path))
-        val (status, body) = postBytes(
+        val (status, body) = postBytesWithRetry(
             url = "https://content.dropboxapi.com/2/files/download",
             headers = mapOf(
                 "Authorization" to "Bearer $accessToken",
@@ -359,6 +427,7 @@ internal object DropboxSyncClient {
             ),
             body = ByteArray(0),
             maxResponseBytes = maxBytes,
+            readTimeoutMs = 120_000,
         )
         if (status == 401) {
             throw DropboxAuthExpiredException("Dropbox authorization expired. Tap Reconnect.")
@@ -369,6 +438,59 @@ internal object DropboxSyncClient {
         return body
     }
 
+    fun downloadToFile(accessToken: String, path: String, destFile: File, maxBytes: Long): Long {
+        val arg = apiArgHeader(JSONObject().put("path", path))
+        var attempt = 0
+        while (true) {
+            attempt++
+            val conn = (URL("https://content.dropboxapi.com/2/files/download").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20_000
+                readTimeout = 120_000
+                doInput = true
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Dropbox-API-Arg", arg)
+            }
+            try {
+                conn.setFixedLengthStreamingMode(0)
+                conn.outputStream.use { }
+                val code = conn.responseCode
+                if (code == 401) {
+                    throw DropboxAuthExpiredException("Dropbox authorization expired. Tap Reconnect.")
+                }
+                if ((code == 429 || code == 503) && attempt < 3) {
+                    val waitSec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(1L, 15L)
+                        ?: attempt.toLong()
+                    Thread.sleep(waitSec * 1000L)
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw IOException("Dropbox download failed for $path (HTTP $code).")
+                }
+                destFile.parentFile?.mkdirs()
+                var total = 0L
+                conn.inputStream.use { input ->
+                    destFile.outputStream().buffered().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > maxBytes) {
+                                throw IOException("Dropbox download exceeded size limit for $path.")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                return total
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     fun uploadBytes(accessToken: String, path: String, data: ByteArray) {
         val arg = apiArgHeader(
             JSONObject()
@@ -377,7 +499,7 @@ internal object DropboxSyncClient {
                 .put("autorename", false)
                 .put("mute", true),
         )
-        val (status, _) = postBytes(
+        val (status, _) = postBytesWithRetry(
             url = "https://content.dropboxapi.com/2/files/upload",
             headers = mapOf(
                 "Authorization" to "Bearer $accessToken",
@@ -385,13 +507,83 @@ internal object DropboxSyncClient {
                 "Content-Type" to "application/octet-stream",
             ),
             body = data,
-            readTimeoutMs = 60_000,
+            readTimeoutMs = 120_000,
         )
         if (status == 401) {
             throw DropboxAuthExpiredException("Dropbox authorization expired. Tap Reconnect.")
         }
         if (status !in 200..299) {
             throw IOException("Dropbox upload failed for $path (HTTP $status).")
+        }
+    }
+
+    fun uploadFile(accessToken: String, path: String, file: File) {
+        val len = file.length()
+        if (len <= 0L) throw IOException("Cannot upload empty file to Dropbox.")
+        val arg = apiArgHeader(
+            JSONObject()
+                .put("path", path)
+                .put("mode", "overwrite")
+                .put("autorename", false)
+                .put("mute", true),
+        )
+        var attempt = 0
+        while (true) {
+            attempt++
+            val conn = (URL("https://content.dropboxapi.com/2/files/upload").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20_000
+                readTimeout = 120_000
+                doInput = true
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Dropbox-API-Arg", arg)
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setFixedLengthStreamingMode(len)
+            }
+            try {
+                conn.outputStream.use { out ->
+                    file.inputStream().buffered().use { ins ->
+                        ins.copyTo(out, 64 * 1024)
+                    }
+                }
+                val code = conn.responseCode
+                if (code == 401) {
+                    throw DropboxAuthExpiredException("Dropbox authorization expired. Tap Reconnect.")
+                }
+                if ((code == 429 || code == 503) && attempt < 3) {
+                    val waitSec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(1L, 15L)
+                        ?: attempt.toLong()
+                    Thread.sleep(waitSec * 1000L)
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw IOException("Dropbox upload failed for $path (HTTP $code).")
+                }
+                return
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private fun postBytesWithRetry(
+        url: String,
+        headers: Map<String, String>,
+        body: ByteArray,
+        maxResponseBytes: Long = 2 * 1024 * 1024L,
+        readTimeoutMs: Int = 30_000,
+    ): Pair<Int, ByteArray> {
+        var attempt = 0
+        while (true) {
+            attempt++
+            val (code, bytes, retryAfter) = postBytesInner(url, headers, body, maxResponseBytes, readTimeoutMs)
+            if ((code == 429 || code == 503) && attempt < 3) {
+                val waitSec = retryAfter?.coerceIn(1L, 15L) ?: attempt.toLong()
+                Thread.sleep(waitSec * 1000L)
+                continue
+            }
+            return code to bytes
         }
     }
 
@@ -407,6 +599,17 @@ internal object DropboxSyncClient {
         maxResponseBytes: Long = 2 * 1024 * 1024L,
         readTimeoutMs: Int = 30_000,
     ): Pair<Int, ByteArray> {
+        val (code, bytes, _) = postBytesInner(url, headers, body, maxResponseBytes, readTimeoutMs)
+        return code to bytes
+    }
+
+    private fun postBytesInner(
+        url: String,
+        headers: Map<String, String>,
+        body: ByteArray,
+        maxResponseBytes: Long = 2 * 1024 * 1024L,
+        readTimeoutMs: Int = 30_000,
+    ): Triple<Int, ByteArray, Long?> {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15_000
@@ -424,8 +627,9 @@ internal object DropboxSyncClient {
                 conn.outputStream.use { }
             }
             val code = conn.responseCode
+            val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            if (stream == null) return code to ByteArray(0)
+            if (stream == null) return Triple(code, ByteArray(0), retryAfter)
             stream.use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(16 * 1024)
@@ -439,7 +643,7 @@ internal object DropboxSyncClient {
                     }
                     out.write(buf, 0, n)
                 }
-                return code to out.toByteArray()
+                return Triple(code, out.toByteArray(), retryAfter)
             }
         } finally {
             conn.disconnect()

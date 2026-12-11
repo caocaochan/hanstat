@@ -410,6 +410,7 @@ fn render_settings_modal(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_page = page;
                     this.reset_stats_armed = false;
+                    this.chinese_ui_font_dropdown_open = false;
                     this.settings_scroll
                         .set_offset(gpui::point(px(0.0), px(0.0)));
                     this.sync_numeric_inputs(cx);
@@ -718,6 +719,195 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         }),
                     th,
                 ))
+                .child({
+                    let chosen_zh = app
+                        .store
+                        .settings
+                        .chinese_ui_font
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let shown_label = chosen_zh
+                        .map(|name| {
+                            app.reader_fonts
+                                .iter()
+                                .find(|f| f.chinese && f.name.eq_ignore_ascii_case(name))
+                                .map(|f| f.label())
+                                .unwrap_or_else(|| name.to_owned())
+                        })
+                        .unwrap_or_else(|| "Default".to_owned());
+                    let is_open = app.chinese_ui_font_dropdown_open;
+                    let item_hover = th.hover_fill;
+                    let item_active_bg = with_alpha(th.blue, 0.16);
+                    let trigger = div()
+                        .id("set-zh-ui-font-btn")
+                        .w(th.sz(240.0))
+                        .h(th.sz(30.0))
+                        .px(px(10.0))
+                        .rounded(px(7.0))
+                        .bg(th.surface0)
+                        .border_1()
+                        .border_color(if is_open { th.blue } else { th.hairline })
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(item_hover))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.chinese_ui_font_dropdown_open =
+                                !this.chinese_ui_font_dropdown_open;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(th.sz(12.5))
+                                .text_color(th.text)
+                                .child(shown_label),
+                        )
+                        .child(icon(
+                            if is_open {
+                                Icon::CaretUp
+                            } else {
+                                Icon::CaretDown
+                            },
+                            11.5,
+                            false,
+                            th.muted,
+                        ));
+
+                    let mut section = div().flex().flex_col().child(setting_row(
+                        "Chinese UI font",
+                        "Font used for Chinese book titles and chapter lists (other UI keeps its current font)",
+                        trigger,
+                        th,
+                    ));
+
+                    if is_open {
+                        let zh_fonts: Vec<_> =
+                            app.reader_fonts.iter().filter(|f| f.chinese).collect();
+                        let is_default_sel = chosen_zh.is_none();
+                        let mut menu = div()
+                            .id("set-zh-ui-font-menu")
+                            .mt(px(4.0))
+                            .mb(px(8.0))
+                            .max_h(px(220.0))
+                            .overflow_y_scroll()
+                            .p(px(4.0))
+                            .rounded(px(8.0))
+                            .bg(th.surface0)
+                            .border_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .id("set-zh-ui-font-opt-default")
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(if is_default_sel {
+                                        item_active_bg
+                                    } else {
+                                        with_alpha(th.surface0, 0.0)
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(item_hover))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_chinese_ui_font(None, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(th.sz(12.5))
+                                            .font_weight(if is_default_sel {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_default_sel {
+                                                th.blue_ink
+                                            } else {
+                                                th.subtext1
+                                            })
+                                            .child("Default"),
+                                    )
+                                    .when(is_default_sel, |d| {
+                                        d.child(icon(Icon::Check, 11.5, false, th.blue_ink))
+                                    }),
+                            );
+
+                        for (fi, fam) in zh_fonts.iter().enumerate() {
+                            let fam_name = fam.name.clone();
+                            let fam_label = fam.label();
+                            let selected =
+                                chosen_zh.is_some_and(|e| e.eq_ignore_ascii_case(&fam_name));
+                            menu = menu.child(
+                                div()
+                                    .id(("set-zh-ui-font-opt", fi))
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(if selected {
+                                        item_active_bg
+                                    } else {
+                                        with_alpha(th.surface0, 0.0)
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(item_hover))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_chinese_ui_font(Some(fam_name.clone()), cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(th.sz(12.5))
+                                            .font_weight(if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if selected { th.blue_ink } else { th.text })
+                                            .child(fam_label),
+                                    )
+                                    .when(selected, |d| {
+                                        d.child(icon(Icon::Check, 11.5, false, th.blue_ink))
+                                    }),
+                            );
+                        }
+
+                        if !app.reader_fonts_scanned {
+                            menu = menu.child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .text_size(th.sz(11.0))
+                                    .text_color(th.muted)
+                                    .child("Scanning installed Chinese fonts…"),
+                            );
+                        }
+
+                        section = section.child(menu);
+                    }
+                    section
+                })
                 .child(setting_row(
                     "Reduced motion",
                     "Replace slide & spring transitions with calm instant crossfades",
@@ -1250,6 +1440,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     rs::update_meta(|st| st.settings.auto_start = true);
                                     let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
                                     cx.notify();
                                 })),
                         )
@@ -1258,6 +1449,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     rs::update_meta(|st| st.settings.auto_start = false);
                                     let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
                                     cx.notify();
                                 })),
                         ),
@@ -1281,6 +1473,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                             st.settings.idle_mins.saturating_sub(1).max(1);
                                     });
                                     let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
                                     cx.notify();
                                 })),
                         )
@@ -1304,6 +1497,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                             (st.settings.idle_mins + 1).min(60);
                                     });
                                     let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
                                     cx.notify();
                                 })),
                         ),
@@ -1327,6 +1521,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                             (st.settings.day_start_hour + 23) % 24;
                                     });
                                     let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
                                     this.store.refresh_reading_summary();
                                     cx.notify();
                                 })),
@@ -1351,6 +1546,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                             (st.settings.day_start_hour + 1) % 24;
                                     });
                                     let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
                                     this.store.refresh_reading_summary();
                                     cx.notify();
                                 })),
@@ -1382,6 +1578,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 st.settings.goal_listening = !st.settings.goal_listening;
                             });
                             let _ = rs::save();
+                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                             this.store.refresh_reading_summary();
                             cx.notify();
                         },
@@ -1397,6 +1594,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 st.settings.speed_audio = !st.settings.speed_audio;
                             });
                             let _ = rs::save();
+                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                             this.store.refresh_reading_summary();
                             cx.notify();
                         },
@@ -2324,6 +2522,31 @@ fn render_settings_dictionary(
                                     this.dict_engine.save_config();
                                     cx.notify();
                                 })),
+                        ),
+                    th,
+                ))
+                .child(setting_row(
+                    match cur_mod {
+                        LookupModifier::None => "Tap lookup key again to dismiss popup",
+                        LookupModifier::Shift => "Tap Shift again to dismiss popup",
+                        LookupModifier::Alt => "Tap Alt again to dismiss popup",
+                        LookupModifier::Ctrl => "Tap Ctrl again to dismiss popup",
+                    },
+                    "Press and release the lookup modifier key again while the popup is open to close it (hovering a different word opens that word instead)",
+                    div()
+                        .opacity(if cur_mod == LookupModifier::None { 0.5 } else { 1.0 })
+                        .child(
+                            toggle_switch(
+                                "dict-dismiss-key",
+                                cfg.dismiss_on_lookup_key,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dict_engine.config.dismiss_on_lookup_key =
+                                    !this.dict_engine.config.dismiss_on_lookup_key;
+                                this.dict_engine.save_config();
+                                cx.notify();
+                            })),
                         ),
                     th,
                 ))
@@ -4464,6 +4687,7 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                     cx.listener(|this, _, _, cx| {
                         this.store.settings.skip_hapax = !this.store.settings.skip_hapax;
                         let _ = this.store.settings.save();
+                        crate::sync_backend::touch_sync_settings(&["skip_hapax"]);
                         if let Some(a) = &mut this.full_analysis {
                             let entry = crate::stats_engine::rebuild_book_report(
                                 a,
@@ -5678,6 +5902,7 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
                                 st.settings.goal_listening = !st.settings.goal_listening;
                             });
                             let _ = rs::save();
+                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                             this.store.refresh_reading_summary();
                             cx.notify();
                         },

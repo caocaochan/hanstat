@@ -32,6 +32,9 @@ pub struct BookLink {
     /// Pending title ID returned by `POST /api/v1/suggestions` while awaiting
     /// admin approval (cannot start a journey until approved).
     pub pending_suggestion_id: Option<String>,
+    /// Unix milliseconds when this link was last modified (used for LWW cross-device sync).
+    #[serde(default)]
+    pub updated_at: u64,
 }
 
 impl Default for BookLink {
@@ -48,8 +51,16 @@ impl Default for BookLink {
             extra_chapter_count: None,
             chapter_offset: 1,
             pending_suggestion_id: None,
+            updated_at: 0,
         }
     }
+}
+
+pub fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 impl BookLink {
@@ -66,6 +77,7 @@ impl BookLink {
             extra_chapter_count: j.extra_chapter_count,
             chapter_offset,
             pending_suggestion_id: None,
+            updated_at: now_unix_ms(),
         }
     }
 
@@ -82,6 +94,7 @@ impl BookLink {
         self.main_chapter_count = j.main_chapter_count;
         self.extra_chapter_count = j.extra_chapter_count;
         self.pending_suggestion_id = None;
+        self.updated_at = now_unix_ms();
     }
 
     /// Compute the LastingTales chapter number for 0-based `spine`.
@@ -94,6 +107,7 @@ impl BookLink {
     pub fn calibrate(&mut self, spine: u32, chapter: u32) {
         self.chapter_offset = (i64::from(chapter) - i64::from(spine))
             .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        self.updated_at = now_unix_ms();
     }
 }
 
@@ -101,6 +115,9 @@ impl BookLink {
 #[serde(default)]
 pub struct Store {
     pub links: BTreeMap<String, BookLink>,
+    /// Tombstones (`book_id -> deleted_at_ms`) so unlinks propagate across synced devices.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub removed: BTreeMap<String, u64>,
     pub journeys: Vec<Journey>,
     /// UTC `(year, month)` in which `429 monthly_limit_reached` was received.
     pub rate_limited_utc_ym: Option<(i32, u8)>,
@@ -134,12 +151,155 @@ impl Store {
         self.links.get_mut(book_id)
     }
 
-    pub fn set_link(&mut self, book_id: String, link: BookLink) {
+    pub fn set_link(&mut self, book_id: String, mut link: BookLink) {
+        if link.updated_at == 0 {
+            link.updated_at = now_unix_ms();
+        }
+        self.removed.remove(&book_id);
         self.links.insert(book_id, link);
     }
 
     pub fn remove_link(&mut self, book_id: &str) -> bool {
-        self.links.remove(book_id).is_some()
+        let existed = self.links.remove(book_id).is_some();
+        if existed {
+            self.removed.insert(book_id.to_owned(), now_unix_ms());
+        }
+        existed
+    }
+
+    /// Export all LastingTales book links & unlink tombstones for cross-device sync.
+    pub fn export_sync(
+        &self,
+        post_mode: Option<String>,
+        fetch_journeys_on_start: Option<bool>,
+        settings_updated_at: u64,
+    ) -> hanstat_reading_core::lan::LastingTalesSync {
+        let mut links = BTreeMap::new();
+        for (book_id, link) in &self.links {
+            if !hanstat_reading_core::lan::is_book_id(book_id)
+                || links.len() >= hanstat_reading_core::lan::MAX_LASTINGTALES_LINKS
+            {
+                continue;
+            }
+            links.insert(
+                book_id.clone(),
+                hanstat_reading_core::lan::LastingTalesLinkSync {
+                    media_id: link.media_id.clone(),
+                    journey_id: link.journey_id.clone(),
+                    title: link.title.chars().take(250).collect(),
+                    media_type: link.media_type.as_api_str().to_owned(),
+                    last_posted_progress: link.last_posted_progress,
+                    cached_total: link.cached_total,
+                    character_count: link.character_count,
+                    main_chapter_count: link.main_chapter_count,
+                    extra_chapter_count: link.extra_chapter_count,
+                    chapter_offset: link.chapter_offset,
+                    pending_suggestion_id: link.pending_suggestion_id.clone(),
+                    updated_at: link.updated_at,
+                },
+            );
+        }
+        let mut removed = BTreeMap::new();
+        for (book_id, &ts) in &self.removed {
+            if hanstat_reading_core::lan::is_book_id(book_id)
+                && removed.len() < hanstat_reading_core::lan::MAX_LASTINGTALES_LINKS
+            {
+                removed.insert(book_id.clone(), ts);
+            }
+        }
+        hanstat_reading_core::lan::LastingTalesSync {
+            links,
+            removed,
+            post_mode,
+            fetch_journeys_on_start,
+            settings_updated_at,
+        }
+    }
+
+    /// Idempotently merge incoming LastingTales links & tombstones using LWW timestamps
+    /// (preserving the higher `last_posted_progress` on identical journeys).
+    pub fn merge_sync(&mut self, incoming: &hanstat_reading_core::lan::LastingTalesSync) -> bool {
+        let mut changed = false;
+        for (book_id, &del_ts) in &incoming.removed {
+            if !hanstat_reading_core::lan::is_book_id(book_id) {
+                continue;
+            }
+            let prev_del = self.removed.get(book_id).copied().unwrap_or(0);
+            if del_ts > prev_del {
+                self.removed.insert(book_id.clone(), del_ts);
+                changed = true;
+            }
+            if let Some(local) = self.links.get(book_id)
+                && local.updated_at < del_ts
+            {
+                self.links.remove(book_id);
+                changed = true;
+            }
+        }
+        for (book_id, inc) in &incoming.links {
+            if !hanstat_reading_core::lan::is_book_id(book_id) {
+                continue;
+            }
+            if let Some(&del_ts) = self.removed.get(book_id)
+                && del_ts > inc.updated_at
+            {
+                continue;
+            }
+            let media_type = match inc.media_type.as_str() {
+                "book" => MediaType::Book,
+                _ => MediaType::WebNovel,
+            };
+            let converted = BookLink {
+                media_id: inc.media_id.clone(),
+                journey_id: inc.journey_id.clone(),
+                title: inc.title.clone(),
+                media_type,
+                last_posted_progress: inc.last_posted_progress,
+                cached_total: inc.cached_total,
+                character_count: inc.character_count,
+                main_chapter_count: inc.main_chapter_count,
+                extra_chapter_count: inc.extra_chapter_count,
+                chapter_offset: inc.chapter_offset,
+                pending_suggestion_id: inc.pending_suggestion_id.clone(),
+                updated_at: inc.updated_at,
+            };
+            match self.links.get_mut(book_id) {
+                None => {
+                    self.removed.remove(book_id);
+                    self.links.insert(book_id.clone(), converted);
+                    changed = true;
+                }
+                Some(local) => {
+                    let same_journey =
+                        local.journey_id.is_some() && local.journey_id == converted.journey_id;
+                    let max_progress =
+                        match (local.last_posted_progress, converted.last_posted_progress) {
+                            (Some(a), Some(b)) if same_journey => Some(a.max(b)),
+                            (Some(a), None) if same_journey => Some(a),
+                            (None, Some(b)) => Some(b),
+                            (_, b) => b,
+                        };
+                    let adopt_incoming = converted.updated_at > local.updated_at
+                        || (converted.updated_at == local.updated_at
+                            && local.journey_id.is_none()
+                            && converted.journey_id.is_some());
+                    if adopt_incoming {
+                        let mut next = converted;
+                        if same_journey {
+                            next.last_posted_progress = max_progress;
+                        }
+                        if *local != next {
+                            *local = next;
+                            changed = true;
+                        }
+                    } else if same_journey && local.last_posted_progress != max_progress {
+                        local.last_posted_progress = max_progress;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
     }
 
     /// Move a book's LastingTales mapping when its file hash changes (e.g. a
@@ -905,5 +1065,75 @@ mod tests {
                 first_main_spine: Some(2),
             }
         );
+    }
+
+    #[test]
+    fn merge_sync_lww_tombstones_and_max_progress() {
+        let book_a = "a".repeat(64);
+        let book_b = "b".repeat(64);
+        let mut local = Store::default();
+        local.links.insert(
+            book_a.clone(),
+            BookLink {
+                media_id: "m1".into(),
+                journey_id: Some("j1".into()),
+                title: "Book A".into(),
+                media_type: MediaType::WebNovel,
+                last_posted_progress: Some(12),
+                cached_total: Some(100),
+                character_count: None,
+                main_chapter_count: Some(100),
+                extra_chapter_count: None,
+                chapter_offset: 0,
+                pending_suggestion_id: None,
+                updated_at: 2000,
+            },
+        );
+        local.links.insert(
+            book_b.clone(),
+            BookLink {
+                media_id: "m2".into(),
+                journey_id: Some("j2".into()),
+                title: "Book B".into(),
+                media_type: MediaType::Book,
+                last_posted_progress: Some(5),
+                cached_total: None,
+                character_count: None,
+                main_chapter_count: None,
+                extra_chapter_count: None,
+                chapter_offset: 0,
+                pending_suggestion_id: None,
+                updated_at: 1000,
+            },
+        );
+
+        let mut remote = Store::default();
+        remote.links.insert(
+            book_a.clone(),
+            BookLink {
+                media_id: "m1".into(),
+                journey_id: Some("j1".into()),
+                title: "Book A".into(),
+                media_type: MediaType::WebNovel,
+                last_posted_progress: Some(25),
+                cached_total: Some(100),
+                character_count: None,
+                main_chapter_count: Some(100),
+                extra_chapter_count: None,
+                chapter_offset: 0,
+                pending_suggestion_id: None,
+                updated_at: 1500, // older metadata, but higher progress on same journey!
+            },
+        );
+        remote.removed.insert(book_b.clone(), 3000); // newer unlink tombstone!
+
+        let payload = remote.export_sync(None, None, 0);
+        assert!(local.merge_sync(&payload));
+        assert_eq!(local.links[&book_a].last_posted_progress, Some(25));
+        assert_eq!(local.links[&book_a].updated_at, 2000);
+        assert!(!local.links.contains_key(&book_b));
+        assert_eq!(local.removed.get(&book_b), Some(&3000));
+        // Second merge is idempotent
+        assert!(!local.merge_sync(&payload));
     }
 }

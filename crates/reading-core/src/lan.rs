@@ -11,7 +11,7 @@ pub const DEFAULT_PAIRING_PORT: u16 = 41836;
 pub const MDNS_SERVICE_TYPE: &str = "_yedu._tcp.local.";
 pub const MDNS_PAIR_SERVICE_TYPE: &str = "_yedu-pair._tcp.local.";
 pub const MAX_PAKE_ATTEMPTS: usize = 5;
-pub const MAX_FRAME: usize = 8 * 1024 * 1024;
+pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub const MAX_BOOKS: usize = 500;
 pub const MAX_SAVED_ITEMS_PER_BOOK: usize = 2_000;
 pub const MAX_SYNC_SESSIONS: usize = 5_000;
@@ -24,6 +24,10 @@ pub const MAX_READ_WORDS: usize = 500_000;
 pub const MAX_LOOKUPS: usize = 100_000;
 pub const MAX_CUSTOM_COLUMNS: usize = 64;
 pub const MAX_CUSTOM_COLUMN_BOOKS: usize = 5_000;
+pub const MAX_PLACE_HISTORY: usize = 32;
+pub const MAX_AUDIO_FILES_PER_BOOK: usize = 10_000;
+pub const MAX_AUDIO_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_LASTINGTALES_LINKS: usize = 5_000;
 
 /// Canonical payload signed with HMAC-SHA256(pairing_secret) for persistent LAN auth.
 pub fn persistent_auth_message(
@@ -60,7 +64,8 @@ impl BookFormat {
     }
 }
 
-/// One version of a reading place, and the immediately preceding shared version if any.
+/// One version of a reading place, its immediately preceding shared version,
+/// and a bounded ancestor history so multi-step offline syncs fast-forward cleanly.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Place {
     pub locator: BookPosition,
@@ -68,6 +73,8 @@ pub struct Place {
     pub base: Option<String>,
     #[serde(default)]
     pub passage: Option<Passage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -85,6 +92,12 @@ pub enum PlaceChange {
     Conflict,
 }
 
+impl Place {
+    pub fn has_ancestor(&self, rev: &str) -> bool {
+        self.base.as_deref() == Some(rev) || self.history.iter().any(|h| h == rev)
+    }
+}
+
 pub fn compare_places(local: Option<&Place>, incoming: &Place) -> PlaceChange {
     let Some(local) = local else {
         return PlaceChange::Apply;
@@ -93,9 +106,9 @@ pub fn compare_places(local: Option<&Place>, incoming: &Place) -> PlaceChange {
         PlaceChange::Same
     } else if local.revision == incoming.revision {
         PlaceChange::Conflict
-    } else if incoming.base.as_deref() == Some(&local.revision) {
+    } else if incoming.has_ancestor(&local.revision) {
         PlaceChange::Apply
-    } else if local.base.as_deref() == Some(&incoming.revision) {
+    } else if local.has_ancestor(&incoming.revision) {
         PlaceChange::Older
     } else {
         PlaceChange::Conflict
@@ -395,6 +408,59 @@ pub struct CustomColumnsSync {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct LastingTalesLinkSync {
+    pub media_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journey_id: Option<String>,
+    pub title: String,
+    /// `"book"` or `"web_novel"`.
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_posted_progress: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_chapter_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_chapter_count: Option<u32>,
+    pub chapter_offset: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_suggestion_id: Option<String>,
+    /// Unix milliseconds when this link was last modified.
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct LastingTalesSync {
+    /// Book SHA-256 id -> LastingTales link state.
+    pub links: BTreeMap<String, LastingTalesLinkSync>,
+    /// Tombstones: book SHA-256 id -> Unix ms when unlinked.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub removed: BTreeMap<String, u64>,
+    /// `"manual"`, `"on_book_close"`, or `"on_chapter_finish"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_journeys_on_start: Option<bool>,
+    #[serde(default)]
+    pub settings_updated_at: u64,
+}
+
+impl LastingTalesSync {
+    pub fn any(&self) -> bool {
+        !self.links.is_empty()
+            || !self.removed.is_empty()
+            || self.post_mode.is_some()
+            || self.fetch_journeys_on_start.is_some()
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PortableSettings {
     #[serde(default)]
     pub direction: Option<DirectionSettings>,
@@ -412,6 +478,12 @@ pub struct PortableSettings {
     pub custom_columns: Option<CustomColumnsSync>,
     #[serde(default)]
     pub skip_hapax: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lastingtales: Option<LastingTalesSync>,
+    /// Per-category Unix millisecond timestamps for LWW merging of scalar settings
+    /// (`direction`, `typography`, `theme`, `dict_order`, `dict_enabled`, `tracker`, `skip_hapax`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub updated_at: BTreeMap<String, u64>,
 }
 
 impl PortableSettings {
@@ -424,6 +496,10 @@ impl PortableSettings {
             || self.tracker.is_some()
             || self.custom_columns.is_some()
             || self.skip_hapax.is_some()
+            || self
+                .lastingtales
+                .as_ref()
+                .is_some_and(LastingTalesSync::any)
     }
 }
 
@@ -447,6 +523,8 @@ pub struct SettingsChoice {
     pub custom_columns: bool,
     #[serde(default)]
     pub skip_hapax: bool,
+    #[serde(default)]
+    pub lastingtales: bool,
 }
 
 impl SettingsChoice {
@@ -460,6 +538,7 @@ impl SettingsChoice {
             || self.tracker
             || self.custom_columns
             || self.skip_hapax
+            || self.lastingtales
     }
 
     pub fn count(self) -> usize {
@@ -471,6 +550,7 @@ impl SettingsChoice {
             + usize::from(self.tracker)
             + usize::from(self.custom_columns)
             + usize::from(self.skip_hapax)
+            + usize::from(self.lastingtales)
     }
 
     pub fn within(self, allowed: Self) -> bool {
@@ -483,33 +563,59 @@ impl SettingsChoice {
             && (!self.tracker || allowed.tracker)
             && (!self.custom_columns || allowed.custom_columns)
             && (!self.skip_hapax || allowed.skip_hapax)
+            && (!self.lastingtales || allowed.lastingtales)
     }
 }
 
-/// Categories synced automatically with a persistently paired peer.
+fn default_true() -> bool {
+    true
+}
+
+/// Categories synced automatically with a persistently paired peer or Dropbox.
+/// Every category defaults to `true` so devices stay completely in sync unless
+/// the user explicitly disables a category.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct PeerSyncPrefs {
+    #[serde(default = "default_true")]
     pub book_files: bool,
+    #[serde(default = "default_true")]
+    pub audio: bool,
+    #[serde(default = "default_true")]
     pub places: bool,
+    #[serde(default = "default_true")]
     pub shelf: bool,
+    #[serde(default = "default_true")]
     pub saved_items: bool,
+    #[serde(default = "default_true")]
     pub sessions: bool,
+    #[serde(default = "default_true")]
     pub vocabulary: bool,
+    #[serde(default = "default_true")]
     pub direction: bool,
+    #[serde(default = "default_true")]
     pub typography: bool,
+    #[serde(default = "default_true")]
     pub theme: bool,
+    #[serde(default = "default_true")]
     pub dict_order: bool,
+    #[serde(default = "default_true")]
     pub dict_enabled: bool,
+    #[serde(default = "default_true")]
     pub tracker: bool,
+    #[serde(default = "default_true")]
     pub custom_columns: bool,
+    #[serde(default = "default_true")]
     pub skip_hapax: bool,
+    #[serde(default = "default_true")]
+    pub lastingtales: bool,
 }
 
 impl Default for PeerSyncPrefs {
     fn default() -> Self {
         Self {
-            book_files: false,
+            book_files: true,
+            audio: true,
             places: true,
             shelf: true,
             saved_items: true,
@@ -517,12 +623,13 @@ impl Default for PeerSyncPrefs {
             vocabulary: true,
             direction: true,
             typography: true,
-            theme: false,
+            theme: true,
             dict_order: true,
-            dict_enabled: false,
+            dict_enabled: true,
             tracker: true,
             custom_columns: true,
             skip_hapax: true,
+            lastingtales: true,
         }
     }
 }
@@ -539,8 +646,47 @@ impl PeerSyncPrefs {
             tracker: self.tracker,
             custom_columns: self.custom_columns,
             skip_hapax: self.skip_hapax,
+            lastingtales: self.lastingtales,
         }
     }
+}
+
+/// One audio asset belonging to a book (DuChinese native narration, Azure MP3 clip,
+/// Local Qwen3-TTS Opus clip, or voice profile metadata).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AudioFileOffer {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// Strictly validate a relative book-audio path so path traversal is impossible.
+/// Permitted forms:
+/// - `<16 lowercase hex>.mp3` or `<16 lowercase hex>.opus`
+/// - `native/<canonical u32>.mp3` or `native/<canonical u32>.json`
+/// - `profiles/<16 lowercase hex>.json`
+/// - `imported-voice.json`
+pub fn is_valid_audio_rel_path(path: &str) -> bool {
+    fn is_hex16(s: &str) -> bool {
+        s.len() == 16
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+    if path == "imported-voice.json" {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("native/") {
+        if let Some((idx, ext)) = rest.split_once('.')
+            && let Ok(n) = idx.parse::<u32>()
+        {
+            return idx == n.to_string() && matches!(ext, "mp3" | "json");
+        }
+        return false;
+    }
+    if let Some(rest) = path.strip_prefix("profiles/") {
+        return rest.strip_suffix(".json").is_some_and(is_hex16);
+    }
+    path.rsplit_once('.')
+        .is_some_and(|(stem, ext)| is_hex16(stem) && matches!(ext, "mp3" | "opus"))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -559,6 +705,8 @@ pub struct Offer {
     pub shelf: Option<ShelfMeta>,
     #[serde(default)]
     pub saved_items: Option<Vec<SavedItem>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_files: Vec<AudioFileOffer>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -718,6 +866,43 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
             return Err("The peer sent invalid custom column data.");
         }
     }
+    if let Some(lt) = &settings.lastingtales {
+        if lt.links.len() > MAX_LASTINGTALES_LINKS || lt.removed.len() > MAX_LASTINGTALES_LINKS {
+            return Err("Too many LastingTales entries in this transfer.");
+        }
+        let bad_mode = lt
+            .post_mode
+            .as_deref()
+            .is_some_and(|m| !matches!(m, "manual" | "on_book_close" | "on_chapter_finish"));
+        let bad_link = lt.links.iter().any(|(book_id, link)| {
+            !is_book_id(book_id)
+                || link.media_id.len() > 128
+                || link.media_id.chars().any(char::is_control)
+                || link.title.len() > 1024
+                || link.title.chars().any(char::is_control)
+                || !matches!(link.media_type.as_str(), "" | "book" | "web_novel")
+                || link
+                    .journey_id
+                    .as_ref()
+                    .is_some_and(|j| j.len() > 128 || j.chars().any(char::is_control))
+                || link
+                    .pending_suggestion_id
+                    .as_ref()
+                    .is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control))
+        });
+        let bad_removed = lt.removed.keys().any(|book_id| !is_book_id(book_id));
+        if bad_mode || bad_link || bad_removed {
+            return Err("The peer sent invalid LastingTales data.");
+        }
+    }
+    if settings.updated_at.len() > 32
+        || settings
+            .updated_at
+            .keys()
+            .any(|k| k.is_empty() || k.len() > 64 || k.chars().any(char::is_control))
+    {
+        return Err("The peer sent invalid setting timestamps.");
+    }
     Ok(())
 }
 
@@ -733,6 +918,7 @@ pub fn select_settings(
         || (pick.tracker && offered.tracker.is_none())
         || (pick.custom_columns && offered.custom_columns.is_none())
         || (pick.skip_hapax && offered.skip_hapax.is_none())
+        || (pick.lastingtales && offered.lastingtales.is_none())
     {
         return Err("The peer requested settings outside the offer.");
     }
@@ -782,6 +968,8 @@ pub fn validate_offers(offers: &[Offer]) -> Result<(), &'static str> {
             || offer.place.as_ref().is_some_and(|p| {
                 !is_book_id(&p.revision)
                     || p.base.as_ref().is_some_and(|base| !is_book_id(base))
+                    || p.history.len() > MAX_PLACE_HISTORY
+                    || p.history.iter().any(|h| !is_book_id(h))
                     || p.passage.as_ref().is_some_and(|passage| {
                         passage.chapter.len() > 1024
                             || passage.excerpt.len() > 512
@@ -807,11 +995,22 @@ pub fn validate_offers(offers: &[Offer]) -> Result<(), &'static str> {
                             || item.note.len() > 4096
                     })
             })
+            || offer.audio_files.len() > MAX_AUDIO_FILES_PER_BOOK
+            || {
+                let mut seen_audio = BTreeSet::new();
+                offer.audio_files.iter().any(|f| {
+                    !is_valid_audio_rel_path(&f.path)
+                        || f.bytes == 0
+                        || f.bytes > MAX_AUDIO_FILE_BYTES
+                        || !seen_audio.insert(f.path.as_str())
+                })
+            }
             || (offer.bytes.is_none()
                 && offer.place.is_none()
                 && offer.options.is_none()
                 && offer.shelf.is_none()
-                && offer.saved_items.is_none())
+                && offer.saved_items.is_none()
+                && offer.audio_files.is_empty())
             || !ids.insert(offer.id.as_str())
         {
             return Err("The peer sent an invalid book offer.");
@@ -831,11 +1030,18 @@ pub struct Choice {
     pub shelf: bool,
     #[serde(default)]
     pub saved_items: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_files: Vec<String>,
 }
 
 impl Choice {
     pub fn selected(&self) -> bool {
-        self.file || self.place || self.options || self.shelf || self.saved_items
+        self.file
+            || self.place
+            || self.options
+            || self.shelf
+            || self.saved_items
+            || !self.audio_files.is_empty()
     }
 }
 
@@ -855,12 +1061,23 @@ pub fn select<'a>(offers: &'a [Offer], picks: &[Choice]) -> Result<Vec<&'a Offer
             let Some(offer) = by_id.get(pick.id.as_str()).copied() else {
                 return Err("The peer requested a book outside the offer.");
             };
+            let audio_bad = if pick.audio_files.is_empty() {
+                false
+            } else {
+                let offered_audio: BTreeSet<&str> =
+                    offer.audio_files.iter().map(|f| f.path.as_str()).collect();
+                let mut seen_pick_audio = BTreeSet::new();
+                pick.audio_files.iter().any(|p| {
+                    !offered_audio.contains(p.as_str()) || !seen_pick_audio.insert(p.as_str())
+                })
+            };
             if !pick.selected()
                 || (pick.file && offer.bytes.is_none())
                 || (pick.place && offer.place.is_none())
                 || (pick.options && offer.options.is_none())
                 || (pick.shelf && offer.shelf.is_none())
                 || (pick.saved_items && offer.saved_items.is_none())
+                || audio_bad
                 || !used.insert(pick.id.as_str())
             {
                 return Err("The peer requested data outside the offer.");
@@ -1091,6 +1308,8 @@ pub struct Receipt {
     pub settings: SettingsChoice,
     #[serde(default)]
     pub sessions: u32,
+    #[serde(default)]
+    pub audio_files: u32,
     pub errors: Vec<String>,
 }
 
@@ -1218,6 +1437,7 @@ mod tests {
                 read: Some(true),
             }),
             saved_items: None,
+            audio_files: Vec::new(),
         };
         assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
         let pick = Choice {
@@ -1251,6 +1471,7 @@ mod tests {
             revision: base_rev.clone(),
             base: Some(base_rev.clone()),
             passage: None,
+            history: Vec::new(),
         };
         // Peer intentionally moved backward from our synced revision: must apply, not conflict.
         let backward = Place {
@@ -1261,8 +1482,30 @@ mod tests {
             revision: next_rev.clone(),
             base: Some(base_rev.clone()),
             passage: None,
+            history: vec![base_rev.clone()],
         };
         assert_eq!(compare_places(Some(&local), &backward), PlaceChange::Apply);
+
+        // Multi-step offline advance (base_rev -> next_rev -> rev3) still fast-forwards via history.
+        let rev3 = id('4');
+        let multi_step = Place {
+            locator: BookPosition {
+                spine: 6,
+                source: 20,
+            },
+            revision: rev3,
+            base: Some(next_rev.clone()),
+            passage: None,
+            history: vec![base_rev.clone(), next_rev],
+        };
+        assert_eq!(
+            compare_places(Some(&local), &multi_step),
+            PlaceChange::Apply
+        );
+        assert_eq!(
+            compare_places(Some(&multi_step), &local),
+            PlaceChange::Older
+        );
 
         // Divergent edit from an unrelated base is a conflict.
         let divergent = Place {
@@ -1273,6 +1516,7 @@ mod tests {
             revision: other_rev,
             base: None,
             passage: None,
+            history: Vec::new(),
         };
         assert_eq!(
             compare_places(Some(&local), &divergent),
@@ -1299,8 +1543,38 @@ mod tests {
                 passage: Some("渡口就只剩下".into()),
                 note: "opening scene".into(),
             }]),
+            audio_files: vec![
+                AudioFileOffer {
+                    path: "native/0.mp3".into(),
+                    bytes: 4096,
+                },
+                AudioFileOffer {
+                    path: "native/0.json".into(),
+                    bytes: 1024,
+                },
+                AudioFileOffer {
+                    path: "0123456789abcdef.opus".into(),
+                    bytes: 2048,
+                },
+                AudioFileOffer {
+                    path: "profiles/0123456789abcdef.json".into(),
+                    bytes: 256,
+                },
+                AudioFileOffer {
+                    path: "imported-voice.json".into(),
+                    bytes: 256,
+                },
+            ],
         };
         assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
+        assert!(!is_valid_audio_rel_path("../escape.mp3"));
+        assert!(!is_valid_audio_rel_path("native/01.mp3"));
+        assert!(!is_valid_audio_rel_path("profiles/nothex.json"));
+        assert!(PeerSyncPrefs::default().book_files);
+        assert!(PeerSyncPrefs::default().audio);
+        assert!(PeerSyncPrefs::default().lastingtales);
+        assert!(PeerSyncPrefs::default().theme);
+        assert!(PeerSyncPrefs::default().dict_enabled);
 
         let sess = SyncSession {
             id: "uuid-sess-1".into(),

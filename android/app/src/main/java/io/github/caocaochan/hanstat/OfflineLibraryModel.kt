@@ -180,6 +180,145 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     internal val lan = LanSyncModel(this, appContext, viewModelScope)
     internal val dropbox = DropboxSyncModel(this, appContext, viewModelScope)
+    private val syncSettingsTs = appContext.getSharedPreferences("sync_settings_ts", android.content.Context.MODE_PRIVATE)
+    private val lastingTalesSyncFile = File(appContext.filesDir, "lastingtales_sync.json")
+    private val lastingTalesLock = Any()
+
+    internal fun touchSyncSettingTs(vararg keys: String) {
+        val now = System.currentTimeMillis()
+        val editor = syncSettingsTs.edit()
+        for (k in keys) {
+            val prev = syncSettingsTs.getLong(k, 0L)
+            if (now > prev) editor.putLong(k, now)
+        }
+        editor.apply()
+    }
+
+    internal fun loadSyncSettingTimestamps(): Map<String, Long> {
+        val keys = listOf("direction", "typography", "theme", "dict_order", "dict_enabled", "tracker", "skip_hapax", "lastingtales")
+        return buildMap {
+            for (k in keys) {
+                val ts = syncSettingsTs.getLong(k, 0L)
+                if (ts > 0L) put(k, ts)
+            }
+        }
+    }
+
+    internal fun shouldApplyScalarSetting(key: String, incomingTs: Long, fallbackTs: Long = 0L): Boolean {
+        val local = syncSettingsTs.getLong(key, 0L)
+        val eff = if (incomingTs > 0L) incomingTs else fallbackTs
+        return if (local == 0L) true else eff > local
+    }
+
+    private fun adoptSyncSettingTs(key: String, ts: Long) {
+        if (ts <= 0L) return
+        val prev = syncSettingsTs.getLong(key, 0L)
+        if (ts > prev) syncSettingsTs.edit().putLong(key, ts).apply()
+    }
+
+    private fun loadLastingTalesSync(): LanLastingTalesSync? = synchronized(lastingTalesLock) {
+        if (!lastingTalesSyncFile.isFile) return null
+        runCatching {
+            val raw = lastingTalesSyncFile.readText(Charsets.UTF_8)
+            org.json.JSONObject().put("lastingtales", org.json.JSONObject(raw)).readPortableSettings().lastingtales
+        }.getOrNull()
+    }
+
+    private fun mergeLastingTalesSync(incoming: LanLastingTalesSync): Boolean = synchronized(lastingTalesLock) {
+        val cur = loadLastingTalesSync() ?: LanLastingTalesSync()
+        val links = LinkedHashMap(cur.links)
+        val removed = LinkedHashMap(cur.removed)
+        var changed = false
+        for ((bid, delTs) in incoming.removed) {
+            val prevDel = removed[bid] ?: 0L
+            if (delTs > prevDel) {
+                removed[bid] = delTs
+                changed = true
+            }
+            val local = links[bid]
+            if (local != null && local.updatedAt < delTs) {
+                links.remove(bid)
+                changed = true
+            }
+        }
+        for ((bid, inc) in incoming.links) {
+            val delTs = removed[bid] ?: 0L
+            if (delTs > inc.updatedAt) continue
+            val local = links[bid]
+            if (local == null) {
+                removed.remove(bid)
+                links[bid] = inc
+                changed = true
+            } else {
+                val sameJourney = local.journeyId != null && local.journeyId == inc.journeyId
+                val maxProg = when {
+                    sameJourney && local.lastPostedProgress != null && inc.lastPostedProgress != null ->
+                        maxOf(local.lastPostedProgress, inc.lastPostedProgress)
+                    sameJourney && local.lastPostedProgress != null -> local.lastPostedProgress
+                    inc.lastPostedProgress != null -> inc.lastPostedProgress
+                    else -> local.lastPostedProgress
+                }
+                val adopt = inc.updatedAt > local.updatedAt ||
+                    (inc.updatedAt == local.updatedAt && local.journeyId == null && inc.journeyId != null)
+                if (adopt) {
+                    val next = if (sameJourney) inc.copy(lastPostedProgress = maxProg) else inc
+                    if (next != local) {
+                        links[bid] = next
+                        changed = true
+                    }
+                } else if (sameJourney && local.lastPostedProgress != maxProg) {
+                    links[bid] = local.copy(lastPostedProgress = maxProg)
+                    changed = true
+                }
+            }
+        }
+        var postMode = cur.postMode
+        var fetchOnStart = cur.fetchJourneysOnStart
+        var setTs = cur.settingsUpdatedAt
+        if (incoming.settingsUpdatedAt > cur.settingsUpdatedAt ||
+            (cur.postMode == null && incoming.postMode != null) ||
+            (cur.fetchJourneysOnStart == null && incoming.fetchJourneysOnStart != null)) {
+            if (incoming.postMode != null && incoming.postMode != postMode) {
+                postMode = incoming.postMode
+                changed = true
+            }
+            if (incoming.fetchJourneysOnStart != null && incoming.fetchJourneysOnStart != fetchOnStart) {
+                fetchOnStart = incoming.fetchJourneysOnStart
+                changed = true
+            }
+            if (incoming.settingsUpdatedAt > setTs) setTs = incoming.settingsUpdatedAt
+        }
+        if (changed || !lastingTalesSyncFile.isFile) {
+            val merged = LanLastingTalesSync(links, removed, postMode, fetchOnStart, setTs)
+            if (merged.any) {
+                val tmp = File(lastingTalesSyncFile.parentFile, "lastingtales_sync.tmp")
+                tmp.writeText(merged.json().toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(lastingTalesSyncFile)) {
+                    tmp.copyTo(lastingTalesSyncFile, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
+        changed
+    }
+
+    internal fun collectBookAudioFiles(bookId: String): Map<String, File> =
+        audioStore.collectBookAudioFiles(bookId)
+
+    internal fun receiveAudioFile(
+        bookId: String,
+        relPath: String,
+        input: java.io.InputStream,
+        expectedBytes: Long,
+    ): Boolean = audioStore.writeSyncedAudioFile(bookId, relPath, input, expectedBytes)
+
+    internal fun buildAudioPackZips(
+        files: List<Pair<String, File>>,
+        maxPackBytes: Long = 64L * 1024 * 1024,
+    ): List<Pair<CloudAudioPack, File>> = audioStore.buildAudioPackZips(files, maxPackBytes)
+
+    internal fun extractAudioPackZip(bookId: String, expectedHash: String, zipFile: File): Int =
+        audioStore.extractAudioPackZip(bookId, expectedHash, zipFile)
 
     init {
         if (!BuildConfig.EREADER_BUILD) {
@@ -312,6 +451,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (skipHapax == skip) return
         skipHapax = skip
         libraryMetaStore.saveSkipHapax(skip)
+        touchSyncSettingTs("skip_hapax")
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
         val curVocab = vocabulary
         val curSnap = anki.snapshot
         viewModelScope.launch {
@@ -1787,6 +1929,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (next == prev) return
         trackerSettings = next
         trackerStore.save(next)
+        touchSyncSettingTs("tracker")
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
         viewModelScope.launch {
             val today = withContext(Dispatchers.IO) {
                 stats.todaySummary(
@@ -2329,6 +2474,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 dictStore.setEnabled(id, enabled)
                 dictStore.list()
             }
+            touchSyncSettingTs("dict_enabled")
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -2338,6 +2486,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 dictStore.move(id, delta)
                 dictStore.list()
             }
+            touchSyncSettingTs("dict_order")
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -2347,6 +2498,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 dictStore.remove(id)
                 dictStore.list()
             }
+            touchSyncSettingTs("dict_order", "dict_enabled")
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -3065,15 +3219,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             libraryMetaStore.exportSyncedCustomColumns().takeIf { it.any }
         } else null
         val skipHapaxCfg = if (choice.skipHapax) libraryMetaStore.loadSkipHapax() else null
+        val ltCfg = if (choice.lastingtales) loadLastingTalesSync() else null
         return LanPortableSettings(
             direction, typography, theme, dictionaries, vocabCfg,
-            trackerCfg, customColsCfg, skipHapaxCfg,
+            trackerCfg, customColsCfg, skipHapaxCfg, ltCfg, loadSyncSettingTimestamps(),
         )
     }
 
     suspend fun applyPortableSettings(
         incoming: LanPortableSettings,
         choice: LanSettingsChoice,
+        fallbackTs: Long = 0L,
     ): LanSettingsChoice {
         val currentBooks = withContext(Dispatchers.Main) { books }
         val currentDefaults = defaults.get()
@@ -3090,7 +3246,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 dir.spread != curLayout.spread ||
                 dir.continuousScroll != curLayout.continuousScroll
             if (changed) {
-                defaults.saveDirection(dir.vertical, dir.spread, dir.continuousScroll)
+                defaults.saveDirection(dir.vertical, dir.spread, dir.continuousScroll, recordSyncTs = false)
                 currentBooks.forEach {
                     ReaderDisplayStore(appContext, it.id).applyDirection(dir.vertical, dir.spread, dir.continuousScroll)
                 }
@@ -3122,7 +3278,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 marginH != curLayout.marginH ||
                 marginV != curLayout.marginV
             if (changed) {
-                defaults.saveTypography(font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV)
+                defaults.saveTypography(font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV, recordSyncTs = false)
                 currentBooks.forEach {
                     ReaderDisplayStore(appContext, it.id).applyTypography(
                         font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV,
@@ -3145,7 +3301,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 !ink.equals(currentDefaults.ink, ignoreCase = true) ||
                 desktopId != defaults.desktopThemeId()
             if (changed) {
-                defaults.saveTheme(theme, paper, ink, desktopId)
+                defaults.saveTheme(theme, paper, ink, desktopId, recordSyncTs = false)
                 currentBooks.forEach { ReaderDisplayStore(appContext, it.id).applyTheme(theme, paper, ink) }
                 displayChanged = true
             }
@@ -3245,9 +3401,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             appliedSkipHapax = true
         }
+        var appliedLastingTales = false
+        if (choice.lastingtales && incoming.lastingtales != null && incoming.lastingtales.any) {
+            mergeLastingTalesSync(incoming.lastingtales)
+            appliedLastingTales = true
+        }
+        val incTs = incoming.updatedAt
+        if (appliedDirection) adoptSyncSettingTs("direction", maxOf(incTs["direction"] ?: 0L, fallbackTs))
+        if (appliedTypography) adoptSyncSettingTs("typography", maxOf(incTs["typography"] ?: 0L, fallbackTs))
+        if (appliedTheme) adoptSyncSettingTs("theme", maxOf(incTs["theme"] ?: 0L, fallbackTs))
+        if (appliedDictOrder) adoptSyncSettingTs("dict_order", maxOf(incTs["dict_order"] ?: 0L, fallbackTs))
+        if (appliedDictEnabled) adoptSyncSettingTs("dict_enabled", maxOf(incTs["dict_enabled"] ?: 0L, fallbackTs))
+        if (appliedTracker) adoptSyncSettingTs("tracker", maxOf(incTs["tracker"] ?: 0L, fallbackTs))
+        if (appliedSkipHapax) adoptSyncSettingTs("skip_hapax", maxOf(incTs["skip_hapax"] ?: 0L, fallbackTs))
         val applied = LanSettingsChoice(
             appliedDirection, appliedTypography, appliedTheme, appliedDictOrder, appliedDictEnabled, appliedVocab,
-            appliedTracker, appliedCustomCols, appliedSkipHapax,
+            appliedTracker, appliedCustomCols, appliedSkipHapax, appliedLastingTales,
         )
         if (displayChanged) {
             withContext(Dispatchers.Main) { settingsVersion++ }
@@ -3389,7 +3558,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             return
         }
         val revision = previous?.takeIf { it.position == position }?.revision ?: newPlaceRevision()
-        val place = ImportedPlace(position, progress, openedAt, revision, previous?.base)
+        val history = appendPlaceHistory(previous?.history.orEmpty(), previous?.base)
+        val place = ImportedPlace(position, progress, openedAt, revision, previous?.base, history)
         if (immediate) {
             storage.savePlace(book, place, commit = true)
             if (places[book.id] != place) places = places + (book.id to place)
@@ -3454,9 +3624,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (current?.revision != expected?.revision) return@withContext false
             val progress = current?.takeIf { it.position == incoming.position }?.progress
                 ?: (100L * incoming.position.spine.toLong() / book.chapterCount).toInt()
+            val mergedHistory = appendPlaceHistory(
+                appendPlaceHistory(incoming.history, incoming.base),
+                incoming.revision,
+            )
             val place = ImportedPlace(
                 incoming.position, progress, current?.openedAt ?: System.currentTimeMillis(),
-                incoming.revision, incoming.revision,
+                incoming.revision, incoming.revision, mergedHistory,
             )
             rememberPlace(book, place, triggerLanSync = false)
             true
@@ -3467,14 +3641,25 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val book = books.firstOrNull { it.id == offer.id } ?: return
         val current = places[offer.id] ?: return
         if (current.revision == offer.place?.revision) {
-            rememberPlace(book, current.copy(base = current.revision), triggerLanSync = false)
+            val nextHist = appendPlaceHistory(current.history, current.revision)
+            rememberPlace(book, current.copy(base = current.revision, history = nextHist), triggerLanSync = false)
+        }
+    }
+
+    fun acknowledgeRevision(bookId: String, revision: String) {
+        val book = books.firstOrNull { it.id == bookId } ?: return
+        val current = places[bookId] ?: return
+        if (current.revision == revision) {
+            val nextHist = appendPlaceHistory(current.history, revision)
+            rememberPlace(book, current.copy(base = revision, history = nextHist), triggerLanSync = false)
         }
     }
 
     fun adoptBaseRevision(bookId: String, baseRevision: String) {
         val book = books.firstOrNull { it.id == bookId } ?: return
         val current = places[bookId] ?: return
-        rememberPlace(book, current.copy(base = baseRevision), triggerLanSync = false)
+        val nextHist = appendPlaceHistory(current.history, baseRevision)
+        rememberPlace(book, current.copy(base = baseRevision, history = nextHist), triggerLanSync = false)
     }
 
     private fun rememberPlace(book: ImportedBook, place: ImportedPlace, triggerLanSync: Boolean = true) {
@@ -3589,7 +3774,7 @@ private data class InitPayload(
     val cpmKo: Int?,
 )
 
-private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+internal data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
 private fun normalizeHex(raw: String, fallback: String): String {
     val clean = raw.trim().removePrefix("#")

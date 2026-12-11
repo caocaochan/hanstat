@@ -27,6 +27,8 @@ const REVIEW_TIMEOUT: Duration = Duration::from_secs(240);
 pub struct LocalOffer {
     pub offer: Offer,
     pub path: PathBuf,
+    /// Relative audio path (`native/0.mp3`, `<16hex>.opus`, etc.) -> source file on disk.
+    pub audio_paths: BTreeMap<String, PathBuf>,
 }
 
 pub struct AppliedTransfer {
@@ -40,6 +42,7 @@ pub struct AppliedTransfer {
     pub saved_items: BTreeMap<String, Vec<SavedItem>>,
     pub settings: PortableSettings,
     pub sessions: Vec<SyncSession>,
+    pub audio_files_stored: u32,
 }
 
 pub struct PendingPeer {
@@ -67,6 +70,7 @@ pub struct SessionInput {
     pub sessions: Vec<SyncSession>,
     pub shelf: BTreeMap<String, PathBuf>,
     pub books_dir: PathBuf,
+    pub audio_dir: PathBuf,
     pub grant: Option<PairingGrant>,
 }
 
@@ -127,6 +131,7 @@ impl Pairing {
         sessions: Vec<SyncSession>,
         shelf: BTreeMap<String, PathBuf>,
         books_dir: PathBuf,
+        audio_dir: PathBuf,
         repaint: crate::Repaint,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind((ip, lan::DEFAULT_PAIRING_PORT))
@@ -220,6 +225,7 @@ impl Pairing {
                             sessions,
                             shelf,
                             books_dir,
+                            audio_dir,
                             grant,
                         },
                         approved,
@@ -413,6 +419,7 @@ pub fn exchange(
         sessions: offered_sessions,
         mut shelf,
         books_dir,
+        audio_dir,
         grant,
     } = input;
     let books_dir = books_dir.as_path();
@@ -479,13 +486,38 @@ pub fn exchange(
         .iter()
         .map(|book| (book.offer.id.as_str(), book.path.as_path()))
         .collect();
+    let audio_map: BTreeMap<_, _> = local
+        .iter()
+        .map(|book| (book.offer.id.as_str(), &book.audio_paths))
+        .collect();
 
     // The chosen SHA-256 ID must still identify the local file at send time.
-    // Keep an open handle so a replaced pathname can't switch the file during transfer.
-    let mut outgoing = Vec::new();
+    // Keep open handles so replaced pathnames can't switch files during transfer.
+    let mut outgoing: Vec<(File, u64)> = Vec::new();
     for (pick, offer) in plan.download.iter().zip(downloads) {
         if pick.file {
             outgoing.push(check_file(paths[offer.id.as_str()], offer)?);
+        }
+        if !pick.audio_files.is_empty() {
+            let book_audio = audio_map.get(offer.id.as_str()).copied();
+            for rel_path in &pick.audio_files {
+                let expected_bytes = offer
+                    .audio_files
+                    .iter()
+                    .find(|f| &f.path == rel_path)
+                    .map(|f| f.bytes)
+                    .ok_or_else(|| io::Error::other("Audio file not in offer."))?;
+                let disk_path = book_audio.and_then(|m| m.get(rel_path)).ok_or_else(|| {
+                    io::Error::other("Offered audio file is no longer available.")
+                })?;
+                let file = File::open(disk_path)?;
+                if file.metadata()?.len() != expected_bytes {
+                    return Err(io::Error::other(
+                        "A selected local audio file changed. Start a new sync.",
+                    ));
+                }
+                outgoing.push((file, expected_bytes));
+            }
         }
     }
     write_frame(stream, &plan)?;
@@ -513,6 +545,7 @@ pub fn exchange(
     let mut options = BTreeMap::new();
     let mut shelf_meta = BTreeMap::new();
     let mut saved_items = BTreeMap::new();
+    let mut audio_files_stored: u32 = 0;
     for (pick, offer) in plan.upload.iter().zip(uploads) {
         if pick.file {
             let path = staging.path().join(&offer.id);
@@ -521,6 +554,19 @@ pub fn exchange(
             if let Some(book) = receive_book(stream, offer, &output, books_dir, &mut errors)? {
                 shelf.insert(book.id.clone(), book.path.clone());
                 files.push(book);
+            }
+        }
+        for rel_path in &pick.audio_files {
+            let expected_bytes = offer
+                .audio_files
+                .iter()
+                .find(|f| &f.path == rel_path)
+                .map(|f| f.bytes)
+                .unwrap_or(0);
+            match receive_audio_file(stream, &offer.id, rel_path, expected_bytes, &audio_dir) {
+                Ok(true) => audio_files_stored = audio_files_stored.saturating_add(1),
+                Ok(false) => {}
+                Err(error) => errors.push(format!("{}: audio {rel_path}: {error}", offer.title)),
             }
         }
         let received_options = offer.options.filter(|_| pick.options);
@@ -601,6 +647,12 @@ pub fn exchange(
             .skip_hapax
             .then_some(proposal.upload_settings.skip_hapax)
             .flatten(),
+        lastingtales: plan
+            .upload_settings
+            .lastingtales
+            .then_some(proposal.upload_settings.lastingtales)
+            .flatten(),
+        updated_at: proposal.upload_settings.updated_at,
     };
     let incoming_sessions = if plan.upload_sessions {
         proposal.upload_sessions
@@ -618,6 +670,7 @@ pub fn exchange(
         saved_items,
         settings: incoming_settings,
         sessions: incoming_sessions,
+        audio_files_stored,
     })));
     let desktop = applied
         .recv_timeout(REVIEW_TIMEOUT)
@@ -628,7 +681,7 @@ pub fn exchange(
     Ok(())
 }
 
-fn read_position(
+pub fn read_position(
     path: &Path,
     id: &str,
     place: &Place,
@@ -688,6 +741,33 @@ fn check_file(path: &Path, offer: &Offer) -> io::Result<(File, u64)> {
     }
     file.rewind()?;
     Ok((file, bytes))
+}
+
+fn receive_audio_file(
+    stream: &mut Tls,
+    book_id: &str,
+    rel_path: &str,
+    bytes: u64,
+    audio_dir: &Path,
+) -> io::Result<bool> {
+    if !lan::is_book_id(book_id) || !lan::is_valid_audio_rel_path(rel_path) {
+        let mut sink = io::sink();
+        copy_exact(stream, &mut sink, bytes)?;
+        return Err(io::Error::other("Invalid audio file path."));
+    }
+    let target = audio_dir.join(book_id).join(rel_path);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = target.with_extension("lan.tmp");
+    let mut file = File::create(&tmp)?;
+    copy_exact(stream, &mut file, bytes)?;
+    drop(file);
+    if std::fs::rename(&tmp, &target).is_err() {
+        std::fs::copy(&tmp, &target)?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(true)
 }
 
 fn receive_book(
@@ -782,12 +862,14 @@ fn validate_receipt(
         .filter(|pick| pick.saved_items)
         .map(|pick| pick.id.as_str())
         .collect();
+    let agreed_audio_files: usize = agreed.iter().map(|pick| pick.audio_files.len()).sum();
     if receipt.stored.len() > files.len()
         || receipt.places.len() > places.len()
         || receipt.options.len() > options.len()
         || receipt.shelf.len() > shelf.len()
         || receipt.saved_items.len() > saved_items.len()
         || (receipt.sessions as usize) > agreed_sessions
+        || (receipt.audio_files as usize) > agreed_audio_files
         || !receipt.settings.within(agreed_settings)
         || receipt.errors.len() > lan::MAX_BOOKS
         || receipt.stored.iter().any(|id| !files.contains(id.as_str()))
@@ -939,6 +1021,12 @@ mod tests {
 
         let books_dir = dir.path().join("books");
         std::fs::create_dir_all(&books_dir).unwrap();
+        let audio_dir = dir.path().join("audio");
+        std::fs::create_dir_all(&audio_dir).unwrap();
+        let desktop_audio_mp3 = dir.path().join("desk-ch0.mp3");
+        let desktop_audio_bytes = b"ID3-fake-duchinese-audio-desktop";
+        std::fs::write(&desktop_audio_mp3, desktop_audio_bytes).unwrap();
+        let phone_audio_bytes = b"ID3-fake-duchinese-audio-phone";
 
         let desktop_settings = PortableSettings {
             direction: Some(DirectionSettings {
@@ -999,6 +1087,7 @@ mod tests {
                 revision: rev,
                 base: None,
                 passage: None,
+                history: Vec::new(),
             }),
             options: None,
             shelf: Some(ShelfMeta {
@@ -1015,6 +1104,10 @@ mod tests {
                 passage: Some("江面起雾时".into()),
                 note: "desktop highlight".into(),
             }]),
+            audio_files: vec![lan::AudioFileOffer {
+                path: "native/0.mp3".into(),
+                bytes: desktop_audio_bytes.len() as u64,
+            }],
         };
 
         let identity = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
@@ -1026,11 +1119,16 @@ mod tests {
             vec![LocalOffer {
                 offer,
                 path: desktop_book.clone(),
+                audio_paths: BTreeMap::from([(
+                    "native/0.mp3".to_owned(),
+                    desktop_audio_mp3.clone(),
+                )]),
             }],
             desktop_settings.clone(),
             desktop_sessions.clone(),
             BTreeMap::from([(desktop_id.clone(), desktop_book)]),
             books_dir.clone(),
+            audio_dir.clone(),
             crate::noop_repaint(),
         )
         .unwrap();
@@ -1093,6 +1191,7 @@ mod tests {
                     options: false,
                     shelf: true,
                     saved_items: true,
+                    audio_files: vec!["native/0.mp3".into()],
                 }],
                 upload: vec![Offer {
                     id: phone_id_copy.clone(),
@@ -1108,6 +1207,7 @@ mod tests {
                         revision: phone_rev,
                         base: None,
                         passage: None,
+                        history: Vec::new(),
                     }),
                     options: None,
                     shelf: Some(ShelfMeta {
@@ -1124,6 +1224,10 @@ mod tests {
                         passage: Some("夜色渐深".into()),
                         note: "phone note".into(),
                     }]),
+                    audio_files: vec![lan::AudioFileOffer {
+                        path: "native/0.mp3".into(),
+                        bytes: phone_audio_bytes.len() as u64,
+                    }],
                 }],
                 download_settings: SettingsChoice {
                     direction: true,
@@ -1178,6 +1282,9 @@ mod tests {
             let mut received = vec![0u8; desktop_bytes.len()];
             stream.read_exact(&mut received).unwrap();
             assert_eq!(received, desktop_bytes);
+            let mut received_audio = vec![0u8; desktop_audio_bytes.len()];
+            stream.read_exact(&mut received_audio).unwrap();
+            assert_eq!(received_audio, desktop_audio_bytes);
 
             let phone_receipt = Receipt {
                 stored: vec![desktop_id_copy.clone()],
@@ -1195,11 +1302,13 @@ mod tests {
                     ..Default::default()
                 },
                 sessions: 1,
+                audio_files: 1,
                 errors: Vec::new(),
             };
             write_frame(&mut stream, &phone_receipt).unwrap();
 
             stream.write_all(phone_bytes).unwrap();
+            stream.write_all(phone_audio_bytes).unwrap();
             stream.flush().unwrap();
 
             let desktop_receipt: Receipt = read_frame(&mut stream).unwrap();
@@ -1208,6 +1317,7 @@ mod tests {
             assert_eq!(desktop_receipt.saved_items, vec![phone_id_copy]);
             assert!(desktop_receipt.settings.theme);
             assert_eq!(desktop_receipt.sessions, 1);
+            assert_eq!(desktop_receipt.audio_files, 1);
         });
 
         let mut got_applying = false;
@@ -1231,6 +1341,7 @@ mod tests {
                             options: false,
                             shelf: true,
                             saved_items: true,
+                            audio_files: vec!["native/0.mp3".into()],
                         }],
                         download_settings: proposal.download_settings,
                         upload_settings: SettingsChoice {
@@ -1250,6 +1361,11 @@ mod tests {
                 Event::Applying(applied) => {
                     assert_eq!(applied.files.len(), 1);
                     assert_eq!(applied.files[0].id, phone_id);
+                    assert_eq!(applied.audio_files_stored, 1);
+                    assert_eq!(
+                        std::fs::read(audio_dir.join(&phone_id).join("native/0.mp3")).unwrap(),
+                        phone_audio_bytes
+                    );
                     assert_eq!(applied.shelf[&phone_id].series.as_deref(), Some("夜灯集"));
                     assert_eq!(applied.saved_items[&phone_id].len(), 1);
                     assert!(applied.positions.contains_key(&phone_id));
@@ -1259,6 +1375,7 @@ mod tests {
                     assert_eq!(applied.phone.shelf, vec![desktop_id.clone()]);
                     assert_eq!(applied.phone.saved_items, vec![desktop_id.clone()]);
                     assert_eq!(applied.phone.sessions, 1);
+                    assert_eq!(applied.phone.audio_files, 1);
                     assert!(applied.phone.settings.direction && applied.phone.settings.typography);
                     assert!(
                         applied.phone.settings.dict_order && !applied.phone.settings.dict_enabled
@@ -1282,6 +1399,7 @@ mod tests {
                                 ..Default::default()
                             },
                             sessions: 1,
+                            audio_files: 1,
                             errors: Vec::new(),
                         })
                         .unwrap();
@@ -1359,6 +1477,7 @@ mod tests {
             Vec::new(),
             BTreeMap::new(),
             books_dir.clone(),
+            dir.path().join("audio"),
             crate::noop_repaint(),
         )
         .unwrap();

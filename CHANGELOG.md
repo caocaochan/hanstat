@@ -1,5 +1,23 @@
 # Changelog
 
+## [2026.12.11.01] - 2026-12-11
+
+### Added
+
+- **Full LAN & Dropbox sync by default (books, DuChinese & TTS audio, LastingTales, stats, and settings).**
+  - **DuChinese & TTS book audio sync**: LAN sync now incrementally streams missing DuChinese native chapter audio (`native/<spine>.{mp3,json}`), TTS sentence clips, and voice profiles (`profiles/*.json`) over TLS; Dropbox sync packs and verifies incremental uncompressed audio ZIPs under `/audio/<book_id>/<hash>.zip` (batching live TTS clips until ≥ 20 clips accumulate, 5 minutes of quiet pass, or the reader closes, while uploading DuChinese native chapters and manual syncs immediately, and auto-compacting packs before reaching the 64-pack limit).
+  - **Complete Dropbox auto-sync**: Desktop and Android now automatically upload and download missing book files (`/books/`), audio packs, reading positions, shelf metadata, saved notes, reading sessions, vocabulary, lookups, LastingTales links/settings, custom columns, dictionaries, tracker goals, and reader preferences by default, with paginated `list_folder/continue`, ASCII-safe `Dropbox-API-Arg`, 120 s streaming transfers with HTTP 429/503 retries, startup + 3-minute desktop auto-sync, and automatic v1→v2 Android config migration.
+  - **All-on sync defaults**: Both LAN and Dropbox sync now default every category to enabled out of the box (except reader theme on e-reader builds) so all devices stay completely in sync unless you explicitly toggle a category off.
+- **Chinese UI font setting (Desktop & Android) & Android interface scale (75%–150%).** Added a **Chinese UI font** selector under **Settings → Appearance** for Chinese book titles, covers, chapter headers, and UI rows, plus an **Interface scale** control on Android (`75%–150%`).
+- **Native chapter audio switcher in Read Aloud (Desktop & Android).** Read Aloud controls now show and let you switch between built-in chapter narration (DuChinese, Slow Chinese, 두루책방, EPUB Media Overlays) and TTS voices.
+- **Tap lookup key again to dismiss desktop dictionary popup.** Pressing and releasing the lookup modifier key (`Shift` by default) while the popup is open over the same word now closes the popup (configurable via `dismiss_on_lookup_key`).
+- **Book deletion confirmation dialogs (Desktop & Android).** Added confirmation prompts before deleting books from Home or Library.
+
+### Fixed
+
+- **Zero-data-loss sync hardening.** Replaced Android `CONFLICT_REPLACE` session merging with monotonic `max`/`min` merge so desktop syncs never wipe Android `page_turns` or shrink session totals; unified desktop/Android TTS clip hashing (`\u{1}` separator with transparent legacy fallback); added 32-revision `Place.history` ancestor chains and revision acknowledgment on both LAN and Dropbox to eliminate false position conflicts after offline moves; added per-category LWW timestamps (`updated_at`) for scalar settings; added LWW + unlink tombstones for LastingTales sync; and fixed the desktop Dropbox conflict dialog chapter off-by-one display.
+- **macOS 15+ system CJK font resolution.** Probed CoreText family names via `font_id` instead of feeding multi-face `.ttc`/`.otc` system collections into GPUI `add_fonts`.
+
 ## [2026.12.11.00] - 2026-12-11
 
 ### Fixed

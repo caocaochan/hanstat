@@ -162,6 +162,27 @@ pub fn finalize_scanned_fonts(
         .collect();
     for fam in &mut families {
         fam.gpui_family = match_gpui_name(fam, &gpui_lookup);
+        // On macOS 15+ (Sequoia/Tahoe), system CJK families like `PingFang SC`
+        // may be omitted from `all_font_names()` yet still resolve cleanly via
+        // CoreText `select_family_by_name`. Probe `font_id` so we never feed
+        // system `.ttc` files into `add_fonts` (which hardcodes collection index 0).
+        #[cfg(target_os = "macos")]
+        if fam.gpui_family.is_none() {
+            let ts = cx.text_system();
+            for candidate in [
+                Some(fam.name.as_str()),
+                fam.legacy_name.as_deref(),
+                fam.local.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if ts.font_id(&gpui::font(candidate.to_owned())).is_ok() {
+                    fam.gpui_family = Some(candidate.to_owned());
+                    break;
+                }
+            }
+        }
     }
     sort_reader_fonts(&mut families);
     families
@@ -199,6 +220,16 @@ pub fn ensure_reader_font_loaded(
     }
     let mut blobs: Vec<Cow<'static, [u8]>> = Vec::new();
     for p in paths.iter().take(16) {
+        // On macOS, GPUI 0.2.2's `add_fonts` loads `Cow::Owned` buffers with
+        // `Handle::from_memory(bytes, 0)`, which corrupts multi-face `.ttc`/`.otc`
+        // collections by loading only face 0. Skip `.ttc`/`.otc` on macOS.
+        #[cfg(target_os = "macos")]
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ttc") || e.eq_ignore_ascii_case("otc"))
+        {
+            continue;
+        }
         if let Ok(meta) = std::fs::metadata(p)
             && meta.len() <= 64 * 1024 * 1024
             && let Ok(bytes) = std::fs::read(p)
@@ -256,6 +287,13 @@ pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFont
         target_indices.push(idx);
         families[idx].disk_faces_loaded = true;
         for p in families[idx].paths.iter().take(16) {
+            #[cfg(target_os = "macos")]
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("ttc") || e.eq_ignore_ascii_case("otc"))
+            {
+                continue;
+            }
             if let Ok(meta) = std::fs::metadata(p)
                 && meta.len() <= 64 * 1024 * 1024
                 && let Ok(bytes) = std::fs::read(p)
@@ -419,6 +457,53 @@ pub fn active_reader_weight(
         .find(|f| f.name.eq_ignore_ascii_case(&name))
         .map(|f| f.resolve_weight(saved))
         .unwrap_or_else(|| saved.unwrap_or(400))
+}
+
+/// Resolve the optional GPUI font family for Chinese UI elements (book titles,
+/// chapter titles, etc.).
+///
+/// - When the user picked an explicit Chinese UI font in Settings, returns its
+///   GPUI render family on every OS.
+/// - When left on Default (`None`):
+///   - On macOS, returns a verified native CJK family (or bundled `LXGW WenKai`)
+///     so Chinese titles render directly instead of hitting CoreText's
+///     `Inter` -> `.ttc` fallback glyph mismatch.
+///   - On Windows/Linux, returns `None` so elements inherit `FONT_UI` +
+///     `cjk_sans_fallbacks` (preserving current look for non-Chinese text).
+pub fn resolve_chinese_ui_font(
+    chosen: Option<&str>,
+    families: &[ReaderFontFamily],
+) -> Option<String> {
+    if let Some(name) = chosen.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(
+            families
+                .iter()
+                .find(|f| f.chinese && f.name.eq_ignore_ascii_case(name))
+                .map(|f| f.render_family().to_owned())
+                .unwrap_or_else(|| name.to_owned()),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for pref in [
+            "PingFang SC",
+            "Hiragino Sans GB",
+            "Songti SC",
+            FONT_LITERARY,
+        ] {
+            if let Some(found) = families
+                .iter()
+                .find(|f| f.chinese && f.gpui_family.is_some() && f.name.eq_ignore_ascii_case(pref))
+            {
+                return Some(found.render_family().to_owned());
+            }
+        }
+        return Some(FONT_LITERARY.to_owned());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 /// Resolve the GPUI font family string for a specific style slot.

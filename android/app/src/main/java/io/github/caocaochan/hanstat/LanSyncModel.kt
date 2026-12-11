@@ -39,6 +39,7 @@ internal sealed interface LanState {
         val sessions: List<LanSyncSession>,
         val localSessionsCount: Int,
         val localSavedCounts: Map<String, Int>,
+        val localAudioFiles: Map<String, Map<String, Long>> = emptyMap(),
         val host: String = "",
         val grant: LanPairingGrant? = null,
     ) : LanState
@@ -181,7 +182,7 @@ internal class LanSyncModel(
             state = LanState.Connecting
             operation = scope.launch {
                 try {
-                    val (manifest, localSessionsCount, localSavedCounts) = withContext(Dispatchers.IO) {
+                    val (manifest, localSessionsCount, localSavedCounts, localAudioSizes) = withContext(Dispatchers.IO) {
                         val m = session.connect(
                             deviceId = peerStore.deviceId(),
                             deviceName = peerStore.deviceName(),
@@ -192,7 +193,10 @@ internal class LanSyncModel(
                         val savedCounts = booksSnapshot.associate { book ->
                             book.id to library.exportSavedItems(book).size
                         }
-                        Triple(m, sessionsCount, savedCounts)
+                        val audioSizes = booksSnapshot.associate { book ->
+                            book.id to library.collectBookAudioFiles(book.id).mapValues { it.value.length() }
+                        }
+                        Quad(m, sessionsCount, savedCounts, audioSizes)
                     }
                     state = LanState.Review(
                         offers = manifest.offers,
@@ -200,6 +204,7 @@ internal class LanSyncModel(
                         sessions = manifest.sessions,
                         localSessionsCount = localSessionsCount,
                         localSavedCounts = localSavedCounts,
+                        localAudioFiles = localAudioSizes,
                         host = code.host,
                         grant = manifest.persistent,
                     )
@@ -257,7 +262,7 @@ internal class LanSyncModel(
         state = LanState.Connecting
         operation = scope.launch {
             try {
-                val (manifest, localSessionsCount, localSavedCounts) = withContext(Dispatchers.IO) {
+                val (manifest, localSessionsCount, localSavedCounts, localAudioSizes) = withContext(Dispatchers.IO) {
                     val m = session.connectWithCode(
                         canonicalCode = canonicalCode,
                         deviceId = peerStore.deviceId(),
@@ -269,7 +274,10 @@ internal class LanSyncModel(
                     val savedCounts = booksSnapshot.associate { book ->
                         book.id to library.exportSavedItems(book).size
                     }
-                    Triple(m, sessionsCount, savedCounts)
+                    val audioSizes = booksSnapshot.associate { book ->
+                        book.id to library.collectBookAudioFiles(book.id).mapValues { it.value.length() }
+                    }
+                    Quad(m, sessionsCount, savedCounts, audioSizes)
                 }
                 state = LanState.Review(
                     offers = manifest.offers,
@@ -277,6 +285,7 @@ internal class LanSyncModel(
                     sessions = manifest.sessions,
                     localSessionsCount = localSessionsCount,
                     localSavedCounts = localSavedCounts,
+                    localAudioFiles = localAudioSizes,
                     host = host,
                     grant = manifest.persistent,
                 )
@@ -334,20 +343,22 @@ internal class LanSyncModel(
                 val grant = review.grant
                 if (rememberDesktop && grant != null) {
                     val prefs = LanPeerSyncPrefs(
-                        bookFiles = false,
+                        bookFiles = true,
+                        audio = true,
                         places = true,
                         shelf = true,
                         savedItems = true,
-                        sessions = downloadSessions || uploadSessions,
+                        sessions = downloadSessions || uploadSessions || review.sessions.isEmpty(),
                         vocabulary = downloadSettings.vocabulary || uploadSettings.vocabulary,
-                        direction = downloadSettings.direction,
-                        typography = downloadSettings.typography,
-                        theme = downloadSettings.theme,
-                        dictOrder = downloadSettings.dictOrder,
-                        dictEnabled = downloadSettings.dictEnabled,
-                        tracker = downloadSettings.tracker,
+                        direction = downloadSettings.direction || review.settings.direction == null,
+                        typography = downloadSettings.typography || review.settings.typography == null,
+                        theme = !BuildConfig.EREADER_BUILD && (downloadSettings.theme || review.settings.theme == null),
+                        dictOrder = downloadSettings.dictOrder || review.settings.dictionaries == null,
+                        dictEnabled = downloadSettings.dictEnabled || review.settings.dictionaries == null,
+                        tracker = downloadSettings.tracker || review.settings.tracker == null,
                         customColumns = downloadSettings.customColumns || uploadSettings.customColumns,
-                        skipHapax = downloadSettings.skipHapax,
+                        skipHapax = downloadSettings.skipHapax || review.settings.skipHapax == null,
+                        lastingtales = downloadSettings.lastingtales || uploadSettings.lastingtales || review.settings.lastingtales == null,
                     )
                     val peer = PairedDesktop(
                         desktopId = grant.desktopId,
@@ -520,6 +531,10 @@ internal class LanSyncModel(
                         val uploadChoices = mutableListOf<LanChoice>()
                         val newConflicts = mutableListOf<LanPositionConflict>()
 
+                        val localAudioByBook = local.keys.associateWith { id ->
+                            library.collectBookAudioFiles(id)
+                        }
+
                         for (offer in manifest.offers) {
                             val hasBook = offer.id in local
                             val file = prefs.bookFiles && offer.bytes != null && !hasBook
@@ -550,14 +565,22 @@ internal class LanSyncModel(
                                 }
                             }
                             val shelf = prefs.shelf && (file || hasBook) && offer.shelf != null
+                            val options = prefs.shelf && (file || hasBook) && offer.options != null
                             val savedItems = prefs.savedItems && !offer.savedItems.isNullOrEmpty()
+                            val dlAudio = if (prefs.audio && (file || hasBook) && offer.audioFiles.isNotEmpty()) {
+                                val existing = localAudioByBook[offer.id].orEmpty()
+                                offer.audioFiles
+                                    .filter { af -> existing[af.path]?.length() != af.bytes }
+                                    .map(LanAudioFileOffer::path)
+                            } else emptyList()
                             val choice = LanChoice(
                                 id = offer.id,
                                 file = file,
                                 place = takePlace,
-                                options = false,
+                                options = options,
                                 shelf = shelf,
                                 savedItems = savedItems,
+                                audioFiles = dlAudio,
                             )
                             if (choice.selected) downloadChoices.add(choice)
                         }
@@ -573,34 +596,59 @@ internal class LanSyncModel(
                                 dl?.place != true && id !in conflictIds &&
                                 (remoteOffer?.place == null || comparePlaces(localPlace, remoteOffer.place) == LanPlaceChange.Older)
                             val sendShelf = prefs.shelf && dl?.shelf != true
+                            val sendOptions = prefs.shelf && dl?.options != true && book.options != ImportOptions()
                             val hasSaved = prefs.savedItems && library.exportSavedItems(book).isNotEmpty()
+                            val ulAudio = if (prefs.audio) {
+                                val remoteAudio = remoteOffer?.audioFiles?.associate { it.path to it.bytes }.orEmpty()
+                                localAudioByBook[id].orEmpty()
+                                    .filter { (rel, f) -> remoteAudio[rel] != f.length() }
+                                    .keys
+                                    .toList()
+                            } else emptyList()
                             val choice = LanChoice(
                                 id = id,
                                 file = file,
                                 place = sendPlace,
-                                options = false,
+                                options = sendOptions,
                                 shelf = sendShelf,
                                 savedItems = hasSaved,
+                                audioFiles = ulAudio,
                             )
                             if (choice.selected) uploadChoices.add(choice)
                         }
 
                         val desired = prefs.settingsChoice()
+                        val rts = manifest.settings.updatedAt
+                        val localTs = library.loadSyncSettingTimestamps()
+                        fun takeRemoteScalar(key: String, allowed: Boolean, present: Boolean): Boolean =
+                            allowed && present && library.shouldApplyScalarSetting(key, rts[key] ?: 0L)
+                        fun sendLocalScalar(key: String, allowed: Boolean, downloaded: Boolean): Boolean =
+                            allowed && !downloaded && (localTs[key] ?: 0L) > (rts[key] ?: 0L)
+
                         val downloadSettings = LanSettingsChoice(
-                            direction = desired.direction && manifest.settings.direction != null,
-                            typography = desired.typography && manifest.settings.typography != null,
-                            theme = desired.theme && manifest.settings.theme != null,
-                            dictOrder = desired.dictOrder && manifest.settings.dictionaries != null,
-                            dictEnabled = desired.dictEnabled && manifest.settings.dictionaries != null,
+                            direction = takeRemoteScalar("direction", desired.direction, manifest.settings.direction != null),
+                            typography = takeRemoteScalar("typography", desired.typography, manifest.settings.typography != null),
+                            theme = takeRemoteScalar("theme", desired.theme, manifest.settings.theme != null),
+                            dictOrder = takeRemoteScalar("dict_order", desired.dictOrder, manifest.settings.dictionaries != null),
+                            dictEnabled = takeRemoteScalar("dict_enabled", desired.dictEnabled, manifest.settings.dictionaries != null),
                             vocabulary = desired.vocabulary && manifest.settings.vocabulary != null,
-                            tracker = desired.tracker && manifest.settings.tracker != null,
+                            tracker = takeRemoteScalar("tracker", desired.tracker, manifest.settings.tracker != null),
                             customColumns = desired.customColumns && manifest.settings.customColumns != null,
-                            skipHapax = desired.skipHapax && manifest.settings.skipHapax != null,
+                            skipHapax = takeRemoteScalar("skip_hapax", desired.skipHapax, manifest.settings.skipHapax != null),
+                            lastingtales = desired.lastingtales && manifest.settings.lastingtales != null,
                         )
-                        // Merge additive settings back up to desktop automatically.
+                        // Merge additive settings + newer scalar settings back up to desktop automatically.
                         val uploadSettings = LanSettingsChoice(
-                            vocabulary = prefs.vocabulary,
-                            customColumns = prefs.customColumns,
+                            direction = sendLocalScalar("direction", desired.direction, downloadSettings.direction),
+                            typography = sendLocalScalar("typography", desired.typography, downloadSettings.typography),
+                            theme = sendLocalScalar("theme", desired.theme, downloadSettings.theme),
+                            dictOrder = sendLocalScalar("dict_order", desired.dictOrder, downloadSettings.dictOrder),
+                            dictEnabled = sendLocalScalar("dict_enabled", desired.dictEnabled, downloadSettings.dictEnabled),
+                            vocabulary = desired.vocabulary,
+                            tracker = sendLocalScalar("tracker", desired.tracker, downloadSettings.tracker),
+                            customColumns = desired.customColumns,
+                            skipHapax = sendLocalScalar("skip_hapax", desired.skipHapax, downloadSettings.skipHapax),
+                            lastingtales = desired.lastingtales,
                         )
                         val downloadSessions = prefs.sessions && manifest.sessions.isNotEmpty()
                         val uploadSessions = prefs.sessions
@@ -696,6 +744,7 @@ internal class LanSyncModel(
         appDark: Boolean,
         onProgress: suspend (String) -> Unit,
     ): Pair<LanReceipt, LanReceipt> {
+        val uploadAudioFiles = hashMapOf<String, Map<String, java.io.File>>()
         val submissions = upload.mapNotNull { choice ->
             val book = local[choice.id] ?: return@mapNotNull null
             val bytes = if (choice.file) Files.size(book.document.toPath()).also { size ->
@@ -727,13 +776,22 @@ internal class LanSyncModel(
             val savedItems = if (choice.savedItems) {
                 library.exportSavedItems(book).takeIf { it.isNotEmpty() }
             } else null
+            val audioOffers = if (choice.audioFiles.isNotEmpty()) {
+                val diskMap = library.collectBookAudioFiles(book.id)
+                uploadAudioFiles[book.id] = diskMap
+                choice.audioFiles.mapNotNull { rel ->
+                    val f = diskMap[rel] ?: return@mapNotNull null
+                    val len = f.length()
+                    if (len in 1L..MaxLanAudioFileBytes) LanAudioFileOffer(rel, len) else null
+                }
+            } else emptyList()
             val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
-            if (bytes == null && place == null && shelf == null && savedItems == null && !choice.options) {
+            if (bytes == null && place == null && shelf == null && savedItems == null && !choice.options && audioOffers.isEmpty()) {
                 return@mapNotNull null
             }
             LanOffer(
                 book.id, book.title.take(250), filename, book.format, bytes, place,
-                book.options.takeIf { choice.options }, shelf, savedItems,
+                book.options.takeIf { choice.options }, shelf, savedItems, audioOffers,
             )
         }
         val offeredSettings = library.exportPortableSettings(uploadSettings, appDark)
@@ -753,6 +811,7 @@ internal class LanSyncModel(
         val shelfUpdated = mutableListOf<String>()
         val savedUpdated = mutableListOf<String>()
         val errors = mutableListOf<String>()
+        var audioStored = 0
         for (choice in plan.download) {
             val offer = offered.getValue(choice.id)
             val options = offer.options.takeIf { choice.options }
@@ -772,6 +831,24 @@ internal class LanSyncModel(
                 } catch (failure: Exception) {
                     errors.add("${offer.title}: ${bookError(failure)}")
                     input.copyTo(Discard, 64 * 1024)
+                }
+            }
+            if (choice.audioFiles.isNotEmpty()) {
+                onProgress("Receiving audio for ${offer.title}…")
+                val offerAudioBytes = offer.audioFiles.associate { it.path to it.bytes }
+                for (rel in choice.audioFiles) {
+                    val expectedBytes = offerAudioBytes.getValue(rel)
+                    val input = session.incoming(expectedBytes)
+                    try {
+                        if (library.receiveAudioFile(offer.id, rel, input, expectedBytes)) {
+                            audioStored++
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        errors.add("${offer.title} ($rel): ${bookError(failure)}")
+                        input.copyTo(Discard, 64 * 1024)
+                    }
                 }
             }
             var expected = places[offer.id]
@@ -842,14 +919,24 @@ internal class LanSyncModel(
         } else 0
         val receipt = LanReceipt(
             stored, relocated, errors.take(MaxLanBooks), updated, shelfUpdated,
-            appliedSettings, savedUpdated, appliedSessions,
+            appliedSettings, savedUpdated, appliedSessions, audioStored,
         )
         session.downloaded(receipt)
         val submitted = submissions.associateBy { it.id }
         for (choice in plan.upload) {
+            val sub = submitted.getValue(choice.id)
             if (choice.file) {
-                onProgress("Sending ${submitted.getValue(choice.id).title}…")
-                session.upload(submitted.getValue(choice.id), local.getValue(choice.id).document)
+                onProgress("Sending ${sub.title}…")
+                session.upload(sub, local.getValue(choice.id).document)
+            }
+            if (choice.audioFiles.isNotEmpty()) {
+                onProgress("Sending audio for ${sub.title}…")
+                val diskMap = uploadAudioFiles[choice.id].orEmpty()
+                val offeredBytes = sub.audioFiles.associate { it.path to it.bytes }
+                for (rel in choice.audioFiles) {
+                    val f = diskMap.getValue(rel)
+                    session.uploadAudio(f, offeredBytes.getValue(rel))
+                }
             }
         }
         onProgress("Waiting for desktop to save the transfer…")
@@ -904,11 +991,13 @@ internal class LanSyncModel(
 internal fun summarizeReceipts(phone: LanReceipt, desktop: LanReceipt): String {
     val parts = mutableListOf<String>()
     val files = phone.stored.size + desktop.stored.size
+    val audio = phone.audioFiles + desktop.audioFiles
     val places = phone.places.size + desktop.places.size
     val sessions = phone.sessions + desktop.sessions
     val saved = phone.savedItems.size + desktop.savedItems.size
     val settings = phone.settings.count + desktop.settings.count
     if (files > 0) parts.add("$files ${if (files == 1) "book" else "books"}")
+    if (audio > 0) parts.add("$audio ${if (audio == 1) "audio file" else "audio files"}")
     if (places > 0) parts.add("$places ${if (places == 1) "position" else "positions"}")
     if (sessions > 0) parts.add("$sessions ${if (sessions == 1) "session" else "sessions"}")
     if (saved > 0) parts.add("$saved ${if (saved == 1) "book's notes" else "books' notes"}")

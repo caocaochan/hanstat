@@ -3,17 +3,34 @@ package io.github.caocaochan.hanstat
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 internal fun PreviewPanel(content: @Composable () -> Unit) {
@@ -39,11 +56,42 @@ internal fun PreviewPanel(content: @Composable () -> Unit) {
 
 @Composable
 internal fun SettingsPreview(
-    appearance: Appearance, onAppearance: (Appearance) -> Unit, onSync: () -> Unit,
-    onDropbox: () -> Unit, onUpdates: () -> Unit, onDetail: (SettingsGroup) -> Unit,
+    appearance: Appearance,
+    onAppearance: (Appearance) -> Unit,
+    uiScale: Float,
+    onUiScale: (Float) -> Unit,
+    onSync: () -> Unit,
+    onDropbox: () -> Unit,
+    onUpdates: () -> Unit,
+    onDetail: (SettingsGroup) -> Unit,
     onCatalogues: () -> Unit,
 ) {
     val p = LocalYedu.current
+    val context = LocalContext.current
+    val fontStore = remember(context) { ReaderFontStore(context) }
+    var chineseFonts by remember { mutableStateOf<List<InstalledFont>?>(null) }
+    LaunchedEffect(FontDownloads.finished) {
+        chineseFonts = withContext(Dispatchers.IO) {
+            fontStore.scan().filter { fitsScript(it.info, korean = false) }
+        }
+    }
+    val chosenZhUi = ReaderTypefaces.chosenChineseUi()
+    val zhFontEntries = remember(chineseFonts) {
+        buildList {
+            add("Default" to null)
+            chineseFonts.orEmpty().forEach { installed ->
+                add(installed.label to installed)
+            }
+        }
+    }
+    val selectedZhLabel = remember(chosenZhUi, zhFontEntries) {
+        if (chosenZhUi == null) {
+            "Default"
+        } else {
+            zhFontEntries.firstOrNull { (_, f) -> f?.name.equals(chosenZhUi.family, ignoreCase = true) }?.first
+                ?: chosenZhUi.family
+        }
+    }
     val liveGroups = if (BuildConfig.EREADER_BUILD) {
         listOf(
             SettingsGroup.EInk,
@@ -70,14 +118,69 @@ internal fun SettingsPreview(
             SettingsGroup.SystemInfo,
         )
     }
+    val scalePct = (uiScale * 100f).roundToInt()
     PreviewPanel {
+        SectionHeading("Appearance")
         if (!BuildConfig.EREADER_BUILD) {
-            SectionHeading("Appearance")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Appearance.entries.forEach { mode -> FilterChip(appearance == mode, { onAppearance(mode) }, { Text(mode.title) }) }
             }
-            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Interface scale", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Scale menus, lists and controls (75%–150%)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.muted,
+                )
+            }
+            OutlinedButton(
+                onClick = { onUiScale((uiScale - 0.05f).coerceAtLeast(0.75f)) },
+                enabled = uiScale > 0.76f,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            ) { Text("−") }
+            Text(
+                "$scalePct%",
+                style = MaterialTheme.typography.titleSmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(min = 46.dp),
+            )
+            OutlinedButton(
+                onClick = { onUiScale((uiScale + 0.05f).coerceAtMost(1.50f)) },
+                enabled = uiScale < 1.49f,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            ) { Text("+") }
+            if (scalePct != 100) {
+                TextButton(
+                    onClick = { onUiScale(1f) },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) { Text("Reset") }
+            }
+        }
+        YeduDropdown(
+            label = "Chinese UI font",
+            options = zhFontEntries.map { it.first },
+            selected = selectedZhLabel,
+            onSelect = { label ->
+                val picked = zhFontEntries.firstOrNull { it.first == label }?.second
+                ReaderTypefaces.chooseChineseUi(
+                    context,
+                    picked?.let { ChosenFont(it.info.name, it.info.faces) },
+                )
+            },
+        )
+        Text(
+            if (chineseFonts == null) "Scanning Chinese fonts…"
+            else "Used for Chinese book titles and chapter lists; other UI keeps its current font.",
+            style = MaterialTheme.typography.bodySmall,
+            color = p.muted,
+        )
+        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         liveGroups.forEach { group -> ActionRow(group.title, group.detail) { onDetail(group) } }
         HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Books, onClick = onCatalogues)

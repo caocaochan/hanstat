@@ -765,6 +765,7 @@ pub struct TtsController {
     pub active_sentence: ActiveSentence,
     pub speed_bits: Arc<AtomicU32>,
     pub error: Arc<Mutex<Option<String>>>,
+    pub active_source_label: Arc<Mutex<Option<String>>>,
     pub paused_by_popup: bool,
     pub batch: Option<BatchGenProgress>,
 }
@@ -785,6 +786,7 @@ impl TtsController {
             active_sentence: Arc::new(Mutex::new(None)),
             speed_bits: Arc::new(AtomicU32::new(speed_bits)),
             error: Arc::new(Mutex::new(None)),
+            active_source_label: Arc::new(Mutex::new(None)),
             paused_by_popup: false,
             batch: None,
         }
@@ -810,6 +812,7 @@ impl TtsController {
             active_sentence: Arc::new(Mutex::new(None)),
             speed_bits: Arc::new(AtomicU32::new(speed_bits)),
             error: Arc::new(Mutex::new(None)),
+            active_source_label: Arc::new(Mutex::new(None)),
             paused_by_popup: false,
             batch: None,
         }
@@ -858,6 +861,13 @@ impl TtsController {
 
     pub fn last_error(&self) -> Option<String> {
         self.error.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn active_source_label(&self) -> Option<String> {
+        if !self.is_active() {
+            return None;
+        }
+        self.active_source_label.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn clear_error(&self) {
@@ -955,33 +965,37 @@ impl TtsController {
                         ..Default::default()
                     };
                     let key_prefix = local_s.key_text();
+                    save_local_speech_profile(&book_cache, &local_s);
                     for text in sentences {
                         if h_clone.cancel.load(Ordering::Relaxed) {
                             break;
                         }
-                        let h = hanstat_reading_core::xxh64::xxh64(
-                            format!("{key_prefix}|{text}").as_bytes(),
-                            0,
-                        );
-                        let opus_path = book_cache.join(format!("{h:016x}.opus"));
+                        let opus_path = local_clip_path(&book_cache, &key_prefix, &text);
                         if !opus_path.is_file() {
-                            match hanstat::tts_core::local::make_chunk(
-                                &[text],
-                                &[0],
-                                None,
-                                &local_s,
-                            ) {
-                                Ok(mut clips) => {
-                                    let pcm = clips.pop().unwrap_or_default();
-                                    if let Ok(enc) = hanstat::tts_core::opus::encode(&pcm) {
-                                        let _ = std::fs::write(&opus_path, enc);
+                            if let Some(legacy) =
+                                legacy_local_clip_path(&book_cache, &key_prefix, &text)
+                                    .filter(|p| p.is_file())
+                            {
+                                let _ = std::fs::copy(&legacy, &opus_path);
+                            } else {
+                                match hanstat::tts_core::local::make_chunk(
+                                    &[text],
+                                    &[0],
+                                    None,
+                                    &local_s,
+                                ) {
+                                    Ok(mut clips) => {
+                                        let pcm = clips.pop().unwrap_or_default();
+                                        if let Ok(enc) = hanstat::tts_core::opus::encode(&pcm) {
+                                            let _ = std::fs::write(&opus_path, enc);
+                                        }
                                     }
-                                }
-                                Err(e) => {
-                                    if let Ok(mut g) = h_clone.error.lock() {
-                                        *g = Some(e.to_string());
+                                    Err(e) => {
+                                        if let Ok(mut g) = h_clone.error.lock() {
+                                            *g = Some(e.to_string());
+                                        }
+                                        break;
                                     }
-                                    break;
                                 }
                             }
                         }
@@ -1072,7 +1086,15 @@ impl TtsController {
         // 1. EPUB 3 Media Overlays / SMIL (Slow Chinese, etc.)
         // 2. DuChinese cached chapter audio (`cache/duchinese/audio/` + `.crd`)
         // 3. Imported `.hbook` native chapter audio (`cache/tts/{book_id}/native/`)
-        let use_native = prefer_native && has_native_audio(&book_id, chapter_idx, native.as_ref());
+        let native_label = native_audio_label(&book_id, chapter_idx, native.as_ref());
+        let use_native = prefer_native && native_label.is_some();
+        if let Ok(mut g) = self.active_source_label.lock() {
+            *g = if use_native {
+                native_label.map(str::to_owned)
+            } else {
+                None
+            };
+        }
 
         if !use_native && source == TtsSource::Local && !hanstat::tts_core::local::downloaded() {
             if let Ok(mut g) = self.error.lock() {
@@ -1248,14 +1270,19 @@ impl TtsController {
                     }
 
                     let decoded = if let Some(ref ls) = local_s {
-                        let h = hanstat_reading_core::xxh64::xxh64(
-                            format!("{key_prefix}|{trimmed}").as_bytes(),
-                            0,
-                        );
-                        let opus_path = book_cache.join(format!("{h:016x}.opus"));
-                        if let Ok(bytes) = std::fs::read(&opus_path)
-                            && !bytes.is_empty()
-                        {
+                        let opus_path = local_clip_path(&book_cache, &key_prefix, trimmed);
+                        let cached_bytes = std::fs::read(&opus_path)
+                            .ok()
+                            .filter(|b| !b.is_empty())
+                            .or_else(|| {
+                                let legacy =
+                                    legacy_local_clip_path(&book_cache, &key_prefix, trimmed)?;
+                                let b = std::fs::read(&legacy).ok().filter(|b| !b.is_empty())?;
+                                let _ = std::fs::write(&opus_path, &b);
+                                save_local_speech_profile(&book_cache, ls);
+                                Some(b)
+                            });
+                        if let Some(bytes) = cached_bytes {
                             let mut out = Vec::new();
                             hanstat::tts_core::opus::decode_into(&bytes, &mut out).map(|r| (out, r))
                         } else {
@@ -1269,6 +1296,7 @@ impl TtsController {
                                     let pcm = clips.pop().unwrap_or_default();
                                     if let Ok(encoded) = hanstat::tts_core::opus::encode(&pcm) {
                                         let _ = std::fs::write(&opus_path, encoded);
+                                        save_local_speech_profile(&book_cache, ls);
                                     }
                                     let f32s: Vec<f32> =
                                         pcm.iter().map(|&s| s as f32 / 32768.0).collect();
@@ -1443,12 +1471,222 @@ pub fn unload_local_server() {
     hanstat::tts_core::local::unload();
 }
 
-fn book_audio_cache_dir(book_id: &str) -> PathBuf {
+pub fn book_audio_cache_dir(book_id: &str) -> PathBuf {
     if !book_id.is_empty() && book_id.chars().all(|c| c.is_ascii_hexdigit()) {
         hanstat::models::cache_dir().join("tts").join(book_id)
     } else {
         hanstat::models::app_dir().join("gpui-tts-cache")
     }
+}
+
+/// Canonical Azure clip key matching `crates/android-reader/src/audio.rs::Speech::key`.
+fn azure_clip_hash(voice: &str, rate_pct: i32, text: &str) -> u64 {
+    let s = format!("{voice}\u{1}{rate_pct}\u{1}{FORMAT}\u{1}{text}");
+    hanstat_reading_core::xxh64::xxh64(s.as_bytes(), 0)
+}
+
+/// Canonical Local Qwen3-TTS clip key matching `crates/android-reader/src/audio.rs::Speech::key`.
+fn local_clip_hash(key_prefix: &str, text: &str) -> u64 {
+    let s = format!("{key_prefix}\u{1}{text}");
+    hanstat_reading_core::xxh64::xxh64(s.as_bytes(), 0)
+}
+
+fn local_clip_path(dir: &std::path::Path, key_prefix: &str, text: &str) -> PathBuf {
+    dir.join(format!("{:016x}.opus", local_clip_hash(key_prefix, text)))
+}
+
+fn legacy_local_clip_path(dir: &std::path::Path, key_prefix: &str, text: &str) -> Option<PathBuf> {
+    let h = hanstat_reading_core::xxh64::xxh64(format!("{key_prefix}|{text}").as_bytes(), 0);
+    Some(dir.join(format!("{h:016x}.opus")))
+}
+
+fn save_azure_speech_profile(dir: &std::path::Path, voice: &str, rate_pct: i32) {
+    let profile_id = format!("{:016x}", azure_clip_hash(voice, rate_pct, ""));
+    let speech = serde_json::json!({
+        "voice": voice,
+        "rate": rate_pct,
+        "local": null,
+    });
+    let Ok(bytes) = serde_json::to_vec(&speech) else {
+        return;
+    };
+    let profiles_dir = dir.join("profiles");
+    let _ = std::fs::create_dir_all(&profiles_dir);
+    let pfile = profiles_dir.join(format!("{profile_id}.json"));
+    if !pfile.is_file() {
+        let _ = std::fs::write(&pfile, &bytes);
+    }
+    let pref = dir.join("imported-voice.json");
+    if !pref.is_file() {
+        let _ = std::fs::write(&pref, &bytes);
+    }
+}
+
+fn save_local_speech_profile(dir: &std::path::Path, ls: &hanstat::tts_core::local::LocalSettings) {
+    let profile_id = format!("{:016x}", local_clip_hash(&ls.key_text(), ""));
+    let speech = serde_json::json!({
+        "voice": "",
+        "rate": 0,
+        "local": {
+            "korean": ls.korean,
+            "speaker": ls.speaker,
+            "designed": ls.designed,
+            "instruct": ls.instruct,
+            "temperature": ls.temperature,
+            "top_k": ls.top_k,
+            "top_p": ls.top_p,
+            "repetition_penalty": ls.repetition_penalty,
+            "sub_temperature": ls.sub_temperature,
+            "sub_top_k": ls.sub_top_k,
+            "sub_top_p": ls.sub_top_p,
+            "seed": ls.seed,
+            "chunk_chars": ls.chunk_chars,
+            "parallel": ls.parallel,
+        },
+    });
+    let Ok(bytes) = serde_json::to_vec(&speech) else {
+        return;
+    };
+    let profiles_dir = dir.join("profiles");
+    let _ = std::fs::create_dir_all(&profiles_dir);
+    let pfile = profiles_dir.join(format!("{profile_id}.json"));
+    if !pfile.is_file() {
+        let _ = std::fs::write(&pfile, &bytes);
+    }
+    let pref = dir.join("imported-voice.json");
+    if !pref.is_file() {
+        let _ = std::fs::write(&pref, &bytes);
+    }
+}
+
+/// Collect ALL syncable audio files for a book (`rel_path -> disk PathBuf`), covering:
+/// 1. Cached Azure MP3 / Local Qwen3-TTS Opus clips under `cache/tts/{book_id}/`
+/// 2. Voice profile metadata (`profiles/<16hex>.json` and `imported-voice.json`)
+/// 3. Imported / synced native narration under `cache/tts/{book_id}/native/{spine}.{mp3,json}`
+/// 4. DuChinese native narration cached under `cache/duchinese/{audio,crd}/` mapped
+///    to canonical `native/{spine}.{mp3,json}` so Android & other desktops play it natively.
+pub fn collect_book_audio_files(
+    book_id: &str,
+    book_path: &std::path::Path,
+) -> std::collections::BTreeMap<String, PathBuf> {
+    use hanstat::duchinese_core::store as du_store;
+    use hanstat_reading_core::lan::is_valid_audio_rel_path;
+
+    let mut out = std::collections::BTreeMap::new();
+    if !hanstat_reading_core::lan::is_book_id(book_id) {
+        return out;
+    }
+
+    let book_dir = book_audio_cache_dir(book_id);
+    if let Ok(rd) = std::fs::read_dir(&book_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if is_valid_audio_rel_path(&name) && p.metadata().is_ok_and(|m| m.len() > 0) {
+                    out.insert(name, p);
+                }
+            }
+        }
+    }
+    for sub in ["native", "profiles"] {
+        let sub_dir = book_dir.join(sub);
+        if let Ok(rd) = std::fs::read_dir(&sub_dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_file() {
+                    let rel = format!("{sub}/{}", e.file_name().to_string_lossy());
+                    if is_valid_audio_rel_path(&rel) && p.metadata().is_ok_and(|m| m.len() > 0) {
+                        out.insert(rel, p);
+                    }
+                }
+            }
+        }
+    }
+
+    // Also resolve DuChinese native chapter audio stored in `cache/duchinese/{audio,crd}/`.
+    let du_root = du_store::cache_root();
+    let records = du_store::Records::load();
+    let rec = records.by_path(book_path);
+    let is_epub = book_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("epub"));
+    if is_epub
+        && (rec.is_some() || du_root.join("audio").is_dir())
+        && let Ok(epub) = hanstat_reading_core::epub::Epub::open_bounded(
+            book_path,
+            Default::default(),
+            Default::default(),
+        )
+        && epub.duchinese
+    {
+        for (spine_idx, href) in epub.spine.iter().enumerate() {
+            let mp3_key = format!("native/{spine_idx}.mp3");
+            let json_key = format!("native/{spine_idx}.json");
+            if out.contains_key(&mp3_key) && out.contains_key(&json_key) {
+                continue;
+            }
+            let Some(lesson) = lesson_from_spine(href) else {
+                continue;
+            };
+            let (crd_hash, audio_hash) = rec
+                .and_then(|r| r.chapters.iter().find(|c| c.lesson == lesson))
+                .map(|c| (c.crd.as_str(), c.audio.as_str()))
+                .unwrap_or(("", ""));
+            let mp3 = (!audio_hash.is_empty())
+                .then(|| du_store::audio_path(&du_root, &lesson, audio_hash))
+                .filter(|p| p.is_file())
+                .or_else(|| du_store::find_lesson_file(&du_root.join("audio"), &lesson, "mp3"));
+            let crd = (!crd_hash.is_empty())
+                .then(|| du_store::crd_path(&du_root, &lesson, crd_hash))
+                .filter(|p| p.is_file())
+                .or_else(|| du_store::find_lesson_file(&du_root.join("crd"), &lesson, "json"));
+            if let (Some(mp3_p), Some(crd_p)) = (mp3, crd)
+                && mp3_p.metadata().is_ok_and(|m| m.len() > 0)
+                && crd_p.metadata().is_ok_and(|m| m.len() > 0)
+            {
+                out.entry(mp3_key).or_insert(mp3_p);
+                out.entry(json_key).or_insert(crd_p);
+            }
+        }
+    }
+
+    out
+}
+
+/// Atomically write a synced audio asset into `cache/tts/{book_id}/{rel_path}`.
+pub fn write_synced_audio_file(
+    book_id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<bool, String> {
+    if !hanstat_reading_core::lan::is_book_id(book_id)
+        || !hanstat_reading_core::lan::is_valid_audio_rel_path(rel_path)
+    {
+        return Err("Invalid book ID or audio file path.".to_owned());
+    }
+    if bytes.is_empty() {
+        return Ok(false);
+    }
+    let target = book_audio_cache_dir(book_id).join(rel_path);
+    if target.is_file()
+        && target
+            .metadata()
+            .is_ok_and(|m| m.len() == bytes.len() as u64)
+    {
+        return Ok(false);
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Audio dir create failed: {e}"))?;
+    }
+    let tmp = target.with_extension("sync.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("Audio write failed: {e}"))?;
+    if std::fs::rename(&tmp, &target).is_err() {
+        std::fs::copy(&tmp, &target).map_err(|e| format!("Audio install failed: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(true)
 }
 
 /// Export a book's cached TTS / native audio clips (plus optional book file)
@@ -1462,31 +1700,33 @@ pub fn export_hbook_package(
     use std::io::Write;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+    let all_files = collect_book_audio_files(book_id, book_path);
     let mut entries: std::collections::BTreeMap<String, PathBuf> =
         std::collections::BTreeMap::new();
-    let book_dir = book_audio_cache_dir(book_id);
-    if let Ok(rd) = std::fs::read_dir(&book_dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_file() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".opus") || name.ends_with(".mp3") {
-                    entries.insert(name, p);
-                }
+    let mut profiles: Vec<Value> = Vec::new();
+    let mut preferred_val: Option<Value> = None;
+
+    for (rel, path) in all_files {
+        if rel == "imported-voice.json" {
+            if let Ok(raw) = std::fs::read(&path)
+                && let Ok(v) = serde_json::from_slice::<Value>(&raw)
+            {
+                preferred_val = Some(v);
             }
+        } else if rel.starts_with("profiles/") {
+            if let Ok(raw) = std::fs::read(&path)
+                && let Ok(v) = serde_json::from_slice::<Value>(&raw)
+            {
+                profiles.push(v);
+            }
+        } else {
+            entries.insert(rel, path);
         }
     }
-    let native_dir = book_dir.join("native");
-    if let Ok(rd) = std::fs::read_dir(&native_dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_file() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".mp3") || name.ends_with(".json") {
-                    entries.insert(format!("native/{name}"), p);
-                }
-            }
-        }
+    if let Some(ref pref) = preferred_val
+        && !profiles.contains(pref)
+    {
+        profiles.push(pref.clone());
     }
 
     let audio_count = entries.keys().filter(|k| !k.ends_with(".json")).count();
@@ -1508,7 +1748,7 @@ pub fn export_hbook_package(
         "book_id": book_id,
         "filename": filename,
         "includes_book": include_book,
-        "profiles": [],
+        "profiles": profiles,
         "preferred": null
     });
 
@@ -1548,16 +1788,26 @@ fn fetch_or_cache_mp3(
     rate_pct: i32,
     text: &str,
 ) -> Result<Vec<u8>, String> {
-    let hash_input = if rate_pct == 0 {
+    let canonical_h = azure_clip_hash(voice, rate_pct, text);
+    let file = dir.join(format!("{canonical_h:016x}.mp3"));
+    if let Ok(bytes) = std::fs::read(&file)
+        && !bytes.is_empty()
+    {
+        return Ok(bytes);
+    }
+    // Check legacy desktop `|`-hashed filename and migrate on hit so synced devices can share it.
+    let legacy_input = if rate_pct == 0 {
         format!("{voice}|{text}")
     } else {
         format!("{voice}|{rate_pct}|{text}")
     };
-    let h = hanstat_reading_core::xxh64::xxh64(hash_input.as_bytes(), 0);
-    let file = dir.join(format!("{h:016x}.mp3"));
-    if let Ok(bytes) = std::fs::read(&file)
+    let legacy_h = hanstat_reading_core::xxh64::xxh64(legacy_input.as_bytes(), 0);
+    let legacy_file = dir.join(format!("{legacy_h:016x}.mp3"));
+    if let Ok(bytes) = std::fs::read(&legacy_file)
         && !bytes.is_empty()
     {
+        let _ = std::fs::write(&file, &bytes);
+        save_azure_speech_profile(dir, voice, rate_pct);
         return Ok(bytes);
     }
 
@@ -1608,6 +1858,7 @@ fn fetch_or_cache_mp3(
     }
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::write(&file, &bytes);
+    save_azure_speech_profile(dir, voice, rate_pct);
     Ok(bytes)
 }
 
@@ -2021,8 +2272,44 @@ fn find_duchinese_audio_files(
     Some((mp3, crd))
 }
 
+/// Identify the human-readable source label for built-in/native narration on
+/// this chapter (`"DuChinese audio"`, `"Slow Chinese audio"`, `"두루책방 audio"`,
+/// `"EPUB narration"`, or `"Book audio"`), or `None` if only TTS is available.
+pub fn native_audio_label(
+    book_id: &str,
+    chapter_idx: usize,
+    native: Option<&NativeAudioCtx>,
+) -> Option<&'static str> {
+    if has_smil_overlay(native) {
+        let epub = native.and_then(|c| c.epub.as_deref());
+        return Some(if epub.is_some_and(|e| e.slow_chinese) {
+            "Slow Chinese audio"
+        } else if epub.is_some_and(|e| e.duru) {
+            "두루책방 audio"
+        } else if epub.is_some_and(|e| e.duchinese) {
+            "DuChinese audio"
+        } else {
+            "EPUB narration"
+        });
+    }
+    if find_duchinese_audio_files(book_id, chapter_idx, native).is_some() {
+        let epub = native.and_then(|c| c.epub.as_deref());
+        return Some(if epub.is_some_and(|e| e.slow_chinese) {
+            "Slow Chinese audio"
+        } else if epub.is_some_and(|e| e.duru) {
+            "두루책방 audio"
+        } else if epub.is_some_and(|e| e.duchinese) {
+            "DuChinese audio"
+        } else {
+            "Book audio"
+        });
+    }
+    None
+}
+
+#[allow(dead_code)]
 fn has_native_audio(book_id: &str, chapter_idx: usize, native: Option<&NativeAudioCtx>) -> bool {
-    has_smil_overlay(native) || find_duchinese_audio_files(book_id, chapter_idx, native).is_some()
+    native_audio_label(book_id, chapter_idx, native).is_some()
 }
 
 fn parse_smil_time(value: &str) -> Option<f64> {

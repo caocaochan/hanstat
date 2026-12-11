@@ -398,7 +398,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         }
     }
 
-    /** Idempotently merges synced sessions inside one SQLite transaction. */
+    /** Idempotently and monotonically merges synced sessions inside one SQLite transaction. */
     fun mergeSessions(sessions: List<ReadingSessionRecord>): Int {
         if (sessions.isEmpty()) return 0
         val db = writableDatabase
@@ -408,24 +408,93 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             for (session in sessions) {
                 if (session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0 &&
                     session.listenSeconds <= 0 && session.listenChars <= 0 && session.audioChars <= 0) continue
-                val values = ContentValues().apply {
-                    put("id", session.id)
-                    put("book_id", session.bookId)
-                    put("book_title", session.bookTitle)
-                    put("korean", if (session.korean) 1 else 0)
-                    put("day_epoch", session.dayEpoch)
-                    put("started_ms", session.startedMs)
-                    put("ended_ms", session.endedMs)
-                    put("seconds", session.seconds.coerceAtLeast(0))
-                    put("chars", session.chars.coerceAtLeast(0))
-                    put("page_turns", session.pageTurns.coerceAtLeast(0))
-                    put("listen_secs", session.listenSeconds.coerceAtLeast(0))
-                    put("listen_chars", session.listenChars.coerceAtLeast(0))
-                    put("audio_secs", session.audioSeconds.coerceAtLeast(0.0))
-                    put("audio_chars", session.audioChars.coerceAtLeast(0))
+                val existing = db.rawQuery(
+                    "SELECT book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars FROM sessions WHERE id = ?",
+                    arrayOf(session.id),
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        ReadingSessionRecord(
+                            id = session.id,
+                            bookId = session.bookId,
+                            bookTitle = c.getString(0),
+                            korean = c.getInt(1) != 0,
+                            dayEpoch = c.getLong(2),
+                            startedMs = c.getLong(3),
+                            endedMs = c.getLong(4),
+                            seconds = c.getInt(5),
+                            chars = c.getInt(6),
+                            pageTurns = c.getInt(7),
+                            listenSeconds = c.getInt(8),
+                            listenChars = c.getInt(9),
+                            audioSeconds = c.getDouble(10),
+                            audioChars = c.getInt(11),
+                        )
+                    } else null
                 }
-                db.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-                applied++
+                if (existing == null) {
+                    val values = ContentValues().apply {
+                        put("id", session.id)
+                        put("book_id", session.bookId)
+                        put("book_title", session.bookTitle)
+                        put("korean", if (session.korean) 1 else 0)
+                        put("day_epoch", session.dayEpoch)
+                        put("started_ms", session.startedMs)
+                        put("ended_ms", session.endedMs)
+                        put("seconds", session.seconds.coerceAtLeast(0))
+                        put("chars", session.chars.coerceAtLeast(0))
+                        put("page_turns", session.pageTurns.coerceAtLeast(0))
+                        put("listen_secs", session.listenSeconds.coerceAtLeast(0))
+                        put("listen_chars", session.listenChars.coerceAtLeast(0))
+                        put("audio_secs", session.audioSeconds.coerceAtLeast(0.0))
+                        put("audio_chars", session.audioChars.coerceAtLeast(0))
+                    }
+                    db.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                    applied++
+                } else {
+                    val mergedTitle = existing.bookTitle.ifBlank { session.bookTitle }
+                    val mergedKorean = existing.korean || session.korean
+                    val mergedStart = when {
+                        existing.startedMs <= 0L -> session.startedMs
+                        session.startedMs <= 0L -> existing.startedMs
+                        else -> minOf(existing.startedMs, session.startedMs)
+                    }
+                    val mergedEnd = maxOf(existing.endedMs, session.endedMs)
+                    val mergedSecs = maxOf(existing.seconds, session.seconds.coerceAtLeast(0))
+                    val mergedChars = maxOf(existing.chars, session.chars.coerceAtLeast(0))
+                    val mergedTurns = maxOf(existing.pageTurns, session.pageTurns.coerceAtLeast(0))
+                    val mergedListenSecs = maxOf(existing.listenSeconds, session.listenSeconds.coerceAtLeast(0))
+                    val mergedListenChars = maxOf(existing.listenChars, session.listenChars.coerceAtLeast(0))
+                    val mergedAudioSecs = maxOf(existing.audioSeconds, session.audioSeconds.coerceAtLeast(0.0))
+                    val mergedAudioChars = maxOf(existing.audioChars, session.audioChars.coerceAtLeast(0))
+                    val changed = mergedTitle != existing.bookTitle ||
+                        mergedKorean != existing.korean ||
+                        mergedStart != existing.startedMs ||
+                        mergedEnd != existing.endedMs ||
+                        mergedSecs != existing.seconds ||
+                        mergedChars != existing.chars ||
+                        mergedTurns != existing.pageTurns ||
+                        mergedListenSecs != existing.listenSeconds ||
+                        mergedListenChars != existing.listenChars ||
+                        mergedAudioSecs > existing.audioSeconds + 0.05 ||
+                        mergedAudioChars != existing.audioChars
+                    if (changed) {
+                        val values = ContentValues().apply {
+                            put("book_title", mergedTitle)
+                            put("korean", if (mergedKorean) 1 else 0)
+                            put("started_ms", mergedStart)
+                            put("ended_ms", mergedEnd)
+                            put("seconds", mergedSecs)
+                            put("chars", mergedChars)
+                            put("page_turns", mergedTurns)
+                            put("listen_secs", mergedListenSecs)
+                            put("listen_chars", mergedListenChars)
+                            put("audio_secs", mergedAudioSecs)
+                            put("audio_chars", mergedAudioChars)
+                        }
+                        db.update("sessions", values, "id = ?", arrayOf(session.id))
+                        applied++
+                    }
+                }
             }
             db.setTransactionSuccessful()
         } finally {

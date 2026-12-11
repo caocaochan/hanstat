@@ -1,4 +1,4 @@
-use hanstat_reading_core::lan::Place;
+use hanstat_reading_core::lan::{self, Place};
 use hanstat_reading_core::position::BookPosition;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,9 +13,21 @@ struct RecordedPlace {
     place: Place,
 }
 
+fn push_history(history: &mut Vec<String>, rev: &str) {
+    if !lan::is_book_id(rev) {
+        return;
+    }
+    history.retain(|h| h != rev);
+    history.push(rev.to_owned());
+    if history.len() > lan::MAX_PLACE_HISTORY {
+        let excess = history.len() - lan::MAX_PLACE_HISTORY;
+        history.drain(0..excess);
+    }
+}
+
 /// Revisions are created locally and retained when an incoming place is
-/// applied. Acknowledgements advance the base only if the local place is
-/// still the one the other device received.
+/// applied. Acknowledgements advance the base and append to `history` only
+/// if the local place is still the one the other device / cloud received.
 pub struct Revisions {
     path: PathBuf,
     records: BTreeMap<String, RecordedPlace>,
@@ -42,11 +54,19 @@ impl Revisions {
         }
         let mut random = [0; 32];
         getrandom::fill(&mut random).ok()?;
+        let base = previous.and_then(|r| r.place.base.clone());
+        let mut history = previous
+            .map(|r| r.place.history.clone())
+            .unwrap_or_default();
+        if let Some(ref b) = base {
+            push_history(&mut history, b);
+        }
         let place = Place {
             locator,
             revision: hex(&random),
-            base: previous.and_then(|r| r.place.base.clone()),
+            base,
             passage: None,
+            history,
         };
         self.record(id, local, place.clone());
         Some(place)
@@ -61,6 +81,10 @@ impl Revisions {
         reading_stats::save()?;
         let saved = reading_stats::left_at(id).ok_or("Could not save reading position.")?;
         let mut incoming = incoming;
+        if let Some(ref prev_base) = incoming.base.clone() {
+            push_history(&mut incoming.history, prev_base);
+        }
+        push_history(&mut incoming.history, &incoming.revision.clone());
         incoming.base = Some(incoming.revision.clone());
         self.record(id, saved, incoming);
         self.save()
@@ -72,6 +96,7 @@ impl Revisions {
             && let Some(record) = self.records.get_mut(id)
         {
             record.place.base = Some(revision.to_owned());
+            push_history(&mut record.place.history, revision);
         }
     }
 
@@ -86,6 +111,7 @@ impl Revisions {
     fn set_base(&mut self, id: &str, base_revision: &str) {
         if let Some(record) = self.records.get_mut(id) {
             record.place.base = Some(base_revision.to_owned());
+            push_history(&mut record.place.history, base_revision);
         }
     }
 
@@ -123,6 +149,7 @@ mod tests {
             revision: desktop_rev.clone(),
             base: None,
             passage: None,
+            history: Vec::new(),
         };
         let phone_place = Place {
             locator: BookPosition {
@@ -132,6 +159,7 @@ mod tests {
             revision: phone_rev.clone(),
             base: None,
             passage: None,
+            history: Vec::new(),
         };
         // Initially both devices conflict.
         assert_eq!(

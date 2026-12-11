@@ -99,6 +99,7 @@ internal fun HomeScreen(
     onDeleteBook: ((ImportedBook) -> Unit)? = null,
 ) {
     var confirmResetBook by remember { mutableStateOf<ImportedBook?>(null) }
+    var confirmDeleteBook by remember { mutableStateOf<ImportedBook?>(null) }
     val todayDate = remember { LocalDate.now() }
     val yearDays = remember(todayDate.year) {
         List(todayDate.lengthOfYear()) { LocalDate.ofYearDay(todayDate.year, it + 1) }
@@ -168,7 +169,7 @@ internal fun HomeScreen(
                                 onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
                                 onHideRecent = onHideRecent?.let { fn -> { fn(current.id) } },
                                 onResetData = current.imported?.let { imp -> onResetBookData?.let { { confirmResetBook = imp } } },
-                                onDelete = current.imported?.let { imp -> onDeleteBook?.let { fn -> { fn(imp) } } },
+                                onDelete = current.imported?.let { imp -> onDeleteBook?.let { { confirmDeleteBook = imp } } },
                                 modifier = Modifier.weight(1.35f),
                             )
                             TodayCard(readingGoal, todayStats, trackerSettings, onActivity, Modifier.weight(1f))
@@ -183,7 +184,7 @@ internal fun HomeScreen(
                         onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
                         onHideRecent = onHideRecent?.let { fn -> { fn(current.id) } },
                         onResetData = current.imported?.let { imp -> onResetBookData?.let { { confirmResetBook = imp } } },
-                        onDelete = current.imported?.let { imp -> onDeleteBook?.let { fn -> { fn(imp) } } },
+                        onDelete = current.imported?.let { imp -> onDeleteBook?.let { { confirmDeleteBook = imp } } },
                     )
                 }
             } else {
@@ -238,12 +239,18 @@ internal fun HomeScreen(
                                                     onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn(imp) } },
                                                     onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn(book.id) } },
                                                     onResetData = onResetBookData?.let { { menuOpen = false; confirmResetBook = imp } },
-                                                    onDelete = onDeleteBook?.let { fn -> { menuOpen = false; fn(imp) } },
+                                                    onDelete = onDeleteBook?.let { { menuOpen = false; confirmDeleteBook = imp } },
                                                 )
                                             }
                                         }
                                     }
-                                    Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        book.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     val timeLeft = timeLeftFor(book)
                                     val sub = buildString {
                                         if (imp?.read == true) append("✓ Read") else append("${book.progress}%")
@@ -302,6 +309,22 @@ internal fun HomeScreen(
                 }) { Text("Reset", color = LocalYedu.current.red) }
             },
             dismissButton = { TextButton(onClick = { confirmResetBook = null }) { Text("Cancel") } },
+        )
+    }
+
+    confirmDeleteBook?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteBook = null },
+            title = { Text("Delete book?") },
+            text = { Text("Are you sure you want to delete “${target.title}” from your library? Reading history totals stay intact.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val b = target
+                    confirmDeleteBook = null
+                    onDeleteBook?.invoke(b)
+                }) { Text("Delete", color = LocalYedu.current.red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteBook = null }) { Text("Cancel") } },
         )
     }
 }
@@ -479,7 +502,9 @@ private fun ContinueCard(
                     }
                 }
                 Text(
-                    book.title, fontFamily = FontFamily.Serif, fontSize = 32.sp, lineHeight = 40.sp,
+                    book.title,
+                    fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif,
+                    fontSize = 32.sp, lineHeight = 40.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 if (book.imported?.read == true) {
@@ -599,6 +624,7 @@ internal fun LibraryScreen(
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var confirmBulkReset by remember { mutableStateOf(false) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
     val selectedSet = remember(selectedIds) { selectedIds.toSet() }
     val importedById = remember(library.books) { library.books.mapNotNull { b -> b.imported?.let { b.id to it } }.toMap() }
     val hasImported = importedById.isNotEmpty()
@@ -827,15 +853,10 @@ internal fun LibraryScreen(
                                     onClick = { confirmBulkReset = true },
                                 ) { Text("Reset stats") }
                             }
-                            onBulkDelete?.let { fn ->
+                            onBulkDelete?.let {
                                 OutlinedButton(
                                     enabled = selectedBooks.isNotEmpty(),
-                                    onClick = {
-                                        val targets = selectedBooks
-                                        selecting = false
-                                        selectedIds = emptyList()
-                                        fn(targets)
-                                    },
+                                    onClick = { confirmBulkDelete = true },
                                 ) { Text("Delete", color = if (selectedBooks.isNotEmpty()) p.red else p.muted) }
                             }
                         }
@@ -904,7 +925,12 @@ internal fun LibraryScreen(
                 Cover(book, Modifier.width(if (BuildConfig.EREADER_BUILD) 40.dp else 53.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(book.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                        Text(
+                            book.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
                         if (imp?.read == true) {
                             Text("✓ Read", color = p.tealText, style = MaterialTheme.typography.labelSmall)
                         }
@@ -953,6 +979,30 @@ internal fun LibraryScreen(
                 }) { Text("Reset", color = p.red) }
             },
             dismissButton = { TextButton(onClick = { confirmBulkReset = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (confirmBulkDelete && onBulkDelete != null && selectedBooks.isNotEmpty()) {
+        val n = selectedBooks.size
+        val message = if (n == 1) {
+            "Are you sure you want to delete “${selectedBooks[0].title}” from your library? Reading history totals stay intact."
+        } else {
+            "Are you sure you want to delete $n selected books from your library? Reading history totals stay intact."
+        }
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text(if (n == 1) "Delete book?" else "Delete $n books?") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val targets = selectedBooks
+                    confirmBulkDelete = false
+                    selecting = false
+                    selectedIds = emptyList()
+                    onBulkDelete(targets)
+                }) { Text("Delete", color = p.red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } },
         )
     }
 }
@@ -1107,7 +1157,11 @@ internal fun BookScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Cover(book, Modifier.width(100.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(book.title, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Serif)
+                    Text(
+                        book.title,
+                        style = MaterialTheme.typography.displaySmall,
+                        fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif,
+                    )
                     if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted)
                     val meta = buildList {
                         add(book.language.label)
@@ -1434,11 +1488,11 @@ internal fun BookScreen(
     if (confirmingDelete && onDelete != null) {
         AlertDialog(
             onDismissRequest = { confirmingDelete = false },
-            title = { Text("Remove book?") },
-            text = { Text("“${book.title}” and its local copy will be removed from this phone. Reading history totals stay intact.") },
+            title = { Text("Delete book?") },
+            text = { Text("Are you sure you want to delete “${book.title}” from your library? Reading history totals stay intact.") },
             confirmButton = {
                 TextButton(onClick = { confirmingDelete = false; onDelete() }) {
-                    Text("Remove", color = p.red)
+                    Text("Delete", color = p.red)
                 }
             },
             dismissButton = {

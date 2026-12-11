@@ -45,6 +45,7 @@ internal class DropboxSyncStore(
         runCatching {
             val raw = String(file.readFully(), Charsets.UTF_8)
             val root = JSONObject(raw)
+            val version = root.optInt("version", 1)
             val token = decodeToken(root.optString("refresh_token", "")).orEmpty()
             val connected = root.optBoolean("connected", false) && token.isNotEmpty()
             val uploaded = buildSet {
@@ -56,13 +57,17 @@ internal class DropboxSyncStore(
                     }
                 }
             }
+            var prefs = LanPeerSyncPrefs.fromJson(root.optJSONObject("prefs"))
+            if (version < 2) {
+                prefs = prefs.copy(bookFiles = true, audio = true, lastingtales = true)
+            }
             DropboxSyncConfig(
                 connected = connected,
                 accountLabel = root.optString("account_label", "").trim(),
                 refreshToken = token,
                 lastSyncMs = root.optLong("last_sync_ms", 0L).coerceAtLeast(0L),
                 autoSync = root.optBoolean("auto_sync", true),
-                prefs = LanPeerSyncPrefs.fromJson(root.optJSONObject("prefs")),
+                prefs = prefs,
                 uploadedBookIds = uploaded,
             )
         }.getOrDefault(DropboxSyncConfig())
@@ -71,7 +76,7 @@ internal class DropboxSyncStore(
     fun save(config: DropboxSyncConfig) = synchronized(lock) {
         val encodedToken = if (config.refreshToken.isNotEmpty()) encodeToken(config.refreshToken) else ""
         val payload = JSONObject()
-            .put("version", 1)
+            .put("version", 2)
             .put("connected", config.connected && config.refreshToken.isNotEmpty())
             .put("account_label", config.accountLabel)
             .put("refresh_token", encodedToken)

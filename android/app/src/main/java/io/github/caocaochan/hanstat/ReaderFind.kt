@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val SearchBatch = 60
@@ -101,6 +103,7 @@ internal fun ReaderContents(
         }
     }
     val unitLabel = if (book.language == BookLanguage.Korean) "syl" else "chars"
+    val tocTitleFont = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null
     val eink = LocalEInkSettings.current
     val tocPageSize = if (BuildConfig.EREADER_BUILD) 16 else 12
     val totalTocItems = if (contents.isEmpty()) book.chapters.size else contents.size
@@ -122,26 +125,36 @@ internal fun ReaderContents(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = targetRow)
     LaunchedEffect(targetRow, safeTocPage) { listState.scrollToItem(targetRow) }
 
+    val copyScope = rememberCoroutineScope()
     fun copyToc() {
-        val text = buildString {
-            appendLine(book.title)
-            if (contents.isEmpty()) {
-                book.chapters.forEachIndexed { idx, ch ->
-                    val chars = charCounts.getOrNull(idx)?.takeIf { it > 0 }?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
-                    appendLine("${ch.title}$chars")
-                }
+        copyScope.launch {
+            val resolvedCounts = if (charCounts.isNotEmpty() || native == null) {
+                charCounts
             } else {
-                contents.forEach { entry ->
-                    val indent = "  ".repeat(entry.depth.toInt().coerceIn(0, 4))
-                    val chars = charCounts.getOrNull(entry.spine.toInt())?.takeIf { it > 0 }
-                        ?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
-                    appendLine("$indent${entry.label}$chars")
+                withContext(Dispatchers.IO) {
+                    runCatching { native.chapterCharCounts() }.getOrDefault(emptyList())
                 }
             }
-        }.trimEnd()
-        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cb?.setPrimaryClip(ClipData.newPlainText("Table of contents", text))
-        Toast.makeText(context, "Table of contents copied", Toast.LENGTH_SHORT).show()
+            val text = buildString {
+                appendLine(book.title)
+                if (contents.isEmpty()) {
+                    book.chapters.forEachIndexed { idx, ch ->
+                        val chars = resolvedCounts.getOrNull(idx)?.takeIf { it > 0 }?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
+                        appendLine("${ch.title}$chars")
+                    }
+                } else {
+                    contents.forEach { entry ->
+                        val indent = "  ".repeat(entry.depth.toInt().coerceIn(0, 4))
+                        val chars = resolvedCounts.getOrNull(entry.spine.toInt())?.takeIf { it > 0 }
+                            ?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
+                        appendLine("$indent${entry.label}$chars")
+                    }
+                }
+            }.trimEnd()
+            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cb?.setPrimaryClip(ClipData.newPlainText("Table of contents", text))
+            Toast.makeText(context, "Table of contents copied", Toast.LENGTH_SHORT).show()
+        }
     }
 
     val tocJumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
@@ -181,6 +194,7 @@ internal fun ReaderContents(
                         countLabel = count?.let { nf.format(it) },
                         isCurrent = isCurrent,
                         indentDp = 0,
+                        titleFontFamily = tocTitleFont,
                         onClick = { onOpen(index, null) },
                     )
                 } else {
@@ -192,7 +206,7 @@ internal fun ReaderContents(
                         if (isCurrent) Modifier.fillMaxWidth().background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                         else Modifier.fillMaxWidth(),
                     ) {
-                        ActionRow(book.chapters[index].title, detail) { onOpen(index, null) }
+                        ActionRow(book.chapters[index].title, detail, titleFontFamily = tocTitleFont) { onOpen(index, null) }
                     }
                 }
             }
@@ -209,6 +223,7 @@ internal fun ReaderContents(
                         countLabel = count?.let { nf.format(it) },
                         isCurrent = isCurrent,
                         indentDp = 12 * entry.depth.toInt().coerceIn(0, 4),
+                        titleFontFamily = tocTitleFont,
                         onClick = { onOpen(index, entry.fragment) },
                     )
                 } else {
@@ -224,7 +239,7 @@ internal fun ReaderContents(
                                 if (isCurrent) it.background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
                             },
                     ) {
-                        ActionRow(entry.label, detail) {
+                        ActionRow(entry.label, detail, titleFontFamily = tocTitleFont) {
                             onOpen(index, entry.fragment)
                         }
                     }
@@ -252,6 +267,7 @@ private fun CompactTocRow(
     countLabel: String?,
     isCurrent: Boolean,
     indentDp: Int,
+    titleFontFamily: androidx.compose.ui.text.font.FontFamily? = null,
     onClick: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -272,6 +288,7 @@ private fun CompactTocRow(
             Modifier.weight(1f),
             style = MaterialTheme.typography.titleSmall.copy(
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                fontFamily = titleFontFamily ?: MaterialTheme.typography.titleSmall.fontFamily,
             ),
             color = p.text,
             maxLines = 1,

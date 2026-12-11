@@ -13,7 +13,7 @@ internal const val LanDefaultPersistentPort = 41835
 internal const val LanDefaultPairingPort = 41836
 internal const val LanMdnsServiceType = "_yedu._tcp."
 internal const val LanMdnsPairServiceType = "_yedu-pair._tcp."
-internal const val MaxLanFrame = 8 * 1024 * 1024
+internal const val MaxLanFrame = 16 * 1024 * 1024
 internal const val MaxLanBooks = 500
 internal const val MaxLanSavedItemsPerBook = 2_000
 internal const val MaxLanSessions = 5_000
@@ -25,7 +25,12 @@ internal const val MaxLanReadWords = 500_000
 internal const val MaxLanLookups = 100_000
 internal const val MaxLanCustomColumns = 64
 internal const val MaxLanCustomColumnBooks = 5_000
+internal const val MaxLanPlaceHistory = 32
+internal const val MaxLanAudioFilesPerBook = 10_000
+internal const val MaxLanAudioFileBytes = 64L * 1024 * 1024
+internal const val MaxLanLastingTalesLinks = 5_000
 private val Digest = Regex("[0-9a-f]{64}")
+private val Hex16 = Regex("[0-9a-f]{16}")
 private val HexColor = Regex("#[0-9a-fA-F]{6}")
 
 internal fun lanPersistentAuthMessage(
@@ -77,12 +82,18 @@ internal data class LanPlace(
     val revision: String,
     val base: String?,
     val passage: LanPassage? = null,
+    val history: List<String> = emptyList(),
 ) {
+    fun hasAncestor(rev: String): Boolean = base == rev || history.contains(rev)
+
     fun json() = JSONObject()
         .put("locator", JSONObject().put("spine", position.spine.toLong()).put("source", position.source.toLong()))
         .put("revision", revision)
         .put("base", base ?: JSONObject.NULL)
         .put("passage", passage?.json() ?: JSONObject.NULL)
+        .apply {
+            if (history.isNotEmpty()) put("history", JSONArray(history))
+        }
 }
 
 internal enum class LanPlaceChange { Apply, Same, Older, Conflict }
@@ -91,8 +102,8 @@ internal fun comparePlaces(local: LanPlace?, incoming: LanPlace): LanPlaceChange
     local == null -> LanPlaceChange.Apply
     local.position == incoming.position -> LanPlaceChange.Same
     local.revision == incoming.revision -> LanPlaceChange.Conflict
-    incoming.base == local.revision -> LanPlaceChange.Apply
-    local.base == incoming.revision -> LanPlaceChange.Older
+    incoming.hasAncestor(local.revision) -> LanPlaceChange.Apply
+    local.hasAncestor(incoming.revision) -> LanPlaceChange.Older
     else -> LanPlaceChange.Conflict
 }
 
@@ -369,8 +380,92 @@ internal data class LanCustomColumnsSync(
         }
 }
 
+internal data class LanLastingTalesLinkSync(
+    val mediaId: String,
+    val journeyId: String? = null,
+    val title: String = "",
+    val mediaType: String = "web_novel",
+    val lastPostedProgress: Int? = null,
+    val cachedTotal: Int? = null,
+    val characterCount: Int? = null,
+    val mainChapterCount: Int? = null,
+    val extraChapterCount: Int? = null,
+    val chapterOffset: Int = 1,
+    val pendingSuggestionId: String? = null,
+    val updatedAt: Long = 0L,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("media_id", mediaId)
+        .put("title", title)
+        .put("media_type", mediaType)
+        .put("chapter_offset", chapterOffset)
+        .put("updated_at", updatedAt)
+        .apply {
+            if (journeyId != null) put("journey_id", journeyId)
+            if (lastPostedProgress != null) put("last_posted_progress", lastPostedProgress)
+            if (cachedTotal != null) put("cached_total", cachedTotal)
+            if (characterCount != null) put("character_count", characterCount)
+            if (mainChapterCount != null) put("main_chapter_count", mainChapterCount)
+            if (extraChapterCount != null) put("extra_chapter_count", extraChapterCount)
+            if (pendingSuggestionId != null) put("pending_suggestion_id", pendingSuggestionId)
+        }
+}
+
+internal data class LanLastingTalesSync(
+    val links: Map<String, LanLastingTalesLinkSync> = emptyMap(),
+    val removed: Map<String, Long> = emptyMap(),
+    val postMode: String? = null,
+    val fetchJourneysOnStart: Boolean? = null,
+    val settingsUpdatedAt: Long = 0L,
+) {
+    val any: Boolean
+        get() = links.isNotEmpty() || removed.isNotEmpty() || postMode != null || fetchJourneysOnStart != null
+
+    fun json(): JSONObject = JSONObject()
+        .put("links", JSONObject().apply { links.forEach { (k, v) -> put(k, v.json()) } })
+        .put("settings_updated_at", settingsUpdatedAt)
+        .apply {
+            if (removed.isNotEmpty()) {
+                put("removed", JSONObject().apply { removed.forEach { (k, v) -> put(k, v) } })
+            }
+            if (postMode != null) put("post_mode", postMode)
+            if (fetchJourneysOnStart != null) put("fetch_journeys_on_start", fetchJourneysOnStart)
+        }
+}
+
+internal data class LanAudioFileOffer(
+    val path: String,
+    val bytes: Long,
+) {
+    fun json(): JSONObject = JSONObject().put("path", path).put("bytes", bytes)
+}
+
+internal fun isValidAudioRelPath(path: String): Boolean {
+    if (path == "imported-voice.json") return true
+    if (path.startsWith("native/")) {
+        val rest = path.removePrefix("native/")
+        val dot = rest.indexOf('.')
+        if (dot <= 0) return false
+        val idxStr = rest.substring(0, dot)
+        val ext = rest.substring(dot + 1)
+        val idx = idxStr.toLongOrNull() ?: return false
+        return idx in 0..UInt.MAX_VALUE.toLong() && idxStr == idx.toString() && (ext == "mp3" || ext == "json")
+    }
+    if (path.startsWith("profiles/")) {
+        val rest = path.removePrefix("profiles/")
+        if (!rest.endsWith(".json")) return false
+        return Hex16.matches(rest.removeSuffix(".json"))
+    }
+    val dot = path.lastIndexOf('.')
+    if (dot <= 0) return false
+    val stem = path.substring(0, dot)
+    val ext = path.substring(dot + 1)
+    return Hex16.matches(stem) && (ext == "mp3" || ext == "opus")
+}
+
 internal data class LanPeerSyncPrefs(
-    val bookFiles: Boolean = false,
+    val bookFiles: Boolean = true,
+    val audio: Boolean = true,
     val places: Boolean = true,
     val shelf: Boolean = true,
     val savedItems: Boolean = true,
@@ -378,27 +473,30 @@ internal data class LanPeerSyncPrefs(
     val vocabulary: Boolean = true,
     val direction: Boolean = true,
     val typography: Boolean = true,
-    val theme: Boolean = false,
+    val theme: Boolean = !BuildConfig.EREADER_BUILD,
     val dictOrder: Boolean = true,
-    val dictEnabled: Boolean = false,
+    val dictEnabled: Boolean = true,
     val tracker: Boolean = true,
     val customColumns: Boolean = true,
     val skipHapax: Boolean = true,
+    val lastingtales: Boolean = true,
 ) {
     fun settingsChoice(): LanSettingsChoice = LanSettingsChoice(
         direction = direction,
         typography = typography,
-        theme = theme,
+        theme = theme && !BuildConfig.EREADER_BUILD,
         dictOrder = dictOrder,
         dictEnabled = dictEnabled,
         vocabulary = vocabulary,
         tracker = tracker,
         customColumns = customColumns,
         skipHapax = skipHapax,
+        lastingtales = lastingtales,
     )
 
     fun json(): JSONObject = JSONObject()
         .put("book_files", bookFiles)
+        .put("audio", audio)
         .put("places", places)
         .put("shelf", shelf)
         .put("saved_items", savedItems)
@@ -412,12 +510,14 @@ internal data class LanPeerSyncPrefs(
         .put("tracker", tracker)
         .put("custom_columns", customColumns)
         .put("skip_hapax", skipHapax)
+        .put("lastingtales", lastingtales)
 
     companion object {
         fun fromJson(obj: JSONObject?): LanPeerSyncPrefs {
             if (obj == null) return LanPeerSyncPrefs()
             return LanPeerSyncPrefs(
-                bookFiles = obj.optBoolean("book_files", false),
+                bookFiles = obj.optBoolean("book_files", true),
+                audio = obj.optBoolean("audio", true),
                 places = obj.optBoolean("places", true),
                 shelf = obj.optBoolean("shelf", true),
                 savedItems = obj.optBoolean("saved_items", true),
@@ -425,12 +525,13 @@ internal data class LanPeerSyncPrefs(
                 vocabulary = obj.optBoolean("vocabulary", true),
                 direction = obj.optBoolean("direction", true),
                 typography = obj.optBoolean("typography", true),
-                theme = obj.optBoolean("theme", false),
+                theme = obj.optBoolean("theme", !BuildConfig.EREADER_BUILD),
                 dictOrder = obj.optBoolean("dict_order", true),
-                dictEnabled = obj.optBoolean("dict_enabled", false),
+                dictEnabled = obj.optBoolean("dict_enabled", true),
                 tracker = obj.optBoolean("tracker", true),
                 customColumns = obj.optBoolean("custom_columns", true),
                 skipHapax = obj.optBoolean("skip_hapax", true),
+                lastingtales = obj.optBoolean("lastingtales", true),
             )
         }
     }
@@ -453,11 +554,13 @@ internal data class LanPortableSettings(
     val tracker: LanTrackerSettings? = null,
     val customColumns: LanCustomColumnsSync? = null,
     val skipHapax: Boolean? = null,
+    val lastingtales: LanLastingTalesSync? = null,
+    val updatedAt: Map<String, Long> = emptyMap(),
 ) {
     val any
         get() = direction != null || typography != null || theme != null ||
             dictionaries != null || vocabulary != null || tracker != null ||
-            customColumns != null || skipHapax != null
+            customColumns != null || skipHapax != null || (lastingtales?.any == true)
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction?.json() ?: JSONObject.NULL)
@@ -468,6 +571,16 @@ internal data class LanPortableSettings(
         .put("tracker", tracker?.json() ?: JSONObject.NULL)
         .put("custom_columns", customColumns?.json() ?: JSONObject.NULL)
         .put("skip_hapax", skipHapax ?: JSONObject.NULL)
+        .apply {
+            if (lastingtales != null && lastingtales.any) {
+                put("lastingtales", lastingtales.json())
+            }
+            if (updatedAt.isNotEmpty()) {
+                put("updated_at", JSONObject().apply {
+                    updatedAt.forEach { (k, v) -> if (v > 0L) put(k, v) }
+                })
+            }
+        }
 }
 
 internal data class LanSettingsChoice(
@@ -480,20 +593,23 @@ internal data class LanSettingsChoice(
     val tracker: Boolean = false,
     val customColumns: Boolean = false,
     val skipHapax: Boolean = false,
+    val lastingtales: Boolean = false,
 ) {
     val any
         get() = direction || typography || theme || dictOrder || dictEnabled ||
-            vocabulary || tracker || customColumns || skipHapax
+            vocabulary || tracker || customColumns || skipHapax || lastingtales
     val count
         get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0) +
             (if (dictOrder || dictEnabled) 1 else 0) + (if (vocabulary) 1 else 0) +
-            (if (tracker) 1 else 0) + (if (customColumns) 1 else 0) + (if (skipHapax) 1 else 0)
+            (if (tracker) 1 else 0) + (if (customColumns) 1 else 0) + (if (skipHapax) 1 else 0) +
+            (if (lastingtales) 1 else 0)
 
     fun within(allowed: LanSettingsChoice) =
         (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme) &&
             (!dictOrder || allowed.dictOrder) && (!dictEnabled || allowed.dictEnabled) &&
             (!vocabulary || allowed.vocabulary) && (!tracker || allowed.tracker) &&
-            (!customColumns || allowed.customColumns) && (!skipHapax || allowed.skipHapax)
+            (!customColumns || allowed.customColumns) && (!skipHapax || allowed.skipHapax) &&
+            (!lastingtales || allowed.lastingtales)
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction)
@@ -505,6 +621,7 @@ internal data class LanSettingsChoice(
         .put("tracker", tracker)
         .put("custom_columns", customColumns)
         .put("skip_hapax", skipHapax)
+        .put("lastingtales", lastingtales)
 }
 
 internal data class LanManifest(
@@ -525,12 +642,16 @@ internal data class LanOffer(
     val options: ImportOptions? = null,
     val shelf: LanShelfMeta? = null,
     val savedItems: List<LanSavedItem>? = null,
+    val audioFiles: List<LanAudioFileOffer> = emptyList(),
 ) {
     fun json() = JSONObject().put("id", id).put("title", title).put("filename", filename)
         .put("format", format.extension).put("bytes", bytes ?: JSONObject.NULL).put("place", place?.json() ?: JSONObject.NULL)
         .put("options", options?.lanJson() ?: JSONObject.NULL)
         .put("shelf", shelf?.json() ?: JSONObject.NULL)
         .put("saved_items", savedItems?.let { JSONArray(it.map(LanSavedItem::json)) } ?: JSONObject.NULL)
+        .apply {
+            if (audioFiles.isNotEmpty()) put("audio_files", JSONArray(audioFiles.map(LanAudioFileOffer::json)))
+        }
 }
 
 internal data class LanChoice(
@@ -540,10 +661,14 @@ internal data class LanChoice(
     val options: Boolean = false,
     val shelf: Boolean = false,
     val savedItems: Boolean = false,
+    val audioFiles: List<String> = emptyList(),
 ) {
-    val selected get() = file || place || options || shelf || savedItems
+    val selected get() = file || place || options || shelf || savedItems || audioFiles.isNotEmpty()
     fun json() = JSONObject().put("id", id).put("file", file).put("place", place)
         .put("options", options).put("shelf", shelf).put("saved_items", savedItems)
+        .apply {
+            if (audioFiles.isNotEmpty()) put("audio_files", JSONArray(audioFiles))
+        }
 }
 
 internal data class LanProposal(
@@ -580,6 +705,7 @@ internal data class LanReceipt(
     val settings: LanSettingsChoice = LanSettingsChoice(),
     val savedItems: List<String> = emptyList(),
     val sessions: Int = 0,
+    val audioFiles: Int = 0,
 ) {
     fun json() = JSONObject().put("stored", JSONArray(stored)).put("places", JSONArray(places)).put("errors", JSONArray(errors))
         .put("options", JSONArray(options))
@@ -587,6 +713,7 @@ internal data class LanReceipt(
         .put("saved_items", JSONArray(savedItems))
         .put("settings", settings.json())
         .put("sessions", sessions)
+        .put("audio_files", audioFiles)
 }
 
 internal fun JSONObject.manifest(): LanManifest {
@@ -624,13 +751,26 @@ internal fun JSONObject.offers(): List<LanOffer> {
         val shelf = row.optJSONObject("shelf")?.readShelfMeta()
         val savedItems = row.optJSONArray("saved_items")?.readSavedItems()
         val place = row.optJSONObject("place")?.readLanPlace()
+        val audioFiles = row.optJSONArray("audio_files")?.let { arr ->
+            if (arr.length() > MaxLanAudioFilesPerBook) throw IOException("Too many audio files for one book.")
+            val seenAudio = hashSetOf<String>()
+            List(arr.length()) { i ->
+                val ao = arr.getJSONObject(i)
+                val rel = ao.getString("path")
+                val sz = ao.getLong("bytes")
+                if (!isValidAudioRelPath(rel) || sz !in 1..MaxLanAudioFileBytes || !seenAudio.add(rel)) {
+                    throw IOException("The desktop sent an invalid audio offer.")
+                }
+                LanAudioFileOffer(rel, sz)
+            }
+        }.orEmpty()
         if (!seen.add(id) || title.encodeToByteArray().size > 1024 || filename.encodeToByteArray().size > 255 ||
             filename.isBlank() || filename.any { it.isISOControl() || it in "/\\:" } ||
             bytes?.let { it !in 1..format.maxMiB.toLong() * 1024 * 1024 } == true ||
-            (bytes == null && place == null && options == null && shelf == null && savedItems == null)) {
+            (bytes == null && place == null && options == null && shelf == null && savedItems == null && audioFiles.isEmpty())) {
             throw IOException("The desktop sent an invalid book offer.")
         }
-        LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems)
+        LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles)
     }
 }
 
@@ -640,6 +780,9 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         val seen = hashSetOf<String>()
         return getJSONArray(key).values { index ->
             val row = getJSONObject(index)
+            val audioList = row.optJSONArray("audio_files")?.let { arr ->
+                List(arr.length()) { i -> arr.getString(i) }
+            }.orEmpty()
             val selection = LanChoice(
                 row.digest("id"),
                 row.getBoolean("file"),
@@ -647,12 +790,16 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
                 row.optBoolean("options"),
                 row.optBoolean("shelf"),
                 row.optBoolean("saved_items"),
+                audioList,
             )
             val requested = submitted[selection.id]
+            val reqAudio = requested?.audioFiles?.toHashSet().orEmpty()
             if (requested == null || !selection.selected || !seen.add(selection.id) ||
                 selection.file && !requested.file || selection.place && !requested.place ||
                 selection.options && !requested.options || selection.shelf && !requested.shelf ||
-                selection.savedItems && !requested.savedItems) {
+                selection.savedItems && !requested.savedItems ||
+                selection.audioFiles.size != selection.audioFiles.distinct().size ||
+                selection.audioFiles.any { it !in reqAudio }) {
                 throw IOException("Desktop confirmed data outside the requests.")
             }
             selection
@@ -670,6 +817,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         tracker = proposal.uploadSettings.tracker != null,
         customColumns = proposal.uploadSettings.customColumns != null,
         skipHapax = proposal.uploadSettings.skipHapax != null,
+        lastingtales = proposal.uploadSettings.lastingtales != null,
     )
     val downloadSessions = optBoolean("download_sessions")
     val uploadSessions = optBoolean("upload_sessions")
@@ -681,7 +829,10 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
     return LanPlan(
         choices("download", proposal.download),
         choices("upload", proposal.upload.map {
-            LanChoice(it.id, it.bytes != null, it.place != null, it.options != null, it.shelf != null, it.savedItems != null)
+            LanChoice(
+                it.id, it.bytes != null, it.place != null, it.options != null,
+                it.shelf != null, it.savedItems != null, it.audioFiles.map(LanAudioFileOffer::path),
+            )
         }),
         downloadSettings,
         uploadSettings,
@@ -700,6 +851,7 @@ internal fun JSONObject.receipt(
     val options = picks.filter { it.options }.mapTo(hashSetOf()) { it.id }
     val shelfPicks = picks.filter { it.shelf }.mapTo(hashSetOf()) { it.id }
     val savedPicks = picks.filter { it.savedItems }.mapTo(hashSetOf()) { it.id }
+    val agreedAudioCount = picks.sumOf { it.audioFiles.size }
     val stored = getJSONArray("stored").values { getString(it) }
     val places = getJSONArray("places").values { getString(it) }
     val changed = optJSONArray("options")?.values { getString(it) }.orEmpty()
@@ -707,22 +859,32 @@ internal fun JSONObject.receipt(
     val savedItems = optJSONArray("saved_items")?.values { getString(it) }.orEmpty()
     val settings = optJSONObject("settings")?.readSettingsChoice() ?: LanSettingsChoice()
     val sessions = optInt("sessions", 0)
+    val audioFiles = optInt("audio_files", 0)
     if (stored.size != stored.distinct().size || places.size != places.distinct().size ||
         stored.any { it !in files } || places.any { it !in positions } || changed.any { it !in options } ||
         changed.size != changed.distinct().size || shelf.any { it !in shelfPicks } ||
         shelf.size != shelf.distinct().size || savedItems.any { it !in savedPicks } ||
         savedItems.size != savedItems.distinct().size || sessions < 0 || sessions > agreedSessions ||
+        audioFiles < 0 || audioFiles > agreedAudioCount ||
         !settings.within(agreedSettings)) {
         throw IOException("Desktop reported data outside the confirmed transfer.")
     }
     return LanReceipt(
         stored, places, getJSONArray("errors").values { getString(it).take(1000) },
-        changed, shelf, settings, savedItems, sessions,
+        changed, shelf, settings, savedItems, sessions, audioFiles,
     )
 }
 
 internal fun JSONObject.readLanPlace(): LanPlace {
     val locator = getJSONObject("locator")
+    val history = optJSONArray("history")?.let { arr ->
+        if (arr.length() > MaxLanPlaceHistory) throw IOException("Invalid reading revision history.")
+        List(arr.length()) { i ->
+            val h = arr.getString(i)
+            if (!Digest.matches(h)) throw IOException("Invalid reading revision history.")
+            h
+        }
+    }.orEmpty()
     return LanPlace(
         SourcePosition(locator.uint("spine"), locator.uint("source")),
         digest("revision"),
@@ -736,6 +898,7 @@ internal fun JSONObject.readLanPlace(): LanPlace {
             }
             LanPassage(encoding, chapter, excerpt)
         },
+        history,
     )
 }
 
@@ -762,6 +925,7 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     tracker = optBoolean("tracker"),
     customColumns = optBoolean("custom_columns"),
     skipHapax = optBoolean("skip_hapax"),
+    lastingtales = optBoolean("lastingtales"),
 )
 
 internal fun JSONObject.readPortableSettings(): LanPortableSettings {
@@ -959,8 +1123,63 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         LanCustomColumnsSync(cols, values, updated).takeIf { it.any }
     }
     val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else getBoolean("skip_hapax")
+    val lastingtales = optJSONObject("lastingtales")?.let { lt ->
+        val linksObj = lt.optJSONObject("links")
+        val links = LinkedHashMap<String, LanLastingTalesLinkSync>()
+        if (linksObj != null) {
+            val keys = linksObj.keys()
+            while (keys.hasNext()) {
+                if (links.size >= MaxLanLastingTalesLinks) break
+                val bookId = keys.next()
+                if (!Digest.matches(bookId)) continue
+                val o = linksObj.optJSONObject(bookId) ?: continue
+                links[bookId] = LanLastingTalesLinkSync(
+                    mediaId = o.optString("media_id", "").take(128),
+                    journeyId = if (o.isNull("journey_id") || !o.has("journey_id")) null else o.optString("journey_id").take(128),
+                    title = o.optString("title", "").take(1024),
+                    mediaType = o.optString("media_type", "web_novel").take(32),
+                    lastPostedProgress = if (o.isNull("last_posted_progress") || !o.has("last_posted_progress")) null else o.optInt("last_posted_progress"),
+                    cachedTotal = if (o.isNull("cached_total") || !o.has("cached_total")) null else o.optInt("cached_total"),
+                    characterCount = if (o.isNull("character_count") || !o.has("character_count")) null else o.optInt("character_count"),
+                    mainChapterCount = if (o.isNull("main_chapter_count") || !o.has("main_chapter_count")) null else o.optInt("main_chapter_count"),
+                    extraChapterCount = if (o.isNull("extra_chapter_count") || !o.has("extra_chapter_count")) null else o.optInt("extra_chapter_count"),
+                    chapterOffset = o.optInt("chapter_offset", 1),
+                    pendingSuggestionId = if (o.isNull("pending_suggestion_id") || !o.has("pending_suggestion_id")) null else o.optString("pending_suggestion_id").take(128),
+                    updatedAt = o.optLong("updated_at", 0L).coerceAtLeast(0L),
+                )
+            }
+        }
+        val removedObj = lt.optJSONObject("removed")
+        val removed = LinkedHashMap<String, Long>()
+        if (removedObj != null) {
+            val keys = removedObj.keys()
+            while (keys.hasNext()) {
+                if (removed.size >= MaxLanLastingTalesLinks) break
+                val bookId = keys.next()
+                if (!Digest.matches(bookId)) continue
+                val ts = removedObj.optLong(bookId, 0L)
+                if (ts > 0L) removed[bookId] = ts
+            }
+        }
+        val postMode = if (lt.isNull("post_mode") || !lt.has("post_mode")) null else lt.optString("post_mode").take(32)
+        val fetchOnStart = if (lt.isNull("fetch_journeys_on_start") || !lt.has("fetch_journeys_on_start")) null else lt.getBoolean("fetch_journeys_on_start")
+        val settingsUpdatedAt = lt.optLong("settings_updated_at", 0L).coerceAtLeast(0L)
+        LanLastingTalesSync(links, removed, postMode, fetchOnStart, settingsUpdatedAt).takeIf { it.any }
+    }
+    val updatedAtObj = optJSONObject("updated_at")
+    val updatedAt = LinkedHashMap<String, Long>()
+    if (updatedAtObj != null) {
+        val keys = updatedAtObj.keys()
+        while (keys.hasNext()) {
+            if (updatedAt.size >= 32) break
+            val k = keys.next()
+            val v = updatedAtObj.optLong(k, 0L)
+            if (k.isNotEmpty() && k.length <= 64 && v > 0L) updatedAt[k] = v
+        }
+    }
     return LanPortableSettings(
-        direction, typography, theme, dictionaries, vocabulary, tracker, customColumns, skipHapax,
+        direction, typography, theme, dictionaries, vocabulary, tracker, customColumns,
+        skipHapax, lastingtales, updatedAt,
     )
 }
 

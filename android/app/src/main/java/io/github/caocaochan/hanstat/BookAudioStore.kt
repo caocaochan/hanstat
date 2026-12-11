@@ -29,8 +29,14 @@ import io.github.caocaochan.hanstat.readerbridge.recordAzureProfile
 import io.github.caocaochan.hanstat.readerbridge.scanBookAudio
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -94,6 +100,176 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
     private val stagingDir = File(appContext.cacheDir, "hbook_staging")
 
     fun bookAudioDir(bookId: String): File = File(audioRoot, bookId)
+
+    /** Collect all syncable audio assets (`relPath -> File`) for a book (DuChinese native, TTS clips, profiles). */
+    fun collectBookAudioFiles(bookId: String): Map<String, File> {
+        val dir = bookAudioDir(bookId)
+        if (!dir.isDirectory) return emptyMap()
+        val out = linkedMapOf<String, File>()
+        dir.listFiles()?.sortedBy { it.name }?.forEach { entry ->
+            if (entry.isFile && isValidAudioRelPath(entry.name) && entry.length() in 1L..MaxLanAudioFileBytes) {
+                out[entry.name] = entry
+            }
+        }
+        for (sub in listOf("native", "profiles")) {
+            val subDir = File(dir, sub)
+            subDir.listFiles()?.sortedBy { it.name }?.forEach { entry ->
+                val rel = "$sub/${entry.name}"
+                if (entry.isFile && isValidAudioRelPath(rel) && entry.length() in 1L..MaxLanAudioFileBytes) {
+                    out[rel] = entry
+                }
+            }
+        }
+        return out
+    }
+
+    /** Atomically write a synced audio asset stream into `audioRoot/<bookId>/<relPath>`. */
+    fun writeSyncedAudioFile(
+        bookId: String,
+        relPath: String,
+        input: InputStream,
+        expectedBytes: Long,
+    ): Boolean {
+        if (!isValidAudioRelPath(relPath) || expectedBytes !in 1L..MaxLanAudioFileBytes) {
+            throw IOException("Invalid synced audio file.")
+        }
+        val target = File(bookAudioDir(bookId), relPath)
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.sync.tmp")
+        var copied = 0L
+        try {
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    copied += n
+                }
+            }
+            if (copied != expectedBytes) {
+                tmp.delete()
+                throw IOException("Audio transfer ended early ($copied of $expectedBytes bytes).")
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            return true
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /** Build uncompressed (`STORED`) incremental audio pack ZIPs on disk (max [maxPackBytes] each). */
+    fun buildAudioPackZips(
+        files: List<Pair<String, File>>,
+        maxPackBytes: Long = 64L * 1024 * 1024,
+    ): List<Pair<CloudAudioPack, File>> {
+        stagingDir.mkdirs()
+        val outPacks = mutableListOf<Pair<CloudAudioPack, File>>()
+        val batch = mutableListOf<Pair<String, File>>()
+        var batchBytes = 0L
+
+        fun flushBatch() {
+            if (batch.isEmpty()) return
+            val tmpZip = File(stagingDir, "pack_${System.nanoTime()}.zip")
+            val included = mutableListOf<String>()
+            try {
+                ZipOutputStream(tmpZip.outputStream().buffered()).use { zos ->
+                    zos.setMethod(ZipOutputStream.STORED)
+                    val buf = ByteArray(64 * 1024)
+                    for ((rel, file) in batch) {
+                        if (!file.isFile || file.length() <= 0L) continue
+                        val crc = CRC32()
+                        file.inputStream().use { ins ->
+                            while (true) {
+                                val n = ins.read(buf)
+                                if (n < 0) break
+                                crc.update(buf, 0, n)
+                            }
+                        }
+                        val entry = ZipEntry(rel).apply {
+                            method = ZipEntry.STORED
+                            size = file.length()
+                            compressedSize = file.length()
+                            this.crc = crc.value
+                        }
+                        zos.putNextEntry(entry)
+                        file.inputStream().use { ins -> ins.copyTo(zos, 64 * 1024) }
+                        zos.closeEntry()
+                        included.add(rel)
+                    }
+                }
+                if (included.isEmpty()) {
+                    tmpZip.delete()
+                    return
+                }
+                val digest = MessageDigest.getInstance("SHA-256")
+                tmpZip.inputStream().use { ins ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        digest.update(buf, 0, n)
+                    }
+                }
+                val hash16 = digest.digest().toHexString().take(16)
+                outPacks.add(CloudAudioPack(hash16, tmpZip.length(), included) to tmpZip)
+            } catch (e: Exception) {
+                tmpZip.delete()
+                throw e
+            } finally {
+                batch.clear()
+                batchBytes = 0L
+            }
+        }
+
+        for ((rel, file) in files) {
+            val len = file.length()
+            if (len !in 1L..MaxLanAudioFileBytes) continue
+            if (batch.isNotEmpty() && batchBytes + len > maxPackBytes) flushBatch()
+            batch.add(rel to file)
+            batchBytes += len
+        }
+        flushBatch()
+        return outPacks
+    }
+
+    /** Verify SHA-256 prefix of [zipFile] and extract validated missing audio files for [bookId]. */
+    fun extractAudioPackZip(bookId: String, expectedHash: String, zipFile: File): Int {
+        val digest = MessageDigest.getInstance("SHA-256")
+        zipFile.inputStream().use { ins ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val actualHash = digest.digest().toHexString().take(16)
+        if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+            throw IOException("Downloaded audio pack failed SHA-256 verification.")
+        }
+        var written = 0
+        ZipFile(zipFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val name = entry.name
+                val size = entry.size
+                if (!isValidAudioRelPath(name) || size !in 1L..MaxLanAudioFileBytes) continue
+                val target = File(bookAudioDir(bookId), name)
+                if (target.isFile && target.length() == size) continue
+                zip.getInputStream(entry).use { ins ->
+                    if (writeSyncedAudioFile(bookId, name, ins, size)) written++
+                }
+            }
+        }
+        return written
+    }
 
     fun loadConfig(): ReadAloudConfig {
         val sealedKey = prefs.getString("azure_key_enc", null)

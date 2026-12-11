@@ -139,6 +139,12 @@ pub fn render_book(
                         .min_w_0()
                         .child(
                             div()
+                                .when_some(
+                                    (!open.korean)
+                                        .then(|| app.chinese_ui_font_family())
+                                        .flatten(),
+                                    |d, f| d.font_family(f),
+                                )
                                 .text_size(gpui::rems(20.0 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
@@ -370,7 +376,7 @@ pub fn render_book(
                         .active(move |s| s.bg(del_active).pt(px(1.0)))
                         .tooltip(tip("Delete from Library", th.dark))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_book_from_library(&id_del, cx);
+                            this.request_remove_book_from_library(&id_del, cx);
                         }))
                         .child(icon(Icon::Trash, 15.0, false, th.red_ink))
                 }),

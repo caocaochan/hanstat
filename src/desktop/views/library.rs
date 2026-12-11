@@ -946,7 +946,7 @@ fn render_books_tab(
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let ids = this.lib_selected_ids.clone();
-                                this.remove_books_from_library(&ids, cx);
+                                this.request_remove_books_from_library(&ids, cx);
                             })),
                         )
                         .child(
@@ -1641,6 +1641,12 @@ fn render_books_tab(
                     .gap(px(3.0))
                     .child(
                         div()
+                            .when_some(
+                                (!book.korean)
+                                    .then(|| app.chinese_ui_font_family())
+                                    .flatten(),
+                                |d, f| d.font_family(f),
+                            )
                             .text_size(gpui::rems(13.5 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(th.text)
@@ -2125,7 +2131,7 @@ fn render_books_tab(
                             .tooltip(tip("Delete from Library", th.dark))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.remove_book_from_library(&id_del, cx);
+                                this.request_remove_book_from_library(&id_del, cx);
                             }))
                             .child(icon(Icon::Trash, 13.5, false, th.red_ink))
                     }),
@@ -2742,6 +2748,12 @@ fn render_path_tab(
                                     .gap(px(3.0))
                                     .child(
                                         div()
+                                            .when_some(
+                                                (!app.library_korean)
+                                                    .then(|| app.chinese_ui_font_family())
+                                                    .flatten(),
+                                                |d, f| d.font_family(f),
+                                            )
                                             .text_size(gpui::rems(14.0 / 16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(th.text)
@@ -4478,6 +4490,10 @@ fn render_reading_activity_stats(
                     .hover(|s| s.bg(th.hover_fill))
                     .child(
                         div()
+                            .when_some(
+                                (!korean).then(|| app.chinese_ui_font_family()).flatten(),
+                                |d, f| d.font_family(f),
+                            )
                             .flex_1()
                             .min_w_0()
                             .text_size(gpui::rems(13.0 / 16.0))
@@ -4658,6 +4674,10 @@ fn render_reading_activity_stats(
                 .hover(|s| s.bg(th.hover_fill))
                 .child(
                     div()
+                        .when_some(
+                            (!korean).then(|| app.chinese_ui_font_family()).flatten(),
+                            |d, f| d.font_family(f),
+                        )
                         .flex_1()
                         .min_w(th.sz(160.0))
                         .text_size(gpui::rems(13.0 / 16.0))

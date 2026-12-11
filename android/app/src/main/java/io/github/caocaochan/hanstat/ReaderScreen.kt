@@ -449,12 +449,17 @@ internal fun ReaderScreen(
     var bookVoiceProfiles by remember(book.id) {
         mutableStateOf<List<io.github.caocaochan.hanstat.readerbridge.AudioProfileSummary>>(emptyList())
     }
+    var chapterNativeAudioLabel by remember(book.id, visible.chapter) { mutableStateOf<String?>(null) }
     LaunchedEffect(liveAudioActive) {
         if (!liveAudioActive) tapToJumpAudio = false
     }
-    LaunchedEffect(panel, book.id) {
-        if (panel == ReaderPanel.Playback && book.imported != null) {
-            bookVoiceProfiles = loadBookAudioProfiles(book.imported)
+    LaunchedEffect(panel, book.id, visible.chapter) {
+        val imported = book.imported ?: return@LaunchedEffect
+        if (panel == ReaderPanel.Playback) {
+            bookVoiceProfiles = loadBookAudioProfiles(imported)
+        }
+        if (panel == ReaderPanel.Actions || panel == ReaderPanel.Playback) {
+            chapterNativeAudioLabel = loadNativeChapterAudio(imported, visible.chapter)?.label
         }
     }
     val audioScope = rememberCoroutineScope()
@@ -1021,10 +1026,24 @@ internal fun ReaderScreen(
                     Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         GlyphButton(Glyph.Back, "Back", onClick = if (peek != null) clearPeek else onBack)
                         Column(Modifier.weight(1f)) {
-                            Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val titleFont = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null
+                            Text(
+                                book.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = titleFont,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             val heading = if (textContents.isEmpty()) entry.title else textHeading
                             if (heading != null) {
-                                Text(heading, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    heading,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = titleFont,
+                                    color = p.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         // Common actions stay one tap away; the rest are under Reading tools.
@@ -1813,15 +1832,25 @@ internal fun ReaderScreen(
                     // Read aloud works from any page (it moves on to the next text), so it never hides.
                     if (book.imported != null) {
                         if (liveAudioActive) {
+                            val statusWord = if (liveAudio.playing) "Playing" else "Paused"
+                            val detailText = if (liveAudio.sourceLabel.isNotBlank()) {
+                                "${liveAudio.sourceLabel} · $statusWord"
+                            } else {
+                                statusWord
+                            }
                             ActionRow(
                                 "Read aloud controls",
-                                if (liveAudio.playing) "Playing" else "Paused",
+                                detailText,
                                 glyph = if (liveAudio.playing) Glyph.Pause else Glyph.Play,
                             ) {
                                 panel = ReaderPanel.Playback
                             }
                         } else {
-                            ActionRow("Read aloud", glyph = Glyph.Play) {
+                            ActionRow(
+                                "Read aloud",
+                                if (preferNativeAudio && selectedVoiceProfile == null) chapterNativeAudioLabel else null,
+                                glyph = Glyph.Play,
+                            ) {
                                 panel = null
                                 startLiveReadAloud(startOfPage.chapter, startOfPage.offset)
                             }
@@ -2034,6 +2063,7 @@ internal fun ReaderScreen(
                 ReaderPanel.Playback -> if (liveAudioActive) {
                     LiveReadAloudSheet(
                         state = liveAudio,
+                        nativeAudioLabel = chapterNativeAudioLabel,
                         tapToJump = tapToJumpAudio,
                         onTapToJump = { tapToJumpAudio = it },
                         voiceProfiles = bookVoiceProfiles,

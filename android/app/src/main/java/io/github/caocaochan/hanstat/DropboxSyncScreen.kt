@@ -103,7 +103,7 @@ internal fun DropboxSyncScreen(
                         color = p.text,
                     )
                     Text(
-                        "Keep reading positions, sessions, vocabulary, saved notes, and settings in sync across devices even when your PC is off. Uses a private Dropbox App Folder — 夜读 only accesses its own folder.",
+                        "Keep book files, audio, reading positions, sessions, vocabulary, saved notes, LastingTales, and settings automatically in sync across devices even when your PC is off. Uses a private Dropbox App Folder — 夜读 only accesses its own folder.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = p.muted,
                     )
@@ -334,11 +334,13 @@ internal fun DropboxSyncScreen(
                         )
                     }
                     if (showOptions) {
-                        Text("Reading", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                        Text("Library & reading", style = MaterialTheme.typography.labelMedium, color = p.muted)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            FilterChip(prefs.bookFiles, { model.updatePrefs { it.copy(bookFiles = !it.bookFiles) } }, { Text("Book files") })
+                            FilterChip(prefs.audio, { model.updatePrefs { it.copy(audio = !it.audio) } }, { Text("Audio") })
                             FilterChip(prefs.places, { model.updatePrefs { it.copy(places = !it.places) } }, { Text("Positions") })
                             FilterChip(prefs.sessions, { model.updatePrefs { it.copy(sessions = !it.sessions) } }, { Text("Sessions") })
                             FilterChip(prefs.savedItems, { model.updatePrefs { it.copy(savedItems = !it.savedItems) } }, { Text("Saved notes") })
@@ -350,6 +352,7 @@ internal fun DropboxSyncScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             FilterChip(prefs.vocabulary, { model.updatePrefs { it.copy(vocabulary = !it.vocabulary) } }, { Text("Vocabulary") })
+                            FilterChip(prefs.lastingtales, { model.updatePrefs { it.copy(lastingtales = !it.lastingtales) } }, { Text("LastingTales") })
                             FilterChip(prefs.direction, { model.updatePrefs { it.copy(direction = !it.direction) } }, { Text("Direction") })
                             FilterChip(prefs.typography, { model.updatePrefs { it.copy(typography = !it.typography) } }, { Text("Typography") })
                             if (!BuildConfig.EREADER_BUILD) {
@@ -384,14 +387,18 @@ internal fun DropboxSyncScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Cloud books (opt-in)",
+                                "Cloud books",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = p.text,
                             )
                             Text(
-                                if (downloadable.isEmpty()) "Upload books you want to fetch on other devices"
-                                else "${downloadable.size} book(s) available to download from Dropbox",
+                                if (downloadable.isEmpty()) {
+                                    if (config.prefs.bookFiles) "All books sync automatically with Dropbox"
+                                    else "Enable Book files above or upload individual books"
+                                } else {
+                                    "${downloadable.size} book(s) available on Dropbox"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.muted,
                             )
@@ -406,7 +413,7 @@ internal fun DropboxSyncScreen(
                     if (showBooks) {
                         if (downloadable.isNotEmpty()) {
                             Text("Available on Dropbox", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                            for (entry in downloadable.take(15)) {
+                            for (entry in downloadable) {
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -439,7 +446,7 @@ internal fun DropboxSyncScreen(
                         if (localBooks.isEmpty()) {
                             Text("No imported books yet.", style = MaterialTheme.typography.bodySmall, color = p.muted)
                         } else {
-                            for (book in localBooks.take(15)) {
+                            for (book in localBooks) {
                                 val inCloud = book.id in model.cloudFileIds || book.id in config.uploadedBookIds
                                 Row(
                                     Modifier.fillMaxWidth(),

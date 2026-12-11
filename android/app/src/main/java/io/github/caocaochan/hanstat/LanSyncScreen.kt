@@ -338,20 +338,26 @@ private fun PairedDesktopCard(
                         }
                     }
                     SyncOptionChip("Dictionary order", prefs.dictOrder) { onUpdatePrefs { it.copy(dictOrder = !it.dictOrder) } }
+                    SyncOptionChip("Dict enabled", prefs.dictEnabled) { onUpdatePrefs { it.copy(dictEnabled = !it.dictEnabled) } }
                     SyncOptionChip("Goals & timer", prefs.tracker) { onUpdatePrefs { it.copy(tracker = !it.tracker) } }
                     SyncOptionChip("Custom columns", prefs.customColumns) { onUpdatePrefs { it.copy(customColumns = !it.customColumns) } }
+                    SyncOptionChip("Skip hapax", prefs.skipHapax) { onUpdatePrefs { it.copy(skipHapax = !it.skipHapax) } }
+                    SyncOptionChip("LastingTales", prefs.lastingtales) { onUpdatePrefs { it.copy(lastingtales = !it.lastingtales) } }
                     if (!BuildConfig.EREADER_BUILD) {
                         SyncOptionChip("Reader theme", prefs.theme) { onUpdatePrefs { it.copy(theme = !it.theme) } }
                     }
                 }
 
-                Text("Files", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                Text("Files & audio", style = MaterialTheme.typography.labelMedium, color = p.muted)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    SyncOptionChip("Auto-transfer book files", prefs.bookFiles) {
+                    SyncOptionChip("Book files", prefs.bookFiles) {
                         onUpdatePrefs { it.copy(bookFiles = !it.bookFiles) }
+                    }
+                    SyncOptionChip("Book audio", prefs.audio) {
+                        onUpdatePrefs { it.copy(audio = !it.audio) }
                     }
                 }
             }
@@ -704,7 +710,7 @@ private fun ReviewTransfer(
     val installedIds = remember(local) { local.mapTo(hashSetOf()) { it.id } }
     val remoteById = remember(remote) { remote.associateBy { it.id } }
 
-    // Smart default category switches (clean & grouped, replacing 12+ checkboxes per book/setting).
+    // Smart default category switches (everything enabled by default so devices stay completely in sync).
     var rememberDesktop by rememberSaveable(review.grant) { mutableStateOf(review.grant != null) }
     var syncPlaces by rememberSaveable { mutableStateOf(true) }
     var syncSessions by rememberSaveable { mutableStateOf(review.sessions.isNotEmpty() || review.localSessionsCount > 0) }
@@ -715,16 +721,23 @@ private fun ReviewTransfer(
     var syncDicts by rememberSaveable { mutableStateOf(remoteSettings.dictionaries != null) }
     var syncTracker by rememberSaveable { mutableStateOf(remoteSettings.tracker != null) }
     var syncColumns by rememberSaveable { mutableStateOf(true) }
-    var syncTheme by rememberSaveable { mutableStateOf(false) }
+    var syncTheme by rememberSaveable { mutableStateOf(!BuildConfig.EREADER_BUILD && remoteSettings.theme != null) }
+    var syncAudio by rememberSaveable { mutableStateOf(true) }
+    var syncLastingTales by rememberSaveable { mutableStateOf(true) }
 
-    // File transfers: default to new books from desktop only (never auto-uploading local books without asking).
+    // File transfers: default to syncing ALL missing books in both directions!
     var downloadFiles by remember(remote, installedIds) {
         mutableStateOf(
             remote.filter { it.bytes != null && it.id !in installedIds }
                 .mapTo(linkedSetOf()) { it.id } as Set<String>,
         )
     }
-    var uploadFiles by remember(local) { mutableStateOf<Set<String>>(emptySet()) }
+    var uploadFiles by remember(local, remoteById) {
+        mutableStateOf(
+            local.filter { remoteById[it.id]?.bytes == null }
+                .mapTo(linkedSetOf()) { it.id } as Set<String>,
+        )
+    }
 
     // Reading position conflicts: explicit per-book choice (false = keep phone, true = use desktop).
     val conflictOffers = remember(remote, places, installedIds) {
@@ -759,8 +772,13 @@ private fun ReviewTransfer(
                 LanPlaceChange.Older, null -> false
             }
             val shelf = syncShelf && hasBook && offer.shelf != null
+            val options = syncShelf && hasBook && offer.options != null
             val savedItems = syncSavedNotes && !offer.savedItems.isNullOrEmpty()
-            val choice = LanChoice(offer.id, file = file, place = place, options = false, shelf = shelf, savedItems = savedItems)
+            val dlAudio = if (syncAudio && hasBook && offer.audioFiles.isNotEmpty()) {
+                val existing = review.localAudioFiles[offer.id].orEmpty()
+                offer.audioFiles.filter { af -> existing[af.path] != af.bytes }.map(LanAudioFileOffer::path)
+            } else emptyList()
+            val choice = LanChoice(offer.id, file = file, place = place, options = options, shelf = shelf, savedItems = savedItems, audioFiles = dlAudio)
             if (choice.selected) add(choice)
         }
     }
@@ -778,8 +796,16 @@ private fun ReviewTransfer(
                 LanPlaceChange.Apply, LanPlaceChange.Same -> false
             }
             val sendShelf = syncShelf && dl?.shelf != true
+            val sendOptions = syncShelf && dl?.options != true && book.options != ImportOptions()
             val sendSaved = syncSavedNotes && (review.localSavedCounts[book.id] ?: 0) > 0
-            val choice = LanChoice(book.id, file = file, place = sendPlace, options = false, shelf = sendShelf, savedItems = sendSaved)
+            val ulAudio = if (syncAudio) {
+                val remoteAudio = remoteOffer?.audioFiles?.associate { it.path to it.bytes }.orEmpty()
+                review.localAudioFiles[book.id].orEmpty()
+                    .filter { (rel, sz) -> remoteAudio[rel] != sz }
+                    .keys
+                    .toList()
+            } else emptyList()
+            val choice = LanChoice(book.id, file = file, place = sendPlace, options = sendOptions, shelf = sendShelf, savedItems = sendSaved, audioFiles = ulAudio)
             if (choice.selected) add(choice)
         }
     }
@@ -788,15 +814,17 @@ private fun ReviewTransfer(
         typography = syncLayout && remoteSettings.typography != null,
         theme = syncTheme && remoteSettings.theme != null,
         dictOrder = syncDicts && remoteSettings.dictionaries != null,
-        dictEnabled = false,
+        dictEnabled = syncDicts && remoteSettings.dictionaries != null,
         vocabulary = syncVocab && remoteSettings.vocabulary != null,
         tracker = syncTracker && remoteSettings.tracker != null,
         customColumns = syncColumns && remoteSettings.customColumns != null,
         skipHapax = syncVocab && remoteSettings.skipHapax != null,
+        lastingtales = syncLastingTales && remoteSettings.lastingtales != null,
     )
     val outgoingSettings = LanSettingsChoice(
         vocabulary = syncVocab,
         customColumns = syncColumns,
+        lastingtales = syncLastingTales,
     )
     val dlSessions = syncSessions && review.sessions.isNotEmpty()
     val ulSessions = syncSessions && review.localSessionsCount > 0
@@ -922,6 +950,8 @@ private fun ReviewTransfer(
                             SyncOptionChip("Goals & timer", syncTracker) { syncTracker = !syncTracker }
                         }
                         SyncOptionChip("Custom columns", syncColumns) { syncColumns = !syncColumns }
+                        SyncOptionChip("Book audio", syncAudio) { syncAudio = !syncAudio }
+                        SyncOptionChip("LastingTales", syncLastingTales) { syncLastingTales = !syncLastingTales }
                         if (!BuildConfig.EREADER_BUILD && remoteSettings.theme != null) {
                             SyncOptionChip("Reader theme", syncTheme) { syncTheme = !syncTheme }
                         }
@@ -1108,6 +1138,8 @@ private fun SyncFinishedScreen(
                 val details = buildList {
                     if (state.phone.stored.isNotEmpty()) add("Received ${state.phone.stored.size} book file(s)")
                     if (state.desktop.stored.isNotEmpty()) add("Sent ${state.desktop.stored.size} book file(s)")
+                    val audioCount = state.phone.audioFiles + state.desktop.audioFiles
+                    if (audioCount > 0) add("Synced $audioCount audio file(s)")
                     if (state.phone.places.isNotEmpty() || state.desktop.places.isNotEmpty()) {
                         add("Updated ${state.phone.places.size + state.desktop.places.size} reading position(s)")
                     }

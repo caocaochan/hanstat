@@ -143,7 +143,7 @@ internal fun ReaderViewport(
     nextChapter: ReaderChapter? = null,
     loading: @Composable () -> Unit = {},
 ) {
-    val density = LocalDensity.current
+    val density = LocalBaseDensity.current
     val resources = LocalResources.current
     val einkSettings = LocalEInkSettings.current
     NativeReaderLayoutEngine.einkFontWeightBoost = einkSettings.fontWeightBoost

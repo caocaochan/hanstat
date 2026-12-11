@@ -30,6 +30,21 @@ pub const OAUTH_SCOPES: &str = "files.metadata.read files.content.read files.con
 pub const STATE_VERSION: u32 = 1;
 pub const DEVICES_FOLDER: &str = "/devices";
 pub const BOOKS_FOLDER: &str = "/books";
+pub const AUDIO_FOLDER: &str = "/audio";
+pub const MAX_CLOUD_AUDIO_PACK_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_AUDIO_PACKS_PER_BOOK: usize = 64;
+
+/// One immutable, content-addressed ZIP archive of audio assets for a book stored
+/// at `/audio/<book_id>/<hash>.zip` in Dropbox.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CloudAudioPack {
+    /// Lowercase 16-char SHA-256 prefix of the ZIP bytes.
+    pub hash: String,
+    pub bytes: u64,
+    /// Canonical relative audio paths inside this pack (`native/0.mp3`, `<16hex>.opus`, etc.).
+    #[serde(default)]
+    pub files: Vec<String>,
+}
 
 /// One book's synced state in a device's `/devices/<device_id>.json`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -51,6 +66,9 @@ pub struct CloudBookState {
     pub shelf: Option<ShelfMeta>,
     #[serde(default)]
     pub saved_items: Vec<SavedItem>,
+    /// Immutable audio packs uploaded to `/audio/<id>/<hash>.zip`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_packs: Vec<CloudAudioPack>,
 }
 
 /// Complete cloud sync state authored by one device.
@@ -77,6 +95,17 @@ pub fn device_state_path(device_id: &str) -> String {
 /// Remote Dropbox path for an uploaded book binary.
 pub fn cloud_book_path(book_id: &str, format: BookFormat) -> String {
     format!("{BOOKS_FOLDER}/{book_id}.{}", format.extension())
+}
+
+/// Remote Dropbox path for an immutable audio pack ZIP.
+pub fn cloud_audio_pack_path(book_id: &str, pack_hash: &str) -> String {
+    format!("{AUDIO_FOLDER}/{book_id}/{pack_hash}.zip")
+}
+
+pub fn is_audio_pack_hash(s: &str) -> bool {
+    s.len() == 16
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// RFC 4648 base64url encoding without `=` padding (used for PKCE verifier and S256 challenge).
@@ -149,6 +178,15 @@ pub fn validate_device_state(state: &DeviceCloudState) -> Result<(), &'static st
                 .bytes
                 .is_some_and(|size| size == 0 || size > book.format.max_bytes())
             || book.saved_items.len() > lan::MAX_SAVED_ITEMS_PER_BOOK
+            || book.audio_packs.len() > MAX_AUDIO_PACKS_PER_BOOK
+            || book.audio_packs.iter().any(|p| {
+                !is_audio_pack_hash(&p.hash)
+                    || p.bytes == 0
+                    || p.bytes > MAX_CLOUD_AUDIO_PACK_BYTES
+                    || p.files.is_empty()
+                    || p.files.len() > lan::MAX_AUDIO_FILES_PER_BOOK
+                    || p.files.iter().any(|f| !lan::is_valid_audio_rel_path(f))
+            })
         {
             return Err("Invalid book record in Dropbox state file.");
         }
@@ -200,6 +238,11 @@ mod tests {
                 options: None,
                 shelf: None,
                 saved_items: Vec::new(),
+                audio_packs: vec![CloudAudioPack {
+                    hash: "0123456789abcdef".into(),
+                    bytes: 4096,
+                    files: vec!["native/0.mp3".into(), "native/0.json".into()],
+                }],
             },
         );
         let good = DeviceCloudState {

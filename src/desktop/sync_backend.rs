@@ -20,14 +20,17 @@ use hanstat::library_columns::{Columns, Field, FieldType, HistCol, Value as ColV
 use hanstat::reading_stats::{self, LeftAt};
 use hanstat::secret::Slot;
 use hanstat_reading_core::dropbox::{
-    self, APP_KEY, CloudBookState, DESKTOP_REDIRECT_PORT, DESKTOP_REDIRECT_URI, DEVICES_FOLDER,
-    DeviceCloudState, OAUTH_TOKEN_URL, STATE_VERSION,
+    self, APP_KEY, AUDIO_FOLDER, BOOKS_FOLDER, CloudAudioPack, CloudBookState,
+    DESKTOP_REDIRECT_PORT, DESKTOP_REDIRECT_URI, DEVICES_FOLDER, DeviceCloudState,
+    MAX_CLOUD_AUDIO_PACK_BYTES, OAUTH_TOKEN_URL, STATE_VERSION,
 };
 use hanstat_reading_core::lan::{
-    self, BookFormat, Choice, CustomColumnDefSync, CustomColumnsSync, DictionaryConfig,
-    DirectionSettings, Offer, PeerSyncPrefs, PlaceChange, PortableSettings, Proposal, Receipt,
-    SettingsChoice, ShelfMeta, ThemeSettings, TransferPlan, TypographySettings,
+    self, AudioFileOffer, BookFormat, BookOptions, Choice, CustomColumnDefSync, CustomColumnsSync,
+    DictionaryConfig, DirectionSettings, LastingTalesSync, Offer, PeerSyncPrefs, PlaceChange,
+    PortableSettings, Proposal, Receipt, SettingsChoice, ShelfMeta, ThemeSettings, TransferPlan,
+    TypographySettings,
 };
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -69,11 +72,84 @@ pub struct LanPollOutcome {
     pub changed: bool,
     pub need_recompute: bool,
     pub need_dict_reload: bool,
+    pub need_lt_reload: bool,
     pub import_paths: Vec<PathBuf>,
     pub new_conflicts: Vec<SyncConflict>,
     pub resolved_conflict_ids: Vec<String>,
     pub toast: Option<String>,
     pub applied_reader_settings: Option<(PortableSettings, SettingsChoice)>,
+}
+
+/// Per-category Unix millisecond timestamps persisted locally so bidirectional scalar
+/// settings sync (LAN & Dropbox) uses last-write-wins without ping-pong overwrites.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SettingsSyncTimestamps {
+    pub updated_at: BTreeMap<String, u64>,
+}
+
+impl SettingsSyncTimestamps {
+    fn path() -> PathBuf {
+        hanstat::models::app_dir().join("sync-settings-ts.json")
+    }
+
+    pub fn load() -> Self {
+        hanstat::saver::load_json(&Self::path()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Ok(bytes) = serde_json::to_vec(self) {
+            let _ = hanstat::saver::write(&Self::path(), bytes);
+        }
+    }
+
+    pub fn get(&self, key: &str) -> u64 {
+        self.updated_at.get(key).copied().unwrap_or(0)
+    }
+
+    pub fn touch(&mut self, key: &str) {
+        let now = now_unix_ms();
+        let entry = self.updated_at.entry(key.to_owned()).or_insert(0);
+        *entry = (*entry).max(now);
+    }
+
+    pub fn adopt(&mut self, key: &str, ts: u64) {
+        if ts == 0 {
+            return;
+        }
+        let entry = self.updated_at.entry(key.to_owned()).or_insert(0);
+        if ts > *entry {
+            *entry = ts;
+        }
+    }
+
+    /// True if an incoming scalar setting should overwrite local state.
+    pub fn should_apply(&self, key: &str, incoming_ts: u64, fallback_ts: u64) -> bool {
+        let local = self.get(key);
+        let eff = if incoming_ts > 0 {
+            incoming_ts
+        } else {
+            fallback_ts
+        };
+        if local == 0 { true } else { eff > local }
+    }
+}
+
+pub fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Record a local timestamp bump for one or more scalar setting categories
+/// (`direction`, `typography`, `theme`, `dict_order`, `dict_enabled`, `tracker`, `skip_hapax`, `lastingtales`).
+pub fn touch_sync_settings(keys: &[&str]) {
+    let mut ts = SettingsSyncTimestamps::load();
+    for &k in keys {
+        ts.touch(k);
+    }
+    ts.save();
 }
 
 /// Active Android LAN TLS 1.3 pairing & persistent sync controller using
@@ -181,10 +257,7 @@ impl LanSyncServer {
         }
         self.ensure_persistent();
         self.revisions = Revisions::load();
-        let prefs = PeerSyncPrefs {
-            book_files: true,
-            ..Default::default()
-        };
+        let prefs = PeerSyncPrefs::default();
         let input = build_lan_snapshot(store, reader, &mut self.revisions, prefs, None);
         let _ = self.revisions.save();
         self.pairing_offered = input.offers.iter().map(|o| o.offer.clone()).collect();
@@ -202,6 +275,7 @@ impl LanSyncServer {
             input.sessions,
             input.shelf,
             input.books_dir,
+            input.audio_dir,
             hanstat::noop_repaint(),
         )?;
         self.pairing_uri = pairing.code.clone();
@@ -368,10 +442,7 @@ impl LanSyncServer {
                         .as_ref()
                         .map(|p| p.name.clone())
                         .unwrap_or_else(|| "Android".to_owned());
-                    let prefs = PeerSyncPrefs {
-                        book_files: true,
-                        ..Default::default()
-                    };
+                    let prefs = PeerSyncPrefs::default();
                     let (plan, expected, conflicts, resolved) = build_transfer_plan(
                         store,
                         &mut self.revisions,
@@ -412,10 +483,7 @@ impl LanSyncServer {
 
                     if let Some(peer) = self.pending_peer.take() {
                         let peer_name = peer.name.clone();
-                        let auto_prefs = PeerSyncPrefs {
-                            book_files: false,
-                            ..Default::default()
-                        };
+                        let auto_prefs = PeerSyncPrefs::default();
                         let reg: Result<(), String> = match self.peers.lock() {
                             Ok(mut p) => {
                                 p.register(peer.id, peer.name, peer.secret, peer.addr, auto_prefs)
@@ -480,6 +548,9 @@ fn format_sync_summary(receipt: &Receipt) -> String {
     let mut parts = Vec::new();
     if !receipt.stored.is_empty() {
         parts.push(format!("{} book(s)", receipt.stored.len()));
+    }
+    if receipt.audio_files > 0 {
+        parts.push(format!("{} audio file(s)", receipt.audio_files));
     }
     if !receipt.places.is_empty() {
         parts.push(format!("{} position(s)", receipt.places.len()));
@@ -640,7 +711,46 @@ fn build_lan_snapshot(
             .saved_items
             .then(|| lan_saved::load_book(&book.id))
             .filter(|items| !items.is_empty());
-        if bytes.is_none() && place.is_none() && shelf_meta.is_none() && saved_items.is_none() {
+        let options = prefs
+            .shelf
+            .then(|| store.settings.book_inputs.get(&book.id).copied())
+            .flatten()
+            .filter(|inp| *inp != hanstat::extract::InputOptions::default())
+            .map(|inp| BookOptions {
+                encoding: inp.encoding,
+                language: inp.language,
+                traditional: None,
+            });
+        let (audio_files, audio_paths) = if prefs.audio {
+            let collected = crate::tts_engine::collect_book_audio_files(&book.id, &book.path);
+            let mut offers_vec = Vec::new();
+            let mut paths_map = BTreeMap::new();
+            for (rel, path) in collected {
+                if offers_vec.len() >= lan::MAX_AUDIO_FILES_PER_BOOK {
+                    break;
+                }
+                if let Ok(meta) = path.metadata()
+                    && meta.len() > 0
+                    && meta.len() <= lan::MAX_AUDIO_FILE_BYTES
+                {
+                    offers_vec.push(AudioFileOffer {
+                        path: rel.clone(),
+                        bytes: meta.len(),
+                    });
+                    paths_map.insert(rel, path);
+                }
+            }
+            (offers_vec, paths_map)
+        } else {
+            (Vec::new(), BTreeMap::new())
+        };
+        if bytes.is_none()
+            && place.is_none()
+            && options.is_none()
+            && shelf_meta.is_none()
+            && saved_items.is_none()
+            && audio_files.is_empty()
+        {
             continue;
         }
         let filename = book
@@ -660,14 +770,17 @@ fn build_lan_snapshot(
                 format: book.format,
                 bytes,
                 place,
-                options: None,
+                options,
                 shelf: shelf_meta,
                 saved_items,
+                audio_files,
             },
             path: book.path.clone(),
+            audio_paths,
         });
     }
 
+    let ts = SettingsSyncTimestamps::load();
     let mut offered_settings = export_portable_reader_settings(
         reader,
         SettingsChoice {
@@ -692,6 +805,11 @@ fn build_lan_snapshot(
     if prefs.skip_hapax {
         offered_settings.skip_hapax = Some(store.settings.skip_hapax);
     }
+    if prefs.lastingtales {
+        offered_settings.lastingtales =
+            export_lastingtales_sync(&store.settings, ts.get("lastingtales"));
+    }
+    offered_settings.updated_at = ts.updated_at;
     let offered_sessions = if prefs.sessions {
         reading_stats::export_sync_sessions()
     } else {
@@ -704,6 +822,7 @@ fn build_lan_snapshot(
         sessions: offered_sessions,
         shelf: shelf_map,
         books_dir: hanstat::books::dir_in(&hanstat::history::History::path()),
+        audio_dir: hanstat::models::cache_dir().join("tts"),
         grant,
     }
 }
@@ -761,20 +880,42 @@ fn build_transfer_plan(
                     && (local.is_some() || file);
             }
         }
+        let missing_audio: Vec<String> =
+            if prefs.audio && !offer.audio_files.is_empty() && (local.is_some() || file) {
+                let existing_audio = local
+                    .map(|b| crate::tts_engine::collect_book_audio_files(&offer.id, &b.path))
+                    .unwrap_or_default();
+                offer
+                    .audio_files
+                    .iter()
+                    .filter(|af| {
+                        existing_audio
+                            .get(&af.path)
+                            .and_then(|p| p.metadata().ok())
+                            .is_none_or(|m| m.len() != af.bytes)
+                    })
+                    .map(|af| af.path.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
         let choice = Choice {
             id: offer.id.clone(),
             file,
             place: accept_place,
-            options: false,
+            options: prefs.shelf && offer.options.is_some() && (local.is_some() || file),
             shelf: prefs.shelf && offer.shelf.is_some() && (local.is_some() || file),
             saved_items: prefs.saved_items
                 && offer.saved_items.as_ref().is_some_and(|i| !i.is_empty()),
+            audio_files: missing_audio,
         };
         if choice.selected() {
             upload.push(choice);
         }
     }
 
+    let local_ts = SettingsSyncTimestamps::load();
+    let inc_ts = &proposal.upload_settings.updated_at;
     let allowed_settings = prefs.settings_choice();
     let download_settings = SettingsChoice {
         direction: proposal.download_settings.direction && allowed_settings.direction,
@@ -787,32 +928,65 @@ fn build_transfer_plan(
         custom_columns: proposal.download_settings.custom_columns
             && allowed_settings.custom_columns,
         skip_hapax: proposal.download_settings.skip_hapax && allowed_settings.skip_hapax,
+        lastingtales: proposal.download_settings.lastingtales && allowed_settings.lastingtales,
+    };
+    let take_scalar = |key: &str, allowed: bool, present: bool, downloaded: bool| -> bool {
+        if !allowed || !present || downloaded {
+            return false;
+        }
+        let rts = inc_ts.get(key).copied().unwrap_or(0);
+        // When peer explicitly proposes uploading a scalar setting without downloading it,
+        // apply if peer's timestamp is newer or no timestamps exist yet.
+        rts == 0 || local_ts.should_apply(key, rts, 0)
     };
     let upload_settings = SettingsChoice {
-        direction: allowed_settings.direction
-            && proposal.upload_settings.direction.is_some()
-            && !download_settings.direction,
-        typography: allowed_settings.typography
-            && proposal.upload_settings.typography.is_some()
-            && !download_settings.typography,
-        theme: allowed_settings.theme
-            && proposal.upload_settings.theme.is_some()
-            && !download_settings.theme,
-        dict_order: allowed_settings.dict_order
-            && proposal.upload_settings.dictionaries.is_some()
-            && !download_settings.dict_order,
-        dict_enabled: allowed_settings.dict_enabled
-            && proposal.upload_settings.dictionaries.is_some()
-            && !download_settings.dict_enabled,
+        direction: take_scalar(
+            "direction",
+            allowed_settings.direction,
+            proposal.upload_settings.direction.is_some(),
+            download_settings.direction,
+        ),
+        typography: take_scalar(
+            "typography",
+            allowed_settings.typography,
+            proposal.upload_settings.typography.is_some(),
+            download_settings.typography,
+        ),
+        theme: take_scalar(
+            "theme",
+            allowed_settings.theme,
+            proposal.upload_settings.theme.is_some(),
+            download_settings.theme,
+        ),
+        dict_order: take_scalar(
+            "dict_order",
+            allowed_settings.dict_order,
+            proposal.upload_settings.dictionaries.is_some(),
+            download_settings.dict_order,
+        ),
+        dict_enabled: take_scalar(
+            "dict_enabled",
+            allowed_settings.dict_enabled,
+            proposal.upload_settings.dictionaries.is_some(),
+            download_settings.dict_enabled,
+        ),
         vocabulary: allowed_settings.vocabulary && proposal.upload_settings.vocabulary.is_some(),
-        tracker: allowed_settings.tracker
-            && proposal.upload_settings.tracker.is_some()
-            && !download_settings.tracker,
+        tracker: take_scalar(
+            "tracker",
+            allowed_settings.tracker,
+            proposal.upload_settings.tracker.is_some(),
+            download_settings.tracker,
+        ),
         custom_columns: allowed_settings.custom_columns
             && proposal.upload_settings.custom_columns.is_some(),
-        skip_hapax: allowed_settings.skip_hapax
-            && proposal.upload_settings.skip_hapax.is_some()
-            && !download_settings.skip_hapax,
+        skip_hapax: take_scalar(
+            "skip_hapax",
+            allowed_settings.skip_hapax,
+            proposal.upload_settings.skip_hapax.is_some(),
+            download_settings.skip_hapax,
+        ),
+        lastingtales: allowed_settings.lastingtales
+            && proposal.upload_settings.lastingtales.is_some(),
     };
     let plan = TransferPlan {
         download: proposal.download.clone(),
@@ -845,9 +1019,11 @@ fn apply_lan_transfer(
         saved_items,
         settings,
         sessions,
+        audio_files_stored,
     } = applied;
     let mut desktop = Receipt {
         errors,
+        audio_files: audio_files_stored,
         ..Receipt::default()
     };
 
@@ -935,6 +1111,20 @@ fn apply_lan_transfer(
                     applied_any = true;
                 }
             }
+        } else if let Some(true) = meta.read
+            && store.known.read_book(&id).is_none()
+        {
+            // Newly uploaded book awaiting background analysis: still record its read state now.
+            store.known.set_read(hanstat::known::ReadBook {
+                id: id.clone(),
+                korean: false,
+                title: meta.title.clone().unwrap_or_default(),
+                read: now_secs,
+                no_words: true,
+                ..Default::default()
+            });
+            known_dirty = true;
+            applied_any = true;
         }
         if !failed && (applied_any || meta.read.is_some() || meta.title.is_some()) {
             desktop.shelf.push(id);
@@ -1045,6 +1235,41 @@ fn apply_lan_transfer(
             }
         }
         desktop.settings.skip_hapax = true;
+    }
+
+    if plan.upload_settings.lastingtales
+        && let Some(lt_sync) = &settings.lastingtales
+    {
+        let mut ts = SettingsSyncTimestamps::load();
+        match apply_lastingtales_sync(&mut store.settings, lt_sync, &mut ts) {
+            Ok(lt_changed) => {
+                if lt_changed {
+                    out.need_lt_reload = true;
+                }
+                ts.save();
+                desktop.settings.lastingtales = true;
+            }
+            Err(e) => desktop.errors.push(e),
+        }
+    }
+
+    // Persist incoming scalar setting timestamps so subsequent syncs know what won.
+    if !settings.updated_at.is_empty() {
+        let mut ts = SettingsSyncTimestamps::load();
+        for (choice_on, key) in [
+            (desktop.settings.direction, "direction"),
+            (desktop.settings.typography, "typography"),
+            (desktop.settings.theme, "theme"),
+            (desktop.settings.dict_order, "dict_order"),
+            (desktop.settings.dict_enabled, "dict_enabled"),
+            (desktop.settings.tracker, "tracker"),
+            (desktop.settings.skip_hapax, "skip_hapax"),
+        ] {
+            if choice_on && let Some(&rts) = settings.updated_at.get(key) {
+                ts.adopt(key, rts);
+            }
+        }
+        ts.save();
     }
 
     if plan.upload_sessions && !sessions.is_empty() {
@@ -1256,7 +1481,7 @@ fn parse_iso_date_days(s: &str) -> Option<i32> {
     Some(epoch.until(date).ok()?.get_days())
 }
 
-fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSync) -> bool {
+pub fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSync) -> bool {
     let mut changed = false;
     let mut id_map: HashMap<String, (u32, FieldType)> = HashMap::new();
     for def in &incoming.columns {
@@ -1406,7 +1631,10 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
     cfg.any().then_some(cfg)
 }
 
-fn merge_vocabulary_config(known: &mut hanstat::known::Settings, incoming: &lan::VocabularyConfig) {
+pub fn merge_vocabulary_config(
+    known: &mut hanstat::known::Settings,
+    incoming: &lan::VocabularyConfig,
+) {
     fn union_u8(dst: &mut Vec<u8>, src: &[u8]) {
         for &v in src {
             if !dst.contains(&v) {
@@ -1500,6 +1728,142 @@ fn merge_vocabulary_config(known: &mut hanstat::known::Settings, incoming: &lan:
     }
 }
 
+#[cfg(feature = "lastingtales")]
+fn export_lastingtales_sync(
+    settings: &hanstat::settings::Settings,
+    settings_updated_at: u64,
+) -> Option<LastingTalesSync> {
+    let lt_store = hanstat::lastingtales::store::Store::load();
+    let mode_str = match settings.lastingtales.post_mode {
+        hanstat::settings::LastingTalesPostMode::Manual => "manual",
+        hanstat::settings::LastingTalesPostMode::OnBookClose => "on_book_close",
+        hanstat::settings::LastingTalesPostMode::OnChapterFinish => "on_chapter_finish",
+    };
+    let sync = lt_store.export_sync(
+        Some(mode_str.to_owned()),
+        Some(settings.lastingtales.fetch_journeys_on_start),
+        settings_updated_at,
+    );
+    sync.any().then_some(sync)
+}
+
+#[cfg(not(feature = "lastingtales"))]
+fn export_lastingtales_sync(
+    _settings: &hanstat::settings::Settings,
+    _settings_updated_at: u64,
+) -> Option<LastingTalesSync> {
+    None
+}
+
+#[cfg(feature = "lastingtales")]
+fn apply_lastingtales_sync(
+    settings: &mut hanstat::settings::Settings,
+    incoming: &LastingTalesSync,
+    ts: &mut SettingsSyncTimestamps,
+) -> Result<bool, String> {
+    let mut lt_store = hanstat::lastingtales::store::Store::load();
+    let mut changed = lt_store.merge_sync(incoming);
+    if changed {
+        lt_store.save()?;
+    }
+    if ts.should_apply("lastingtales", incoming.settings_updated_at, 0) {
+        let mut settings_dirty = false;
+        if let Some(ref mode_str) = incoming.post_mode {
+            let mode = match mode_str.as_str() {
+                "on_book_close" => hanstat::settings::LastingTalesPostMode::OnBookClose,
+                "on_chapter_finish" => hanstat::settings::LastingTalesPostMode::OnChapterFinish,
+                _ => hanstat::settings::LastingTalesPostMode::Manual,
+            };
+            if settings.lastingtales.post_mode != mode {
+                settings.lastingtales.post_mode = mode;
+                settings_dirty = true;
+            }
+        }
+        if let Some(fetch) = incoming.fetch_journeys_on_start
+            && settings.lastingtales.fetch_journeys_on_start != fetch
+        {
+            settings.lastingtales.fetch_journeys_on_start = fetch;
+            settings_dirty = true;
+        }
+        if settings_dirty {
+            settings.save()?;
+            changed = true;
+        }
+        ts.adopt("lastingtales", incoming.settings_updated_at);
+    }
+    Ok(changed)
+}
+
+#[cfg(not(feature = "lastingtales"))]
+fn apply_lastingtales_sync(
+    _settings: &mut hanstat::settings::Settings,
+    _incoming: &LastingTalesSync,
+    _ts: &mut SettingsSyncTimestamps,
+) -> Result<bool, String> {
+    Ok(false)
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+/// Persisted Desktop Dropbox sync configuration (`dropbox/config.json`).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DropboxDesktopConfig {
+    pub connected: bool,
+    pub device_name: String,
+    #[serde(default = "default_true_bool")]
+    pub auto_sync: bool,
+    pub last_sync_unix: u64,
+    #[serde(default)]
+    pub prefs: PeerSyncPrefs,
+}
+
+impl Default for DropboxDesktopConfig {
+    fn default() -> Self {
+        let device_name = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "Desktop".to_owned());
+        Self {
+            connected: false,
+            device_name,
+            auto_sync: true,
+            last_sync_unix: 0,
+            prefs: PeerSyncPrefs::default(),
+        }
+    }
+}
+
+fn dropbox_config_path() -> PathBuf {
+    hanstat::models::app_dir()
+        .join("dropbox")
+        .join("config.json")
+}
+
+pub fn load_dropbox_config() -> DropboxDesktopConfig {
+    let path = dropbox_config_path();
+    let mut cfg: DropboxDesktopConfig = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if cfg.device_name.trim().is_empty() {
+        cfg.device_name = DropboxDesktopConfig::default().device_name;
+    }
+    cfg
+}
+
+pub fn save_dropbox_config(cfg: &DropboxDesktopConfig) -> Result<(), String> {
+    let path = dropbox_config_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
+    hanstat::saver::write(&path, json)?;
+    invalidate_dropbox_connected_cache();
+    Ok(())
+}
+
 static DROPBOX_CONN_CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
     std::sync::Mutex::new(None);
 
@@ -1518,15 +1882,8 @@ pub fn is_dropbox_connected() -> bool {
     {
         return v;
     }
-    let cfg_path = hanstat::models::app_dir()
-        .join("dropbox")
-        .join("config.json");
-    let cfg_ok = std::fs::read_to_string(&cfg_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.get("connected").and_then(|b| b.as_bool()))
-        .unwrap_or(false);
-    let val = cfg_ok || DROPBOX_SLOT.load().ok().flatten().is_some();
+    let cfg = load_dropbox_config();
+    let val = cfg.connected || DROPBOX_SLOT.load().ok().flatten().is_some();
     if let Ok(mut g) = DROPBOX_CONN_CACHE.lock() {
         *g = Some((std::time::Instant::now(), val));
     }
@@ -1534,6 +1891,7 @@ pub fn is_dropbox_connected() -> bool {
 }
 
 /// One unresolved reading-position conflict between desktop and a synced phone/cloud device.
+/// Chapter numbers (`local_chapter`, `remote_chapter`) are 1-based for display.
 #[derive(Clone, Debug)]
 pub struct SyncConflict {
     pub book_id: String,
@@ -1550,26 +1908,416 @@ pub fn resolve_conflict_keep_desktop(book_id: &str, remote_rev: &str) -> Result<
     revs.save()
 }
 
-pub fn resolve_conflict_use_remote(book_id: &str, remote_place: lan::Place) -> Result<(), String> {
+pub fn resolve_conflict_use_remote(
+    book_id: &str,
+    book_path: Option<&std::path::Path>,
+    remote_place: lan::Place,
+) -> Result<(), String> {
+    let offset = book_path
+        .and_then(|p| {
+            hanstat::android_lan_core::transport::read_position(p, book_id, &remote_place, None)
+                .ok()
+                .map(|(off, _)| off)
+        })
+        .unwrap_or(0);
     let mut revs = Revisions::load();
-    revs.accept(book_id, remote_place, 0)
+    revs.accept(book_id, remote_place, offset)
 }
 
-/// Execute a full bidirectional Dropbox App Folder sync:
-/// 1. Refresh access token from encrypted DPAPI/Keychain refresh token.
-/// 2. Upload this desktop's `/devices/<device_id>.json`.
-/// 3. Download all peer `/devices/*.json` files and merge reading positions,
-///    sessions, and saved items idempotently (returning any position conflicts).
+/// Snapshot captured on the UI thread before running a full Dropbox cloud sync in the background.
+pub struct DropboxSyncInput {
+    pub books: Vec<(String, String, PathBuf)>,
+    pub reader: LanReaderState,
+    pub known: hanstat::known::Settings,
+    pub columns: Columns,
+    pub settings: hanstat::settings::Settings,
+    pub prefs: PeerSyncPrefs,
+    pub manual: bool,
+    pub active_reader_book_id: Option<String>,
+}
+
+const DROPBOX_AUTO_AUDIO_BATCH_MIN_FILES: usize = 20;
+const DROPBOX_AUTO_AUDIO_QUIET_SECS: u64 = 300;
+const DROPBOX_AUDIO_PACK_COMPACT_THRESHOLD: usize = 48;
+
+fn should_upload_dropbox_audio_batch(
+    manual: bool,
+    is_active_reader_book: bool,
+    missing: &[(String, PathBuf)],
+    now: std::time::SystemTime,
+) -> bool {
+    if missing.is_empty() {
+        return false;
+    }
+    if manual || !is_active_reader_book {
+        return true;
+    }
+    if missing.iter().any(|(rel, _)| rel.starts_with("native/")) {
+        return true;
+    }
+    if missing.len() >= DROPBOX_AUTO_AUDIO_BATCH_MIN_FILES {
+        return true;
+    }
+    let newest_mtime = missing
+        .iter()
+        .filter_map(|(_, p)| std::fs::metadata(p).ok()?.modified().ok())
+        .max();
+    match newest_mtime {
+        Some(ts) => now
+            .duration_since(ts)
+            .is_ok_and(|age| age.as_secs() >= DROPBOX_AUTO_AUDIO_QUIET_SECS),
+        None => true,
+    }
+}
+
+/// Structured side-effects returned from `sync_dropbox_now_blocking` for `YeduApp` to apply on UI thread.
+#[derive(Default)]
+pub struct DropboxSyncOutcome {
+    pub summary: String,
+    pub conflicts: Vec<SyncConflict>,
+    pub import_paths: Vec<PathBuf>,
+    pub applied_book_options: BTreeMap<String, BookOptions>,
+    pub applied_shelf: BTreeMap<String, ShelfMeta>,
+    pub applied_reader_settings: Option<(PortableSettings, SettingsChoice)>,
+    pub applied_vocab: Vec<lan::VocabularyConfig>,
+    pub applied_columns: Vec<CustomColumnsSync>,
+    pub applied_skip_hapax: Option<bool>,
+    pub applied_lt_settings: Option<(Option<String>, Option<bool>)>,
+    pub need_dict_reload: bool,
+    pub need_lt_reload: bool,
+    pub need_recompute: bool,
+}
+
+/// Escape non-ASCII characters as `\uXXXX` for the `Dropbox-API-Arg` HTTP header.
+fn dropbox_api_arg(v: &serde_json::Value) -> String {
+    let raw = v.to_string();
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let code = ch as u32;
+        if code < 0x80 {
+            out.push(ch);
+        } else if code <= 0xFFFF {
+            out.push_str(&format!("\\u{code:04x}"));
+        } else {
+            let cp = code - 0x10000;
+            let hi = 0xD800 + (cp >> 10);
+            let lo = 0xDC00 + (cp & 0x3FF);
+            out.push_str(&format!("\\u{hi:04x}\\u{lo:04x}"));
+        }
+    }
+    out
+}
+
+fn dropbox_post_with_retry<F>(mut call: F) -> Result<ureq::http::Response<ureq::Body>, String>
+where
+    F: FnMut() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+{
+    let mut attempt = 0u32;
+    loop {
+        match call() {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if (status == 429 || status == 503) && attempt < 3 {
+                    attempt += 1;
+                    let wait = resp
+                        .headers()
+                        .get("Retry-After")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .unwrap_or(2u64 * u64::from(attempt))
+                        .min(15);
+                    std::thread::sleep(Duration::from_secs(wait));
+                    continue;
+                }
+                return Ok(resp);
+            }
+            Err(e) => {
+                if attempt < 2 {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(600 * u64::from(attempt)));
+                    continue;
+                }
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+
+fn dropbox_list_folder_all(
+    agent: &ureq::Agent,
+    auth: &str,
+    folder: &str,
+    recursive: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let (url, body) = match &cursor {
+            None => (
+                "https://api.dropboxapi.com/2/files/list_folder",
+                serde_json::json!({ "path": folder, "recursive": recursive }).to_string(),
+            ),
+            Some(c) => (
+                "https://api.dropboxapi.com/2/files/list_folder/continue",
+                serde_json::json!({ "cursor": c }).to_string(),
+            ),
+        };
+        let mut resp = dropbox_post_with_retry(|| {
+            agent
+                .post(url)
+                .header("Authorization", auth)
+                .header("Content-Type", "application/json")
+                .send(body.as_str())
+        })
+        .map_err(|e| format!("Dropbox list_folder failed: {e}"))?;
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        if status == 401 {
+            return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
+        }
+        if status == 409 && text.contains("not_found") {
+            return Ok(out);
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("Dropbox list_folder HTTP {status}: {text}"));
+        }
+        let json: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        if let Some(entries) = json.get("entries").and_then(|e| e.as_array()) {
+            for ent in entries {
+                if ent.get(".tag").and_then(|s| s.as_str()) != Some("file") {
+                    continue;
+                }
+                let lower = ent
+                    .get("path_lower")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let display = ent
+                    .get("path_display")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or(&lower)
+                    .to_owned();
+                if !lower.is_empty() {
+                    out.push((lower, display));
+                }
+            }
+        }
+        if json
+            .get("has_more")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+            && let Some(next) = json
+                .get("cursor")
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+        {
+            cursor = Some(next.to_owned());
+        } else {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn dropbox_download_bytes(
+    agent: &ureq::Agent,
+    auth: &str,
+    remote_path: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let arg = dropbox_api_arg(&serde_json::json!({ "path": remote_path }));
+    let mut resp = dropbox_post_with_retry(|| {
+        agent
+            .post("https://content.dropboxapi.com/2/files/download")
+            .header("Authorization", auth)
+            .header("Dropbox-API-Arg", &arg)
+            .send(&[][..])
+    })
+    .map_err(|e| format!("Dropbox download {remote_path} failed: {e}"))?;
+    let status = resp.status().as_u16();
+    if status == 401 {
+        return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
+    }
+    if !(200..300).contains(&status) {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(format!(
+            "Dropbox download HTTP {status} for {remote_path}: {body}"
+        ));
+    }
+    resp.body_mut()
+        .with_config()
+        .limit(max_bytes)
+        .read_to_vec()
+        .map_err(|e| format!("Dropbox download read failed for {remote_path}: {e}"))
+}
+
+fn dropbox_upload_bytes(
+    agent: &ureq::Agent,
+    auth: &str,
+    remote_path: &str,
+    data: &[u8],
+) -> Result<(), String> {
+    let arg = dropbox_api_arg(&serde_json::json!({
+        "path": remote_path,
+        "mode": "overwrite",
+        "autorename": false,
+        "mute": true,
+    }));
+    let mut resp = dropbox_post_with_retry(|| {
+        agent
+            .post("https://content.dropboxapi.com/2/files/upload")
+            .header("Authorization", auth)
+            .header("Dropbox-API-Arg", &arg)
+            .header("Content-Type", "application/octet-stream")
+            .send(data)
+    })
+    .map_err(|e| format!("Dropbox upload {remote_path} failed: {e}"))?;
+    let status = resp.status().as_u16();
+    if status == 401 {
+        return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
+    }
+    if !(200..300).contains(&status) {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(format!(
+            "Dropbox upload HTTP {status} for {remote_path}: {body}"
+        ));
+    }
+    Ok(())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn build_audio_pack_zips(
+    files: &[(String, PathBuf)],
+    max_pack_bytes: u64,
+) -> Result<Vec<(CloudAudioPack, Vec<u8>)>, String> {
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+    let mut packs = Vec::new();
+    let mut batch: Vec<(String, PathBuf)> = Vec::new();
+    let mut batch_bytes = 0u64;
+
+    let flush_batch = |batch: &mut Vec<(String, PathBuf)>,
+                       packs: &mut Vec<(CloudAudioPack, Vec<u8>)>|
+     -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        let mut included = Vec::new();
+        {
+            let mut zw = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for (rel, path) in batch.drain(..) {
+                let Ok(data) = std::fs::read(&path) else {
+                    continue;
+                };
+                if data.is_empty() {
+                    continue;
+                }
+                zw.start_file(&rel, opts).map_err(|e| e.to_string())?;
+                zw.write_all(&data).map_err(|e| e.to_string())?;
+                included.push(rel);
+            }
+            zw.finish().map_err(|e| e.to_string())?;
+        }
+        if included.is_empty() {
+            return Ok(());
+        }
+        let zip_bytes = cursor.into_inner();
+        let hash = sha256_hex(&zip_bytes)[..16].to_owned();
+        let bytes = zip_bytes.len() as u64;
+        packs.push((
+            CloudAudioPack {
+                hash,
+                bytes,
+                files: included,
+            },
+            zip_bytes,
+        ));
+        Ok(())
+    };
+
+    for (rel, path) in files {
+        let len = path.metadata().ok().map(|m| m.len()).unwrap_or(0);
+        if len == 0 || len > lan::MAX_AUDIO_FILE_BYTES {
+            continue;
+        }
+        if !batch.is_empty() && batch_bytes + len > max_pack_bytes {
+            flush_batch(&mut batch, &mut packs)?;
+            batch_bytes = 0;
+        }
+        batch.push((rel.clone(), path.clone()));
+        batch_bytes += len;
+    }
+    flush_batch(&mut batch, &mut packs)?;
+    Ok(packs)
+}
+
+fn extract_audio_pack_zip(
+    book_id: &str,
+    expected_hash: &str,
+    zip_bytes: &[u8],
+) -> Result<usize, String> {
+    let actual_hash = &sha256_hex(zip_bytes)[..16];
+    if actual_hash != expected_hash {
+        return Err("Downloaded audio pack failed SHA-256 verification.".to_owned());
+    }
+    let mut za =
+        zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).map_err(|e| e.to_string())?;
+    let mut written = 0usize;
+    for i in 0..za.len() {
+        let Ok(mut entry) = za.by_index(i) else {
+            continue;
+        };
+        let Ok(name) = entry.name().map(|n| n.into_owned()) else {
+            continue;
+        };
+        if !lan::is_valid_audio_rel_path(&name) || entry.size() > lan::MAX_AUDIO_FILE_BYTES {
+            continue;
+        }
+        let mut buf = Vec::new();
+        if std::io::Read::read_to_end(&mut entry, &mut buf).is_ok()
+            && crate::tts_engine::write_synced_audio_file(book_id, &name, &buf).unwrap_or(false)
+        {
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+/// Execute a full, automatic bidirectional Dropbox App Folder sync:
+/// 1. Refresh access token & list `/devices`, `/books`, and `/audio` (paginated).
+/// 2. Download missing cloud book files (SHA-256 verified) when `prefs.book_files` is enabled.
+/// 3. Merge all remote device states: reading positions (with real offset & revision history),
+///    reading sessions, saved items, book options, shelf metadata, vocabulary/lookups,
+///    tracker goals, custom columns, dictionaries, reader layout/typography/theme, LastingTales,
+///    and book audio packs (DuChinese native narration + Azure/Local TTS + profiles).
+/// 4. Upload any missing local book files and incremental audio packs.
+/// 5. Upload this desktop's merged `/devices/<device_id>.json` and advance place revisions.
 pub fn sync_dropbox_now_blocking(
-    books: &[(String, String, std::path::PathBuf)],
-) -> Result<(String, Vec<SyncConflict>), String> {
+    mut input: DropboxSyncInput,
+) -> Result<DropboxSyncOutcome, String> {
     let refresh_token = DROPBOX_SLOT
         .load()?
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| "Dropbox is not connected yet. Sign in first.".to_owned())?;
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let rpc_agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let content_agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
         .http_status_as_error(false)
         .build()
         .into();
@@ -1577,14 +2325,16 @@ pub fn sync_dropbox_now_blocking(
     // 1. Exchange refresh token for fresh short-lived access token
     let form = format!(
         "grant_type=refresh_token&refresh_token={}&client_id={}",
-        refresh_token.trim(),
+        percent_encode_form(refresh_token.trim()),
         APP_KEY
     );
-    let mut tok_resp = agent
-        .post(OAUTH_TOKEN_URL)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .send(form)
-        .map_err(|e| format!("Dropbox token refresh failed: {e}"))?;
+    let mut tok_resp = dropbox_post_with_retry(|| {
+        rpc_agent
+            .post(OAUTH_TOKEN_URL)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .send(form.as_str())
+    })
+    .map_err(|e| format!("Dropbox token refresh failed: {e}"))?;
     let tok_status = tok_resp.status().as_u16();
     let tok_body = tok_resp.body_mut().read_to_string().unwrap_or_default();
     if tok_status != 200 {
@@ -1601,19 +2351,602 @@ pub fn sync_dropbox_now_blocking(
         .to_owned();
     let auth_header = format!("Bearer {access_token}");
 
-    // 2. Build local DeviceCloudState using canonical Revisions + sessions + saved items
     let identity = DesktopIdentity::load_or_create()?;
     let device_id = identity.device_id.clone();
-    let device_name = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "Desktop".to_owned());
+    let mut cfg = load_dropbox_config();
+    let device_name = cfg.device_name.clone();
+    let my_path = dropbox::device_state_path(&device_id);
+    let prefs = input.prefs;
 
-    let mut revisions = Revisions::load();
-    let mut cloud_books = BTreeMap::new();
-    for (id, title, path) in books {
-        if !lan::is_book_id(id) {
+    // 2. List & download all remote device states, `/books`, and `/audio` (paginated)
+    let device_entries = dropbox_list_folder_all(&rpc_agent, &auth_header, DEVICES_FOLDER, false)?;
+    let mut remotes: Vec<DeviceCloudState> = Vec::new();
+    let mut own_previous_state: Option<DeviceCloudState> = None;
+    for (p_lower, p_disp) in device_entries {
+        if !p_lower.ends_with(".json") {
             continue;
         }
+        let Ok(raw) = dropbox_download_bytes(&content_agent, &auth_header, &p_disp, 16 << 20)
+        else {
+            continue;
+        };
+        let Ok(state) = serde_json::from_slice::<DeviceCloudState>(&raw) else {
+            continue;
+        };
+        if dropbox::validate_device_state(&state).is_err() {
+            continue;
+        }
+        if p_lower.eq_ignore_ascii_case(&my_path) || state.device_id == device_id {
+            own_previous_state = Some(state);
+        } else {
+            remotes.push(state);
+        }
+    }
+    remotes.sort_by_key(|r| r.updated_at);
+
+    let book_entries =
+        dropbox_list_folder_all(&rpc_agent, &auth_header, BOOKS_FOLDER, false).unwrap_or_default();
+    let mut cloud_books_map: BTreeMap<String, (String, BookFormat)> = BTreeMap::new();
+    for (p_lower, p_disp) in book_entries {
+        let fname = p_lower.rsplit('/').next().unwrap_or("");
+        if let Some((stem, ext)) = fname.rsplit_once('.')
+            && lan::is_book_id(stem)
+        {
+            let fmt = if ext == "txt" {
+                BookFormat::Txt
+            } else if ext == "epub" {
+                BookFormat::Epub
+            } else {
+                continue;
+            };
+            cloud_books_map.insert(stem.to_owned(), (p_disp, fmt));
+        }
+    }
+
+    let audio_entries = if prefs.audio {
+        dropbox_list_folder_all(&rpc_agent, &auth_header, AUDIO_FOLDER, true).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut cloud_audio_paths: HashSet<String> =
+        audio_entries.into_iter().map(|(lower, _)| lower).collect();
+
+    let books_dir = hanstat::books::dir_in(&hanstat::history::History::path());
+    let mut local_books: BTreeMap<String, (String, PathBuf)> = input
+        .books
+        .iter()
+        .filter(|(id, _, _)| lan::is_book_id(id))
+        .map(|(id, title, path)| (id.clone(), (title.clone(), path.clone())))
+        .collect();
+
+    let mut outcome = DropboxSyncOutcome::default();
+    let mut revisions = Revisions::load();
+    let mut ts = SettingsSyncTimestamps::load();
+    let mut books_downloaded = 0usize;
+    let mut books_uploaded = 0usize;
+    let mut audio_downloaded = 0usize;
+    let mut audio_uploaded = 0usize;
+    let mut places_applied = 0usize;
+    let mut sessions_added = 0usize;
+    let mut saved_merged = 0usize;
+    let mut settings_applied = false;
+    let mut known_cloud_packs: BTreeMap<String, Vec<CloudAudioPack>> = BTreeMap::new();
+    if let Some(prev) = own_previous_state {
+        for (bid, bstate) in prev.books {
+            let valid: Vec<CloudAudioPack> = bstate
+                .audio_packs
+                .into_iter()
+                .filter(|pack| {
+                    let expected =
+                        dropbox::cloud_audio_pack_path(&bid, &pack.hash).to_ascii_lowercase();
+                    cloud_audio_paths.contains(&expected)
+                })
+                .collect();
+            if !valid.is_empty() {
+                known_cloud_packs.insert(bid, valid);
+            }
+        }
+    }
+    let mut reader_settings_merged = PortableSettings::default();
+    let mut reader_settings_choice = SettingsChoice::default();
+    let mut conflicts_by_book: BTreeMap<String, SyncConflict> = BTreeMap::new();
+
+    // 3. Step A: Auto-download missing book files from Dropbox when `prefs.book_files` is enabled
+    if prefs.book_files {
+        let mut candidates: BTreeMap<String, (String, String, BookFormat)> = BTreeMap::new();
+        for remote in &remotes {
+            for (bid, bstate) in &remote.books {
+                if !local_books.contains_key(bid)
+                    && (bstate.has_cloud_file || cloud_books_map.contains_key(bid))
+                    && let Some((_, fmt)) = cloud_books_map.get(bid)
+                {
+                    candidates.insert(
+                        bid.clone(),
+                        (bstate.title.clone(), bstate.filename.clone(), *fmt),
+                    );
+                }
+            }
+        }
+        // Also pick up any book binary in `/books/` that wasn't referenced by a peer state yet.
+        for (bid, (_, fmt)) in &cloud_books_map {
+            if !local_books.contains_key(bid) && !candidates.contains_key(bid) {
+                let fname = format!("{}.{}", &bid[..12], fmt.extension());
+                candidates.insert(bid.clone(), (fname.clone(), fname, *fmt));
+            }
+        }
+        let staging = tempfile::tempdir().ok();
+        for (bid, (title, filename, fmt)) in candidates {
+            let Some((remote_path, _)) = cloud_books_map.get(&bid) else {
+                continue;
+            };
+            let Ok(bytes) =
+                dropbox_download_bytes(&content_agent, &auth_header, remote_path, fmt.max_bytes())
+            else {
+                continue;
+            };
+            if sha256_hex(&bytes) != bid {
+                continue;
+            }
+            let Some(ref stg) = staging else {
+                continue;
+            };
+            let safe_stem: String = filename
+                .rsplit_once('.')
+                .map_or(filename.as_str(), |(s, _)| s)
+                .chars()
+                .filter(|c| {
+                    !c.is_control()
+                        && !matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+                })
+                .take(75)
+                .collect();
+            let clean_name = if safe_stem.trim().is_empty() {
+                format!("Book.{}", fmt.extension())
+            } else {
+                format!("{}.{}", safe_stem.trim(), fmt.extension())
+            };
+            let tmp_dir = stg.path().join(&bid);
+            if std::fs::create_dir_all(&tmp_dir).is_err() {
+                continue;
+            }
+            let tmp_file = tmp_dir.join(&clean_name);
+            if std::fs::write(&tmp_file, &bytes).is_err() {
+                continue;
+            }
+            if let Ok(imported) = hanstat::books::import(&books_dir, &tmp_file, Some(&bid)) {
+                local_books.insert(bid.clone(), (title, imported.path.clone()));
+                outcome.import_paths.push(imported.path);
+                outcome.need_recompute = true;
+                books_downloaded += 1;
+            }
+        }
+    }
+
+    // 4. Step B: Merge all remote device states (sessions, books, places, audio packs, settings, LastingTales)
+    for remote in &remotes {
+        let fallback_ts = remote.updated_at.saturating_mul(1000);
+
+        if prefs.sessions
+            && !remote.sessions.is_empty()
+            && let Ok(n) = hanstat::reading_stats::merge_sync_sessions(&remote.sessions)
+        {
+            sessions_added += n;
+        }
+
+        for (bid, bstate) in &remote.books {
+            if prefs.saved_items
+                && !bstate.saved_items.is_empty()
+                && lan_saved::merge_book(bid, &bstate.saved_items).unwrap_or(false)
+            {
+                saved_merged += 1;
+            }
+
+            if prefs.audio {
+                for pack in &bstate.audio_packs {
+                    let remote_pack = dropbox::cloud_audio_pack_path(bid, &pack.hash);
+                    if cloud_audio_paths.contains(&remote_pack.to_ascii_lowercase()) {
+                        let list = known_cloud_packs.entry(bid.clone()).or_default();
+                        if !list.iter().any(|p| p.hash == pack.hash) {
+                            list.push(pack.clone());
+                        }
+                    }
+                }
+            }
+
+            let Some((_, local_path)) = local_books.get(bid) else {
+                continue;
+            };
+
+            if prefs.shelf {
+                if let Some(opts) = bstate.options {
+                    let inp = hanstat::extract::InputOptions {
+                        encoding: opts.encoding,
+                        language: opts.language,
+                    };
+                    if input
+                        .settings
+                        .book_inputs
+                        .get(bid)
+                        .copied()
+                        .unwrap_or_default()
+                        != inp
+                    {
+                        input.settings.set_inputs_for(bid, inp);
+                        outcome.applied_book_options.insert(bid.clone(), opts);
+                    }
+                }
+                if let Some(ref sh) = bstate.shelf {
+                    outcome.applied_shelf.insert(bid.clone(), sh.clone());
+                }
+            }
+
+            if prefs.places
+                && let Some(ref incoming) = bstate.place
+            {
+                let local_place = resolve_desktop_place(&mut revisions, bid, local_path)
+                    .or_else(|| revisions.get(bid));
+                match lan::compare_places(local_place.as_ref(), incoming) {
+                    PlaceChange::Apply => {
+                        let offset = hanstat::android_lan_core::transport::read_position(
+                            local_path,
+                            bid,
+                            incoming,
+                            bstate.options,
+                        )
+                        .map(|(off, _)| off)
+                        .unwrap_or(0);
+                        if revisions.accept(bid, incoming.clone(), offset).is_ok() {
+                            places_applied += 1;
+                            conflicts_by_book.remove(bid);
+                        }
+                    }
+                    PlaceChange::Same => {
+                        if let Some(ref lp) = local_place {
+                            revisions.acknowledge(bid, &lp.revision);
+                        }
+                        conflicts_by_book.remove(bid);
+                    }
+                    PlaceChange::Conflict => {
+                        let local_ch = local_place
+                            .as_ref()
+                            .map(|p| p.locator.spine as usize + 1)
+                            .unwrap_or(1);
+                        conflicts_by_book.insert(
+                            bid.clone(),
+                            SyncConflict {
+                                book_id: bid.clone(),
+                                title: bstate.title.clone(),
+                                source_device: remote.device_name.clone(),
+                                local_chapter: local_ch,
+                                remote_chapter: incoming.locator.spine as usize + 1,
+                                remote_place: incoming.clone(),
+                            },
+                        );
+                    }
+                    PlaceChange::Older => {}
+                }
+            }
+
+            if prefs.audio && !bstate.audio_packs.is_empty() {
+                let local_audio = crate::tts_engine::collect_book_audio_files(bid, local_path);
+                for pack in &bstate.audio_packs {
+                    let remote_pack = dropbox::cloud_audio_pack_path(bid, &pack.hash);
+                    if !cloud_audio_paths.contains(&remote_pack.to_ascii_lowercase()) {
+                        continue;
+                    }
+                    let need_pack = pack.files.iter().any(|f| !local_audio.contains_key(f));
+                    if !need_pack {
+                        continue;
+                    }
+                    if let Ok(zip_bytes) = dropbox_download_bytes(
+                        &content_agent,
+                        &auth_header,
+                        &remote_pack,
+                        MAX_CLOUD_AUDIO_PACK_BYTES,
+                    ) && let Ok(n) = extract_audio_pack_zip(bid, &pack.hash, &zip_bytes)
+                    {
+                        audio_downloaded += n;
+                    }
+                }
+            }
+        }
+
+        // Merge settings from this remote device
+        let rset = &remote.settings;
+        let rts = |key: &str| rset.updated_at.get(key).copied().unwrap_or(0);
+
+        if prefs.direction
+            && let Some(dir) = rset.direction
+            && ts.should_apply("direction", rts("direction"), fallback_ts)
+        {
+            reader_settings_merged.direction = Some(dir);
+            reader_settings_choice.direction = true;
+            ts.adopt("direction", rts("direction").max(fallback_ts));
+            settings_applied = true;
+        }
+        if prefs.typography
+            && let Some(typo) = rset.typography
+            && ts.should_apply("typography", rts("typography"), fallback_ts)
+        {
+            reader_settings_merged.typography = Some(typo);
+            reader_settings_choice.typography = true;
+            ts.adopt("typography", rts("typography").max(fallback_ts));
+            settings_applied = true;
+        }
+        if prefs.theme
+            && let Some(ref th) = rset.theme
+            && ts.should_apply("theme", rts("theme"), fallback_ts)
+        {
+            reader_settings_merged.theme = Some(th.clone());
+            reader_settings_choice.theme = true;
+            ts.adopt("theme", rts("theme").max(fallback_ts));
+            settings_applied = true;
+        }
+        if (prefs.dict_order || prefs.dict_enabled)
+            && let Some(ref dcfg) = rset.dictionaries
+        {
+            let do_order =
+                prefs.dict_order && ts.should_apply("dict_order", rts("dict_order"), fallback_ts);
+            let do_enabled = prefs.dict_enabled
+                && ts.should_apply("dict_enabled", rts("dict_enabled"), fallback_ts);
+            if (do_order || do_enabled)
+                && apply_dictionary_config(dcfg, do_order, do_enabled).is_ok()
+            {
+                if do_order {
+                    ts.adopt("dict_order", rts("dict_order").max(fallback_ts));
+                }
+                if do_enabled {
+                    ts.adopt("dict_enabled", rts("dict_enabled").max(fallback_ts));
+                }
+                outcome.need_dict_reload = true;
+                settings_applied = true;
+            }
+        }
+        if prefs.vocabulary
+            && let Some(ref vcfg) = rset.vocabulary
+        {
+            merge_vocabulary_config(&mut input.known, vcfg);
+            let lookups: Vec<_> = vcfg
+                .lookups
+                .iter()
+                .map(|l| {
+                    (
+                        l.korean,
+                        reading_stats::LookedUp {
+                            word: l.word.clone(),
+                            count: l.count,
+                            first: l.first,
+                            last: l.last,
+                            book: l.book.clone(),
+                        },
+                    )
+                })
+                .collect();
+            if reading_stats::merge_lookups(&lookups) > 0 {
+                let _ = reading_stats::save();
+            }
+            outcome.applied_vocab.push(vcfg.clone());
+            outcome.need_recompute = true;
+            settings_applied = true;
+        }
+        if prefs.tracker
+            && let Some(tracker) = rset.tracker
+            && ts.should_apply("tracker", rts("tracker"), fallback_ts)
+            && reading_stats::apply_tracker_sync_settings(tracker).is_ok()
+        {
+            ts.adopt("tracker", rts("tracker").max(fallback_ts));
+            settings_applied = true;
+        }
+        if prefs.custom_columns
+            && let Some(ref cols) = rset.custom_columns
+        {
+            if merge_custom_columns_sync(&mut input.columns, cols) {
+                settings_applied = true;
+            }
+            outcome.applied_columns.push(cols.clone());
+        }
+        if prefs.skip_hapax
+            && let Some(skip) = rset.skip_hapax
+            && ts.should_apply("skip_hapax", rts("skip_hapax"), fallback_ts)
+        {
+            if input.settings.skip_hapax != skip {
+                input.settings.skip_hapax = skip;
+                outcome.applied_skip_hapax = Some(skip);
+                outcome.need_recompute = true;
+            }
+            ts.adopt("skip_hapax", rts("skip_hapax").max(fallback_ts));
+            settings_applied = true;
+        }
+        if prefs.lastingtales
+            && let Some(ref lt_sync) = rset.lastingtales
+            && let Ok(lt_changed) = apply_lastingtales_sync(&mut input.settings, lt_sync, &mut ts)
+            && lt_changed
+        {
+            outcome.need_lt_reload = true;
+            #[cfg(feature = "lastingtales")]
+            {
+                let mode_str = match input.settings.lastingtales.post_mode {
+                    hanstat::settings::LastingTalesPostMode::Manual => "manual",
+                    hanstat::settings::LastingTalesPostMode::OnBookClose => "on_book_close",
+                    hanstat::settings::LastingTalesPostMode::OnChapterFinish => "on_chapter_finish",
+                };
+                outcome.applied_lt_settings = Some((
+                    Some(mode_str.to_owned()),
+                    Some(input.settings.lastingtales.fetch_journeys_on_start),
+                ));
+            }
+            settings_applied = true;
+        }
+    }
+
+    if reader_settings_choice.any() {
+        outcome.applied_reader_settings =
+            Some((reader_settings_merged.clone(), reader_settings_choice));
+        // Reflect newly merged reader settings into the snapshot we're about to upload.
+        if reader_settings_choice.direction
+            && let Some(dir) = reader_settings_merged.direction
+        {
+            input.reader.layout = if dir.vertical {
+                ReaderLayoutMode::Vertical
+            } else if dir.continuous_scroll {
+                ReaderLayoutMode::ContinuousScroll
+            } else if dir.spread {
+                ReaderLayoutMode::TwoPageSpread
+            } else {
+                ReaderLayoutMode::SinglePage
+            };
+        }
+        if reader_settings_choice.typography
+            && let Some(typo) = reader_settings_merged.typography
+        {
+            input.reader.prefs.sans_default = typo.sans_default;
+            input.reader.font_size = f32::from(typo.font_size).clamp(12.0, 48.0);
+            input.reader.line_height =
+                (f32::from(typo.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
+            input.reader.prefs.margins =
+                (f32::from(typo.margins_hundredths) / 100.0).clamp(0.5, 1.8);
+        }
+        if reader_settings_choice.theme
+            && let Some(ref th) = reader_settings_merged.theme
+            && !th.id.is_empty()
+        {
+            input.reader.theme_id = th.id.clone();
+        }
+    }
+    ts.save();
+
+    // 5. Step C: Auto-upload local books missing from Dropbox when `prefs.book_files` is enabled
+    if prefs.book_files {
+        for (bid, (_, path)) in &local_books {
+            if cloud_books_map.contains_key(bid) {
+                continue;
+            }
+            let fmt = if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+            {
+                BookFormat::Txt
+            } else {
+                BookFormat::Epub
+            };
+            let Ok(meta) = std::fs::metadata(path) else {
+                continue;
+            };
+            if meta.len() == 0 || meta.len() > fmt.max_bytes() {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            if sha256_hex(&bytes) != *bid {
+                continue;
+            }
+            let remote_book = dropbox::cloud_book_path(bid, fmt);
+            if dropbox_upload_bytes(&content_agent, &auth_header, &remote_book, &bytes).is_ok() {
+                cloud_books_map.insert(bid.clone(), (remote_book, fmt));
+                books_uploaded += 1;
+            }
+        }
+    }
+
+    // 6. Step D: Auto-upload incremental audio packs (DuChinese + TTS + profiles) when `prefs.audio` is enabled.
+    // While a book is actively open in the reader during background auto-sync, wait until either
+    // native chapter audio arrives, >= 20 TTS clips accumulate, or 5 minutes of quiet pass (closing
+    // the reader or clicking Sync now flushes immediately). Compact packs when approaching the 64-pack cap.
+    if prefs.audio {
+        let now_sys = std::time::SystemTime::now();
+        for (bid, (_, path)) in &local_books {
+            let local_audio = crate::tts_engine::collect_book_audio_files(bid, path);
+            if local_audio.is_empty() {
+                continue;
+            }
+            let existing_packs = known_cloud_packs.entry(bid.clone()).or_default();
+            let covered: HashSet<String> = existing_packs
+                .iter()
+                .flat_map(|p| p.files.iter().cloned())
+                .collect();
+            let missing: Vec<(String, PathBuf)> = local_audio
+                .iter()
+                .filter(|(rel, _)| !covered.contains(*rel))
+                .map(|(rel, p)| (rel.clone(), p.clone()))
+                .collect();
+            let is_active = input.active_reader_book_id.as_deref() == Some(bid.as_str());
+            if !should_upload_dropbox_audio_batch(input.manual, is_active, &missing, now_sys) {
+                continue;
+            }
+            let compacting = existing_packs.len() >= DROPBOX_AUDIO_PACK_COMPACT_THRESHOLD;
+            let to_pack: Vec<(String, PathBuf)> = if compacting {
+                local_audio.into_iter().collect()
+            } else {
+                missing
+            };
+            if let Ok(new_packs) = build_audio_pack_zips(&to_pack, 64 * 1024 * 1024) {
+                if compacting {
+                    let mut compacted = Vec::new();
+                    let mut all_ok = !new_packs.is_empty();
+                    for (pack, zip_bytes) in new_packs {
+                        if compacted.len() >= dropbox::MAX_AUDIO_PACKS_PER_BOOK {
+                            break;
+                        }
+                        let remote_pack = dropbox::cloud_audio_pack_path(bid, &pack.hash);
+                        let lower_pack = remote_pack.to_ascii_lowercase();
+                        let uploaded_ok = if cloud_audio_paths.contains(&lower_pack) {
+                            true
+                        } else {
+                            dropbox_upload_bytes(
+                                &content_agent,
+                                &auth_header,
+                                &remote_pack,
+                                &zip_bytes,
+                            )
+                            .is_ok()
+                        };
+                        if uploaded_ok {
+                            cloud_audio_paths.insert(lower_pack);
+                            compacted.push(pack);
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    if all_ok {
+                        audio_uploaded += to_pack.len().saturating_sub(covered.len()).max(1);
+                        *existing_packs = compacted;
+                    }
+                } else {
+                    for (pack, zip_bytes) in new_packs {
+                        if existing_packs.len() >= dropbox::MAX_AUDIO_PACKS_PER_BOOK {
+                            break;
+                        }
+                        let remote_pack = dropbox::cloud_audio_pack_path(bid, &pack.hash);
+                        let lower_pack = remote_pack.to_ascii_lowercase();
+                        let uploaded_ok = if cloud_audio_paths.contains(&lower_pack) {
+                            true
+                        } else {
+                            dropbox_upload_bytes(
+                                &content_agent,
+                                &auth_header,
+                                &remote_pack,
+                                &zip_bytes,
+                            )
+                            .is_ok()
+                        };
+                        if uploaded_ok {
+                            cloud_audio_paths.insert(lower_pack);
+                            audio_uploaded += pack.files.len();
+                            existing_packs.push(pack);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Step E: Build merged DeviceCloudState, upload `/devices/<id>.json`, and acknowledge places
+    let mut cloud_books = BTreeMap::new();
+    let mut exported_revs: Vec<(String, String)> = Vec::new();
+    for (id, (title, path)) in local_books.iter().take(lan::MAX_BOOKS) {
         let format = if path
             .extension()
             .and_then(|e| e.to_str())
@@ -1623,12 +2956,62 @@ pub fn sync_dropbox_now_blocking(
         } else {
             BookFormat::Epub
         };
-        let filename = path
+        let filename: String = path
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{}.{}", &id[..id.len().min(12)], format.extension()));
-        let place = resolve_desktop_place(&mut revisions, id, path);
-        let saved_items = lan_saved::load_book(id);
+            .and_then(|n| n.to_str())
+            .unwrap_or("Book")
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':'))
+            .take(60)
+            .collect();
+        let filename = if filename.trim().is_empty() {
+            format!("{}.{}", &id[..12], format.extension())
+        } else {
+            filename
+        };
+        let place = if prefs.places {
+            resolve_desktop_place(&mut revisions, id, path).map(|mut p| {
+                if let Ok((_, passage)) =
+                    hanstat::android_lan_core::transport::read_position(path, id, &p, None)
+                {
+                    p.passage = Some(passage);
+                }
+                exported_revs.push((id.clone(), p.revision.clone()));
+                p
+            })
+        } else {
+            None
+        };
+        let options = prefs
+            .shelf
+            .then(|| input.settings.book_inputs.get(id).copied())
+            .flatten()
+            .filter(|inp| *inp != hanstat::extract::InputOptions::default())
+            .map(|inp| BookOptions {
+                encoding: inp.encoding,
+                language: inp.language,
+                traditional: None,
+            });
+        let shelf = if prefs.shelf {
+            Some(ShelfMeta {
+                title: Some(title.chars().take(250).collect()),
+                series: None,
+                series_index_tenths: None,
+                read: Some(input.known.read_book(id).is_some()),
+            })
+        } else {
+            None
+        };
+        let saved_items = if prefs.saved_items {
+            lan_saved::load_book(id)
+        } else {
+            Vec::new()
+        };
+        let audio_packs = if prefs.audio {
+            known_cloud_packs.get(id).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         cloud_books.insert(
             id.clone(),
             CloudBookState {
@@ -1636,149 +3019,114 @@ pub fn sync_dropbox_now_blocking(
                 title: title.chars().take(250).collect(),
                 filename,
                 format,
-                bytes: std::fs::metadata(path).ok().map(|m| m.len()),
-                has_cloud_file: false,
+                bytes: std::fs::metadata(path)
+                    .ok()
+                    .map(|m| m.len())
+                    .filter(|&n| n > 0),
+                has_cloud_file: cloud_books_map.contains_key(id),
                 place,
-                options: None,
-                shelf: None,
+                options,
+                shelf,
                 saved_items,
+                audio_packs,
             },
         );
     }
-    let _ = revisions.save();
+
+    let mut exported_settings = export_portable_reader_settings(
+        &input.reader,
+        SettingsChoice {
+            direction: prefs.direction,
+            typography: prefs.typography,
+            theme: prefs.theme,
+            ..Default::default()
+        },
+    );
+    if prefs.dict_order || prefs.dict_enabled {
+        exported_settings.dictionaries = export_dictionary_config();
+    }
+    if prefs.vocabulary {
+        exported_settings.vocabulary = export_vocabulary_config(&input.known);
+    }
+    if prefs.tracker {
+        exported_settings.tracker = Some(reading_stats::export_tracker_sync_settings());
+    }
+    if prefs.custom_columns {
+        exported_settings.custom_columns = export_custom_columns_sync(&input.columns);
+    }
+    if prefs.skip_hapax {
+        exported_settings.skip_hapax = Some(input.settings.skip_hapax);
+    }
+    if prefs.lastingtales {
+        exported_settings.lastingtales =
+            export_lastingtales_sync(&input.settings, ts.get("lastingtales"));
+    }
+    exported_settings.updated_at = ts.updated_at;
+
+    let exported_sessions = if prefs.sessions {
+        hanstat::reading_stats::export_sync_sessions()
+    } else {
+        Vec::new()
+    };
 
     let local_state = DeviceCloudState {
         version: STATE_VERSION,
-        device_id: device_id.clone(),
+        device_id,
         device_name,
         platform: "desktop".to_owned(),
         updated_at: crate::store::now_unix(),
         books: cloud_books,
-        settings: PortableSettings::default(),
-        sessions: hanstat::reading_stats::export_sync_sessions(),
+        settings: exported_settings,
+        sessions: exported_sessions,
     };
     let payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
-    let my_path = format!("{DEVICES_FOLDER}/{device_id}.json");
-    let up_arg = serde_json::json!({
-        "path": my_path,
-        "mode": "overwrite",
-        "mute": true,
-    })
-    .to_string();
+    dropbox_upload_bytes(&content_agent, &auth_header, &my_path, &payload)?;
 
-    let mut up_resp = agent
-        .post("https://content.dropboxapi.com/2/files/upload")
-        .header("Authorization", &auth_header)
-        .header("Dropbox-API-Arg", &up_arg)
-        .header("Content-Type", "application/octet-stream")
-        .send(payload)
-        .map_err(|e| format!("Dropbox upload failed: {e}"))?;
-    if up_resp.status().as_u16() != 200 {
-        let body = up_resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(format!(
-            "Dropbox upload HTTP {}: {body}",
-            up_resp.status().as_u16()
-        ));
-    }
-
-    // 3. List `/devices` and merge every remote device's JSON
-    let mut list_resp = agent
-        .post("https://api.dropboxapi.com/2/files/list_folder")
-        .header("Authorization", &auth_header)
-        .header("Content-Type", "application/json")
-        .send(serde_json::json!({ "path": DEVICES_FOLDER }).to_string())
-        .map_err(|e| format!("Dropbox list_folder failed: {e}"))?;
-    let list_body = list_resp.body_mut().read_to_string().unwrap_or_default();
-    let list_json: serde_json::Value =
-        serde_json::from_str(&list_body).unwrap_or(serde_json::Value::Null);
-
-    let mut peers_synced = 0usize;
-    let mut places_applied = 0usize;
-    let mut sessions_added = 0usize;
-    let mut saved_merged = 0usize;
-    let mut conflicts = Vec::new();
-
-    if let Some(entries) = list_json.get("entries").and_then(|e| e.as_array()) {
-        for ent in entries {
-            let Some(p_lower) = ent.get("path_lower").and_then(|s| s.as_str()) else {
-                continue;
-            };
-            if !p_lower.ends_with(".json") || p_lower.eq_ignore_ascii_case(&my_path) {
-                continue;
-            }
-            let dl_arg = serde_json::json!({ "path": p_lower }).to_string();
-            let Ok(mut dl_resp) = agent
-                .post("https://content.dropboxapi.com/2/files/download")
-                .header("Authorization", &auth_header)
-                .header("Dropbox-API-Arg", &dl_arg)
-                .send(&[][..])
-            else {
-                continue;
-            };
-            if dl_resp.status().as_u16() != 200 {
-                continue;
-            }
-            let Ok(raw) = dl_resp.body_mut().read_to_string() else {
-                continue;
-            };
-            let Ok(remote) = serde_json::from_str::<DeviceCloudState>(&raw) else {
-                continue;
-            };
-            if remote.device_id == device_id {
-                continue;
-            }
-            peers_synced += 1;
-
-            if !remote.sessions.is_empty()
-                && let Ok(n) = hanstat::reading_stats::merge_sync_sessions(&remote.sessions)
-            {
-                sessions_added += n;
-            }
-
-            for (bid, bstate) in &remote.books {
-                if !bstate.saved_items.is_empty()
-                    && lan_saved::merge_book(bid, &bstate.saved_items).unwrap_or(false)
-                {
-                    saved_merged += 1;
-                }
-                if let Some(ref incoming) = bstate.place {
-                    let local_place = books
-                        .iter()
-                        .find(|(id, _, _)| id == bid)
-                        .and_then(|(_, _, path)| resolve_desktop_place(&mut revisions, bid, path))
-                        .or_else(|| revisions.get(bid));
-                    match lan::compare_places(local_place.as_ref(), incoming) {
-                        PlaceChange::Apply => {
-                            if revisions.accept(bid, incoming.clone(), 0).is_ok() {
-                                places_applied += 1;
-                            }
-                        }
-                        PlaceChange::Conflict => {
-                            let local_ch = local_place
-                                .as_ref()
-                                .map(|p| p.locator.spine as usize)
-                                .unwrap_or(0);
-                            conflicts.push(SyncConflict {
-                                book_id: bid.clone(),
-                                title: bstate.title.clone(),
-                                source_device: remote.device_name.clone(),
-                                local_chapter: local_ch,
-                                remote_chapter: incoming.locator.spine as usize,
-                                remote_place: incoming.clone(),
-                            });
-                        }
-                        PlaceChange::Same | PlaceChange::Older => {}
-                    }
-                }
-            }
-        }
+    // Acknowledge every exported place revision now that Dropbox stores it,
+    // advancing the revision chain so future moves fast-forward cleanly on all devices.
+    for (bid, rev) in exported_revs {
+        revisions.acknowledge(&bid, &rev);
     }
     let _ = revisions.save();
 
-    let summary = format!(
-        "Synced with {peers_synced} device(s) · {places_applied} position(s) · +{sessions_added} session(s) · {saved_merged} saved-item book(s)"
-    );
-    Ok((summary, conflicts))
+    cfg.connected = true;
+    cfg.last_sync_unix = crate::store::now_unix();
+    let _ = save_dropbox_config(&cfg);
+
+    let mut parts = Vec::new();
+    let total_books = books_downloaded + books_uploaded;
+    if total_books > 0 {
+        parts.push(format!("{total_books} book(s)"));
+    }
+    let total_audio = audio_downloaded + audio_uploaded;
+    if total_audio > 0 {
+        parts.push(format!("{total_audio} audio file(s)"));
+    }
+    if places_applied > 0 {
+        parts.push(format!("{places_applied} position(s)"));
+    }
+    if sessions_added > 0 {
+        parts.push(format!("+{sessions_added} session(s)"));
+    }
+    if saved_merged > 0 {
+        parts.push(format!("{saved_merged} saved list(s)"));
+    }
+    if settings_applied {
+        parts.push("settings".to_owned());
+    }
+    outcome.summary = if !parts.is_empty() {
+        format!(
+            "Dropbox synced ({} device(s)): {}",
+            remotes.len(),
+            parts.join(" · ")
+        )
+    } else if remotes.is_empty() {
+        "Dropbox uploaded snapshot (no other devices yet)".to_owned()
+    } else {
+        format!("Dropbox up to date ({} other device(s))", remotes.len())
+    };
+    outcome.conflicts = conflicts_by_book.into_values().collect();
+    Ok(outcome)
 }
 
 /// Disconnect Dropbox: delete the stored refresh token and clear `connected` in `dropbox/config.json`.

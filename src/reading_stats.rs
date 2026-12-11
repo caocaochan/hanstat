@@ -797,12 +797,13 @@ pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
     out
 }
 
-/// Idempotently merge incoming sessions into `stats`, returning the set of book IDs modified.
-pub fn merge_sessions_into(
+/// Idempotently merge incoming sessions into `stats`, returning `(changed_books, applied_sessions)`.
+pub fn merge_sessions_into_counted(
     stats: &mut ReadingStats,
     incoming: &[hanstat_reading_core::lan::SyncSession],
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, usize) {
     let mut changed_books = BTreeSet::new();
+    let mut applied_sessions = 0usize;
     for s in incoming {
         if !hanstat_reading_core::lan::is_book_id(&s.book_id) || s.id.trim().is_empty() {
             continue;
@@ -864,6 +865,7 @@ pub fn merge_sessions_into(
                 day_entry.audio_secs += d_audio_secs;
                 day_entry.audio_chars += d_audio_chars;
                 changed_books.insert(s.book_id.clone());
+                applied_sessions += 1;
             }
         } else {
             if s.started_secs > 0 {
@@ -880,12 +882,22 @@ pub fn merge_sessions_into(
             });
             book.days.entry(s.day_epoch).or_default().add(&next_day);
             changed_books.insert(s.book_id.clone());
+            applied_sessions += 1;
         }
     }
-    changed_books
+    (changed_books, applied_sessions)
+}
+
+/// Idempotently merge incoming sessions into `stats`, returning the set of book IDs modified.
+pub fn merge_sessions_into(
+    stats: &mut ReadingStats,
+    incoming: &[hanstat_reading_core::lan::SyncSession],
+) -> BTreeSet<String> {
+    merge_sessions_into_counted(stats, incoming).0
 }
 
 /// Idempotently merge incoming cross-device sessions and persist them to SQLite.
+/// Returns the number of sessions newly added or updated.
 pub fn merge_sync_sessions(
     incoming: &[hanstat_reading_core::lan::SyncSession],
 ) -> Result<usize, String> {
@@ -895,9 +907,9 @@ pub fn merge_sync_sessions(
     if let Some(error) = problem() {
         return Err(error);
     }
-    let changed = {
+    let (changed, applied) = {
         let mut s = store();
-        let changed = merge_sessions_into(&mut s.stats, incoming);
+        let (changed, applied) = merge_sessions_into_counted(&mut s.stats, incoming);
         for id in &changed {
             s.removed.remove(id);
             s.dirty.insert(id.clone());
@@ -905,12 +917,12 @@ pub fn merge_sync_sessions(
         if !changed.is_empty() {
             s.revision += 1;
         }
-        changed
+        (changed, applied)
     };
     if !changed.is_empty() {
         save()?;
     }
-    Ok(incoming.len())
+    Ok(applied)
 }
 
 pub fn export_tracker_sync_settings() -> hanstat_reading_core::lan::TrackerSyncSettings {
@@ -2891,11 +2903,17 @@ mod tests {
         grown[0].read_secs = 180;
         grown[0].read_chars = 700;
         grown[0].ended_secs = 1_770_000_180;
-        let updated = merge_sessions_into(&mut stats, &grown);
+        let (updated, changed) = merge_sessions_into_counted(&mut stats, &grown);
         assert_eq!(updated.len(), 1);
+        assert_eq!(changed, 1);
         assert_eq!(stats.books[&book_id].days[&20_500].read_secs, 180.0);
         assert_eq!(stats.books[&book_id].days[&20_500].read_chars, 700);
         assert_eq!(stats.books[&book_id].sessions.len(), 1);
+
+        // Replaying the same grown session returns 0 changes.
+        let (again, changed_again) = merge_sessions_into_counted(&mut stats, &grown);
+        assert!(again.is_empty());
+        assert_eq!(changed_again, 0);
     }
 
     #[test]

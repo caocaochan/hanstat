@@ -918,6 +918,15 @@ fn render_reader_bar(
                 .child(divider_v(16.0, app_th))
                 .child(
                     div()
+                        .when_some(
+                            app.store
+                                .open_book
+                                .as_ref()
+                                .is_some_and(|b| !b.korean)
+                                .then(|| app.chinese_ui_font_family())
+                                .flatten(),
+                            |d, f| d.font_family(f),
+                        )
                         .min_w_0()
                         .text_size(gpui::rems(14.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -3987,18 +3996,27 @@ fn render_contents_drawer(
     let list: AnyElement = if tab == ContentsTab::Chapters {
         // Virtualized TOC: renders only visible rows even for 3,000-chapter web novels.
         let toc_arc = Arc::clone(&open.toc);
+        let chapters_arc = Arc::clone(&open.chapters);
         let toc_len = toc_arc.len();
         let active_toc_idx = open.active_toc_index(active_ch);
         let ent = cx.entity().clone();
         let accent = rth.accent();
         let text_col = rth.text();
+        let muted_col = rth.muted();
         let bar_col = rth.bar();
         let hover_col = with_alpha(rth.muted(), 0.14);
+        let cjk_ui_font = (!open.korean)
+            .then(|| app.chinese_ui_font_family())
+            .flatten();
         gpui::uniform_list("reader-toc-chapters", toc_len, move |range, _win, _cx| {
             let mut rows = Vec::with_capacity(range.len());
             for i in range {
                 let toc_item = &toc_arc[i];
                 let target_ch = toc_item.spine;
+                let ch_chars = chapters_arc
+                    .get(target_ch)
+                    .map(|c| c.char_count)
+                    .unwrap_or(0);
                 let selected = active_toc_idx == Some(i);
                 let bg = if selected {
                     with_alpha(accent, 0.16)
@@ -4007,6 +4025,7 @@ fn render_contents_drawer(
                 };
                 let indent = (toc_item.depth.min(4) as f32) * 14.0;
                 let ent_click = ent.clone();
+                let font_row = cjk_ui_font.clone();
                 rows.push(
                     div().w_full().px(px(10.0)).py(px(2.0)).child(
                         div()
@@ -4019,6 +4038,10 @@ fn render_contents_drawer(
                             .bg(bg)
                             .cursor(CursorStyle::PointingHand)
                             .hover(move |s| s.bg(hover_col))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
                             .on_click(move |_, _, cx| {
                                 ent_click.update(cx, |this, cx| {
                                     this.jump_reader_chapter(target_ch, false, cx);
@@ -4028,7 +4051,9 @@ fn render_contents_drawer(
                             })
                             .child(
                                 div()
-                                    .w_full()
+                                    .when_some(font_row, |d, f| d.font_family(f))
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(gpui::rems(13.0 / 16.0))
                                     .line_height(gpui::rems(19.0 / 16.0))
                                     .font_weight(if selected {
@@ -4039,7 +4064,16 @@ fn render_contents_drawer(
                                     .text_color(if selected { accent } else { text_col })
                                     .truncate()
                                     .child(toc_item.label.clone()),
-                            ),
+                            )
+                            .when(ch_chars > 0, |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .text_color(muted_col)
+                                        .child(fmt_int(ch_chars as u64)),
+                                )
+                            }),
                     ),
                 );
             }
@@ -4254,13 +4288,49 @@ fn render_contents_drawer(
                         )
                         .child(
                             div()
-                                .id("drawer-close")
-                                .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.reader_contents_open = false;
-                                    cx.notify();
-                                }))
-                                .child(icon(Icon::X, 15.0, false, rth.subtle())),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when(tab == ContentsTab::Chapters, |d| {
+                                    let copy_hover = with_alpha(rth.muted(), 0.16);
+                                    d.child(
+                                        div()
+                                            .id("drawer-copy-toc")
+                                            .h(app_th.sz(24.0))
+                                            .px(px(8.0))
+                                            .rounded(px(6.0))
+                                            .bg(rth.desk())
+                                            .border_1()
+                                            .border_color(rth.border())
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .hover(move |s| s.bg(copy_hover))
+                                            .text_size(gpui::rems(11.5 / 16.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rth.text())
+                                            .tooltip(tip(
+                                                "Copy table of contents with character counts",
+                                                app_th.dark,
+                                            ))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.copy_reader_toc(cx);
+                                            }))
+                                            .child(icon(Icon::Copy, 12.0, false, rth.subtle()))
+                                            .child("Copy"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("drawer-close")
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reader_contents_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child(icon(Icon::X, 15.0, false, rth.subtle())),
+                                ),
                         ),
                 )
                 .child(
@@ -4782,6 +4852,7 @@ fn render_stats_popover(
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             rs::update_meta(|st| st.settings.auto_start = true);
                                             let _ = rs::save();
+                                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                                             cx.notify();
                                         })),
                                 )
@@ -4796,6 +4867,7 @@ fn render_stats_popover(
                                         |_, _, _, cx| {
                                             rs::update_meta(|st| st.settings.auto_start = false);
                                             let _ = rs::save();
+                                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                                             cx.notify();
                                         },
                                     )),
@@ -4838,6 +4910,7 @@ fn render_stats_popover(
                                                     st.settings.idle_mins.saturating_sub(1).max(1);
                                             });
                                             let _ = rs::save();
+                                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                                             cx.notify();
                                         },
                                     )),
@@ -4869,6 +4942,7 @@ fn render_stats_popover(
                                                     (st.settings.idle_mins + 1).min(60);
                                             });
                                             let _ = rs::save();
+                                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                                             cx.notify();
                                         },
                                     )),
@@ -4911,6 +4985,7 @@ fn render_stats_popover(
                                                     (st.settings.day_start_hour + 23) % 24;
                                             });
                                             let _ = rs::save();
+                                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                                             this.store.refresh_reading_summary();
                                             cx.notify();
                                         },
@@ -4943,6 +5018,7 @@ fn render_stats_popover(
                                                     (st.settings.day_start_hour + 1) % 24;
                                             });
                                             let _ = rs::save();
+                                            crate::sync_backend::touch_sync_settings(&["tracker"]);
                                             this.store.refresh_reading_summary();
                                             cx.notify();
                                         },
@@ -6293,7 +6369,30 @@ fn render_tts_popover(
     let active = app.tts.is_active();
     let playing = app.tts.is_playing();
     let src = app.tts.config.source;
+    let prefer_native = app.tts.config.prefer_duchinese_audio;
     let spd = app.tts.config.playback_speed;
+    let available_native_label: Option<&'static str> =
+        app.store.open_book.as_ref().and_then(|open| {
+            let ch_idx = open
+                .current_chapter
+                .min(open.chapters.len().saturating_sub(1));
+            let ch = open.chapters.get(ch_idx)?;
+            let ctx = crate::tts_engine::NativeAudioCtx {
+                book_path: open.path.clone(),
+                epub: open.epub.clone(),
+                spine_idx: ch.spine_idx,
+                spine_href: ch.spine_href.clone(),
+            };
+            crate::tts_engine::native_audio_label(&open.id, ch_idx, Some(&ctx))
+        });
+    let active_native_label: Option<String> = app.tts.active_source_label().or_else(|| {
+        if prefer_native {
+            available_native_label.map(str::to_owned)
+        } else {
+            None
+        }
+    });
+    let using_native = active_native_label.is_some();
     let batch_snap = app
         .tts
         .batch
@@ -6367,8 +6466,11 @@ fn render_tts_popover(
                         .min_w_0()
                         .truncate()
                         .text_size(gpui::rems(11.0 / 16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.accent())
-                        .child(if src == crate::tts_engine::TtsSource::Local {
+                        .child(if let Some(ref native_lbl) = active_native_label {
+                            native_lbl.clone()
+                        } else if src == crate::tts_engine::TtsSource::Local {
                             if let Some(ref did) = app.tts.config.local_designed {
                                 app.tts
                                     .config
@@ -6434,38 +6536,82 @@ fn render_tts_popover(
                     )))
                 }),
         )
-        // Quick source switch
+        // Quick source switch (shows native DuChinese / Slow Chinese / 두루책방 / EPUB narration when available)
         .child(
             div()
                 .flex()
-                .items_center()
+                .flex_col()
                 .gap(px(6.0))
-                .child(
-                    r_btn(
-                        "rtts-src-az",
-                        "Azure Neural",
-                        src == crate::tts_engine::TtsSource::Azure,
+                .when_some(available_native_label, |d, native_lbl| {
+                    d.child(
+                        r_btn("rtts-src-native", native_lbl, using_native)
+                            .w_full()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tts.config.prefer_duchinese_audio = true;
+                                this.tts.config.save();
+                                if this.tts.is_active() {
+                                    this.tts.stop();
+                                    this.toggle_reader_tts(cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            })),
                     )
-                    .flex_1()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tts.config.source = crate::tts_engine::TtsSource::Azure;
-                        this.tts.config.save();
-                        cx.notify();
-                    })),
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            r_btn(
+                                "rtts-src-az",
+                                "Azure Neural",
+                                !using_native && src == crate::tts_engine::TtsSource::Azure,
+                            )
+                            .flex_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tts.config.prefer_duchinese_audio = false;
+                                this.tts.config.source = crate::tts_engine::TtsSource::Azure;
+                                this.tts.config.save();
+                                if this.tts.is_active() {
+                                    this.tts.stop();
+                                    this.toggle_reader_tts(cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            })),
+                        )
+                        .child(
+                            r_btn(
+                                "rtts-src-loc",
+                                "Local Qwen3",
+                                !using_native && src == crate::tts_engine::TtsSource::Local,
+                            )
+                            .flex_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tts.config.prefer_duchinese_audio = false;
+                                this.tts.config.source = crate::tts_engine::TtsSource::Local;
+                                this.tts.config.save();
+                                if this.tts.is_active() {
+                                    this.tts.stop();
+                                    this.toggle_reader_tts(cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            })),
+                        ),
                 )
-                .child(
-                    r_btn(
-                        "rtts-src-loc",
-                        "Local Qwen3",
-                        src == crate::tts_engine::TtsSource::Local,
+                .when_some(active_native_label.clone(), |d, native_lbl| {
+                    d.child(
+                        div()
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .text_color(rth.muted())
+                            .child(format!(
+                                "Using built-in {native_lbl} instead of TTS for this chapter."
+                            )),
                     )
-                    .flex_1()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tts.config.source = crate::tts_engine::TtsSource::Local;
-                        this.tts.config.save();
-                        cx.notify();
-                    })),
-                ),
+                }),
         )
         // Speed control
         .child(

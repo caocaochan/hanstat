@@ -2650,9 +2650,20 @@ class ReaderNativeTest {
                         place = LanPlace(SourcePosition(2u, 14u), rev, null, LanPassage("UTF-8", "第二章", "江面起雾")),
                         shelf = LanShelfMeta(title = "雾渡", series = "雾", seriesIndexTenths = 10, read = false),
                         savedItems = listOf(LanSavedItem("s1", 2, 10, 14, "江面起雾", "opening")),
+                        audioPacks = listOf(CloudAudioPack("0123456789abcdef", 4096L, listOf("native/0.mp3", "native/0.json"))),
                     ),
                 ),
-                settings = LanPortableSettings(skipHapax = true),
+                settings = LanPortableSettings(
+                    skipHapax = true,
+                    lastingtales = LanLastingTalesSync(
+                        links = mapOf(bookId to LanLastingTalesLinkSync("m1", "j1", "雾渡", "web_novel", 12, 100, null, 100, null, 0, null, 1_770_000_000L)),
+                        removed = emptyMap(),
+                        postMode = "on_book_close",
+                        fetchJourneysOnStart = true,
+                        settingsUpdatedAt = 1_770_000_000L,
+                    ),
+                    updatedAt = mapOf("skip_hapax" to 1_770_000_100L),
+                ),
                 sessions = listOf(
                     LanSyncSession("sess-1", bookId, "雾渡", false, 20_500L, 1_770_000_000L, 1_770_000_120L, 120, 420L, 4),
                 ),
@@ -2663,8 +2674,73 @@ class ReaderNativeTest {
             assertEquals(true, parsed.books[bookId]?.hasCloudFile)
             assertEquals(SourcePosition(2u, 14u), parsed.books[bookId]?.place?.position)
             assertEquals("opening", parsed.books[bookId]?.savedItems?.single()?.note)
+            assertEquals("0123456789abcdef", parsed.books[bookId]?.audioPacks?.single()?.hash)
+            assertEquals(listOf("native/0.mp3", "native/0.json"), parsed.books[bookId]?.audioPacks?.single()?.files)
             assertEquals(true, parsed.settings.skipHapax)
+            assertEquals("on_book_close", parsed.settings.lastingtales?.postMode)
+            assertEquals(1_770_000_100L, parsed.settings.updatedAt["skip_hapax"])
             assertEquals("sess-1", parsed.sessions.single().id)
+
+            // 5. Default prefs sync everything; v1 Dropbox config migrates bookFiles/audio/lastingtales ON.
+            val defaultPrefs = LanPeerSyncPrefs()
+            assertTrue(defaultPrefs.bookFiles)
+            assertTrue(defaultPrefs.audio)
+            assertTrue(defaultPrefs.places)
+            assertTrue(defaultPrefs.sessions)
+            assertTrue(defaultPrefs.lastingtales)
+            assertEquals(!BuildConfig.EREADER_BUILD, defaultPrefs.theme)
+
+            val legacyV1 = File(cacheDir, "dropbox_v1_${UUID.randomUUID()}.json")
+            try {
+                legacyV1.writeText(
+                    """{"version":1,"connected":true,"refresh_token":"plain:tok1","prefs":{"book_files":false,"custom_columns":false}}""",
+                    Charsets.UTF_8,
+                )
+                val migrated = DropboxSyncStore(target, legacyV1).load()
+                assertTrue(migrated.prefs.bookFiles)
+                assertTrue(migrated.prefs.audio)
+                assertTrue(migrated.prefs.lastingtales)
+                assertFalse(migrated.prefs.customColumns)
+            } finally {
+                legacyV1.delete()
+            }
+
+            // 6. Multi-step offline place fast-forward via Place.history + audio path validation.
+            val r1 = "1".repeat(64)
+            val r2 = "2".repeat(64)
+            val r3 = "3".repeat(64)
+            val localPlace = LanPlace(SourcePosition(1u, 0u), r1, null, null, emptyList())
+            val multiStepRemote = LanPlace(SourcePosition(4u, 20u), r3, r2, null, listOf(r1, r2))
+            assertEquals(LanPlaceChange.Apply, comparePlaces(localPlace, multiStepRemote))
+            assertTrue(isValidAudioRelPath("native/0.mp3"))
+            assertTrue(isValidAudioRelPath("native/0.json"))
+            assertTrue(isValidAudioRelPath("profiles/0123456789abcdef.json"))
+            assertTrue(isValidAudioRelPath("imported-voice.json"))
+            assertFalse(isValidAudioRelPath("../secret.mp3"))
+            assertFalse(isValidAudioRelPath("evil/0.mp3"))
+
+            // 7. Monotonic session merge preserves pageTurns & returns 0 on idempotent replay.
+            val dbName = "sync_monotonic_${UUID.randomUUID()}.db"
+            val statsStore = ReadingStatsStore(target, dbName)
+            try {
+                val baseRec = ReadingSessionRecord(
+                    id = "s-mono-1", bookId = bookId, bookTitle = "雾渡", korean = false,
+                    dayEpoch = 20_500L, startedMs = 1_770_000_000_000L, endedMs = 1_770_000_120_000L,
+                    seconds = 120, chars = 400, pageTurns = 12,
+                )
+                assertEquals(1, statsStore.mergeSessions(listOf(baseRec)))
+                // Desktop sync sends pageTurns = 0 and larger seconds/chars; pageTurns=12 must NOT be lost!
+                val desktopRec = baseRec.copy(seconds = 180, chars = 650, pageTurns = 0, endedMs = 1_770_000_180_000L)
+                assertEquals(1, statsStore.mergeSessions(listOf(desktopRec)))
+                val merged = statsStore.allSessions().single { it.id == "s-mono-1" }
+                assertEquals(180, merged.seconds)
+                assertEquals(650, merged.chars)
+                assertEquals(12, merged.pageTurns)
+                assertEquals(0, statsStore.mergeSessions(listOf(desktopRec)))
+            } finally {
+                statsStore.close()
+                target.deleteDatabase(dbName)
+            }
         } finally {
             tempFile.delete()
         }

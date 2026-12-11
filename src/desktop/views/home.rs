@@ -238,6 +238,12 @@ fn render_hero_card(
                         )
                         .child(
                             div()
+                                .when_some(
+                                    (!book.korean)
+                                        .then(|| app.chinese_ui_font_family())
+                                        .flatten(),
+                                    |d, f| d.font_family(f),
+                                )
                                 .text_size(gpui::rems(22.0 / 16.0))
                                 .line_height(th.sz(28.0))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -874,6 +880,12 @@ fn render_recent_shelf(
                         .gap(px(2.0))
                         .child(
                             div()
+                                .when_some(
+                                    (!book.korean)
+                                        .then(|| app.chinese_ui_font_family())
+                                        .flatten(),
+                                    |d, f| d.font_family(f),
+                                )
                                 .w(px(card_w))
                                 .text_size(gpui::rems(13.0 / 16.0))
                                 .font_weight(FontWeight::MEDIUM)

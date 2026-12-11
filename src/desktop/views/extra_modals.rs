@@ -578,11 +578,13 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         };
                     let prefs = peer.prefs;
                     let id0 = peer.id.clone();
+                    let id_au = peer.id.clone();
                     let id1 = peer.id.clone();
                     let id2 = peer.id.clone();
                     let id3 = peer.id.clone();
                     let id4 = peer.id.clone();
                     let id5 = peer.id.clone();
+                    let id_lt = peer.id.clone();
 
                     peers_card = peers_card.child(
                         div()
@@ -660,6 +662,21 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     )
                                     .child(
                                         pref_chip(
+                                            "pp-au",
+                                            "Audio",
+                                            "Sync DuChinese native audio and cached TTS clips",
+                                            prefs.audio,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                let mut np = prefs;
+                                                np.audio = !np.audio;
+                                                this.update_lan_peer_prefs(id_au.clone(), np, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        pref_chip(
                                             "pp-pl",
                                             "Positions",
                                             "Sync chapter & page reading positions bidirectionally",
@@ -722,7 +739,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         pref_chip(
                                             "pp-st",
                                             "Settings",
-                                            "Sync reader theme, typography, and direction",
+                                            "Sync reader theme, typography, layout, dictionaries & goals",
                                             prefs.theme && prefs.typography,
                                         )
                                         .on_click(
@@ -732,7 +749,25 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                 np.theme = next;
                                                 np.typography = next;
                                                 np.direction = next;
+                                                np.dict_order = next;
+                                                np.dict_enabled = next;
+                                                np.tracker = next;
                                                 this.update_lan_peer_prefs(id5.clone(), np, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        pref_chip(
+                                            "pp-lt",
+                                            "LastingTales",
+                                            "Sync LastingTales book links, offsets & settings",
+                                            prefs.lastingtales,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                let mut np = prefs;
+                                                np.lastingtales = !np.lastingtales;
+                                                this.update_lan_peer_prefs(id_lt.clone(), np, cx);
                                             }),
                                         ),
                                     ),
@@ -901,6 +936,32 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         SyncTab::Dropbox => {
             let connected = is_dropbox_connected();
             let (_, device_name) = load_dropbox_status();
+            let dcfg = app.dropbox_config.clone();
+            let dprefs = dcfg.prefs;
+            let dbx_chip = |cid: &'static str, lbl: &'static str, desc: &'static str, on: bool| {
+                div()
+                    .id(cid)
+                    .px(px(8.0))
+                    .py(px(3.5))
+                    .rounded(px(6.0))
+                    .bg(if on {
+                        with_alpha(th.mauve, if th.dark { 0.22 } else { 0.14 })
+                    } else {
+                        th.base
+                    })
+                    .border_1()
+                    .border_color(if on { th.mauve } else { th.hairline })
+                    .cursor(CursorStyle::PointingHand)
+                    .tooltip(tip(desc, th.dark))
+                    .text_size(gpui::rems(11.0 / 16.0))
+                    .font_weight(if on {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if on { th.mauve_ink } else { th.muted })
+                    .child(lbl)
+            };
             div().flex().flex_col().gap(px(16.0)).child(
                 card(th)
                     .p(px(20.0))
@@ -926,7 +987,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                             .line_height(th.sz(20.0))
                             .text_color(th.subtext1)
                             .child(format!(
-                                "Device name: {device_name}. Dropbox sync writes your device state JSON to its own App Folder (/devices/) using OAuth 2.0 PKCE with refresh tokens stored in OS credential storage (DPAPI / Keychain / Secret Service)."
+                                "Device name: {device_name}. Syncs your complete library automatically — books, DuChinese & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
                             )),
                     )
                     .when_some(app.dropbox_status.clone(), |d, st| {
@@ -988,7 +1049,155 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     })),
                                 )
                             }),
-                    ),
+                    )
+                    .when(connected, |d| {
+                        d.child(
+                            div()
+                                .pt(px(8.0))
+                                .border_t_1()
+                                .border_color(th.hairline)
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(kicker("WHAT TO SYNC (ALL ON BY DEFAULT)", th.muted))
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-auto",
+                                                if dcfg.auto_sync { "Auto-sync: On" } else { "Auto-sync: Off" },
+                                                "Automatically sync with Dropbox on startup and periodically in the background",
+                                                dcfg.auto_sync,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_dropbox_auto_sync(!dcfg.auto_sync, cx);
+                                            })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-p-bk",
+                                                "Books",
+                                                "Automatically upload and download EPUB/TXT book files",
+                                                dprefs.book_files,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut np = dprefs;
+                                                np.book_files = !np.book_files;
+                                                this.update_dropbox_prefs(np, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-p-au",
+                                                "Audio",
+                                                "Sync DuChinese native narration and cached TTS audio",
+                                                dprefs.audio,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut np = dprefs;
+                                                np.audio = !np.audio;
+                                                this.update_dropbox_prefs(np, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-p-pl",
+                                                "Positions",
+                                                "Sync reading positions across devices",
+                                                dprefs.places,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut np = dprefs;
+                                                np.places = !np.places;
+                                                this.update_dropbox_prefs(np, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-p-ss",
+                                                "Stats",
+                                                "Sync reading & listening sessions, streaks, and daily totals",
+                                                dprefs.sessions,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut np = dprefs;
+                                                np.sessions = !np.sessions;
+                                                this.update_dropbox_prefs(np, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-p-sv",
+                                                "Saved",
+                                                "Sync bookmarks, highlights, and saved notes",
+                                                dprefs.saved_items,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut np = dprefs;
+                                                np.saved_items = !np.saved_items;
+                                                this.update_dropbox_prefs(np, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-p-vc",
+                                                "Vocabulary",
+                                                "Sync known words, lookups, word lists, and read books",
+                                                dprefs.vocabulary,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut np = dprefs;
+                                                np.vocabulary = !np.vocabulary;
+                                                this.update_dropbox_prefs(np, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-p-st",
+                                                "Settings",
+                                                "Sync reader theme, typography, layout, dictionaries, columns & goals",
+                                                dprefs.theme && dprefs.typography,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut np = dprefs;
+                                                let next = !(np.theme && np.typography);
+                                                np.theme = next;
+                                                np.typography = next;
+                                                np.direction = next;
+                                                np.dict_order = next;
+                                                np.dict_enabled = next;
+                                                np.tracker = next;
+                                                np.custom_columns = next;
+                                                np.skip_hapax = next;
+                                                np.shelf = next;
+                                                this.update_dropbox_prefs(np, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            dbx_chip(
+                                                "dbx-p-lt",
+                                                "LastingTales",
+                                                "Sync LastingTales book links, chapter offsets & settings",
+                                                dprefs.lastingtales,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut np = dprefs;
+                                                np.lastingtales = !np.lastingtales;
+                                                this.update_dropbox_prefs(np, cx);
+                                            })),
+                                        ),
+                                ),
+                        )
+                    }),
             )
             .when(!app.sync_conflicts.is_empty(), |root| {
                 let mut ccard = card(th)
@@ -1032,9 +1241,9 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                             .text_color(th.muted)
                                             .child(format!(
                                                 "Desktop Ch. {} vs. {} Ch. {}",
-                                                conf.local_chapter + 1,
+                                                conf.local_chapter,
                                                 conf.source_device,
-                                                conf.remote_chapter + 1
+                                                conf.remote_chapter
                                             )),
                                     ),
                             )

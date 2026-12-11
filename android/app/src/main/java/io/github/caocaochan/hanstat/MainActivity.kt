@@ -39,9 +39,11 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -108,6 +110,9 @@ internal class MainActivity : ComponentActivity() {
         setContent {
             var showEarlyNotice by rememberSaveable { mutableStateOf(!noticeSeen) }
             var appearance by rememberSaveable { mutableStateOf(Appearance.System) }
+            var uiScale by rememberSaveable {
+                mutableFloatStateOf(readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 1.50f))
+            }
             var tapToToggle by remember { mutableStateOf(false) }
             var defaultVertical by remember { mutableStateOf(false) }
             var readingGoal by remember { mutableIntStateOf(25) }
@@ -125,11 +130,12 @@ internal class MainActivity : ComponentActivity() {
                 tapToToggle = savedToggle
                 shortcuts = savedShortcuts
                 appearance = savedAppearance
+                uiScale = readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 1.50f)
                 defaultVertical = readerPreferences.getBoolean("default_vertical", false)
                 readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(0, 600)
                 showSamples = readerPreferences.getBoolean("show_sample_books", false)
             }
-            YeduTheme(appearance, offlineLibrary.einkSettings) {
+            YeduTheme(appearance, offlineLibrary.einkSettings, uiScale) {
                 val dark = LocalYedu.current.dark
                 SideEffect {
                     insets.apply {
@@ -151,6 +157,12 @@ internal class MainActivity : ComponentActivity() {
                     onAppearance = {
                         appearance = it
                         readerPreferences.edit { putString("app_appearance", it.name) }
+                    },
+                    uiScale = uiScale,
+                    onUiScale = { next ->
+                        val clamped = (kotlin.math.round(next * 20f) / 20f).coerceIn(0.75f, 1.50f)
+                        uiScale = clamped
+                        readerPreferences.edit { putFloat("ui_scale", clamped) }
                     },
                     tapToToggle = tapToToggle,
                     defaultVertical = defaultVertical,
@@ -228,6 +240,8 @@ private fun YeduApp(
     offlineLibrary: OfflineLibraryModel,
     appearance: Appearance,
     onAppearance: (Appearance) -> Unit,
+    uiScale: Float,
+    onUiScale: (Float) -> Unit,
     tapToToggle: Boolean,
     onTapToToggle: (Boolean) -> Unit,
     defaultVertical: Boolean,
@@ -499,6 +513,12 @@ private fun YeduApp(
                 if (imported == null) {
                     read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _, _ -> }, null, {})
                 } else {
+                    DisposableEffect(imported.id) {
+                        offlineLibrary.dropbox.setActiveReaderBook(imported.id)
+                        onDispose {
+                            offlineLibrary.dropbox.setActiveReaderBook(null)
+                        }
+                    }
                     OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, offlineLibrary.settingsVersion, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
                         offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
                     }) { session, position, move, save, display, changeDisplay ->
@@ -831,7 +851,10 @@ private fun YeduApp(
                                         StatsScreen(statsPage, { statsPage = it }, visibleLibrary.books, offlineLibrary, readingGoal, openBook)
                                     }
                                     Destination.Settings -> SettingsPreview(
-                                        appearance, onAppearance,
+                                        appearance = appearance,
+                                        onAppearance = onAppearance,
+                                        uiScale = uiScale,
+                                        onUiScale = onUiScale,
                                         onSync = { detail = DetailScreen.Sync },
                                         onDropbox = { detail = DetailScreen.Dropbox },
                                         onUpdates = { detail = DetailScreen.Updates },

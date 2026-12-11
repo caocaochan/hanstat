@@ -78,6 +78,7 @@ private val coverCache = object : LruCache<String, ImageBitmap>(
 internal enum class Glyph(val code: String) {
     Home("\ue2c2"), Books("\ue758"), Vocabulary("\ue0f8"), Settings("\ue270"),
     Back("\ue058"), Next("\ue13a"), Previous("\ue138"), Search("\ue30c"),
+    CaretDown("\ue136"), CaretUp("\ue13c"),
     Open("\ue0e6"), Add("\ue3d4"), Sync("\ue036"), Contents("\ue2f0"),
     Play("\ue3d0"), Pause("\ue39e"), Bookmark("\ue0e4"), Today("\ue10a"),
     Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
@@ -191,11 +192,12 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
             // line per word, at most three, and shrink until it fits. CJK titles break anywhere.
             val cjk = book.title.any { it.code >= 0x2E80 }
             val words = book.title.split(' ', '-', '_').count { it.isNotEmpty() }
+            val coverFont = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif
             Text(
                 book.title,
                 Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 13.dp),
                 color = if (BuildConfig.EREADER_BUILD) p.text else Color(0xFFF9E2AF),
-                style = TextStyle(fontFamily = FontFamily.Serif, fontSize = 17.sp, lineHeight = 1.12.em),
+                style = TextStyle(fontFamily = coverFont, fontSize = 17.sp, lineHeight = 1.12.em),
                 maxLines = if (cjk) 2 else words.coerceIn(1, 3),
                 overflow = TextOverflow.Ellipsis,
                 autoSize = if (cjk) null else TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 17.sp, stepSize = 0.5.sp),
@@ -236,6 +238,7 @@ internal fun ActionRow(
     detail: String? = null,
     glyph: Glyph? = null,
     showChevron: Boolean = true,
+    titleFontFamily: FontFamily? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
@@ -252,7 +255,14 @@ internal fun ActionRow(
     ) {
         if (glyph != null) Symbol(glyph, p.accent, if (compact) 18 else 21)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                title,
+                style = if (titleFontFamily != null) {
+                    MaterialTheme.typography.titleSmall.copy(fontFamily = titleFontFamily)
+                } else {
+                    MaterialTheme.typography.titleSmall
+                },
+            )
             if (detail != null) Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
         if (showChevron && onClick != null) Symbol(Glyph.Next, p.muted, if (compact) 15 else 17)

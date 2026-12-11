@@ -275,6 +275,61 @@ impl OpenBook {
             .unwrap_or_else(|| self.book_total_chars())
     }
 
+    /// Counted characters (Han or Hangul, excluding uncounted author notes) for every chapter,
+    /// computing lazy unloaded EPUB chapters on demand without mutating `self`.
+    pub fn compute_all_chapter_char_counts(&self) -> Vec<usize> {
+        let mut sheets = SheetCache::default();
+        self.chapters
+            .iter()
+            .map(|ch| {
+                if ch.loaded || ch.char_count > 0 {
+                    ch.char_count
+                } else if let (Some(epub), Some(href)) =
+                    (self.epub.as_deref(), ch.spine_href.as_deref())
+                {
+                    let dom = hanstat_reading_core::tree::build(epub, href, &mut sheets);
+                    dom.chars
+                        .iter()
+                        .enumerate()
+                        .filter(|&(idx, &c)| dom.counts_at(idx as u32, c))
+                        .count()
+                } else {
+                    ch.char_count
+                }
+            })
+            .collect()
+    }
+
+    /// Format the book's table of contents including per-chapter character counts
+    /// (matching Android `ReaderContents::copyToc`).
+    pub fn format_toc_with_counts(&self, counts: &[usize]) -> String {
+        let unit = if self.korean { "syl" } else { "chars" };
+        let mut out = String::new();
+        out.push_str(self.title.trim());
+        out.push('\n');
+        if self.toc.is_empty() {
+            for (idx, ch) in self.chapters.iter().enumerate() {
+                out.push_str(&ch.label);
+                if let Some(&n) = counts.get(idx).filter(|&&n| n > 0) {
+                    out.push_str(&format!(" ({} {unit})", fmt_int(n as u64)));
+                }
+                out.push('\n');
+            }
+        } else {
+            for entry in self.toc.iter() {
+                for _ in 0..entry.depth.min(4) {
+                    out.push_str("  ");
+                }
+                out.push_str(&entry.label);
+                if let Some(&n) = counts.get(entry.spine).filter(|&&n| n > 0) {
+                    out.push_str(&format!(" ({} {unit})", fmt_int(n as u64)));
+                }
+                out.push('\n');
+            }
+        }
+        out.trim_end().to_owned()
+    }
+
     /// Resolve which `self.toc` entry is active for chapter index `ch_idx`.
     /// Prefers the first exact `spine == ch_idx` match; otherwise returns the
     /// enclosing TOC entry (the last entry with the largest `spine < ch_idx`),
@@ -817,6 +872,7 @@ impl YeduStore {
             st.set_goal(today, minutes, chars);
         });
         let _ = rs::save();
+        crate::sync_backend::touch_sync_settings(&["tracker"]);
         self.refresh_reading_summary();
     }
 
