@@ -328,6 +328,7 @@ impl Manifest {
 
 struct LoadedDict {
     korean: bool,
+    id_hash: u64,
     meta: DictMeta,
     enabled: bool,
     keys_bloom: Option<Bloom>,
@@ -360,8 +361,10 @@ impl LoadedDict {
         let freq_bloom = fs::read(dir.join("freq.bloom"))
             .ok()
             .and_then(|b| Bloom::from_bytes(&b));
+        let id_hash = key_hash(&meta.id);
         let mut dict = Self {
             korean: false,
+            id_hash,
             meta,
             enabled,
             keys_bloom,
@@ -580,15 +583,15 @@ struct RawTermHit<'a> {
 
 struct GlossBlockCache {
     cap: usize,
-    map: HashMap<(String, u32), Arc<Vec<u8>>>,
-    order: VecDeque<(String, u32)>,
+    map: FxHashMap<(u64, u32), Arc<Vec<u8>>>,
+    order: VecDeque<(u64, u32)>,
 }
 
 impl GlossBlockCache {
     fn new() -> Self {
         Self {
             cap: GLOSS_BLOCK_CACHE_CAP,
-            map: HashMap::with_capacity(GLOSS_BLOCK_CACHE_CAP),
+            map: FxHashMap::with_capacity_and_hasher(GLOSS_BLOCK_CACHE_CAP, Default::default()),
             order: VecDeque::with_capacity(GLOSS_BLOCK_CACHE_CAP),
         }
     }
@@ -604,14 +607,20 @@ impl GlossBlockCache {
         }
     }
 
-    fn get(&self, dict_id: &str, block_idx: u32) -> Option<Arc<Vec<u8>>> {
-        self.map
-            .get(&(dict_id.to_string(), block_idx))
-            .map(Arc::clone)
+    fn get(&mut self, id_hash: u64, block_idx: u32) -> Option<Arc<Vec<u8>>> {
+        let key = (id_hash, block_idx);
+        let hit = self.map.get(&key).map(Arc::clone)?;
+        if self.order.back() != Some(&key)
+            && let Some(pos) = self.order.iter().position(|k| *k == key)
+        {
+            self.order.remove(pos);
+            self.order.push_back(key);
+        }
+        Some(hit)
     }
 
-    fn insert(&mut self, dict_id: String, block_idx: u32, data: Arc<Vec<u8>>) {
-        let key = (dict_id, block_idx);
+    fn insert(&mut self, id_hash: u64, block_idx: u32, data: Arc<Vec<u8>>) {
+        let key = (id_hash, block_idx);
         if self.map.contains_key(&key) {
             return;
         }
@@ -622,13 +631,14 @@ impl GlossBlockCache {
                 break;
             }
         }
-        self.order.push_back(key.clone());
+        self.order.push_back(key);
         self.map.insert(key, data);
     }
 
     fn evict_dict(&mut self, dict_id: &str) {
-        self.map.retain(|(id, _), _| id != dict_id);
-        self.order.retain(|(id, _)| id != dict_id);
+        let target = key_hash(dict_id);
+        self.map.retain(|&(id, _), _| id != target);
+        self.order.retain(|&(id, _)| id != target);
     }
 }
 
@@ -1001,14 +1011,14 @@ impl DictionaryEngine {
 impl DictionaryEngine {
     /// A glossary block, from the shared cache or decoded now.
     fn gloss_block(&self, dict: &LoadedDict, block: u32) -> Arc<Vec<u8>> {
-        if let Some(cached) = self.block_cache.lock().unwrap().get(&dict.meta.id, block) {
+        if let Some(cached) = self.block_cache.lock().unwrap().get(dict.id_hash, block) {
             return cached;
         }
         let decoded = Arc::new(dict.read_gloss_block(block).unwrap_or_default());
         self.block_cache
             .lock()
             .unwrap()
-            .insert(dict.meta.id.clone(), block, Arc::clone(&decoded));
+            .insert(dict.id_hash, block, Arc::clone(&decoded));
         decoded
     }
 
@@ -1031,7 +1041,42 @@ impl DictionaryEngine {
         // The longest Korean headword and its endings (공부하셨겠습니다 is
         // 공부하다 and 4 more), as on the desktop.
         let window = (max_probe + KO_EXTRA).min(KO_MAX_SCAN);
-        let chars: Vec<char> = text.chars().take(window).collect();
+        let chars: Vec<char> = text
+            .chars()
+            .take(window)
+            .enumerate()
+            .take_while(|&(i, c)| {
+                i == 0
+                    || !matches!(
+                        c,
+                        '\n' | '\r'
+                            | '.'
+                            | '!'
+                            | '?'
+                            | ','
+                            | ';'
+                            | ':'
+                            | '。'
+                            | '！'
+                            | '？'
+                            | '…'
+                            | '“'
+                            | '”'
+                            | '‘'
+                            | '’'
+                            | '"'
+                            | '('
+                            | ')'
+                            | '['
+                            | ']'
+                            | '「'
+                            | '」'
+                            | '『'
+                            | '』'
+                    )
+            })
+            .map(|(_, c)| c)
+            .collect();
         let text: String = chars.iter().collect();
         let mut jamo = Vec::with_capacity(chars.len() * 3);
         // Where each character ends in jamo and in the UTF-8.
@@ -1192,6 +1237,49 @@ impl DictionaryEngine {
             let mut form_scan = true;
             for item in group {
                 let version = guard[item.dict_pos].meta.version;
+                let gloss_ref = || GlossRef {
+                    dictionary_id: item.dict_id.to_string(),
+                    block: item.gloss_block,
+                    offset: item.gloss_off,
+                    len: item.gloss_len,
+                };
+                // Truly lazy deferred senses: skip zstd decompression and JSON
+                // parsing completely once past the initial eager screen.
+                if version >= STORE_VERSION_V2 && styled_lines() && styled >= EAGER_STYLED_SENSES {
+                    if item.gloss_len <= 2 {
+                        continue;
+                    }
+                    if forms.is_empty() && form_scan {
+                        form_scan = false;
+                        let raw_block = local_blocks
+                            .entry((item.dict_pos, item.gloss_block))
+                            .or_insert_with(|| {
+                                self.gloss_block(&guard[item.dict_pos], item.gloss_block)
+                            });
+                        let start = item.gloss_off as usize;
+                        let end = start.saturating_add(item.gloss_len as usize);
+                        if let Some(slice) = raw_block.get(start..end)
+                            && crate::gloss::may_have_form_pills(slice)
+                        {
+                            forms.extend(crate::gloss::take_forms(&mut crate::gloss::gloss_lines(
+                                slice,
+                                Some(&guard[item.dict_pos].sheet),
+                            )));
+                        }
+                    }
+                    styled += 1;
+                    senses.push(DictSense {
+                        dictionary_id: item.dict_id.to_string(),
+                        dictionary_title: item.dict_title.to_string(),
+                        reading: item.reading.to_string(),
+                        tags: item.tags.to_string(),
+                        glosses: Vec::new(),
+                        lines: Vec::new(),
+                        score: item.score,
+                        deferred: Some(gloss_ref()),
+                    });
+                    continue;
+                }
                 let raw_block = local_blocks
                     .entry((item.dict_pos, item.gloss_block))
                     .or_insert_with(|| self.gloss_block(&guard[item.dict_pos], item.gloss_block));
@@ -1203,17 +1291,11 @@ impl DictionaryEngine {
                     .get(start..end)
                     .map(|slice| {
                         if version >= STORE_VERSION_V2 {
-                            let gloss_ref = || GlossRef {
-                                dictionary_id: item.dict_id.to_string(),
-                                block: item.gloss_block,
-                                offset: item.gloss_off,
-                                len: item.gloss_len,
-                            };
                             if !styled_lines() {
-                            } else if styled < EAGER_STYLED_SENSES {
-                                // Lines in closed folds (examples) stay here
-                                // until the popup opens one.
-                                let mut all = crate::gloss::gloss_lines(
+                                extract_gloss_lines(slice)
+                            } else {
+                                // Single JSON parse for both styled lines and plain glosses.
+                                let (mut all, plain) = crate::gloss::gloss_lines_with_plain(
                                     slice,
                                     Some(&guard[item.dict_pos].sheet),
                                 );
@@ -1223,22 +1305,8 @@ impl DictionaryEngine {
                                 if !whole {
                                     deferred = Some(gloss_ref());
                                 }
-                            } else {
-                                if forms.is_empty()
-                                    && form_scan
-                                    && crate::gloss::may_have_form_pills(slice)
-                                {
-                                    form_scan = false;
-                                    forms.extend(crate::gloss::take_forms(
-                                        &mut crate::gloss::gloss_lines(
-                                            slice,
-                                            Some(&guard[item.dict_pos].sheet),
-                                        ),
-                                    ));
-                                }
-                                deferred = Some(gloss_ref());
+                                plain
                             }
-                            extract_gloss_lines(slice)
                         } else {
                             std::str::from_utf8(slice)
                                 .map(|s| {
@@ -1258,7 +1326,7 @@ impl DictionaryEngine {
                     glosses.remove(0);
                     forms.extend(found);
                 }
-                if glosses.is_empty() {
+                if glosses.is_empty() && lines.is_empty() {
                     continue;
                 }
                 styled += 1;
@@ -3396,7 +3464,15 @@ mod tests {
             };
             assert_eq!(lines.len(), 1, "sense {i}");
             assert!(lines[0].spans[0].bold, "sense {i} keeps its look");
-            assert_eq!(lines[0].spans[0].text, sense.glosses[0]);
+            assert_eq!(lines[0].spans[0].text, format!("sense {i}"));
+            if i < EAGER_STYLED_SENSES {
+                assert_eq!(lines[0].spans[0].text, sense.glosses[0]);
+            } else {
+                assert!(
+                    sense.glosses.is_empty(),
+                    "deferred sense {i} skips eager plain parse"
+                );
+            }
         }
         let mut gone = senses[EAGER_STYLED_SENSES].deferred.clone().unwrap();
         gone.dictionary_id = "missing".into();

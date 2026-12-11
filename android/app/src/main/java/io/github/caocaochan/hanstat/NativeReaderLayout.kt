@@ -58,6 +58,8 @@ internal data class NativeTextLine(
      */
     val squeezeStarts: IntArray? = null,
     val squeezeShift: FloatArray? = null,
+    /** Uniform justification gap in px per piece for batched CJK/Hangul `drawText`, or null. */
+    val pieceGaps: FloatArray? = null,
     val italic: Boolean = false,
     /** The book's CSS opacity for this line's text. */
     val alpha: Float = 1f,
@@ -99,10 +101,13 @@ internal data class NativeTextLine(
         if (rangeEnd <= rangeStart) return
         val starts = squeezeStarts
         val shifts = squeezeShift
+        val gaps = pieceGaps
         if (starts == null || shifts == null) {
             canvas.drawText(text, rangeStart, rangeEnd, x + charOffsets[rangeStart], baselineY, paint)
             return
         }
+        val baseLs = paint.letterSpacing
+        var lsChanged = false
         for (k in starts.indices) {
             val ps = starts[k]
             val pe = if (k + 1 < starts.size) starts[k + 1] else text.length
@@ -112,8 +117,22 @@ internal data class NativeTextLine(
             val e = minOf(pe, rangeEnd)
             if (e > s) {
                 val shift = if (s == ps) shifts[k] else 0f
+                val gap = if (gaps != null && e - s > 1) gaps[k] else 0f
+                if (gap != 0f) {
+                    val textSize = paint.textSize
+                    if (textSize > 0f) {
+                        paint.letterSpacing = baseLs + gap / textSize
+                        lsChanged = true
+                    }
+                } else if (lsChanged) {
+                    paint.letterSpacing = baseLs
+                    lsChanged = false
+                }
                 canvas.drawText(text, s, e, x + charOffsets[s] - shift, baselineY, paint)
             }
+        }
+        if (lsChanged) {
+            paint.letterSpacing = baseLs
         }
     }
 }
@@ -1086,6 +1105,7 @@ internal object NativeReaderLayoutEngine {
                 val baselineOffset: Float,
                 val squeezeStarts: IntArray?,
                 val squeezeShift: FloatArray?,
+                val pieceGaps: FloatArray?,
                 val runs: List<NativeStyleRun>?,
             )
 
@@ -1158,6 +1178,7 @@ internal object NativeReaderLayoutEngine {
                         baselineOffset = baselineOffset,
                         squeezeStarts = cl.squeezeStarts,
                         squeezeShift = cl.squeezeShift,
+                        pieceGaps = cl.pieceGaps,
                         runs = lineRuns,
                     ),
                 )
@@ -1240,6 +1261,7 @@ internal object NativeReaderLayoutEngine {
                         charOffsets = pl.offsets,
                         squeezeStarts = pl.squeezeStarts,
                         squeezeShift = pl.squeezeShift,
+                        pieceGaps = pl.pieceGaps,
                         italic = look.italic,
                         alpha = look.opacity,
                         letterSpacing = look.letterSpacing,

@@ -149,6 +149,10 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+}
+
 val repoDir = rootProject.layout.projectDirectory.dir("..")
 val localNdkDir = rootProject.layout.projectDirectory.dir(".tooling/android-ndk-r30").asFile
 val resolvedNdkPath = providers.environmentVariable("YEDU_ANDROID_NDK").orElse(
@@ -257,6 +261,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.core:core-ktx:1.19.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // CameraX, ZXing QR scanning, and Kiwi native morphology ship only in the standard flavor;
     // the ereader flavor strips them for smaller APKs and lower RAM on E-Ink hardware.
     "standardImplementation"("androidx.camera:camera-camera2:1.7.0")

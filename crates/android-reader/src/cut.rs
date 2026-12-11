@@ -104,9 +104,7 @@ impl ChineseCutter {
     /// `offset` of `text`: desktop `Words::word_around`, for the popup's
     /// entry of a word no dictionary has. `None` off Han text.
     pub fn word_around(&self, text: String, offset: u32) -> Option<BookWord> {
-        let run = han_runs(&text)
-            .into_iter()
-            .find(|(r, at)| offset >= *at && offset < at + r.encode_utf16().count() as u32)?;
+        let run = han_run_at(&text, offset)?;
         self.words(&[run])
             .into_iter()
             .find(|(s, e, _)| offset >= *s && offset < *e)
@@ -120,6 +118,31 @@ pub struct BookWord {
     pub start: u32,
     pub end: u32,
     pub word: String,
+}
+
+/// Only the single Han run containing UTF-16 `offset`, stopping as soon as it ends.
+fn han_run_at(text: &str, offset: u32) -> Option<(&str, u32)> {
+    let mut u16_pos = 0u32;
+    let mut start: Option<(usize, u32)> = None;
+    for (b, c) in text.char_indices() {
+        let next_u16 = u16_pos + c.len_utf16() as u32;
+        if is_han(c) {
+            start.get_or_insert((b, u16_pos));
+        } else if let Some((sb, su)) = start.take() {
+            if offset >= su && offset < u16_pos {
+                return Some((&text[sb..b], su));
+            }
+            if u16_pos > offset {
+                return None;
+            }
+        } else if u16_pos > offset {
+            return None;
+        }
+        u16_pos = next_u16;
+    }
+    start
+        .filter(|&(_, su)| offset >= su && offset < u16_pos)
+        .map(|(sb, su)| (&text[sb..], su))
 }
 
 /// The Han runs of `text` with their UTF-16 start.

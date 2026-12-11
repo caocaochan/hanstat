@@ -1,7 +1,7 @@
 use crate::ReaderBook;
 use hanstat_reading_core::chars::{is_han, is_hangul_syllable};
 use hanstat_reading_core::pinyin;
-use hanstat_reading_core::script::{fold_s2t, fold_t2s};
+use hanstat_reading_core::script::{fold_s2t, fold_t2s, fold_t2s_char};
 use hanstat_reading_core::vocab::{self, Curriculum};
 use jieba_rs::Jieba;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -252,6 +252,11 @@ pub fn pinyin_tone_spans(reading: String, headword: String) -> Vec<PinyinToneSpa
 }
 
 #[uniffi::export]
+pub fn warm_vocab_tables() {
+    vocab::warm_tables();
+}
+
+#[uniffi::export]
 pub fn word_level_badges(word: String, korean: bool) -> Vec<String> {
     vocab::word_level_badges(&word, korean)
 }
@@ -305,7 +310,37 @@ pub struct VocabMatcher {
     pub(crate) seg_user_zh: Vec<String>,
     pub(crate) seg_user_ko: Vec<String>,
     pub(crate) seg_known_zh: Vec<String>,
+    seg_digest: String,
     pub(crate) skip_hapax: bool,
+}
+
+fn compute_segmentation_digest(
+    seg_user_zh: &[String],
+    seg_known_zh: &[String],
+    seg_user_ko: &[String],
+) -> String {
+    fn clean(words: &[String]) -> Vec<&str> {
+        let mut out: Vec<&str> = words
+            .iter()
+            .map(|w| w.trim())
+            .filter(|w| !w.is_empty())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+    let user = clean(seg_user_zh);
+    let known = clean(seg_known_zh);
+    let korean = clean(seg_user_ko);
+    let mut buf = Vec::new();
+    for list in [&user, &known, &korean] {
+        buf.extend_from_slice(&(list.len() as u64).to_le_bytes());
+        for w in list {
+            buf.extend_from_slice(&(w.len() as u64).to_le_bytes());
+            buf.extend_from_slice(w.as_bytes());
+        }
+    }
+    format!("{:016x}", hanstat_reading_core::xxh64::xxh64(&buf, 0))
 }
 
 #[uniffi::export]
@@ -520,6 +555,8 @@ impl VocabMatcher {
             .map(|w| w.trim().to_owned())
             .filter(|k| !k.is_empty())
             .collect();
+        let seg_digest =
+            compute_segmentation_digest(&input.names_zh, &input.list_words_zh, &input.names_ko);
         Arc::new(Self {
             learned_zh,
             learned_ko,
@@ -540,6 +577,7 @@ impl VocabMatcher {
             seg_user_zh: input.names_zh.clone(),
             seg_user_ko: input.names_ko.clone(),
             seg_known_zh: input.list_words_zh.clone(),
+            seg_digest,
             skip_hapax: input.skip_hapax,
         })
     }
@@ -549,28 +587,7 @@ impl VocabMatcher {
     /// the Korean names (Kiwi user words), as a short hex digest for cache
     /// keys. Changing any of them changes the counts.
     pub fn segmentation_digest(&self) -> String {
-        fn clean(words: &[String]) -> Vec<&str> {
-            let mut out: Vec<&str> = words
-                .iter()
-                .map(|w| w.trim())
-                .filter(|w| !w.is_empty())
-                .collect();
-            out.sort_unstable();
-            out.dedup();
-            out
-        }
-        let user = clean(&self.seg_user_zh);
-        let known = clean(&self.seg_known_zh);
-        let korean = clean(&self.seg_user_ko);
-        let mut buf = Vec::new();
-        for list in [&user, &known, &korean] {
-            buf.extend_from_slice(&(list.len() as u64).to_le_bytes());
-            for w in list {
-                buf.extend_from_slice(&(w.len() as u64).to_le_bytes());
-                buf.extend_from_slice(w.as_bytes());
-            }
-        }
-        format!("{:016x}", hanstat_reading_core::xxh64::xxh64(&buf, 0))
+        self.seg_digest.clone()
     }
 
     pub fn known_word_count(&self, korean: bool) -> u32 {
@@ -833,13 +850,7 @@ impl VocabMatcher {
         if orig_chars.is_empty() {
             return Vec::new();
         }
-        let folded: String = orig_chars
-            .iter()
-            .map(|&(_, c)| {
-                let s = fold_t2s(&c.to_string());
-                s.chars().next().unwrap_or(c)
-            })
-            .collect();
+        let folded: String = orig_chars.iter().map(|&(_, c)| fold_t2s_char(c)).collect();
         let raw_tokens = JIEBA.cut(&folded, false);
 
         // Map token char counts back onto original string byte spans.

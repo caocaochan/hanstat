@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026.12.11.07] - 2026-12-11
+
+### Performance
+
+- **120 Hz Android reader rendering & hardware layer caching (Android standard & e-reader).** Added hardware `RenderNode` caching in `NativePageView` (6-page LRU with idle next-page pre-recording in paged mode, 8 × 1024 px vertical-band LRU in continuous scroll), separated static text/highlight layers from dynamic selection/lookup/TTS overlays, batched uniform-gap justified CJK/Hangul runs via `paint.letterSpacing`, batched horizontal vocabulary underlines into single `drawLines()` calls per color, hoisted chapter-wide spoiler-filtered spans and `ChapterCharPrefixIndex`, and decoupled page turns, 1 Hz timer ticks, and debounced position saves from `ReaderScreen` / `MainActivity` recomposition.
+- **Much faster popup dictionary opens & Rust dictionary engine (Android standard & e-reader, shared Rust core).** Indexed Yomitan CSS style rules by attribute/pseudo-element in `gloss.rs`, switched `GlossBlockCache` to a zero-alloc hash-keyed LRU, deferred V2 sense decompression/parsing past the first screen, pruned Korean lookup probes at sentence punctuation, added zero-alloc Traditional→Simplified single-char folding and BMP `is_han` fast paths, and expanded `ChapterCache` to a 3-slot LRU. On the UI side, isolated `ReaderLookupState` + `ReaderLookupOverlay` with imperative tapped-word highlights (eliminating full `ReaderScreen` recomposition and synchronous SQLite flushes on tap), kept warm `LazyColumn` slots reused in place with positional keys, batched glossary lines with character-capped chunks, cached lookup counts/book word counts/glosses/tone colors in memory, and dispatched lookups on `Dispatchers.Main.immediate`.
+- **Smoother Home, Library, Vocabulary, and startup (Android standard & e-reader).** Replaced the 10 Hz mascot idle loop with smart sleep scheduling and cached sprite loading, downsampled EPUB covers via power-of-2 `inSampleSize`, pre-measured activity heatmap labels, cached tab filters/search snapshots, parallelized startup IO, and added Compose stability configuration and an ART Baseline Profile (`androidx.profileinstaller`).
+
+### Fixed
+
+- **Branding test allowlist.** Allowed JJWXC secret-slot identifiers in the branding test suite.
+
 ## [2026.12.11.06] - 2026-12-11
 
 ### Fixed

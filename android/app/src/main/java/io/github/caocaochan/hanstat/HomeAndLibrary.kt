@@ -107,8 +107,14 @@ internal fun HomeScreen(
     val yearDays = remember(todayDate.year) {
         List(todayDate.lengthOfYear()) { LocalDate.ofYearDay(todayDate.year, it + 1) }
     }
-    val combinedYearTotals by produceState(emptyMap<Long, DailyReading>(), statsVersion, loadCombinedDailyTotals) {
-        value = loadCombinedDailyTotals?.invoke(yearDays.first().toEpochDay(), yearDays.last().toEpochDay()) ?: emptyMap()
+    val cachedYearTotals = remember(statsVersion) {
+        lastHomeYearTotals?.takeIf { it.first == statsVersion }?.second
+    }
+    val combinedYearTotals by produceState(cachedYearTotals ?: emptyMap(), statsVersion, loadCombinedDailyTotals) {
+        if (cachedYearTotals != null && value === cachedYearTotals) return@produceState
+        val loaded = loadCombinedDailyTotals?.invoke(yearDays.first().toEpochDay(), yearDays.last().toEpochDay()) ?: emptyMap()
+        lastHomeYearTotals = statsVersion to loaded
+        value = loaded
     }
     fun effectiveCpmFor(book: LibraryBook): Int {
         val isKo = book.language == BookLanguage.Korean
@@ -138,9 +144,9 @@ internal fun HomeScreen(
         }
         val chapter = if (koreanText != null) heading else current?.chapters?.getOrNull(position?.chapter ?: 0)?.title
         val homeContext = androidx.compose.ui.platform.LocalContext.current
-        val mascotBottomClearance = if (showMascot) {
-            mascotHeightDp(MascotPrefs.load(homeContext).scaleStep) + 22.dp
-        } else 22.dp
+        val mascotBottomClearance = remember(showMascot, homeContext) {
+            if (showMascot) mascotHeightDp(MascotPrefs.load(homeContext).scaleStep) + 22.dp else 22.dp
+        }
         val homeListState = rememberLazyListState()
         val homeJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
         LazyColumn(
@@ -778,10 +784,16 @@ internal fun LibraryScreen(
             series, summaries, bookSeconds, customColumns,
         )
     }
-    val matches by produceState<Pair<ShelfFilter, List<LibraryBook>>?>(null, filter) {
-        value = filter to withContext(Dispatchers.Default) { filter.apply() }
+    val initialMatch = remember(filter) {
+        lastShelfFilterMatch?.takeIf { it.first == filter }
     }
-    val visible = matches?.takeIf { it.first == filter }?.second
+    val matches by produceState(initialMatch, filter) {
+        if (value?.first == filter) return@produceState
+        val computed = filter to withContext(Dispatchers.Default) { filter.apply() }
+        lastShelfFilterMatch = computed
+        value = computed
+    }
+    val visible = (initialMatch ?: matches)?.takeIf { it.first == filter }?.second
     val selectedBooks = remember(selectedSet, importedById) {
         selectedSet.mapNotNull { importedById[it] }
     }
@@ -1145,6 +1157,9 @@ internal fun LibraryScreen(
         )
     }
 }
+
+private var lastHomeYearTotals: Pair<Int, Map<Long, DailyReading>>? = null
+private var lastShelfFilterMatch: Pair<ShelfFilter, List<LibraryBook>>? = null
 
 internal data class ShelfFilter(
     val books: List<LibraryBook>,

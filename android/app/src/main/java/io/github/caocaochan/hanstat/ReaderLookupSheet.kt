@@ -126,7 +126,13 @@ internal fun ReaderLookupSheet(
     val palette = remember(popupSettings.popupThemeId, readerPalette, appPalette) {
         popupSettings.resolvePalette(readerPalette, appPalette)
     }
-    var nestedStack by remember(selectedText, visible) { mutableStateOf<List<NestedLookupFrame>>(emptyList()) }
+    var nestedStack by remember { mutableStateOf<List<NestedLookupFrame>>(emptyList()) }
+    val lastRootSelection = remember { arrayOf<Any?>(null) }
+    if (lastRootSelection[0] != selectedText) {
+        lastRootSelection[0] = selectedText
+        if (nestedStack.isNotEmpty()) nestedStack = emptyList()
+    }
+    if (!visible && nestedStack.isNotEmpty()) nestedStack = emptyList()
     val activeSelectedText = nestedStack.lastOrNull()?.query ?: selectedText
     val activeGroups = if (nestedStack.isNotEmpty()) nestedStack.last().groups else groups
     val orderedGroups = remember(activeGroups, popupSettings.freqSortDictId, dictionaries) {
@@ -140,16 +146,35 @@ internal fun ReaderLookupSheet(
         else Density(baseDensity.density, baseDensity.fontScale * popupSettings.fontScale)
     }
     val dismissDrag = with(baseDensity) { 56.dp.toPx() }
-    var dragY by remember(activeSelectedText) { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
     BackHandler(enabled = visible) {
         if (nestedStack.isNotEmpty()) nestedStack = nestedStack.dropLast(1)
         else onDismiss()
     }
-    val listState = rememberSaveable(visible, activeSelectedText, saver = LazyListState.Saver) { LazyListState() }
-    val openFolds = remember(orderedGroups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
-    val openDictBars = remember(orderedGroups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
-    val ankiDuplicates = remember(orderedGroups, ankiReady) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
-    val ankiAddingTerms = remember(orderedGroups, activeSelectedText) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val listState = remember { LazyListState() }
+    val openFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val openDictBars = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val deferredLoaded = remember { androidx.compose.runtime.mutableStateMapOf<String, List<io.github.caocaochan.hanstat.readerbridge.GlossLine>>() }
+    val ankiDuplicates = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val ankiAddingTerms = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val lastGroupsRef = remember { arrayOf<Any?>(null) }
+    if (lastGroupsRef[0] !== orderedGroups) {
+        lastGroupsRef[0] = orderedGroups
+        if (dragY != 0f) dragY = 0f
+        if (openFolds.isNotEmpty()) openFolds.clear()
+        if (openDictBars.isNotEmpty()) openDictBars.clear()
+        if (deferredLoaded.isNotEmpty()) deferredLoaded.clear()
+        if (ankiDuplicates.isNotEmpty()) ankiDuplicates.clear()
+        if (ankiAddingTerms.isNotEmpty()) ankiAddingTerms.clear()
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            listState.requestScrollToItem(0)
+        }
+    }
+    LaunchedEffect(visible, activeSelectedText) {
+        if (visible && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+            listState.scrollToItem(0)
+        }
+    }
     val sheetScope = rememberCoroutineScope()
     val sheetContext = androidx.compose.ui.platform.LocalContext.current
     fun runQuickAdd(term: String, action: suspend () -> AnkiAddResult) {
@@ -193,18 +218,27 @@ internal fun ReaderLookupSheet(
     if (visible && ankiReady && checkAnkiDuplicate != null && !orderedGroups.isNullOrEmpty()) {
         LaunchedEffect(orderedGroups, korean, ankiReady, vocabVersion) {
             val terms = orderedGroups.map { it.term }.distinct().take(6)
-            for (term in terms) {
-                if (term.isNotBlank() && ankiDuplicates[term] != true) {
-                    ankiDuplicates[term] = checkAnkiDuplicate(term, korean)
+            val updates = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                buildMap {
+                    for (term in terms) {
+                        if (term.isNotBlank() && ankiDuplicates[term] != true) {
+                            put(term, checkAnkiDuplicate(term, korean))
+                        }
+                    }
                 }
             }
+            if (updates.isNotEmpty()) ankiDuplicates.putAll(updates)
         }
     }
-    // Measure the shell while reading. An unplaced sheet cannot draw, take focus, or intercept taps.
+    // Skip measuring the entire popup tree while hidden so page turns, scrolls, and timers pay zero layout cost.
     Box(Modifier.fillMaxSize().clipToBounds().layout { measurable, constraints ->
-        val popup = measurable.measure(constraints)
-        layout(popup.width, popup.height) {
-            if (visible) popup.placeRelative(0, 0)
+        if (!visible) {
+            layout(0, 0) {}
+        } else {
+            val popup = measurable.measure(constraints)
+            layout(popup.width, popup.height) {
+                popup.placeRelative(0, 0)
+            }
         }
     }) {
         Box(
@@ -243,16 +277,17 @@ internal fun ReaderLookupSheet(
                 }
                 Surface(
                     Modifier.widthIn(max = 640.dp).fillMaxWidth()
-                        .let { m ->
-                            if (BuildConfig.EREADER_BUILD) m.border(1.5.dp, palette.border, RoundedCornerShape(14.dp))
-                            else m
-                        }
+                        .border(
+                            if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp,
+                            palette.border,
+                            RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp),
+                        )
                         .graphicsLayer { translationY = dragY }
                         .semantics { if (visible) paneTitle = "Dictionary" },
                     shape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp),
                     color = palette.base,
                     contentColor = palette.text,
-                    shadowElevation = if (BuildConfig.EREADER_BUILD) 0.dp else 8.dp,
+                    shadowElevation = 0.dp,
                 ) {
                     Column {
                         // The handle: a swipe up or down closes the panel.
@@ -291,7 +326,7 @@ internal fun ReaderLookupSheet(
                 },
                 verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 3.dp),
             ) {
-                item {
+                item(key = "header", contentType = "header") {
                     if (nestedStack.isNotEmpty()) {
                         val parentLabel = if (nestedStack.size == 1) {
                             groups?.firstOrNull()?.term ?: selectedText.take(10)
@@ -332,7 +367,7 @@ internal fun ReaderLookupSheet(
                     }
                 }
                 when {
-                    orderedGroups == null -> item { Text("Looking up…", color = palette.muted) }
+                    orderedGroups == null -> if (visible) item(key = "loading", contentType = "loading") { Text("Looking up…", color = palette.muted) }
                     orderedGroups.isNotEmpty() -> {
                         val groupStart = if (totalLookupPages > 1) safeLookupPage * lookupPageSize else 0
                         val groupEnd = if (totalLookupPages > 1) {
@@ -341,7 +376,7 @@ internal fun ReaderLookupSheet(
                             orderedGroups.size
                         }
                         if (totalLookupPages > 1) {
-                            item(contentType = "pager-top") {
+                            item(key = "pager-top", contentType = "pager-top") {
                                 EInkPagerBar(
                                     pageIndex = safeLookupPage,
                                     pageCount = totalLookupPages,
@@ -354,7 +389,7 @@ internal fun ReaderLookupSheet(
                         }
                         for (index in groupStart until groupEnd) {
                             val group = orderedGroups[index]
-                        item(contentType = "term") {
+                        item(key = "term-$index", contentType = "term") {
                             val term = group.term
                             val status = remember(term, korean, vocabVersion) { knowledgeStatus(term, korean) }
                             val named = remember(term, korean, vocabVersion) { isName(term, korean) }
@@ -388,18 +423,21 @@ internal fun ReaderLookupSheet(
                             )
                         }
                         if (group.unlisted) {
-                            item(contentType = "unlisted") { UnlistedFields(group.term) }
+                            item(key = "unlisted-$index", contentType = "unlisted") { UnlistedFields(group.term) }
                         }
                         group.senses.forEachIndexed { senseIndex, sense ->
                             val dictBarKey = "$index/$senseIndex"
                             val defaultOpen = senseIndex < 3 && sense.dictionaryId !in popupSettings.collapsedDictIds
                             val barOpen = openDictBars[dictBarKey] ?: defaultOpen
-                            item(contentType = "dictionary") {
-                                val header = listOf(sense.dictionaryTitle, sense.tags).filter { it.isNotBlank() }.joinToString(" · ")
+                            item(key = "dict-$dictBarKey", contentType = "dictionary") {
+                                val header = if (sense.tags.isBlank()) sense.dictionaryTitle else "${sense.dictionaryTitle} · ${sense.tags}"
                                 val barShape = RoundedCornerShape(6.dp)
                                 val labelColor = if (BuildConfig.EREADER_BUILD) palette.text else palette.muted
-                                Row(
-                                    Modifier
+                                Text(
+                                    text = if (barOpen) "▾  $header" else "▸  $header",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = labelColor,
+                                    modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 4.dp, bottom = 2.dp)
                                         .clip(barShape)
@@ -409,59 +447,96 @@ internal fun ReaderLookupSheet(
                                         }
                                         .clickable { openDictBars[dictBarKey] = !barOpen }
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(if (barOpen) "▾" else "▸", style = MaterialTheme.typography.labelSmall, color = labelColor)
-                                    Text(header, style = MaterialTheme.typography.labelSmall, color = labelColor, modifier = Modifier.weight(1f))
-                                }
+                                )
                             }
                             if (barOpen) {
                                 val loadLines = sense.loadLines
                                 if (sense.lines.isEmpty() && loadLines != null) {
-                                    // Styled when it comes into view: one item, so it is fetched once.
+                                    // Load deferred sense asynchronously off the UI thread when scrolled into view.
                                     val foldKey = "$index/$senseIndex"
-                                    item(contentType = "deferred") {
-                                        val lines = remember(loadLines) { loadLines() }
-                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            if (lines.isEmpty()) {
-                                                sense.glosses.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                                    item(key = "deferred-$foldKey", contentType = "deferred") {
+                                        val loaded = deferredLoaded[foldKey]
+                                        LaunchedEffect(foldKey, loadLines) {
+                                            if (deferredLoaded[foldKey] == null) {
+                                                val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                                    loadLines()
+                                                }
+                                                deferredLoaded[foldKey] = fetched
                                             }
-                                            visibleGlossLines(lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open }.forEach { line ->
-                                                val id = "$foldKey/${line.summary}"
-                                                val open = openFolds[id] ?: line.open
-                                                GlossLineRow(line, open, onLinkTap = handleCrossRef) { openFolds[id] = !open }
+                                        }
+                                        val lines = loaded ?: emptyList()
+                                        val chunks = remember(lines, openFolds.size) {
+                                            if (openFolds.isEmpty()) cachedDefaultGlossChunks(lines)
+                                            else chunkGlossLines(visibleGlossLines(lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open })
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            if (loaded != null && lines.isEmpty() && sense.glosses.isNotEmpty()) {
+                                                Text(
+                                                    sense.glosses.joinToString("\n") { "• $it" },
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                            }
+                                            chunks.forEach { chunk ->
+                                                when (chunk) {
+                                                    is GlossChunk.Batch -> GlossBatchBlock(chunk.depth, chunk.lines, onLinkTap = handleCrossRef)
+                                                    is GlossChunk.Summary -> {
+                                                        val id = "$foldKey/${chunk.line.summary}"
+                                                        val open = openFolds[id] ?: chunk.line.open
+                                                        GlossLineRow(chunk.line, open, onLinkTap = handleCrossRef) { openFolds[id] = !open }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 } else if (sense.lines.isEmpty()) {
-                                    items(sense.glosses, contentType = { "gloss" }) { gloss ->
-                                        Text("• $gloss", style = MaterialTheme.typography.bodyMedium)
+                                    if (sense.glosses.isNotEmpty()) {
+                                        item(key = "plain-$index-$senseIndex", contentType = "gloss") {
+                                            Text(
+                                                sense.glosses.joinToString("\n") { "• $it" },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                        }
                                     }
                                 } else {
                                     // Folds (examples) start closed unless the dictionary opens them; a tap toggles.
                                     val foldKey = "$index/$senseIndex"
-                                    // Lines in closed folds come with the first fold toggled.
-                                    val all = if (loadLines != null && openFolds.keys.any { it.startsWith("$foldKey/") }) {
-                                        loadLines().ifEmpty { sense.lines }
-                                    } else {
-                                        sense.lines
+                                    val foldExpanded = openFolds.isNotEmpty() && openFolds.keys.any { it.startsWith("$foldKey/") }
+                                    val loadedFoldLines = if (foldExpanded) deferredLoaded[foldKey] else null
+                                    if (loadLines != null && foldExpanded && loadedFoldLines == null) {
+                                        item(key = "foldload-$foldKey", contentType = "foldload") {
+                                            LaunchedEffect(foldKey, loadLines) {
+                                                val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                                    loadLines()
+                                                }
+                                                deferredLoaded[foldKey] = fetched.ifEmpty { sense.lines }
+                                            }
+                                        }
                                     }
-                                    val shown = visibleGlossLines(all) { fold, open -> openFolds["$foldKey/$fold"] ?: open }
-                                    items(shown, contentType = { "gloss" }) { line ->
-                                        val id = "$foldKey/${line.summary}"
-                                        val open = openFolds[id] ?: line.open
-                                        GlossLineRow(line, open, onLinkTap = handleCrossRef) { openFolds[id] = !open }
+                                    val all = if (foldExpanded && loadedFoldLines != null) loadedFoldLines else sense.lines
+                                    val chunks = if (!foldExpanded) {
+                                        cachedDefaultGlossChunks(all)
+                                    } else {
+                                        chunkGlossLines(visibleGlossLines(all) { fold, open -> openFolds["$foldKey/$fold"] ?: open })
+                                    }
+                                    items(chunks.size, key = { cIdx -> "gloss-$foldKey-$cIdx" }, contentType = { "gloss" }) { cIdx ->
+                                        when (val chunk = chunks[cIdx]) {
+                                            is GlossChunk.Batch -> GlossBatchBlock(chunk.depth, chunk.lines, onLinkTap = handleCrossRef)
+                                            is GlossChunk.Summary -> {
+                                                val id = "$foldKey/${chunk.line.summary}"
+                                                val open = openFolds[id] ?: chunk.line.open
+                                                GlossLineRow(chunk.line, open, onLinkTap = handleCrossRef) { openFolds[id] = !open }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                        item(contentType = "divider") {
+                        item(key = "divider-$index", contentType = "divider") {
                             HorizontalDivider(Modifier.padding(vertical = if (BuildConfig.EREADER_BUILD) 3.dp else 6.dp), color = palette.border)
                         }
                         }
                         if (totalLookupPages > 1) {
-                            item(contentType = "pager-bottom") {
+                            item(key = "pager-bottom", contentType = "pager-bottom") {
                                 EInkPagerBar(
                                     pageIndex = safeLookupPage,
                                     pageCount = totalLookupPages,
@@ -474,7 +549,7 @@ internal fun ReaderLookupSheet(
                         }
                     }
                     sample -> {
-                        item {
+                        item(key = "sample-title", contentType = "term") {
                             Text(
                                 selectedText.take(16), Modifier.measureLookupResult(performance, performanceId),
                                 style = MaterialTheme.typography.titleMedium,
@@ -488,10 +563,10 @@ internal fun ReaderLookupSheet(
                                 TextButton(onClick = { onSampleMarkKnown(word, !known) }) { Text(if (known) "Known" else "Mark known") }
                             }
                         }
-                        if (entries.isEmpty()) item { Text("No entry in the sample dictionary", color = palette.muted) }
+                        if (entries.isEmpty()) item(key = "sample-empty") { Text("No entry in the sample dictionary", color = palette.muted) }
                     }
                     else -> {
-                        item {
+                        item(key = "empty-title", contentType = "term") {
                             val term = activeSelectedText.trim().take(16)
                             val status = remember(term, korean, vocabVersion) { knowledgeStatus(term, korean) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -520,7 +595,7 @@ internal fun ReaderLookupSheet(
                                 }
                             }
                         }
-                        item {
+                        item(key = "empty-msg", contentType = "gloss") {
                             Text(
                                 if (hasDictionaries) "No matching entry in enabled dictionaries."
                                 else "No Yomitan dictionaries installed yet. Import a .zip dictionary in Settings → Dictionaries.",
@@ -614,8 +689,44 @@ private fun UnlistedFields(word: String) {
 
 private fun DictionaryLookupGroup.ankiMeaning(): String = buildString {
     if (readings.isNotEmpty()) appendLine(readings.joinToString(" · "))
-    append(senses.firstOrNull()?.glosses?.take(3).orEmpty().joinToString("; "))
+    val firstSense = senses.firstOrNull()
+    val glossTexts = firstSense?.glosses?.take(3).orEmpty().ifEmpty {
+        firstSense?.lines.orEmpty().take(3).map { l -> l.spans.joinToString("") { it.text }.trim() }.filter { it.isNotBlank() }
+    }
+    append(glossTexts.joinToString("; "))
 }.trim()
+
+private val levelBadgesCache = android.util.LruCache<String, List<String>>(512)
+private val pinyinSpansCache = android.util.LruCache<String, List<io.github.caocaochan.hanstat.readerbridge.PinyinToneSpan>>(512)
+
+private data class ToneHeadwordKey(
+    val headword: String,
+    val reading: String,
+    val palette: YeduPalette,
+    val customColors: List<Int>?,
+)
+
+private data class ToneReadingsKey(
+    val headword: String,
+    val readings: List<String>,
+    val palette: YeduPalette,
+    val customColors: List<Int>?,
+)
+
+private val toneHeadwordCache = android.util.LruCache<ToneHeadwordKey, AnnotatedString>(256)
+private val toneReadingsCache = android.util.LruCache<ToneReadingsKey, AnnotatedString>(256)
+
+private fun cachedWordLevelBadges(word: String, korean: Boolean): List<String> {
+    val key = if (korean) "k:$word" else "z:$word"
+    levelBadgesCache.get(key)?.let { return it }
+    return wordLevelBadges(word, korean).also { levelBadgesCache.put(key, it) }
+}
+
+private fun cachedPinyinToneSpans(reading: String, headword: String): List<io.github.caocaochan.hanstat.readerbridge.PinyinToneSpan> {
+    val key = "$reading\u0000$headword"
+    pinyinSpansCache.get(key)?.let { return it }
+    return pinyinToneSpans(reading, headword).also { pinyinSpansCache.put(key, it) }
+}
 
 @Composable
 private fun LookupTerm(
@@ -634,7 +745,7 @@ private fun LookupTerm(
     onAnkiLongPress: () -> Unit,
 ) {
     val palette = LocalYedu.current
-    val levels = remember(group.term, korean) { wordLevelBadges(group.term, korean) }
+    val levels = remember(group.term, korean) { cachedWordLevelBadges(group.term, korean) }
     val statusBadge = when (status) {
         WordKnowledgeStatus.ANKI_MATURE -> "Anki Mature"
         WordKnowledgeStatus.ANKI_YOUNG -> "Anki Young"
@@ -642,11 +753,28 @@ private fun LookupTerm(
         WordKnowledgeStatus.ANKI_NEW -> "Anki New"
         else -> null
     }
-    val badges = buildList {
-        addAll(levels)
-        statusBadge?.let { add(it) }
-        if (popupSettings.showFreq) {
-            group.freqs.forEach { add("${it.dictionaryTitle} ${it.display}") }
+    val badgeLine = remember(levels, statusBadge, popupSettings.showFreq, group.freqs) {
+        if (levels.isEmpty() && statusBadge == null && (!popupSettings.showFreq || group.freqs.isEmpty())) {
+            null
+        } else {
+            buildString {
+                for (lv in levels) {
+                    if (isNotEmpty()) append(" · ")
+                    append(lv)
+                }
+                if (statusBadge != null) {
+                    if (isNotEmpty()) append(" · ")
+                    append(statusBadge)
+                }
+                if (popupSettings.showFreq) {
+                    for (f in group.freqs) {
+                        if (isNotEmpty()) append(" · ")
+                        append(f.dictionaryTitle)
+                        append(' ')
+                        append(f.display)
+                    }
+                }
+            }
         }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -710,8 +838,8 @@ private fun LookupTerm(
         if (group.trace.isNotEmpty()) {
             Text(group.trace.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)
         }
-        if (badges.isNotEmpty()) {
-            Text(badges.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.tealText)
+        if (badgeLine != null) {
+            Text(badgeLine, style = MaterialTheme.typography.labelSmall, color = palette.tealText)
         }
         if (info != null) {
             // What follows HiddenInfo holds the place of "Looked up 1×", so its arrival moves nothing.
@@ -830,13 +958,15 @@ internal fun toneColoredHeadword(
     palette: YeduPalette,
     popupSettings: PopupSettings,
 ): AnnotatedString {
-    val spans = pinyinToneSpans(reading, headword)
+    val cacheKey = ToneHeadwordKey(headword, reading, palette, popupSettings.customToneColors)
+    toneHeadwordCache.get(cacheKey)?.let { return it }
+    val spans = cachedPinyinToneSpans(reading, headword)
     if (spans.isEmpty()) {
         return buildAnnotatedString {
             pushStyle(SpanStyle(color = palette.text))
             append(headword)
             pop()
-        }
+        }.also { toneHeadwordCache.put(cacheKey, it) }
     }
     var toneIdx = 0
     return buildAnnotatedString {
@@ -855,7 +985,7 @@ internal fun toneColoredHeadword(
             pop()
             i += n
         }
-    }
+    }.also { toneHeadwordCache.put(cacheKey, it) }
 }
 
 private fun toneColoredReadings(
@@ -863,40 +993,44 @@ private fun toneColoredReadings(
     headword: String,
     palette: YeduPalette,
     popupSettings: PopupSettings,
-): AnnotatedString = buildAnnotatedString {
-    readings.forEachIndexed { idx, reading ->
-        if (idx > 0) {
-            pushStyle(SpanStyle(color = palette.muted))
-            append(" · ")
-            pop()
-        }
-        val spans = pinyinToneSpans(reading, headword)
-        if (spans.isEmpty()) {
-            pushStyle(SpanStyle(color = palette.accentText))
-            append(reading)
-            pop()
-        } else {
-            var cursor = 0
-            for (span in spans) {
-                val start = span.start.toInt().coerceIn(cursor, reading.length)
-                val end = span.end.toInt().coerceIn(start, reading.length)
-                if (start > cursor) {
-                    pushStyle(SpanStyle(color = palette.muted))
-                    append(reading.substring(cursor, start))
-                    pop()
-                }
-                if (end > start) {
-                    pushStyle(SpanStyle(color = popupSettings.toneColor(span.tone.toInt(), palette, neutralColor = palette.muted)))
-                    append(reading.substring(start, end))
-                    pop()
-                }
-                cursor = end
-            }
-            if (cursor < reading.length) {
+): AnnotatedString {
+    val cacheKey = ToneReadingsKey(headword, readings, palette, popupSettings.customToneColors)
+    toneReadingsCache.get(cacheKey)?.let { return it }
+    return buildAnnotatedString {
+        readings.forEachIndexed { idx, reading ->
+            if (idx > 0) {
                 pushStyle(SpanStyle(color = palette.muted))
-                append(reading.substring(cursor))
+                append(" · ")
                 pop()
             }
+            val spans = cachedPinyinToneSpans(reading, headword)
+            if (spans.isEmpty()) {
+                pushStyle(SpanStyle(color = palette.accentText))
+                append(reading)
+                pop()
+            } else {
+                var cursor = 0
+                for (span in spans) {
+                    val start = span.start.toInt().coerceIn(cursor, reading.length)
+                    val end = span.end.toInt().coerceIn(start, reading.length)
+                    if (start > cursor) {
+                        pushStyle(SpanStyle(color = palette.muted))
+                        append(reading.substring(cursor, start))
+                        pop()
+                    }
+                    if (end > start) {
+                        pushStyle(SpanStyle(color = popupSettings.toneColor(span.tone.toInt(), palette, neutralColor = palette.muted)))
+                        append(reading.substring(start, end))
+                        pop()
+                    }
+                    cursor = end
+                }
+                if (cursor < reading.length) {
+                    pushStyle(SpanStyle(color = palette.muted))
+                    append(reading.substring(cursor))
+                    pop()
+                }
+            }
         }
-    }
+    }.also { toneReadingsCache.put(cacheKey, it) }
 }

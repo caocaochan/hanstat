@@ -178,14 +178,22 @@ internal fun VocabularyScreen(
             }
         }
 
-        val matches by produceState<List<KnownWordEntry>>(emptyList(), tab, query, koreanTab, filter, vocabVersion) {
+        val cachedMatches = remember(tab, query, koreanTab, filter, vocabVersion) {
+            if (tab == VocabularyTab.Known && filter != KnownFilter.MarkedUnknown) {
+                offlineLibrary.peekKnownWordsSearch(query, koreanTab, filter == KnownFilter.Marked, 5000)
+            } else {
+                emptyList()
+            }
+        }
+        val matches by produceState(cachedMatches ?: emptyList(), tab, query, koreanTab, filter, vocabVersion) {
             value = if (tab == VocabularyTab.Known && filter != KnownFilter.MarkedUnknown) {
-                offlineLibrary.searchKnownWords(
-                    query = query,
-                    korean = koreanTab,
-                    markedOnly = filter == KnownFilter.Marked,
-                    limit = 5000,
-                )
+                offlineLibrary.peekKnownWordsSearch(query, koreanTab, filter == KnownFilter.Marked, 5000)
+                    ?: offlineLibrary.searchKnownWords(
+                        query = query,
+                        korean = koreanTab,
+                        markedOnly = filter == KnownFilter.Marked,
+                        limit = 5000,
+                    )
             } else {
                 emptyList()
             }

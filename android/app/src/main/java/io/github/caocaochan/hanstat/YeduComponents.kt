@@ -148,6 +148,20 @@ internal fun SectionHeading(title: String, action: String? = null, onAction: () 
     }
 }
 
+private fun decodeSampledCover(path: String, maxDimPx: Int = 420): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    val w = bounds.outWidth
+    val h = bounds.outHeight
+    if (w <= 0 || h <= 0) return null
+    var sample = 1
+    while (w / (sample * 2) >= maxDimPx || h / (sample * 2) >= maxDimPx) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+}
+
 @Composable
 internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
     val image = when (book.coverName) {
@@ -157,18 +171,22 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
         else -> null
     }
     val coverFile = book.imported?.coverFile
-    val cover by produceState<Pair<String, ImageBitmap>?>(null, coverFile) {
-        value = coverFile?.let { file ->
-            withContext(Dispatchers.IO) {
-                val path = file.path
-                val bitmap = coverCache.get(path) ?: BitmapFactory.decodeFile(path)?.asImageBitmap()?.also {
-                    coverCache.put(path, it)
+    val coverPath = coverFile?.path
+    // Synchronous cache lookup avoids an IO dispatch and placeholder flash on cache hits.
+    val cachedArt = remember(coverPath) { coverPath?.let { coverCache.get(it) } }
+    val loadedCover by produceState(cachedArt?.let { coverPath!! to it }, coverPath) {
+        if (coverPath == null) {
+            value = null
+        } else if (value?.first != coverPath) {
+            value = withContext(Dispatchers.IO) {
+                val bitmap = coverCache.get(coverPath) ?: decodeSampledCover(coverPath)?.also {
+                    coverCache.put(coverPath, it)
                 }
-                bitmap?.let { path to it }
+                bitmap?.let { coverPath to it }
             }
         }
     }
-    val art = cover?.takeIf { it.first == coverFile?.path }?.second
+    val art = cachedArt ?: loadedCover?.takeIf { it.first == coverPath }?.second
     val p = LocalYedu.current
     val eink = LocalEInkSettings.current
     val mono = BuildConfig.EREADER_BUILD || eink.grayscaleImages
@@ -330,8 +348,10 @@ internal fun YeduDropdown(
     }
 }
 
+private val integerNumberFormat = ThreadLocal.withInitial { java.text.NumberFormat.getIntegerInstance() }
+
 internal fun formatCount(value: Number): String =
-    java.text.NumberFormat.getIntegerInstance().format(value)
+    integerNumberFormat.get()!!.format(value)
 
 @Composable
 internal fun OperationStatus(message: String, failed: Boolean) {

@@ -15,6 +15,8 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RenderNode
+import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.ActionMode
 import android.view.GestureDetector
@@ -85,6 +87,10 @@ internal class ReaderViewportController {
     fun currentScrollSnapshot(): ReaderScrollProgress? = view?.currentScrollSnapshot()
 
     fun currentPageHasIllustration(): Boolean = view?.currentPageHasIllustration() == true
+
+    fun setLookupOverlay(range: IntRange?, covered: Boolean) {
+        view?.setLookupOverlay(range, covered)
+    }
 }
 
 private object FixtureBitmapCache {
@@ -125,6 +131,7 @@ internal fun ReaderViewport(
     palette: YeduPalette,
     performance: ReaderPerformance,
     coveredByLookup: Boolean = false,
+    useImperativeLookupOverlay: Boolean = false,
     controller: ReaderViewportController? = null,
     onPage: (ReaderPage) -> Unit,
     onScrollProgress: (ReaderScrollProgress) -> Unit = {},
@@ -228,11 +235,13 @@ internal fun ReaderViewport(
                 },
                 update = { view ->
                     controller?.view = view
-                    view.isFocusable = !coveredByLookup
-                    view.importantForAccessibility = if (coveredByLookup) {
-                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                    } else {
-                        View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    if (!useImperativeLookupOverlay) {
+                        view.isFocusable = !coveredByLookup
+                        view.importantForAccessibility = if (coveredByLookup) {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        } else {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                        }
                     }
                     view.onPage = onPage
                     view.onScrollProgress = onScrollProgress
@@ -265,6 +274,7 @@ internal fun ReaderViewport(
                             spoilerRanges = spoilerRanges,
                             revealedSpoilers = revealedSpoilers,
                             links = links,
+                            useImperativeLookupOverlay = useImperativeLookupOverlay,
                         )
                     } else {
                         view.pausePage(palette.base.toArgb())
@@ -303,8 +313,10 @@ internal class NativePageView(context: Context) : View(context) {
         val filter = if (BuildConfig.EREADER_BUILD || settings.grayscaleImages) EInkAndroidGrayscaleFilter else null
         if (bitmapPaint.colorFilter !== filter) {
             bitmapPaint.colorFilter = filter
+            clearRenderNodeCaches()
             invalidate()
         } else if (changed) {
+            clearRenderNodeCaches()
             invalidate()
         }
         if (settings.useOnyxEpd && !onyxRegalApplied && isAttachedToWindow) {
@@ -423,6 +435,73 @@ internal class NativePageView(context: Context) : View(context) {
     }
     private val scrollbarWidthPx = 3.5f * density
     private val scrollbarMinThumbPx = 28f * density
+    private val pageRenderNodes = LinkedHashMap<Int, RenderNode>(8, 0.75f, true)
+    private val bandRenderNodes = LinkedHashMap<Int, RenderNode>(12, 0.75f, true)
+    private var underlineBuf = FloatArray(256)
+    private val prewarmAdjacentPageRunnable = Runnable { prewarmAdjacentPageNode() }
+
+    private fun clearRenderNodeCaches() {
+        removeCallbacks(prewarmAdjacentPageRunnable)
+        for (node in pageRenderNodes.values) node.discardDisplayList()
+        pageRenderNodes.clear()
+        for (node in bandRenderNodes.values) node.discardDisplayList()
+        bandRenderNodes.clear()
+    }
+
+    private fun recordPageRenderNode(chapter: LaidOutChapter, pIdx: Int): RenderNode {
+        val page = chapter.pages[pIdx]
+        val vocabRanges = vocabulary.ranges
+        val vocabUnderline = vocabulary.decoration == VocabularyDecoration.Underline
+        val hasVocab = vocabRanges.isNotEmpty()
+        val node = (pageRenderNodes[pIdx] ?: RenderNode("YeduPage-$pIdx")).apply {
+            setClipToBounds(false)
+            setPosition(
+                0,
+                0,
+                kotlin.math.ceil(chapter.pageWidth).toInt().coerceAtLeast(1),
+                kotlin.math.ceil(chapter.pageHeight).toInt().coerceAtLeast(1),
+            )
+        }
+        val rec = node.beginRecording()
+        try {
+            drawStaticPageLayer(
+                rec,
+                page,
+                0,
+                page.lines.lastIndex,
+                Float.NEGATIVE_INFINITY,
+                Float.POSITIVE_INFINITY,
+                vocabRanges,
+                vocabUnderline,
+                hasVocab,
+            )
+        } finally {
+            node.endRecording()
+        }
+        pageRenderNodes[pIdx] = node
+        if (pageRenderNodes.size > 6) {
+            val oldestKey = pageRenderNodes.keys.firstOrNull { it != pIdx }
+            if (oldestKey != null) pageRenderNodes.remove(oldestKey)?.discardDisplayList()
+        }
+        return node
+    }
+
+    private fun prewarmAdjacentPageNode() {
+        if (BuildConfig.EREADER_BUILD || !presenting || !isAttachedToWindow || !isHardwareAccelerated) return
+        val chapter = laidOut ?: return
+        if (chapter.continuous || chapter.pages.isEmpty()) return
+        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        val nextIdx = last + 1
+        if (nextIdx in chapter.pages.indices && pageRenderNodes[nextIdx]?.hasDisplayList() != true) {
+            recordPageRenderNode(chapter, nextIdx)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        clearRenderNodeCaches()
+    }
 
     private fun unrevealedSpoilerFor(line: NativeTextLine): IntRange? {
         if (spoilerRanges.isEmpty()) return null
@@ -716,6 +795,18 @@ internal class NativePageView(context: Context) : View(context) {
         return true
     }
 
+    fun setLookupOverlay(range: IntRange?, covered: Boolean) {
+        val changed = lookupHighlightRange != range
+        lookupHighlightRange = range
+        isFocusable = !covered
+        importantForAccessibility = if (covered) {
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        } else {
+            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+        if (changed) invalidate()
+    }
+
     fun show(
         chapter: LaidOutChapter,
         sourceOffset: Int,
@@ -730,6 +821,7 @@ internal class NativePageView(context: Context) : View(context) {
         spoilerRanges: List<IntRange> = emptyList(),
         revealedSpoilers: Set<Int> = emptySet(),
         links: List<ReaderLink> = emptyList(),
+        useImperativeLookupOverlay: Boolean = false,
     ) {
         val resumed = !presenting
         presenting = true
@@ -737,10 +829,18 @@ internal class NativePageView(context: Context) : View(context) {
         val propChanged = appliedPropOffset != sourceOffset
         val moved = offset != sourceOffset
         val styleChanged = this.language != language || this.font != font || this.palette != palette
-        val highlightsChanged = matchRange != match || lookupHighlightRange != lookupHighlight ||
-            savedHighlights != saved || spokenHighlight != spoken || this.vocabulary != vocabulary ||
-            this.spoilerRanges != spoilerRanges || this.revealedSpoilers != revealedSpoilers ||
-            this.links != links
+        val staticContentChanged = chapterChanged || styleChanged ||
+            this.vocabulary != vocabulary || this.spoilerRanges != spoilerRanges ||
+            this.revealedSpoilers != revealedSpoilers || this.links != links
+        val effectiveLookupHighlight = if (useImperativeLookupOverlay) {
+            if (chapterChanged) null else lookupHighlightRange
+        } else {
+            lookupHighlight
+        }
+        val highlightsChanged = staticContentChanged || matchRange != match ||
+            lookupHighlightRange != effectiveLookupHighlight || savedHighlights != saved ||
+            spokenHighlight != spoken
+        if (staticContentChanged) clearRenderNodeCaches()
 
         // The screen forgets its page when the chapter changes, so a one-page chapter
         // after another one-page chapter (cover, then title page) must still report.
@@ -768,7 +868,7 @@ internal class NativePageView(context: Context) : View(context) {
         youngArgb = words[3].toArgb()
         greenArgb = words[4].toArgb()
         matchRange = match
-        lookupHighlightRange = lookupHighlight
+        lookupHighlightRange = effectiveLookupHighlight
         savedHighlights = saved
         spokenHighlight = spoken
         this.vocabulary = vocabulary
@@ -847,6 +947,7 @@ internal class NativePageView(context: Context) : View(context) {
         presenting = false
         laidOut = null
         lastReportedPage = null
+        clearRenderNodeCaches()
         pendingReportedOffsets.clear()
         appliedPropOffset = Int.MIN_VALUE
         clearSelection()
@@ -871,6 +972,7 @@ internal class NativePageView(context: Context) : View(context) {
         lookupPerformance = null
         laidOut = null
         presenting = false
+        clearRenderNodeCaches()
     }
 
     private fun reportPage(chapter: LaidOutChapter) {
@@ -947,130 +1049,46 @@ internal class NativePageView(context: Context) : View(context) {
         val match = matchRange
         val lookupHl = lookupHighlightRange
         val activeSel = hasSelection()
+        val hasDynamic = hasSaved || spoken != null || match != null || lookupHl != null || activeSel
+        val useRenderNode = !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
 
         for (slot in 0..(last - first)) {
-            val page = chapter.pages[first + slot]
+            val pIdx = first + slot
+            val page = chapter.pages[pIdx]
             val originX = chapter.marginLeft + slot * (chapter.pageWidth + chapter.columnGap)
             val originY = chapter.marginTop
             canvas.save()
             canvas.translate(originX, originY)
 
-            // 0. CSS block boxes (backgrounds & borders).
+            // 0. CSS block boxes (backgrounds & borders — drawn before dynamic overlays so highlights show above them).
             for (b in page.boxes) drawBlockBox(canvas, b)
 
-            // 1. Decorations (scene break rules & blockquote bars).
-            for (d in page.decorations) {
-                if (d.isRule) {
-                    drawRule(canvas, d)
-                } else {
-                    fillPaint.color = borderArgb
-                    canvas.drawRect(d.left, d.top, d.right, d.bottom, fillPaint)
-                }
-            }
-
-            // 2. Highlights behind text (and internal EPUB links).
-            val hasLinks = links.isNotEmpty()
-            if (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel || hasLinks) {
+            // 1. Dynamic highlights behind static text (selection, lookup tap, search match, TTS, saved highlights).
+            if (hasDynamic) {
                 for (line in page.lines) {
                     if (line.utf16End <= line.utf16Start) continue
                     if (unrevealedSpoilerFor(line) != null) continue
-                    if (hasVocab) {
-                        drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
-                    }
-                    if (hasLinks) {
-                        drawLinksForLine(canvas, line)
-                    }
-                    if (hasSaved) {
-                        if (BuildConfig.EREADER_BUILD) {
-                            for (span in savedHighlights) {
-                                if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
-                                drawMonochromeDoubleUnderline(canvas, line, span.first, span.last + 1)
-                            }
-                        } else {
-                            fillPaint.color = withAlpha(tealArgb, 0.28f)
-                            for (span in savedHighlights) {
-                                if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
-                                drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
-                            }
-                        }
-                    }
-                    if (spoken != null && spoken.last + 1 > line.utf16Start && spoken.first < line.utf16End) {
-                        if (BuildConfig.EREADER_BUILD) {
-                            drawMonochromeBoxHighlight(canvas, line, spoken.first, spoken.last + 1, strokeDp = 1.4f, dashed = true)
-                        } else {
-                            fillPaint.color = withAlpha(mauveArgb, 0.34f)
-                            drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
-                        }
-                    }
-                    if (match != null && match.last + 1 > line.utf16Start && match.first < line.utf16End) {
-                        if (BuildConfig.EREADER_BUILD) {
-                            drawMonochromeBoxHighlight(canvas, line, match.first, match.last + 1, strokeDp = 1.6f, dashed = false)
-                        } else {
-                            fillPaint.color = withAlpha(accentArgb, 0.28f)
-                            drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
-                        }
-                    }
-                    if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
-                        if (BuildConfig.EREADER_BUILD) {
-                            einkPatternPaint.color = textArgb
-                            einkPatternPaint.pathEffect = null
-                            einkPatternPaint.strokeWidth = 2.2f * density
-                            drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, einkPatternPaint, true)
-                        } else {
-                            fillPaint.color = withAlpha(accentArgb, 0.34f)
-                            drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
-                        }
-                    }
-                    if (activeSel && selectionEnd > line.utf16Start && selectionStart < line.utf16End) {
-                        if (BuildConfig.EREADER_BUILD) {
-                            drawMonochromeBoxHighlight(canvas, line, selectionStart, selectionEnd, strokeDp = 2.0f, dashed = false)
-                        } else {
-                            fillPaint.color = withAlpha(accentArgb, 0.32f)
-                            drawRangeHighlight(canvas, line, selectionStart, selectionEnd, fillPaint, false)
-                        }
-                    }
+                    drawDynamicHighlightsForLine(canvas, line, hasSaved, spoken, match, lookupHl, activeSel)
                 }
             }
 
-            // 3. Text & Ruby (paint Gaussian cloud blur over unrevealed DuChinese translation spoilers).
-            for (line in page.lines) {
-                val hiddenSpoiler = unrevealedSpoilerFor(line)
-                if (hiddenSpoiler != null) {
-                    drawSpoilerBlur(canvas, line, hiddenSpoiler)
-                    continue
+            // 2. Static page layer (decorations, vocab highlights, links, text, ruby, illustrations).
+            if (useRenderNode) {
+                var node = pageRenderNodes[pIdx]
+                if (node == null || !node.hasDisplayList()) {
+                    node = recordPageRenderNode(chapter, pIdx)
                 }
-                applyLineLook(line)
-                if (!line.vertical) {
-                    textPaint.textAlign = Paint.Align.LEFT
-                    if (line.runs != null) {
-                        drawStyledRuns(canvas, line)
-                    } else {
-                        drawHorizontalWithDecorations(canvas, line)
-                    }
-                    if (line.ruby.isNotEmpty()) {
-                        rubyPaint.textSize = line.fontSize * 0.50f
-                        rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
-                        rubyPaint.color = mutedArgb
-                        val rubyBaseline = line.baseline - line.fontSize * 0.96f
-                        for (run in line.ruby) {
-                            val cx = line.x + (line.charOffsets[run.baseStart] + line.charOffsets[run.baseEnd]) * 0.5f
-                            canvas.drawText(run.reading, cx, rubyBaseline, rubyPaint)
-                        }
-                    }
-                } else {
-                    drawVerticalLine(canvas, line)
-                }
-            }
-            textPaint.letterSpacing = 0f
-
-            // 4. Illustrations (direct Bitmap blits).
-            for (img in page.images) {
-                if (!img.bitmap.isRecycled) {
-                    canvas.drawBitmap(img.bitmap, null, img.dest, bitmapPaint)
-                }
+                canvas.drawRenderNode(node)
+            } else {
+                drawStaticPageLayer(canvas, page, 0, page.lines.lastIndex, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY, vocabRanges, vocabUnderline, hasVocab)
             }
 
             canvas.restore()
+        }
+
+        if (useRenderNode && last + 1 in chapter.pages.indices && pageRenderNodes[last + 1]?.hasDisplayList() != true) {
+            removeCallbacks(prewarmAdjacentPageRunnable)
+            postDelayed(prewarmAdjacentPageRunnable, 24L)
         }
 
         // 5. Selection handles (in view coordinates).
@@ -1090,6 +1108,249 @@ internal class NativePageView(context: Context) : View(context) {
         }
     }
 
+    private fun drawDynamicHighlightsForLine(
+        canvas: Canvas,
+        line: NativeTextLine,
+        hasSaved: Boolean,
+        spoken: IntRange?,
+        match: IntRange?,
+        lookupHl: IntRange?,
+        activeSel: Boolean,
+    ) {
+        if (hasSaved) {
+            if (BuildConfig.EREADER_BUILD) {
+                for (span in savedHighlights) {
+                    if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                    drawMonochromeDoubleUnderline(canvas, line, span.first, span.last + 1)
+                }
+            } else {
+                fillPaint.color = withAlpha(tealArgb, 0.28f)
+                for (span in savedHighlights) {
+                    if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                    drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
+                }
+            }
+        }
+        if (spoken != null && spoken.last + 1 > line.utf16Start && spoken.first < line.utf16End) {
+            if (BuildConfig.EREADER_BUILD) {
+                drawMonochromeBoxHighlight(canvas, line, spoken.first, spoken.last + 1, strokeDp = 1.4f, dashed = true)
+            } else {
+                fillPaint.color = withAlpha(mauveArgb, 0.34f)
+                drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
+            }
+        }
+        if (match != null && match.last + 1 > line.utf16Start && match.first < line.utf16End) {
+            if (BuildConfig.EREADER_BUILD) {
+                drawMonochromeBoxHighlight(canvas, line, match.first, match.last + 1, strokeDp = 1.6f, dashed = false)
+            } else {
+                fillPaint.color = withAlpha(accentArgb, 0.28f)
+                drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
+            }
+        }
+        if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
+            if (BuildConfig.EREADER_BUILD) {
+                einkPatternPaint.color = textArgb
+                einkPatternPaint.pathEffect = null
+                einkPatternPaint.strokeWidth = 2.2f * density
+                drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, einkPatternPaint, true)
+            } else {
+                fillPaint.color = withAlpha(accentArgb, 0.34f)
+                drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
+            }
+        }
+        if (activeSel && selectionEnd > line.utf16Start && selectionStart < line.utf16End) {
+            if (BuildConfig.EREADER_BUILD) {
+                drawMonochromeBoxHighlight(canvas, line, selectionStart, selectionEnd, strokeDp = 2.0f, dashed = false)
+            } else {
+                fillPaint.color = withAlpha(accentArgb, 0.32f)
+                drawRangeHighlight(canvas, line, selectionStart, selectionEnd, fillPaint, false)
+            }
+        }
+    }
+
+    private fun drawStaticPageLayer(
+        canvas: Canvas,
+        page: NativePage,
+        firstLine: Int,
+        lastLine: Int,
+        minY: Float,
+        maxY: Float,
+        vocabRanges: Map<VocabularyMark, List<IntRange>>,
+        vocabUnderline: Boolean,
+        hasVocab: Boolean,
+    ) {
+        // 1. Decorations (scene break rules & blockquote bars).
+        if (page.decorations.isNotEmpty()) {
+            for (i in page.decorations.indices) {
+                val d = page.decorations[i]
+                if (d.bottom < minY || d.top > maxY) continue
+                if (d.isRule) {
+                    drawRule(canvas, d)
+                } else {
+                    fillPaint.color = borderArgb
+                    canvas.drawRect(d.left, d.top, d.right, d.bottom, fillPaint)
+                }
+            }
+        }
+
+        // 2. Static highlights (vocab & internal links).
+        val hasLinks = links.isNotEmpty()
+        if (firstLine >= 0 && lastLine >= firstLine) {
+            if (hasVocab) {
+                if (vocabUnderline && !BuildConfig.EREADER_BUILD && page.lines[firstLine].let { !it.vertical }) {
+                    drawBatchedHorizontalVocabUnderlines(canvas, page.lines, firstLine, lastLine, vocabRanges)
+                } else {
+                    for (i in firstLine..lastLine) {
+                        val line = page.lines[i]
+                        if (line.utf16End <= line.utf16Start || unrevealedSpoilerFor(line) != null) continue
+                        drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
+                    }
+                }
+            }
+            if (hasLinks) {
+                for (i in firstLine..lastLine) {
+                    val line = page.lines[i]
+                    if (line.utf16End <= line.utf16Start || unrevealedSpoilerFor(line) != null) continue
+                    drawLinksForLine(canvas, line)
+                }
+            }
+
+            // 3. Text & Ruby (cache Paint state across consecutive plain body lines to skip redundant JNI calls).
+            val regularTf = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
+            val boldTf = NativeReaderLayoutEngine.typefaceFor(font, bold = true, language)
+            rubyPaint.typeface = regularTf
+            rubyPaint.color = mutedArgb
+            var lastSize = -1f
+            var lastBold = -1
+            var lastMuted = -1
+            var lastRubySize = -1f
+            for (i in firstLine..lastLine) {
+                val line = page.lines[i]
+                val hiddenSpoiler = unrevealedSpoilerFor(line)
+                if (hiddenSpoiler != null) {
+                    drawSpoilerBlur(canvas, line, hiddenSpoiler)
+                    continue
+                }
+                if (!line.vertical) {
+                    if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f ||
+                        line.colorArgb != null || line.underline || line.strike || line.emphasis.isNotEmpty() ||
+                        line.valign != 0 || line.family != 0
+                    ) {
+                        applyLineLook(line)
+                        textPaint.textAlign = Paint.Align.LEFT
+                        if (line.runs != null) drawStyledRuns(canvas, line) else drawHorizontalWithDecorations(canvas, line)
+                        textPaint.letterSpacing = 0f
+                        lastSize = -1f
+                        lastBold = -1
+                        lastMuted = -1
+                    } else {
+                        if (lastSize < 0f) textPaint.textAlign = Paint.Align.LEFT
+                        if (line.fontSize != lastSize) {
+                            textPaint.textSize = line.fontSize
+                            lastSize = line.fontSize
+                        }
+                        val boldFlag = if (line.bold) 1 else 0
+                        if (boldFlag != lastBold) {
+                            textPaint.typeface = if (line.bold) boldTf else regularTf
+                            lastBold = boldFlag
+                        }
+                        val mutedFlag = if (line.muted) 1 else 0
+                        if (mutedFlag != lastMuted) {
+                            textPaint.color = if (line.muted) mutedArgb else textArgb
+                            lastMuted = mutedFlag
+                        }
+                        line.drawHorizontal(canvas, textPaint)
+                    }
+                    if (line.ruby.isNotEmpty()) {
+                        val rSize = line.fontSize * 0.50f
+                        if (rSize != lastRubySize) {
+                            rubyPaint.textSize = rSize
+                            lastRubySize = rSize
+                        }
+                        val rubyBaseline = line.baseline - line.fontSize * 0.96f
+                        for (run in line.ruby) {
+                            val cx = line.x + (line.charOffsets[run.baseStart] + line.charOffsets[run.baseEnd]) * 0.5f
+                            canvas.drawText(run.reading, cx, rubyBaseline, rubyPaint)
+                        }
+                    }
+                } else {
+                    applyLineLook(line)
+                    drawVerticalLine(canvas, line)
+                    lastSize = -1f
+                    lastBold = -1
+                    lastMuted = -1
+                }
+            }
+            textPaint.letterSpacing = 0f
+        }
+
+        // 4. Illustrations (direct Bitmap blits).
+        for (img in page.images) {
+            if (img.dest.bottom < minY || img.dest.top > maxY) continue
+            if (!img.bitmap.isRecycled) {
+                canvas.drawBitmap(img.bitmap, null, img.dest, bitmapPaint)
+            }
+        }
+    }
+
+    /** Batches all horizontal vocab underline segments of each color into a single `canvas.drawLines` JNI call. */
+    private fun drawBatchedHorizontalVocabUnderlines(
+        canvas: Canvas,
+        lines: List<NativeTextLine>,
+        firstLine: Int,
+        lastLine: Int,
+        vocabRanges: Map<VocabularyMark, List<IntRange>>,
+    ) {
+        val halfStroke = underlinePaint.strokeWidth / 2f
+        for ((kind, spans) in vocabRanges) {
+            if (spans.isEmpty()) continue
+            underlinePaint.color = when (kind) {
+                VocabularyMark.Unseen -> redArgb
+                VocabularyMark.New -> newArgb
+                VocabularyMark.Learning -> yellowArgb
+                VocabularyMark.Young -> youngArgb
+                VocabularyMark.Mature -> greenArgb
+            }
+            var count = 0
+            for (i in firstLine..lastLine) {
+                val line = lines[i]
+                if (line.utf16End <= line.utf16Start || unrevealedSpoilerFor(line) != null) continue
+                var lo = 0
+                var hi = spans.size
+                while (lo < hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (spans[mid].last + 1 <= line.utf16Start) lo = mid + 1 else hi = mid
+                }
+                val gap = max(2f * density, line.fontSize * 0.08f) / 2f
+                val inset = gap + halfStroke
+                val uy = line.baseline + line.fontSize * 0.16f
+                var idx = lo
+                while (idx < spans.size) {
+                    val span = spans[idx]
+                    if (span.first >= line.utf16End) break
+                    val localStart = (span.first - line.utf16Start).coerceIn(0, line.text.length)
+                    val localEnd = (span.last + 1 - line.utf16Start).coerceIn(localStart, line.text.length)
+                    if (localEnd > localStart) {
+                        val left = line.x + line.charOffsets[localStart] + inset
+                        val right = max(left, line.x + line.charOffsets[localEnd] - inset)
+                        if (count + 4 > underlineBuf.size) {
+                            underlineBuf = underlineBuf.copyOf(underlineBuf.size * 2)
+                        }
+                        underlineBuf[count] = left
+                        underlineBuf[count + 1] = uy
+                        underlineBuf[count + 2] = right
+                        underlineBuf[count + 3] = uy
+                        count += 4
+                    }
+                    idx++
+                }
+            }
+            if (count > 0) {
+                canvas.drawLines(underlineBuf, 0, count, underlinePaint)
+            }
+        }
+    }
+
     private fun drawContinuous(canvas: Canvas, chapter: LaidOutChapter) {
         val page = chapter.pages.firstOrNull() ?: return
         val viewH = continuousViewportHeight(chapter)
@@ -1106,6 +1367,7 @@ internal class NativePageView(context: Context) : View(context) {
         val match = matchRange
         val lookupHl = lookupHighlightRange
         val activeSel = hasSelection()
+        val hasDynamic = hasSaved || spoken != null || match != null || lookupHl != null || activeSel
 
         val firstLine = chapter.firstVisibleLineIndex(sy)
         val lastLine = if (firstLine >= 0) chapter.lastVisibleLineIndex(firstLine, sy, viewH) else -1
@@ -1122,152 +1384,57 @@ internal class NativePageView(context: Context) : View(context) {
             }
         }
 
-        // 1. Visible decorations.
-        if (page.decorations.isNotEmpty()) {
-            for (i in page.decorations.indices) {
-                val d = page.decorations[i]
-                if (d.bottom < minY || d.top > maxVisibleY) continue
-                if (d.isRule) {
-                    drawRule(canvas, d)
-                } else {
-                    fillPaint.color = borderArgb
-                    canvas.drawRect(d.left, d.top, d.right, d.bottom, fillPaint)
-                }
-            }
-        }
-
-        // 2. Highlights behind visible lines (and internal EPUB links).
-        val hasLinks = links.isNotEmpty()
-        if (firstLine >= 0 && lastLine >= firstLine && (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel || hasLinks)) {
+        // 1. Dynamic highlights behind text (selection, lookup tap, search match, TTS, saved highlights).
+        if (hasDynamic && firstLine >= 0 && lastLine >= firstLine) {
             for (i in firstLine..lastLine) {
                 val line = page.lines[i]
                 if (line.utf16End <= line.utf16Start) continue
                 if (unrevealedSpoilerFor(line) != null) continue
-                if (hasVocab) {
-                    drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
-                }
-                if (hasLinks) {
-                    drawLinksForLine(canvas, line)
-                }
-                if (hasSaved) {
-                    if (BuildConfig.EREADER_BUILD) {
-                        for (span in savedHighlights) {
-                            if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
-                            drawMonochromeDoubleUnderline(canvas, line, span.first, span.last + 1)
-                        }
-                    } else {
-                        fillPaint.color = withAlpha(tealArgb, 0.28f)
-                        for (span in savedHighlights) {
-                            if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
-                            drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
-                        }
-                    }
-                }
-                if (spoken != null && spoken.last + 1 > line.utf16Start && spoken.first < line.utf16End) {
-                    if (BuildConfig.EREADER_BUILD) {
-                        drawMonochromeBoxHighlight(canvas, line, spoken.first, spoken.last + 1, strokeDp = 1.4f, dashed = true)
-                    } else {
-                        fillPaint.color = withAlpha(mauveArgb, 0.34f)
-                        drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
-                    }
-                }
-                if (match != null && match.last + 1 > line.utf16Start && match.first < line.utf16End) {
-                    if (BuildConfig.EREADER_BUILD) {
-                        drawMonochromeBoxHighlight(canvas, line, match.first, match.last + 1, strokeDp = 1.6f, dashed = false)
-                    } else {
-                        fillPaint.color = withAlpha(accentArgb, 0.28f)
-                        drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
-                    }
-                }
-                if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
-                    if (BuildConfig.EREADER_BUILD) {
-                        einkPatternPaint.color = textArgb
-                        einkPatternPaint.pathEffect = null
-                        einkPatternPaint.strokeWidth = 2.2f * density
-                        drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, einkPatternPaint, true)
-                    } else {
-                        fillPaint.color = withAlpha(accentArgb, 0.34f)
-                        drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
-                    }
-                }
-                if (activeSel && selectionEnd > line.utf16Start && selectionStart < line.utf16End) {
-                    if (BuildConfig.EREADER_BUILD) {
-                        drawMonochromeBoxHighlight(canvas, line, selectionStart, selectionEnd, strokeDp = 2.0f, dashed = false)
-                    } else {
-                        fillPaint.color = withAlpha(accentArgb, 0.32f)
-                        drawRangeHighlight(canvas, line, selectionStart, selectionEnd, fillPaint, false)
-                    }
-                }
+                drawDynamicHighlightsForLine(canvas, line, hasSaved, spoken, match, lookupHl, activeSel)
             }
         }
 
-        // 3. Visible text & ruby (cache Paint state across consecutive body lines to skip redundant JNI calls).
-        if (firstLine >= 0 && lastLine >= firstLine) {
-            val regularTf = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
-            val boldTf = NativeReaderLayoutEngine.typefaceFor(font, bold = true, language)
-            textPaint.textAlign = Paint.Align.LEFT
-            rubyPaint.typeface = regularTf
-            rubyPaint.color = mutedArgb
-            var lastSize = -1f
-            var lastBold = -1
-            var lastMuted = -1
-            var lastRubySize = -1f
-            for (i in firstLine..lastLine) {
-                val line = page.lines[i]
-                val hiddenSpoiler = unrevealedSpoilerFor(line)
-                if (hiddenSpoiler != null) {
-                    drawSpoilerBlur(canvas, line, hiddenSpoiler)
-                    continue
-                }
-                if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f ||
-                    line.colorArgb != null || line.underline || line.strike || line.emphasis.isNotEmpty() ||
-                    line.valign != 0 || line.family != 0
-                ) {
-                    // The book's own look: set everything, and make the next plain line set it back.
-                    applyLineLook(line)
-                    if (line.runs != null) drawStyledRuns(canvas, line) else drawHorizontalWithDecorations(canvas, line)
-                    textPaint.letterSpacing = 0f
-                    lastSize = -1f
-                    lastBold = -1
-                    lastMuted = -1
-                } else {
-                    if (line.fontSize != lastSize) {
-                        textPaint.textSize = line.fontSize
-                        lastSize = line.fontSize
+        // 2. Static content tiled into 1024px vertical RenderNode bands for ~0.3ms 120Hz scrolling.
+        val useBands = !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
+        if (useBands) {
+            val bandH = CONTINUOUS_BAND_HEIGHT_PX
+            val padX = CONTINUOUS_BAND_PAD_X_PX
+            val nodeW = kotlin.math.ceil(chapter.pageWidth).toInt().coerceAtLeast(1) + padX * 2
+            val firstBand = kotlin.math.floor(minY / bandH).toInt().coerceAtLeast(0)
+            val lastBand = kotlin.math.floor(maxVisibleY / bandH).toInt().coerceAtLeast(firstBand)
+            for (b in firstBand..lastBand) {
+                var node = bandRenderNodes[b]
+                if (node == null || !node.hasDisplayList()) {
+                    val bandTop = b * bandH.toFloat()
+                    val bandBot = bandTop + bandH
+                    val bFirst = chapter.firstVisibleLineIndex((bandTop - 64f).coerceAtLeast(0f))
+                    val bLast = if (bFirst >= 0) {
+                        chapter.lastVisibleLineIndex(bFirst, (bandTop - 64f).coerceAtLeast(0f), bandH + 128f)
+                    } else -1
+                    node = (node ?: RenderNode("YeduBand-$b")).apply {
+                        setClipToBounds(true)
+                        setPosition(0, 0, nodeW, bandH)
                     }
-                    val boldFlag = if (line.bold) 1 else 0
-                    if (boldFlag != lastBold) {
-                        textPaint.typeface = if (line.bold) boldTf else regularTf
-                        lastBold = boldFlag
+                    val rec = node.beginRecording()
+                    try {
+                        rec.translate(padX.toFloat(), -bandTop)
+                        drawStaticPageLayer(rec, page, bFirst, bLast, bandTop - 64f, bandBot + 64f, vocabRanges, vocabUnderline, hasVocab)
+                    } finally {
+                        node.endRecording()
                     }
-                    val mutedFlag = if (line.muted) 1 else 0
-                    if (mutedFlag != lastMuted) {
-                        textPaint.color = if (line.muted) mutedArgb else textArgb
-                        lastMuted = mutedFlag
-                    }
-                    line.drawHorizontal(canvas, textPaint)
-                }
-                if (line.ruby.isNotEmpty()) {
-                    val rSize = line.fontSize * 0.50f
-                    if (rSize != lastRubySize) {
-                        rubyPaint.textSize = rSize
-                        lastRubySize = rSize
-                    }
-                    val rubyBaseline = line.baseline - line.fontSize * 0.96f
-                    for (run in line.ruby) {
-                        val cx = line.x + (line.charOffsets[run.baseStart] + line.charOffsets[run.baseEnd]) * 0.5f
-                        canvas.drawText(run.reading, cx, rubyBaseline, rubyPaint)
+                    bandRenderNodes[b] = node
+                    if (bandRenderNodes.size > 8) {
+                        val oldestKey = bandRenderNodes.keys.firstOrNull { it < firstBand || it > lastBand }
+                        if (oldestKey != null) bandRenderNodes.remove(oldestKey)?.discardDisplayList()
                     }
                 }
+                canvas.save()
+                canvas.translate(-padX.toFloat(), b * bandH.toFloat())
+                canvas.drawRenderNode(node)
+                canvas.restore()
             }
-        }
-
-        // 4. Visible illustrations.
-        for (img in page.images) {
-            if (img.dest.bottom < minY || img.dest.top > maxVisibleY) continue
-            if (!img.bitmap.isRecycled) {
-                canvas.drawBitmap(img.bitmap, null, img.dest, bitmapPaint)
-            }
+        } else {
+            drawStaticPageLayer(canvas, page, firstLine, lastLine, minY, maxVisibleY, vocabRanges, vocabUnderline, hasVocab)
         }
 
         // 5. Chapter-end navigation footer.
@@ -1567,10 +1734,27 @@ internal class NativePageView(context: Context) : View(context) {
         val text = line.text
         val runs = line.runs
         fun runAt(index: Int): NativeStyleRun? = runs?.firstOrNull { index in it.start until it.end }
+        val lineHasLinks = links.isNotEmpty() && links.any { it.start < line.utf16End && it.end > line.utf16Start }
+        val baseTf = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language, line.family)
+        val baseColor = resolveBookTextColor(line.colorArgb, line.muted, line.alpha)
+        val baseMark = resolveEmphasisMark(line.emphasis, vertical = true)
+        val centerOffsets = line.verticalCenterOffsets
+
+        textPaint.textSize = line.fontSize
+        textPaint.typeface = baseTf
+        textPaint.color = baseColor
+        var curSize = line.fontSize
+        var curTf = baseTf
+        var curColor = baseColor
+        var fm = textPaint.fontMetrics
+        var centerOffset = -(fm.ascent + fm.descent) * 0.5f
+        val rubyTf = if (line.ruby.isNotEmpty() || baseMark.isNotEmpty() || runs != null) {
+            NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
+        } else null
 
         var i = 0
         while (i < text.length) {
-            val run = runAt(i)
+            val run = if (runs != null) runAt(i) else null
             val effFontSize = run?.fontSize ?: line.fontSize
             val effBold = run?.bold ?: line.bold
             val effItalic = run?.italic ?: line.italic
@@ -1582,18 +1766,35 @@ internal class NativePageView(context: Context) : View(context) {
             val effEmphasis = run?.emphasis ?: line.emphasis
             val effEmphasisColor = run?.emphasisColorArgb ?: line.emphasisColorArgb
 
-            textPaint.textSize = effFontSize
-            textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, effBold, effItalic, language, effFamily)
-            val isLinked = links.any { it.start <= line.utf16Start + i && it.end > line.utf16Start + i }
-            textPaint.color = if (isLinked && effColor == null) {
+            var metricsDirty = false
+            if (effFontSize != curSize) {
+                textPaint.textSize = effFontSize
+                curSize = effFontSize
+                metricsDirty = true
+            }
+            val tf = if (run == null) baseTf else NativeReaderLayoutEngine.typefaceFor(font, effBold, effItalic, language, effFamily)
+            if (tf !== curTf) {
+                textPaint.typeface = tf
+                curTf = tf
+                metricsDirty = true
+            }
+            if (metricsDirty) {
+                fm = textPaint.fontMetrics
+                centerOffset = -(fm.ascent + fm.descent) * 0.5f
+            }
+            val isLinked = lineHasLinks && links.any { it.start <= line.utf16Start + i && it.end > line.utf16Start + i }
+            val nextColor = if (isLinked && effColor == null) {
                 faded(accentArgb, effAlpha)
+            } else if (run == null) {
+                baseColor
             } else {
                 resolveBookTextColor(effColor, line.muted, effAlpha)
             }
-            val fm = textPaint.fontMetrics
-            val centerOffset = -(fm.ascent + fm.descent) * 0.5f
+            if (nextColor != curColor) {
+                textPaint.color = nextColor
+                curColor = nextColor
+            }
 
-            val centerOffsets = line.verticalCenterOffsets
             // Tate-chu-yoko (`text-combine-upright`): draw short run upright horizontally in one cell.
             if (run != null && run.combine && run.start == i && run.end - run.start in 1..4) {
                 val top = line.y + line.charOffsets[run.start]
@@ -1602,6 +1803,7 @@ internal class NativePageView(context: Context) : View(context) {
                 val sub = text.substring(run.start, run.end)
                 val combinedSize = (effFontSize * (if (sub.length <= 2) 0.72f else 0.54f)).coerceAtLeast(8f)
                 textPaint.textSize = combinedSize
+                curSize = combinedSize
                 val cfm = textPaint.fontMetrics
                 val cCenter = -(cfm.ascent + cfm.descent) * 0.5f
                 canvas.drawText(sub, line.x, midY + cCenter, textPaint)
@@ -1614,7 +1816,7 @@ internal class NativePageView(context: Context) : View(context) {
             val top = line.y + line.charOffsets[i]
             val bot = line.y + line.charOffsets[i + len]
             val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
-            val vertForm = verticalPresentationForm(cp, textPaint)
+            val vertForm = verticalPresentationForm(cp, textPaint, curTf)
             when {
                 vertForm != null -> {
                     canvas.drawText(vertForm, line.x, midY + centerOffset, textPaint)
@@ -1651,10 +1853,10 @@ internal class NativePageView(context: Context) : View(context) {
                 canvas.drawLine(line.x, top, line.x, bot, rulePaint)
                 rulePaint.strokeWidth = 1f * density
             }
-            val mark = resolveEmphasisMark(effEmphasis, vertical = true)
+            val mark = if (run == null) baseMark else resolveEmphasisMark(effEmphasis, vertical = true)
             if (mark.isNotEmpty() && !Character.isWhitespace(cp)) {
                 rubyPaint.textSize = effFontSize * 0.38f
-                rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
+                rubyPaint.typeface = rubyTf
                 rubyPaint.color = if (BuildConfig.EREADER_BUILD) textPaint.color else effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
                 val rfm = rubyPaint.fontMetrics
                 val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
@@ -1662,10 +1864,10 @@ internal class NativePageView(context: Context) : View(context) {
             }
             i += len
         }
-        applyLineLook(line)
+        if (runs != null) applyLineLook(line)
         if (line.ruby.isNotEmpty()) {
             rubyPaint.textSize = line.fontSize * 0.44f
-            rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
+            rubyPaint.typeface = rubyTf
             rubyPaint.color = mutedArgb
             val rfm = rubyPaint.fontMetrics
             val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
@@ -2542,7 +2744,11 @@ internal class NativePageView(context: Context) : View(context) {
             return best
         }
 
-        private fun verticalPresentationForm(cp: Int, paint: Paint): String? {
+        private const val CONTINUOUS_BAND_HEIGHT_PX = 1024
+        private const val CONTINUOUS_BAND_PAD_X_PX = 64
+        private val verticalGlyphCache = java.util.WeakHashMap<Typeface, HashMap<String, Boolean>>()
+
+        private fun verticalPresentationForm(cp: Int, paint: Paint, tf: Typeface?): String? {
             val form = when (cp) {
                 '「'.code, '“'.code -> "﹁"
                 '」'.code, '”'.code -> "﹂"
@@ -2563,7 +2769,13 @@ internal class NativePageView(context: Context) : View(context) {
                 '：'.code -> "︰"
                 else -> return null
             }
-            return if (paint.hasGlyph(form)) form else null
+            val has = if (tf != null) {
+                val map = verticalGlyphCache.getOrPut(tf) { HashMap(24) }
+                map.getOrPut(form) { paint.hasGlyph(form) }
+            } else {
+                paint.hasGlyph(form)
+            }
+            return if (has) form else null
         }
 
         private fun shouldRotateVertical(cp: Int): Boolean =

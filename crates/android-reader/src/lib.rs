@@ -452,10 +452,14 @@ pub(crate) struct CachedChapter {
     pub(crate) offsets: ChapterOffsets,
 }
 
+const CHAPTER_CACHE_CAP: usize = 3;
+
 #[derive(Default)]
 struct ChapterCache {
     sheets: SheetCache,
-    current: Option<CachedChapter>,
+    /// Small LRU (most-recently-used at the back) so prefetching `N+1` does
+    /// not evict the active chapter `N` or `N-1`.
+    entries: Vec<CachedChapter>,
 }
 
 #[derive(uniffi::Object)]
@@ -714,23 +718,25 @@ impl ReaderBook {
             .cache
             .lock()
             .map_err(|_| ReaderError::ChapterUnavailable)?;
-        if let Some(chapter) = cache
-            .current
-            .as_ref()
-            .filter(|chapter| chapter.spine == spine)
-        {
-            return Ok(run(path, chapter));
+        if let Some(pos) = cache.entries.iter().position(|c| c.spine == spine) {
+            let last = cache.entries.len() - 1;
+            if pos != last {
+                let hit = cache.entries.remove(pos);
+                cache.entries.push(hit);
+            }
+            return Ok(run(path, cache.entries.last().unwrap()));
         }
         let tree = tree::build(&self.epub, path, &mut cache.sheets);
         let offsets = ChapterOffsets::new(&tree.chars);
-        Ok(run(
-            path,
-            cache.current.insert(CachedChapter {
-                spine,
-                tree,
-                offsets,
-            }),
-        ))
+        if cache.entries.len() >= CHAPTER_CACHE_CAP {
+            cache.entries.remove(0);
+        }
+        cache.entries.push(CachedChapter {
+            spine,
+            tree,
+            offsets,
+        });
+        Ok(run(path, cache.entries.last().unwrap()))
     }
 }
 

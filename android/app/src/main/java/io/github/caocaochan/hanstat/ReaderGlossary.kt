@@ -27,15 +27,18 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
 import io.github.caocaochan.hanstat.readerbridge.GlossPill
 import io.github.caocaochan.hanstat.readerbridge.GlossSpan
@@ -46,10 +49,134 @@ import io.github.caocaochan.hanstat.readerbridge.GlossTone
  * summary line (none to tap) counts as open.
  */
 internal fun visibleGlossLines(lines: List<GlossLine>, isOpen: (UInt, Boolean) -> Boolean): List<GlossLine> {
-    val summaries = lines.filter { it.summary != 0u }.associate { it.summary to it.open }
+    var hasFolds = false
+    for (i in lines.indices) {
+        val l = lines[i]
+        if (l.summary != 0u || l.folds.isNotEmpty()) {
+            hasFolds = true
+            break
+        }
+    }
+    if (!hasFolds) return lines
+    val summaries = HashMap<UInt, Boolean>()
+    for (i in lines.indices) {
+        val l = lines[i]
+        if (l.summary != 0u) summaries[l.summary] = l.open
+    }
+    if (summaries.isEmpty()) return lines
     return lines.filter { line ->
         line.folds.all { fold -> summaries[fold]?.let { isOpen(fold, it) } ?: true }
     }
+}
+
+internal sealed interface GlossChunk {
+    data class Summary(val line: GlossLine) : GlossChunk
+    data class Batch(val depth: Int, val lines: List<GlossLine>) : GlossChunk
+}
+
+/**
+ * Batches consecutive non-summary glossary lines of the same list depth (capped by both line count
+ * and character count so mega-entries like 汉语大词典 never shape 1,500+ offscreen chars on frame 1).
+ */
+internal fun chunkGlossLines(lines: List<GlossLine>, maxBatch: Int = 6, maxChars: Int = 260): List<GlossChunk> {
+    if (lines.isEmpty()) return emptyList()
+    val out = ArrayList<GlossChunk>((lines.size + 3) / 4)
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        if (line.summary != 0u) {
+            out.add(GlossChunk.Summary(line))
+            i++
+            continue
+        }
+        val depth = line.depth.toInt()
+        val start = i
+        var chars = glossLineCharCount(line)
+        i++
+        while (i < lines.size && i - start < maxBatch && lines[i].summary == 0u && lines[i].depth.toInt() == depth) {
+            val nextChars = glossLineCharCount(lines[i])
+            if (chars + nextChars > maxChars) break
+            chars += nextChars
+            i++
+        }
+        out.add(GlossChunk.Batch(depth, lines.subList(start, i)))
+    }
+    return out
+}
+
+private fun glossLineCharCount(line: GlossLine): Int {
+    var total = line.marker.length + 2
+    val spans = line.spans
+    for (k in spans.indices) total += spans[k].text.length
+    return total
+}
+
+private data class GlossBatchCacheKey(
+    val lines: List<GlossLine>,
+    val depth: Int,
+    val palette: YeduPalette,
+)
+
+private val glossBatchCache = android.util.LruCache<GlossBatchCacheKey, BuiltGlossText>(128)
+private val defaultChunksCache = android.util.LruCache<List<GlossLine>, List<GlossChunk>>(128)
+
+internal fun cachedDefaultGlossChunks(lines: List<GlossLine>): List<GlossChunk> {
+    defaultChunksCache.get(lines)?.let { return it }
+    val shown = visibleGlossLines(lines) { _, open -> open }
+    return chunkGlossLines(shown).also { defaultChunksCache.put(lines, it) }
+}
+
+/** Renders a batched group of same-depth glossary lines in a single PillText composable. */
+@Composable
+internal fun GlossBatchBlock(
+    depth: Int,
+    lines: List<GlossLine>,
+    onLinkTap: ((String) -> Unit)? = null,
+) {
+    val palette = LocalYedu.current
+    val indent = (if (depth > 1) (depth - 1) * 16 else 0).dp
+    val built = remember(lines, depth, palette) {
+        val key = GlossBatchCacheKey(lines, depth, palette)
+        glossBatchCache.get(key) ?: glossBatchText(lines, depth, palette).also { glossBatchCache.put(key, it) }
+    }
+    PillText(
+        text = built.text,
+        pills = built.pills,
+        links = built.links,
+        onLinkTap = onLinkTap,
+        modifier = Modifier.fillMaxWidth().padding(start = indent),
+    )
+}
+
+private fun glossBatchText(lines: List<GlossLine>, depth: Int, p: YeduPalette): BuiltGlossText {
+    val pills = mutableListOf<Pill>()
+    val links = mutableListOf<GlossLinkRange>()
+    val paraStyle = ParagraphStyle(
+        textIndent = TextIndent(
+            firstLine = 0.sp,
+            restLine = if (depth > 0) 18.sp else 0.sp,
+        ),
+    )
+    val text = buildAnnotatedString {
+        pushStyle(paraStyle)
+        lines.forEachIndexed { idx, line ->
+            if (idx > 0) append('\n')
+            if (depth > 0) {
+                if (line.marker.isNotEmpty()) {
+                    val markerColor = if (line.marker == "•") p.muted else p.accentText
+                    withStyle(SpanStyle(color = markerColor)) {
+                        append(line.marker)
+                        append("  ")
+                    }
+                } else {
+                    append("    ")
+                }
+            }
+            appendGlossLineSpans(line, open = false, p = p, pills = pills, links = links)
+        }
+        pop()
+    }
+    return BuiltGlossText(text, pills, links)
 }
 
 /** One glossary line: indent, list marker, then the styled text. Summary lines fold and unfold. */
@@ -102,51 +229,61 @@ private fun glossText(line: GlossLine, open: Boolean, p: YeduPalette): BuiltGlos
     val pills = mutableListOf<Pill>()
     val links = mutableListOf<GlossLinkRange>()
     val text = buildAnnotatedString {
-        if (line.summary != 0u) {
-            withStyle(SpanStyle(color = p.accentText)) { append(if (open) "▾ " else "▸ ") }
-        }
-        // Whether the text so far ends in a space (or is empty).
-        var spaced = true
-        var i = 0
-        val spans = line.spans
-        while (i < spans.size) {
-            val first = spans[i]
-            if (first.pill == GlossPill.NONE) {
-                val start = length
-                withStyle(spanStyle(first, p, line.summary != 0u)) { append(first.text) }
-                val q = first.link?.trim()?.takeIf { it.isNotEmpty() }
-                if (q != null && length > start) {
-                    links += GlossLinkRange(start, length, q)
-                }
-                spaced = first.text.lastOrNull()?.isWhitespace() ?: spaced
-                i++
-                continue
-            }
-            // A run of spans in one pill, padded inside and kept apart from a pill before it.
-            var j = i
-            while (j < spans.size && spans[j].pill == first.pill && spans[j].pillId == first.pillId) j++
-            if (!spaced) append('\u2009')
-            val start = length
-            append('\u2009')
-            for (k in i until j) {
-                val spanStart = length
-                withStyle(spanStyle(spans[k], p, false)) { append(spans[k].text.trim()) }
-                val q = spans[k].link?.trim()?.takeIf { it.isNotEmpty() }
-                if (q != null && length > spanStart) {
-                    links += GlossLinkRange(spanStart, length, q)
-                }
-            }
-            append('\u2009')
-            pills += Pill(start, length, pillBackground(first, p))
-            spaced = false
-            if (j < spans.size && spans[j].pill == GlossPill.NONE && spans[j].text.firstOrNull()?.isWhitespace() == false) {
-                append('\u2009')
-                spaced = true
-            }
-            i = j
-        }
+        appendGlossLineSpans(line, open, p, pills, links)
     }
     return BuiltGlossText(text, pills, links)
+}
+
+private fun AnnotatedString.Builder.appendGlossLineSpans(
+    line: GlossLine,
+    open: Boolean,
+    p: YeduPalette,
+    pills: MutableList<Pill>,
+    links: MutableList<GlossLinkRange>,
+) {
+    if (line.summary != 0u) {
+        withStyle(SpanStyle(color = p.accentText)) { append(if (open) "▾ " else "▸ ") }
+    }
+    // Whether the text so far ends in a space (or is empty).
+    var spaced = true
+    var i = 0
+    val spans = line.spans
+    while (i < spans.size) {
+        val first = spans[i]
+        if (first.pill == GlossPill.NONE) {
+            val start = length
+            withStyle(spanStyle(first, p, line.summary != 0u)) { append(first.text) }
+            val q = first.link?.trim()?.takeIf { it.isNotEmpty() }
+            if (q != null && length > start) {
+                links += GlossLinkRange(start, length, q)
+            }
+            spaced = first.text.lastOrNull()?.isWhitespace() ?: spaced
+            i++
+            continue
+        }
+        // A run of spans in one pill, padded inside and kept apart from a pill before it.
+        var j = i
+        while (j < spans.size && spans[j].pill == first.pill && spans[j].pillId == first.pillId) j++
+        if (!spaced) append('\u2009')
+        val start = length
+        append('\u2009')
+        for (k in i until j) {
+            val spanStart = length
+            withStyle(spanStyle(spans[k], p, false)) { append(spans[k].text.trim()) }
+            val q = spans[k].link?.trim()?.takeIf { it.isNotEmpty() }
+            if (q != null && length > spanStart) {
+                links += GlossLinkRange(spanStart, length, q)
+            }
+        }
+        append('\u2009')
+        pills += Pill(start, length, pillBackground(first, p))
+        spaced = false
+        if (j < spans.size && spans[j].pill == GlossPill.NONE && spans[j].text.firstOrNull()?.isWhitespace() == false) {
+            append('\u2009')
+            spaced = true
+        }
+        i = j
+    }
 }
 
 private fun spanStyle(s: GlossSpan, p: YeduPalette, summary: Boolean): SpanStyle {
@@ -210,6 +347,10 @@ private fun pillBackground(s: GlossSpan, p: YeduPalette): Color {
     }
 }
 
+private class TextLayoutHolder {
+    var result: TextLayoutResult? = null
+}
+
 /** Text with rounded pills drawn behind ranges, one box per text line a pill spans, plus clickable links. */
 @Composable
 private fun PillText(
@@ -217,11 +358,12 @@ private fun PillText(
     pills: List<Pill>,
     links: List<GlossLinkRange>,
     onLinkTap: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val borderColor = LocalYedu.current.border
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var modifier: Modifier = if (pills.isEmpty()) Modifier else Modifier.drawBehind {
-        val l = layout ?: return@drawBehind
+    val layoutHolder = remember { TextLayoutHolder() }
+    var finalModifier: Modifier = if (pills.isEmpty()) modifier else modifier.drawBehind {
+        val l = layoutHolder.result ?: return@drawBehind
         if (l.layoutInput.text != text) return@drawBehind
         val inset = 1.5.dp.toPx()
         val radius = CornerRadius(4.dp.toPx())
@@ -247,9 +389,9 @@ private fun PillText(
         }
     }
     if (links.isNotEmpty() && onLinkTap != null) {
-        modifier = modifier.pointerInput(links, onLinkTap) {
+        finalModifier = finalModifier.pointerInput(links, onLinkTap) {
             detectTapGestures { pos ->
-                val l = layout ?: return@detectTapGestures
+                val l = layoutHolder.result ?: return@detectTapGestures
                 val idx = l.getOffsetForPosition(pos)
                 val hit = links.firstOrNull { idx in it.start until it.end }
                 if (hit != null) onLinkTap(hit.query)
@@ -258,8 +400,8 @@ private fun PillText(
     }
     Text(
         text,
-        modifier,
+        finalModifier,
         style = MaterialTheme.typography.bodyMedium,
-        onTextLayout = { layout = it },
+        onTextLayout = { layoutHolder.result = it },
     )
 }

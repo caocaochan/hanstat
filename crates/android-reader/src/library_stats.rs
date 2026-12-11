@@ -6,7 +6,7 @@
 use crate::library::load_profile_words;
 use crate::vocab::VocabMatcher;
 use hanstat_reading_core::chars::is_han;
-use hanstat_reading_core::script::fold_t2s;
+use hanstat_reading_core::script::{fold_t2s, fold_t2s_char};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -97,11 +97,7 @@ pub fn library_stats(
             }
             if !korean {
                 for c in w.chars().filter(|&c| is_han(c)) {
-                    let c = if fold {
-                        fold_t2s(&c.to_string()).chars().next().unwrap_or(c)
-                    } else {
-                        c
-                    };
+                    let c = if fold { fold_t2s_char(c) } else { c };
                     *chars.entry(c).or_default() += u64::from(*n);
                 }
             }

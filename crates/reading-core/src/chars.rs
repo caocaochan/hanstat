@@ -112,8 +112,12 @@ pub fn normalize(input: &str, stats: &mut NormStats) -> String {
 /// ideographs, 〇 and 々; excludes radicals and strokes, which are symbols).
 #[inline]
 pub fn is_han(c: char) -> bool {
-    if (c as u32) < 0x2E80 {
+    let cp = c as u32;
+    if cp < 0x2E80 {
         return false;
+    }
+    if (0x4E00..=0x9FFF).contains(&cp) {
+        return true;
     }
     c.script() == Script::Han
         && matches!(

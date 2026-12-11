@@ -169,6 +169,16 @@ pub fn word_level(curriculum: Curriculum, word: &str) -> Option<u8> {
     }
 }
 
+/// Eagerly initialize curriculum lookup maps and script tables on a background
+/// thread so the first popup tap does not pay the one-time TSV parse cost.
+pub fn warm_tables() {
+    let _ = &*crate::script::TABLES;
+    let _ = &*HSK2025_MAP;
+    let _ = &*HSK2_MAP;
+    let _ = &*TOCFL_MAP;
+    let _ = &*KOREAN_MAP;
+}
+
 /// Concise level badges shown in dictionary lookup & word lists (e.g. `["HSK 1", "TOCFL Novice 1"]`).
 pub fn word_level_badges(word: &str, korean: bool) -> Vec<String> {
     let trimmed = word.trim();
@@ -177,17 +187,18 @@ pub fn word_level_badges(word: &str, korean: bool) -> Vec<String> {
     }
     let mut badges = Vec::new();
     if korean {
-        if let Some(level) = word_level(Curriculum::Korean, trimmed) {
+        if let Some(&level) = KOREAN_MAP.get(trimmed) {
             badges.push(format!("Korean {level}"));
         }
         return badges;
     }
-    if let Some(level) = word_level(Curriculum::Hsk2025, trimmed) {
+    let folded = fold_t2s(trimmed);
+    if let Some(&level) = HSK2025_MAP.get(&folded) {
         badges.push(level_label(Curriculum::Hsk2025, level));
-    } else if let Some(level) = word_level(Curriculum::Hsk2, trimmed) {
+    } else if let Some(&level) = HSK2_MAP.get(&folded) {
         badges.push(level_label(Curriculum::Hsk2, level));
     }
-    if let Some(level) = word_level(Curriculum::Tocfl, trimmed) {
+    if let Some(&level) = TOCFL_MAP.get(&folded) {
         badges.push(level_label(Curriculum::Tocfl, level));
     }
     badges

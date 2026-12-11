@@ -166,7 +166,10 @@ private fun formatGlossaryHtml(group: DictionaryLookupGroup?, firstOnly: Boolean
         group.senses
     }
     val items = senses.mapNotNull { sense ->
-        val lines = sense.glosses.filter { it.isNotBlank() }
+        val lines = sense.glosses.filter { it.isNotBlank() }.ifEmpty {
+            val styled = sense.lines.ifEmpty { sense.loadLines?.invoke().orEmpty() }
+            styled.map { line -> line.spans.joinToString("") { it.text }.trim() }.filter { it.isNotBlank() }
+        }
         if (lines.isEmpty()) return@mapNotNull null
         val tags = buildList {
             if (sense.tags.isNotBlank()) addAll(sense.tags.split(Regex("\\s+")).filter { it.isNotBlank() })

@@ -143,6 +143,12 @@ pub fn s2t_char(c: char) -> char {
     S2T.get(&c).copied().unwrap_or(c)
 }
 
+/// Single-character T→S fold (zero heap allocation).
+#[inline]
+pub fn fold_t2s_char(c: char) -> char {
+    TABLES.t2s.get(&c).copied().unwrap_or(c)
+}
+
 /// Character-wise T→S fold (length-preserving in chars). Used only to feed
 /// the segmenters, whose models are trained on Simplified text.
 pub fn fold_t2s(s: &str) -> String {

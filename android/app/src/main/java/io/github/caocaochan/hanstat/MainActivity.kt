@@ -532,22 +532,27 @@ private fun YeduApp(
                             offlineLibrary.lastingTales.onReaderChapterChanged(target.id, spine)
                         }
                     },
+                    onWarmLookupContext = {
+                        offlineLibrary.warmReaderLookupContext(selectedBook.id)
+                    },
                     )
                 }
                 if (imported == null) {
                     read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _, _ -> }, null, {})
                 } else {
+                    val initialPlace = remember(imported.id) { offlineLibrary.currentPlace(imported.id) }
                     var lastReaderSpine by remember(imported.id) {
-                        mutableIntStateOf(offlineLibrary.places[imported.id]?.position?.spine?.toInt() ?: 0)
+                        mutableIntStateOf(initialPlace?.position?.spine?.toInt() ?: 0)
                     }
                     DisposableEffect(imported.id) {
                         offlineLibrary.dropbox.setActiveReaderBook(imported.id)
                         onDispose {
+                            offlineLibrary.flushLivePlace(imported.id)
                             offlineLibrary.dropbox.setActiveReaderBook(null)
                             offlineLibrary.lastingTales.onReaderClosed(imported.id, lastReaderSpine)
                         }
                     }
-                    OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, offlineLibrary.settingsVersion, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
+                    OfflineReader(imported, initialPlace, defaultVertical, offlineLibrary.settingsVersion, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
                         lastReaderSpine = position.spine.toInt()
                         offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
                     }) { session, position, move, save, display, changeDisplay ->

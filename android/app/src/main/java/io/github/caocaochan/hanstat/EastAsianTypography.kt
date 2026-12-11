@@ -228,7 +228,11 @@ internal object EastAsianTypography {
         val offsets: FloatArray,
         val squeezeStarts: IntArray?,
         val squeezeShift: FloatArray?,
+        val pieceGaps: FloatArray? = null,
     )
+
+    private fun isBatchableJustifyChar(cp: Int): Boolean =
+        (cp in 0x4E00..0x9FFF) || (cp in 0x3400..0x4DBF) || (cp in 0xAC00..0xD7A3)
 
     /**
      * Compose a horizontal paragraph using Knuth–Plass-style backward DP, font-measured CLREQ/KLREQ
@@ -501,26 +505,46 @@ internal object EastAsianTypography {
 
             var startsArr: IntArray? = null
             var shiftsArr: FloatArray? = null
+            var gapsArr: FloatArray? = null
             if (needsPieces) {
                 val pStarts = IntArray(count + 1)
                 val pShifts = FloatArray(count + 1)
+                val pGaps = FloatArray(count + 1)
                 var pCount = 0
                 pStarts[0] = 0
                 pShifts[0] = lSqL[0]
+                pGaps[0] = 0f
                 pCount = 1
+                var pieceAtomCount = 1
+                var anyPieceGap = false
 
                 var acc = 0f
                 for (i in 0 until count) {
                     val localU = uStart[start + i] - lineUStart
                     val localUEnd = uEnd[start + i] - lineUStart
                     if (i > 0) {
-                        val prevAdjusted = lSqR[i - 1] != 0f || gaps[i - 1] != 0f || lSpace[i] != 0f
-                        val curAdjusted = lSqL[i] != 0f
-                        val styleBreak = styleBoundaries != null && styleBoundaries[uStart[start + i]]
-                        if (prevAdjusted || curAdjusted || styleBreak) {
+                        val prevGap = gaps[i - 1]
+                        val hardBreak = lSqR[i - 1] != 0f || lSpace[i] != 0f || lSqL[i] != 0f ||
+                            (styleBoundaries != null && styleBoundaries[uStart[start + i]])
+                        val canBatchGap = !hardBreak && prevGap != 0f &&
+                            isBatchableJustifyChar(cps[start + i - 1]) &&
+                            isBatchableJustifyChar(cps[start + i]) &&
+                            (pieceAtomCount == 1 || kotlin.math.abs(prevGap - pGaps[pCount - 1]) < 0.01f)
+                        val zeroGapAfterBatched = !hardBreak && prevGap == 0f && pieceAtomCount > 1 && pGaps[pCount - 1] != 0f
+                        if (canBatchGap) {
+                            if (pieceAtomCount == 1) {
+                                pGaps[pCount - 1] = prevGap
+                                anyPieceGap = true
+                            }
+                            pieceAtomCount++
+                        } else if (hardBreak || prevGap != 0f || zeroGapAfterBatched) {
                             pStarts[pCount] = localU
                             pShifts[pCount] = lSqL[i]
+                            pGaps[pCount] = 0f
                             pCount++
+                            pieceAtomCount = 1
+                        } else {
+                            pieceAtomCount++
                         }
                     }
                     // Trailing space before next atom (`lSpace[i+1]`) is accounted as advance after atom `i`,
@@ -532,6 +556,7 @@ internal object EastAsianTypography {
                 }
                 startsArr = pStarts.copyOf(pCount)
                 shiftsArr = pShifts.copyOf(pCount)
+                if (anyPieceGap) gapsArr = pGaps.copyOf(pCount)
             } else {
                 var acc = 0f
                 for (i in 0 until count) {
@@ -550,6 +575,7 @@ internal object EastAsianTypography {
                     offsets = offsets,
                     squeezeStarts = startsArr,
                     squeezeShift = shiftsArr,
+                    pieceGaps = gapsArr,
                 ),
             )
         }

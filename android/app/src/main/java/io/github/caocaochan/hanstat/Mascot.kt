@@ -276,6 +276,16 @@ private fun lineResource(context: Context, design: Int, i: Int): Int {
 private fun sheetResource(context: Context, design: Int, night: Boolean): Int =
     context.resources.getIdentifier("mascot_d${design}_${if (night) "night" else "day"}", "drawable", context.packageName)
 
+private val mascotSheetCache = java.util.concurrent.ConcurrentHashMap<Pair<Int, Boolean>, ImageBitmap>()
+
+private fun loadMascotSheetCached(context: Context, design: Int, night: Boolean): ImageBitmap? {
+    val key = design to night
+    mascotSheetCache[key]?.let { return it }
+    val bmp = loadMascotSheet(context, design, night)?.asImageBitmap() ?: return null
+    mascotSheetCache[key] = bmp
+    return bmp
+}
+
 private fun loadMascotSheet(context: Context, design: Int, night: Boolean): android.graphics.Bitmap? {
     val resource = sheetResource(context, design, night)
     if (resource == 0) return null
@@ -303,6 +313,21 @@ private fun idleFrame(t: Double): Pair<Int, Int> {
     return ROW_IDLE to 0
 }
 
+/** How long (ms) until [idleFrame] can visually change next, so idle Home sleeps instead of burning 10fps. */
+private fun nextIdleChangeMs(t: Double): Long {
+    val c = ((t % CYCLE) + CYCLE) % CYCLE
+    val sway = FRAMES / SWAY_FPS
+    if (c < sway) {
+        val nextFrame = (kotlin.math.floor(c * SWAY_FPS) + 1.0) / SWAY_FPS
+        return ((nextFrame - c) * 1000.0).toLong().coerceIn(80L, 400L)
+    }
+    for (b in BLINKS) {
+        if (c < b) return ((b - c) * 1000.0).toLong().coerceIn(80L, 2_500L)
+        if (c < b + BLINK) return ((b + BLINK - c) * 1000.0).toLong().coerceIn(80L, 400L)
+    }
+    return ((CYCLE - c) * 1000.0).toLong().coerceIn(80L, 2_500L)
+}
+
 internal fun mascotEnabled(context: Context) =
     !BuildConfig.EREADER_BUILD &&
         context.getSharedPreferences("reader", Context.MODE_PRIVATE).getBoolean("mascot", true)
@@ -316,13 +341,18 @@ internal fun mascotEnabled(context: Context) =
 internal fun MascotOnHome(modifier: Modifier = Modifier) {
     if (BuildConfig.EREADER_BUILD) return
     val context = LocalContext.current
-    val p = LocalYedu.current
     var prefs by remember { mutableStateOf(MascotPrefs.load(context)) }
     var design by remember { mutableIntStateOf(shuffleDue(context, prefs) ?: prefs.design) }
     var night by remember { mutableStateOf(isNight(prefs.nightStart, prefs.nightEnd)) }
-    val sheet = remember(design, night) {
-        loadMascotSheet(context, design, night)?.asImageBitmap()
-    } ?: return
+    val cachedSheet = remember(design, night) { mascotSheetCache[design to night] }
+    val loadedSheet by androidx.compose.runtime.produceState(cachedSheet, design, night) {
+        if (value == null) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadMascotSheetCached(context, design, night)
+            }
+        }
+    }
+    val sheet = loadedSheet ?: return
     val bags = remember { LineBags() }
     var now by remember { mutableLongStateOf(System.nanoTime()) }
     var quietSince by remember { mutableLongStateOf(System.nanoTime()) }
@@ -331,23 +361,33 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     var speech by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     DisposableEffect(Unit) { onDispose { player?.release() } }
-    // 10 frames a second is the desktop's fastest; Home only, so cheap. Once a second, the
-    // clock and the shuffle are looked at (never while he speaks).
+    // Sleep until the next real visual transition instead of burning 10fps when standing still.
     LaunchedEffect(Unit) {
-        var tick = 0
+        var lastPrefsCheck = System.nanoTime()
         while (true) {
-            now = System.nanoTime()
-            if (++tick % 10 == 0 && speech == null) {
-                prefs = MascotPrefs.load(context)
-                val n = isNight(prefs.nightStart, prefs.nightEnd)
-                val d = shuffleDue(context, prefs) ?: prefs.design
+            val cur = System.nanoTime()
+            now = cur
+            if (speech == null && (cur - lastPrefsCheck) >= 30_000_000_000L) {
+                lastPrefsCheck = cur
+                val loaded = MascotPrefs.load(context)
+                val n = isNight(loaded.nightStart, loaded.nightEnd)
+                val d = shuffleDue(context, loaded) ?: loaded.design
+                if (loaded != prefs) prefs = loaded
                 if (n != night || d != design) {
                     night = n
                     design = d
-                    turned = now
+                    turned = cur
                 }
             }
-            kotlinx.coroutines.delay(100)
+            val quiet = (cur - quietSince) / 1e9
+            val hopActive = speech == null && turned != 0L && (cur - turned) < 800_000_000L
+            val sleepMs = when {
+                speech != null || hopActive -> 100L
+                quiet > FLUTE_AFTER -> 100L
+                night -> 160L // gentle firefly pulse (~6 fps) when in night mode
+                else -> minOf(nextIdleChangeMs(quiet), ((FLUTE_AFTER - quiet) * 1000.0).toLong().coerceAtLeast(100L))
+            }
+            kotlinx.coroutines.delay(sleepMs)
         }
     }
     fun say() {
@@ -459,12 +499,17 @@ internal fun MascotGoalCheerOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (BuildConfig.EREADER_BUILD) return
+    if (BuildConfig.EREADER_BUILD || !visible) return
     val context = LocalContext.current
     val prefs = remember(visible) { MascotPrefs.load(context) }
     val night = remember(visible, prefs) { isNight(prefs.nightStart, prefs.nightEnd) }
-    val sheet = remember(prefs.design, night) {
-        loadMascotSheet(context, prefs.design, night)?.asImageBitmap()
+    val cachedSheet = remember(prefs.design, night) { mascotSheetCache[prefs.design to night] }
+    val sheet by androidx.compose.runtime.produceState(cachedSheet, prefs.design, night) {
+        if (value == null) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadMascotSheetCached(context, prefs.design, night)
+            }
+        }
     }
     var tick by remember { mutableLongStateOf(System.nanoTime()) }
     LaunchedEffect(visible) {

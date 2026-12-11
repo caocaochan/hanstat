@@ -173,6 +173,31 @@ internal fun lookupKey(word: String, korean: Boolean): String {
 internal class ReadingStatsStore(context: Context, name: String = "reading_stats.db") :
     SQLiteOpenHelper(context.applicationContext, name, null, 3) {
 
+    @Volatile private var lookupCountsLoaded = false
+    private val lookupCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** Preload all lookup counts into memory on a background thread so popup opens do zero SQLite I/O. */
+    fun warmLookupCounts() {
+        if (lookupCountsLoaded) return
+        val fresh = HashMap<String, Int>()
+        readableDatabase.rawQuery("SELECT key, count FROM lookups", null).use { c ->
+            while (c.moveToNext()) {
+                fresh[c.getString(0)] = c.getInt(1)
+            }
+        }
+        lookupCountCache.putAll(fresh)
+        lookupCountsLoaded = true
+    }
+
+    /** Non-blocking in-memory count once warmed; falls back to SQLite only if called before warm. */
+    fun cachedLookupCount(key: String): Int {
+        if (key.isEmpty()) return 0
+        if (lookupCountsLoaded) return lookupCountCache[key] ?: 0
+        return lookupCountCache[key] ?: (lookupOf(key)?.count ?: 0).also {
+            if (it > 0) lookupCountCache[key] = it
+        }
+    }
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
@@ -260,6 +285,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         } finally {
             db.endTransaction()
         }
+        lookupCountCache.compute(key) { _, prev -> (prev ?: 0) + 1 }
     }
 
     fun lookupOf(key: String): LookedUpWord? =
@@ -314,6 +340,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                     put("korean", if (next.korean) 1 else 0); put("count", next.count)
                     put("first_s", next.firstS); put("last_s", next.lastS)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
+                lookupCountCache[key] = next.count
                 changed++
             }
             db.setTransactionSuccessful()
@@ -325,6 +352,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
 
     fun forgetLookup(key: String) {
         writableDatabase.delete("lookups", "key = ?", arrayOf(key))
+        lookupCountCache.remove(key)
     }
 
     private fun android.database.Cursor.toLookedUp() = LookedUpWord(

@@ -47,6 +47,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -124,7 +125,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var skipHapax by mutableStateOf(libraryMetaStore.loadSkipHapax())
         private set
-    var preferJieba by mutableStateOf(libraryMetaStore.loadPreferJieba().also { setPreferJieba(it) })
+    var preferJieba by mutableStateOf(libraryMetaStore.loadPreferJieba())
         private set
     var readingPathPlan by mutableStateOf(ReadingPathPlanPrefs())
         private set
@@ -259,29 +260,67 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         runLibraryTask(null) {
             val loaded = withContext(Dispatchers.IO) {
-                val books = storage.readBooks()
-                val places = books.mapNotNull { book -> storage.place(book)?.let { book.id to it } }.toMap()
-                val today = stats.todaySummary(
-                    todayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour),
-                    goalListening = trackerSettings.goalListening,
-                )
-                val dicts = dictStore.list()
-                val vocab = vocabStore.load()
-                val ankiState = loadAnkiStateInternal()
-                val hapax = libraryMetaStore.loadSkipHapax()
-                val matcher = VocabMatcher(vocab.toSnapshotInput(ankiState.snapshot, skipHapax = hapax))
-                val prefs = libraryMetaStore.loadPreferences()
-                val plan = libraryMetaStore.loadReadingPathPlan(prefs.readMinCount, prefs.readPercent)
-                val overrides = libraryMetaStore.loadAllBookAnalysisOverrides()
-                val cols = libraryMetaStore.loadCustomColumns()
-                val secs = stats.allBookSeconds()
-                val allTime = stats.allTimeTotals()
-                val todayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
-                val cpmZh = stats.measuredSpeedCpm(false, trackerSettings.speedAudio, todayEpoch)
-                val cpmKo = stats.measuredSpeedCpm(true, trackerSettings.speedAudio, todayEpoch)
-                val summaries = loadCachedSummariesInternal(books, matcher)
-                val editions = cataloguesStore.loadEditions()
-                InitPayload(books, places, today, allTime, dicts, vocab, ankiState, matcher, prefs, cols, secs, summaries, editions, hapax, plan, overrides, cpmZh, cpmKo)
+                kotlinx.coroutines.coroutineScope {
+                    val jiebaPref = preferJieba
+                    val booksDeferred = async {
+                        val b = storage.readBooks()
+                        val p = b.mapNotNull { book -> storage.place(book)?.let { book.id to it } }.toMap()
+                        b to p
+                    }
+                    val dictsDeferred = async {
+                        setPreferJieba(jiebaPref)
+                        dictStore.list()
+                    }
+                    val vocabDeferred = async { vocabStore.load() }
+                    val ankiDeferred = async { loadAnkiStateInternal() }
+                    val todayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
+                    val todayDeferred = async {
+                        stats.todaySummary(
+                            todayEpoch = todayEpoch,
+                            goalListening = trackerSettings.goalListening,
+                        )
+                    }
+                    val secsDeferred = async { stats.allBookSeconds() }
+                    val allTimeDeferred = async { stats.allTimeTotals() }
+                    val cpmZhDeferred = async { stats.measuredSpeedCpm(false, trackerSettings.speedAudio, todayEpoch) }
+                    val cpmKoDeferred = async { stats.measuredSpeedCpm(true, trackerSettings.speedAudio, todayEpoch) }
+                    val warmLookupsDeferred = async { stats.warmLookupCounts() }
+                    val hapaxDeferred = async { libraryMetaStore.loadSkipHapax() }
+                    val prefsDeferred = async { libraryMetaStore.loadPreferences() }
+                    val overridesDeferred = async { libraryMetaStore.loadAllBookAnalysisOverrides() }
+                    val colsDeferred = async { libraryMetaStore.loadCustomColumns() }
+                    val editionsDeferred = async { cataloguesStore.loadEditions() }
+                    val (books, places) = booksDeferred.await()
+                    val dicts = dictsDeferred.await()
+                    val vocab = vocabDeferred.await()
+                    val ankiState = ankiDeferred.await()
+                    val hapax = hapaxDeferred.await()
+                    val prefs = prefsDeferred.await()
+                    val plan = libraryMetaStore.loadReadingPathPlan(prefs.readMinCount, prefs.readPercent)
+                    val matcher = VocabMatcher(vocab.toSnapshotInput(ankiState.snapshot, skipHapax = hapax))
+                    val summaries = loadCachedSummariesInternal(books, matcher)
+                    warmLookupsDeferred.await()
+                    InitPayload(
+                        books = books,
+                        places = places,
+                        today = todayDeferred.await(),
+                        allTime = allTimeDeferred.await(),
+                        dicts = dicts,
+                        vocab = vocab,
+                        anki = ankiState,
+                        matcher = matcher,
+                        prefs = prefs,
+                        cols = colsDeferred.await(),
+                        secs = secsDeferred.await(),
+                        summaries = summaries,
+                        editions = editionsDeferred.await(),
+                        skipHapax = hapax,
+                        plan = plan,
+                        overrides = overridesDeferred.await(),
+                        cpmZh = cpmZhDeferred.await(),
+                        cpmKo = cpmKoDeferred.await(),
+                    )
+                }
             }
             this.books = loaded.books
             this.places = loaded.places
@@ -303,6 +342,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             synchronized(vocabLock) { matcherInstance = loaded.matcher }
             vocabVersion++
             ready = true
+            // Warm lookup tables & library word counts quietly in the background after initial paint.
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
+                ensureLibraryWordCountsAsync()
+            }
             // Lazily analyze any uncached imported books in the background so shelf coverage is ready.
             if (loaded.books.any { it.id !in loaded.summaries }) {
                 viewModelScope.launch { ensureProfilesAnalyzed(loaded.books) }
@@ -1433,10 +1477,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    private val wordStatusCache = android.util.LruCache<String, WordKnowledgeStatus>(512)
+
     fun currentVocabMatcher(): VocabMatcher? = matcherInstance
 
-    fun wordStatus(word: String, korean: Boolean): WordKnowledgeStatus =
-        matcherInstance?.wordStatus(word, korean) ?: WordKnowledgeStatus.UNKNOWN
+    fun wordStatus(word: String, korean: Boolean): WordKnowledgeStatus {
+        val matcher = matcherInstance ?: return WordKnowledgeStatus.UNKNOWN
+        val key = "$vocabVersion:$korean:$word"
+        wordStatusCache.get(key)?.let { return it }
+        return matcher.wordStatus(word, korean).also { wordStatusCache.put(key, it) }
+    }
 
     fun isWordKnown(word: String, korean: Boolean): Boolean =
         matcherInstance?.isKnown(word, korean) ?: false
@@ -1444,10 +1494,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun knownWordCount(korean: Boolean): Int =
         matcherInstance?.knownWordCount(korean)?.toInt() ?: 0
 
-    suspend fun searchKnownWords(query: String, korean: Boolean, markedOnly: Boolean, limit: Int = 200): List<KnownWordEntry> =
-        withContext(Dispatchers.Default) {
+    private val knownWordsSearchCache = android.util.LruCache<String, List<KnownWordEntry>>(8)
+
+    fun peekKnownWordsSearch(query: String, korean: Boolean, markedOnly: Boolean, limit: Int = 200): List<KnownWordEntry>? {
+        val key = "$vocabVersion|$korean|$markedOnly|$limit|$query"
+        return knownWordsSearchCache.get(key)
+    }
+
+    suspend fun searchKnownWords(query: String, korean: Boolean, markedOnly: Boolean, limit: Int = 200): List<KnownWordEntry> {
+        val key = "$vocabVersion|$korean|$markedOnly|$limit|$query"
+        knownWordsSearchCache.get(key)?.let { return it }
+        val res = withContext(Dispatchers.Default) {
             matcherInstance?.searchKnownWords(query, korean, markedOnly, limit.toUInt()).orEmpty()
         }
+        knownWordsSearchCache.put(key, res)
+        return res
+    }
 
     suspend fun highlightChapter(
         text: String,
@@ -1911,23 +1973,47 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     @Volatile private var libraryWordCounts: WordCounts? = null
-    private var libraryWordCountsKey: List<String>? = null
+    @Volatile private var libraryWordCountsToken: String? = null
+    private val libraryWordCountsLoading = java.util.concurrent.atomic.AtomicBoolean(false)
     private val bookWordCounts = java.util.concurrent.ConcurrentHashMap<String, WordCounts>()
     private val bookWordCountsLoading = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val lookupKeyCache = android.util.LruCache<String, String>(512)
+    private val wordInfoCache = android.util.LruCache<String, String>(512)
+
+    private fun cachedLookupKey(word: String, korean: Boolean): String {
+        val w = word.trim()
+        if (w.isEmpty()) return ""
+        val cacheKey = if (korean) "k:$w" else "z:$w"
+        lookupKeyCache.get(cacheKey)?.let { return it }
+        val resolved = lookupKey(w, korean)
+        lookupKeyCache.put(cacheKey, resolved)
+        return resolved
+    }
+
+    /** Warm curriculum tables, lookup counts, and book/library word counts off the Main thread when entering the reader. */
+    fun warmReaderLookupContext(bookId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
+            runCatching { stats.warmLookupCounts() }
+            ensureLibraryWordCountsAsync()
+            ensureBookWordCountsAsync(bookId)
+        }
+    }
 
     /** A popup shown for a second counts as a lookup, as on the desktop. */
     fun recordLookup(word: String, korean: Boolean, bookId: String) {
-        val key = lookupKey(word, korean)
+        val key = cachedLookupKey(word, korean)
         if (key.isEmpty()) return
         viewModelScope.launch {
             withContext(Dispatchers.IO) { stats.recordLookup(key, word.trim(), bookId, korean) }
+            wordInfoCache.evictAll()
             lookupsVersion++
         }
     }
 
     fun lookupCount(word: String, korean: Boolean): Int {
-        val key = lookupKey(word, korean)
-        return if (key.isEmpty()) 0 else stats.lookupOf(key)?.count ?: 0
+        val key = cachedLookupKey(word, korean)
+        return if (key.isEmpty()) 0 else stats.cachedLookupCount(key)
     }
 
     suspend fun lookedUpWords(korean: Boolean): List<LookedUpWord> =
@@ -1936,6 +2022,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun forgetLookup(key: String) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { stats.forgetLookup(key) }
+            wordInfoCache.evictAll()
             lookupsVersion++
         }
     }
@@ -1950,6 +2037,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun wordInfoLine(word: String, korean: Boolean, bookId: String?): String? {
         val w = word.trim()
         if (w.isEmpty()) return null
+        val cacheKey = "${bookId.orEmpty()}|$korean|$popupShowCounts|$popupShowLookups|$wordCountsVersion|$lookupsVersion|$w"
+        wordInfoCache.get(cacheKey)?.let { return it.ifEmpty { null } }
         val counts = if (popupShowCounts) {
             val library = libraryWordCountsFor()
             val bookCount = bookId?.let { id -> bookWordCountsFor(id)?.get(w)?.times }
@@ -1959,41 +2048,68 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         val looked = if (popupShowLookups) lookupCount(w, korean) else 0
         val shown = listOfNotNull(counts, if (looked > 0) "Looked up ${looked}×" else null).joinToString(" · ")
-        return when {
+        val result = when {
             popupShowLookups && looked == 0 -> shown + HiddenInfo + (if (shown.isEmpty()) "" else " · ") + "Looked up 1×"
             shown.isNotEmpty() || popupShowCounts -> shown
             else -> null
         }
+        wordInfoCache.put(cacheKey, result.orEmpty())
+        return result
+    }
+
+    private fun ensureLibraryWordCountsAsync() {
+        val matcher = matcherInstance ?: return
+        val snapshotBooks = books
+        val token = "${snapshotBooks.size}:${vocabVersion}:${snapshotBooks.firstOrNull()?.id.orEmpty()}"
+        if (token == libraryWordCountsToken && libraryWordCounts != null) return
+        if (!libraryWordCountsLoading.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val built = withContext(Dispatchers.IO) {
+                    val paths = snapshotBooks.map { profileFileFor(it, matcher).path }.filter { File(it).isFile }.sorted()
+                    WordCounts.ofProfiles(paths)
+                }
+                libraryWordCounts = built
+                libraryWordCountsToken = token
+                wordInfoCache.evictAll()
+                wordCountsVersion++
+            } finally {
+                libraryWordCountsLoading.set(false)
+            }
+        }
     }
 
     private fun libraryWordCountsFor(): WordCounts? {
-        val matcher = matcherInstance ?: return null
-        val paths = books.map { profileFileFor(it, matcher).path }.filter { File(it).isFile }.sorted()
-        if (paths != libraryWordCountsKey) {
-            libraryWordCountsKey = paths
-            viewModelScope.launch {
-                val built = withContext(Dispatchers.Default) { WordCounts.ofProfiles(paths) }
-                if (libraryWordCountsKey == paths) {
-                    libraryWordCounts = built
-                    wordCountsVersion++
-                }
-            }
-        }
+        ensureLibraryWordCountsAsync()
         return libraryWordCounts
     }
 
-    private fun bookWordCountsFor(bookId: String): WordCounts? {
-        val book = books.firstOrNull { it.id == bookId } ?: return null
-        val path = profileFileFor(book).path
-        bookWordCounts[path]?.let { return it }
-        if (File(path).isFile && bookWordCountsLoading.add(path)) {
-            viewModelScope.launch {
-                val built = withContext(Dispatchers.Default) { WordCounts.ofProfiles(listOf(path)) }
-                bookWordCounts[path] = built
-                bookWordCountsLoading.remove(path)
-                wordCountsVersion++
+    private fun ensureBookWordCountsAsync(bookId: String) {
+        val book = books.firstOrNull { it.id == bookId } ?: return
+        val key = "$bookId:$vocabVersion"
+        if (bookWordCounts.containsKey(key)) return
+        if (!bookWordCountsLoading.add(key)) return
+        viewModelScope.launch {
+            try {
+                val built = withContext(Dispatchers.IO) {
+                    val path = profileFileFor(book).path
+                    if (File(path).isFile) WordCounts.ofProfiles(listOf(path)) else null
+                }
+                if (built != null) {
+                    bookWordCounts[key] = built
+                    wordInfoCache.evictAll()
+                    wordCountsVersion++
+                }
+            } finally {
+                bookWordCountsLoading.remove(key)
             }
         }
+    }
+
+    private fun bookWordCountsFor(bookId: String): WordCounts? {
+        val key = "$bookId:$vocabVersion"
+        bookWordCounts[key]?.let { return it }
+        ensureBookWordCountsAsync(bookId)
         return null
     }
 
@@ -3684,6 +3800,24 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (bookId != null) NativeBookSession.evict("$bookId/")
     }
 
+    private val livePlaces = java.util.concurrent.ConcurrentHashMap<String, Pair<ImportedBook, ImportedPlace>>()
+    private var pendingSavePlaceJob: kotlinx.coroutines.Job? = null
+
+    fun currentPlace(bookId: String): ImportedPlace? = livePlaces[bookId]?.second ?: places[bookId]
+
+    fun flushLivePlace(bookId: String) {
+        val (book, pending) = livePlaces.remove(bookId) ?: return
+        if (pendingSavePlaceJob?.isActive == true) {
+            pendingSavePlaceJob?.cancel()
+            pendingSavePlaceJob = null
+            storage.savePlace(book, pending, commit = true)
+        }
+        if (places[bookId] != pending) {
+            places = places + (bookId to pending)
+        }
+        unhideFromRecent(bookId)
+    }
+
     fun savePosition(
         book: ImportedBook,
         position: SourcePosition,
@@ -3691,24 +3825,26 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         openedAt: Long,
         immediate: Boolean = false,
     ) {
-        val previous = places[book.id]
+        val previous = livePlaces[book.id]?.second ?: places[book.id]
         if (!immediate && previous?.position == position && previous.progress == progress && previous.openedAt == openedAt) {
             return
         }
         val revision = previous?.takeIf { it.position == position }?.revision ?: newPlaceRevision()
         val history = appendPlaceHistory(previous?.history.orEmpty(), previous?.base)
         val place = ImportedPlace(position, progress, openedAt, revision, previous?.base, history)
+        livePlaces[book.id] = book to place
         if (immediate) {
+            pendingSavePlaceJob?.cancel()
+            pendingSavePlaceJob = null
             storage.savePlace(book, place, commit = true)
+            livePlaces.remove(book.id, book to place)
             if (places[book.id] != place) places = places + (book.id to place)
             unhideFromRecent(book.id)
         } else {
-            viewModelScope.launch(Dispatchers.IO) {
+            pendingSavePlaceJob?.cancel()
+            pendingSavePlaceJob = viewModelScope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.delay(250)
                 storage.savePlace(book, place, commit = true)
-                withContext(Dispatchers.Main) {
-                    if (places[book.id] != place) places = places + (book.id to place)
-                    unhideFromRecent(book.id)
-                }
             }
         }
     }

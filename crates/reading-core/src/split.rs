@@ -120,11 +120,7 @@ pub fn may_start(text: &[char]) -> bool {
     let shape = text.len() >= DOUBLED
         && ((text[0] == text[1] && text[2] == text[3])
             || (matches!(text[1], '不' | '没' | '沒') && text[2] == text[0]));
-    shape
-        || crate::script::fold_t2s(&c.to_string())
-            .chars()
-            .next()
-            .is_some_and(|v| verbs().contains(&v))
+    shape || verbs().contains(&crate::script::fold_t2s_char(c))
 }
 
 /// A listed word found written apart.

@@ -202,17 +202,18 @@ internal fun vocabularyOverlay(
             }
         }
     }
-    return remember(key, marks, page, decoration, continuous, ankiMarks, unrevealedSpoilers) {
+    // Hoist status & spoiler filtering out of the per-page dependency so page turns never re-scan all spans.
+    val spoilerFiltered = remember(key, marks, ankiMarks, unrevealedSpoilers) {
         val raw = marks?.takeIf { it.key == key }?.ranges
         if (raw == null || raw.isEmpty()) {
-            VocabularyOverlay(decoration)
+            emptyMap()
         } else {
             val statusFiltered = if (mode == VocabularyHighlightMode.Anki) {
                 raw.filterKeys { it in ankiMarks }
             } else {
                 raw
             }
-            val spoilerFiltered = if (unrevealedSpoilers.isEmpty()) {
+            if (unrevealedSpoilers.isEmpty()) {
                 statusFiltered
             } else {
                 statusFiltered.mapValues { (_, spans) ->
@@ -221,18 +222,16 @@ internal fun vocabularyOverlay(
                     }
                 }.filterValues { it.isNotEmpty() }
             }
-            if (spoilerFiltered.isEmpty()) {
-                VocabularyOverlay(decoration)
-            } else if (continuous || page == null) {
-                // In continuous scroll mode, NativePageView binary-searches the chapter's
-                // sorted spans directly per visible line so scroll doesn't re-filter.
-                VocabularyOverlay(decoration, spoilerFiltered)
-            } else {
-                val after = page.next ?: Int.MAX_VALUE
-                VocabularyOverlay(decoration, spoilerFiltered.mapValues { (_, spans) ->
-                    spans.filter { it.first < after && it.last >= page.start }
-                }.filterValues { it.isNotEmpty() })
-            }
+        }
+    }
+    return remember(spoilerFiltered, decoration) {
+        if (spoilerFiltered.isEmpty()) {
+            VocabularyOverlay(decoration)
+        } else {
+            // NativePageView binary-searches the chapter's sorted spans directly per line
+            // in both paged and continuous modes, so page turns never re-filter or invalidate
+            // the page RenderNode cache.
+            VocabularyOverlay(decoration, spoilerFiltered)
         }
     }
 }

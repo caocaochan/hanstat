@@ -1,0 +1,29 @@
+# ART Baseline Profile for Hanstat / 夜读
+# Pre-compiles hot startup, navigation, 120Hz reader rendering, and popup dictionary paths.
+HSPLio/github/caocaochan/hanstat/MainActivity;->**(**)**
+HSPLio/github/caocaochan/hanstat/MainActivityKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/OfflineLibraryModel;->**(**)**
+HSPLio/github/caocaochan/hanstat/YeduThemeKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/YeduComponentsKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/HomeAndLibraryKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/VocabularyPreviewKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/ActivityPreviewKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/MascotKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/ReaderScreenKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/ReaderViewportKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativePageView;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativeReaderLayoutKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativeReaderLayoutEngine;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativeTextLine;->**(**)**
+HSPLio/github/caocaochan/hanstat/EastAsianTypography;->**(**)**
+HSPLio/github/caocaochan/hanstat/ReaderLookupSheetKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/ReaderGlossaryKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/ReaderVocabularyHighlightsKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/YomitanDictionaryStore;->**(**)**
+HSPLio/github/caocaochan/hanstat/ReadingStatsStore;->**(**)**
+HSPLio/github/caocaochan/hanstat/OfflineReaderKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativeBookSession;->**(**)**
+HSPLio/github/caocaochan/hanstat/readerbridge/Hanstat_android_readerKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/readerbridge/DictionaryEngine;->**(**)**
+HSPLio/github/caocaochan/hanstat/readerbridge/VocabMatcher;->**(**)**
+HSPLio/github/caocaochan/hanstat/readerbridge/ReaderBook;->**(**)**

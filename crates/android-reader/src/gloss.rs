@@ -7,7 +7,9 @@
 //! one definition as it is, several short ones on one line, several long
 //! ones as a list.
 
+use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// A theme colour for text, picked on the phone from the reader palette.
@@ -124,7 +126,6 @@ enum Pseudo {
 struct Rule {
     /// `data-sc-…` attribute names and values, all of which must match.
     conds: Vec<(String, String)>,
-    pseudo: Pseudo,
     decl: Decl,
 }
 
@@ -135,6 +136,8 @@ struct Rule {
 #[derive(Debug, Default)]
 pub(crate) struct Sheet {
     rules: Vec<Rule>,
+    /// Rules indexed by `(pseudo as usize)` -> `conds[0].key` -> `conds[0].val` -> rule indices (in source order).
+    by_attr: [FxHashMap<String, FxHashMap<String, Vec<usize>>>; 3],
 }
 
 impl Sheet {
@@ -154,6 +157,7 @@ impl Sheet {
             }
         }
         let mut rules = Vec::new();
+        let mut by_attr: [FxHashMap<String, FxHashMap<String, Vec<usize>>>; 3] = Default::default();
         for (selector, body) in &blocks {
             let mut decl = Decl::default();
             let mut any = false;
@@ -167,31 +171,76 @@ impl Sheet {
             }
             for sel in split_selectors(selector) {
                 if let Some((conds, pseudo)) = compound(&sel) {
+                    let idx = rules.len();
+                    let (k0, v0) = &conds[0];
+                    by_attr[pseudo as usize]
+                        .entry(k0.clone())
+                        .or_default()
+                        .entry(v0.clone())
+                        .or_default()
+                        .push(idx);
                     rules.push(Rule {
                         conds,
-                        pseudo,
                         decl: decl.clone(),
                     });
                 }
             }
         }
-        Self { rules }
+        Self { rules, by_attr }
     }
 
-    fn matching<'a>(
+    fn for_each_matching<'a>(
         &'a self,
-        attrs: &'a [(String, String)],
+        attrs: &[(Cow<'_, str>, &str)],
         pseudo: Pseudo,
-    ) -> impl Iterator<Item = &'a Decl> + 'a {
-        self.rules
-            .iter()
-            .filter(move |r| {
-                r.pseudo == pseudo
-                    && r.conds
-                        .iter()
-                        .all(|(k, v)| attrs.iter().any(|(ak, av)| ak == k && av == v))
-            })
-            .map(|r| &r.decl)
+        mut f: impl FnMut(&'a Decl),
+    ) {
+        if attrs.is_empty() {
+            return;
+        }
+        let index = &self.by_attr[pseudo as usize];
+        if index.is_empty() {
+            return;
+        }
+        if attrs.len() == 1 {
+            let (ak, av) = &attrs[0];
+            if let Some(indices) = index.get(ak.as_ref()).and_then(|m| m.get(*av)) {
+                for &idx in indices {
+                    let r = &self.rules[idx];
+                    if r.conds.len() == 1
+                        || r.conds[1..]
+                            .iter()
+                            .all(|(k, v)| k == ak.as_ref() && v == av)
+                    {
+                        f(&r.decl);
+                    }
+                }
+            }
+            return;
+        }
+        let mut matched: Vec<usize> = Vec::new();
+        for (ak, av) in attrs {
+            if let Some(indices) = index.get(ak.as_ref()).and_then(|m| m.get(*av)) {
+                for &idx in indices {
+                    let r = &self.rules[idx];
+                    if r.conds.len() == 1
+                        || r.conds[1..]
+                            .iter()
+                            .all(|(k, v)| attrs.iter().any(|(ck, cv)| ck.as_ref() == k && *cv == v))
+                    {
+                        matched.push(idx);
+                    }
+                }
+            }
+        }
+        if matched.is_empty() {
+            return;
+        }
+        matched.sort_unstable();
+        matched.dedup();
+        for idx in matched {
+            f(&self.rules[idx].decl);
+        }
     }
 }
 
@@ -551,7 +600,9 @@ impl Walker<'_> {
     fn flush(&mut self) {
         let mut spans = std::mem::take(&mut self.cur);
         for s in &mut spans {
-            s.text = squeeze(&s.text);
+            if let Cow::Owned(squeezed) = squeeze(&s.text) {
+                s.text = squeezed;
+            }
         }
         // Trim the line's ends, but not inside a pill.
         if let Some(first) = spans.first_mut().filter(|s| s.pill == GlossPill::None) {
@@ -596,32 +647,37 @@ impl Walker<'_> {
         &mut self,
         o: &Map<String, Value>,
         tag: &str,
-        attrs: &[(String, String)],
+        attrs: &[(Cow<'_, str>, &str)],
         mut look: Look,
     ) -> (Look, Option<Display>, Option<bool>) {
         let mut display = None;
         let mut list_none = None;
-        let mut decls: Vec<Decl> = Vec::new();
         if let Some(sheet) = self.sheet {
-            decls.extend(sheet.matching(attrs, Pseudo::None).cloned());
+            let next_pill = &mut self.next_pill;
+            sheet.for_each_matching(attrs, Pseudo::None, |d| {
+                display = d.display.or(display);
+                list_none = d.list_none.or(list_none);
+                look = paint_look_with_pill(next_pill, look, d, tag, display);
+            });
         }
         if let Some(st) = o.get("style").and_then(Value::as_object) {
             let mut d = Decl::default();
             let none = HashMap::new();
             for (k, v) in st {
-                let value = match v {
-                    Value::String(s) => s.clone(),
-                    Value::Number(n) => format!("{n}em"),
+                match v {
+                    Value::String(s) => {
+                        apply(&mut d, &kebab(k), s, &none);
+                    }
+                    Value::Number(n) => {
+                        let value = format!("{n}em");
+                        apply(&mut d, &kebab(k), &value, &none);
+                    }
                     _ => continue,
                 };
-                apply(&mut d, &kebab(k), &value, &none);
             }
-            decls.push(d);
-        }
-        for d in &decls {
             display = d.display.or(display);
             list_none = d.list_none.or(list_none);
-            look = self.paint_look(look, d, tag, display);
+            look = paint_look_with_pill(&mut self.next_pill, look, &d, tag, display);
         }
         if tag == "a"
             && o.get("href")
@@ -634,7 +690,7 @@ impl Walker<'_> {
             look.muted = false;
         }
         for (k, v) in attrs {
-            let r = role(k, v);
+            let r = role(k.as_ref(), v);
             if let Some(p) = r.pill {
                 self.next_pill += 1;
                 look.pill = p;
@@ -664,84 +720,18 @@ impl Walker<'_> {
         (look, display, list_none)
     }
 
-    fn paint_look(
-        &mut self,
-        mut look: Look,
-        d: &Decl,
-        tag: &str,
-        display: Option<Display>,
-    ) -> Look {
-        if let Some(b) = d.bold {
-            look.bold = b;
-        }
-        if let Some(i) = d.italic {
-            look.italic = i;
-        }
-        if let Some(s) = d.small {
-            look.small = s;
-        }
-        if d.muted && look.pill == GlossPill::None {
-            look.muted = true;
-            look.color = None;
-        }
-        // A background is a pill on inline content only.
-        let inline = match display {
-            Some(Display::Inline) => true,
-            Some(_) => false,
-            None => !matches!(
-                tag,
-                "div" | "p" | "li" | "ul" | "ol" | "table" | "tr" | "details" | "summary"
-            ),
-        };
-        if inline && let Some(Paint::Argb(bg)) = d.background {
-            self.next_pill += 1;
-            look.pill = GlossPill::Own;
-            look.pill_color = Some(bg);
-            look.pill_id = self.next_pill;
-            look.small = true;
-            look.muted = false;
-            look.color = None;
-            look.tone = GlossTone::Plain;
-        }
-        match d.color {
-            Some(Paint::Muted) => {
-                look.muted = true;
-                look.color = None;
-                look.tone = GlossTone::Plain;
-            }
-            Some(Paint::Clear) => look.color = None,
-            Some(Paint::Argb(c)) if look.pill == GlossPill::Own => look.color = Some(c),
-            Some(Paint::Argb(c)) if grey(c) => {
-                look.muted = true;
-                look.color = None;
-                look.tone = GlossTone::Plain;
-            }
-            // Near-white or near-black text without a pill would vanish
-            // on one of the themes: keep the theme's ink.
-            Some(Paint::Argb(c)) if achromatic(c) => look.color = None,
-            Some(Paint::Argb(c)) => {
-                look.color = Some(c);
-                look.muted = false;
-                look.tone = GlossTone::Plain;
-            }
-            None => {}
-        }
-        look
-    }
-
-    fn pseudo(&mut self, attrs: &[(String, String)], which: Pseudo, look: Look) {
+    fn pseudo(&mut self, attrs: &[(Cow<'_, str>, &str)], which: Pseudo, mut look: Look) {
         let Some(sheet) = self.sheet else { return };
-        let decls: Vec<Decl> = sheet.matching(attrs, which).cloned().collect();
-        let mut look = look;
-        let mut content = None;
-        for d in &decls {
-            look = self.paint_look(look, d, "span", None);
-            if d.content.is_some() {
-                content.clone_from(&d.content);
+        let mut content: Option<&str> = None;
+        let next_pill = &mut self.next_pill;
+        sheet.for_each_matching(attrs, which, |d| {
+            look = paint_look_with_pill(next_pill, look, d, "span", None);
+            if let Some(c) = d.content.as_deref() {
+                content = Some(c);
             }
-        }
+        });
         if let Some(c) = content.filter(|c| !c.is_empty()) {
-            self.text(&c, look);
+            self.text(c, look);
         }
     }
 
@@ -763,12 +753,12 @@ impl Walker<'_> {
             "br" => return self.flush(),
             _ => {}
         }
-        let attrs: Vec<(String, String)> = o
+        let attrs: Vec<(Cow<'_, str>, &str)> = o
             .get("data")
             .and_then(Value::as_object)
             .map(|d| {
                 d.iter()
-                    .filter_map(|(k, v)| Some((kebab(k), v.as_str()?.to_string())))
+                    .filter_map(|(k, v)| Some((kebab(k), v.as_str()?)))
                     .collect()
             })
             .unwrap_or_default();
@@ -882,7 +872,7 @@ impl Walker<'_> {
     }
 
     /// `::before`, the content, `::after`.
-    fn inner(&mut self, content: Option<&Value>, attrs: &[(String, String)], look: Look) {
+    fn inner(&mut self, content: Option<&Value>, attrs: &[(Cow<'_, str>, &str)], look: Look) {
         if !attrs.is_empty() {
             self.pseudo(attrs, Pseudo::Before, look);
         }
@@ -895,7 +885,75 @@ impl Walker<'_> {
     }
 }
 
-fn kebab(s: &str) -> String {
+fn paint_look_with_pill(
+    next_pill: &mut u32,
+    mut look: Look,
+    d: &Decl,
+    tag: &str,
+    display: Option<Display>,
+) -> Look {
+    if let Some(b) = d.bold {
+        look.bold = b;
+    }
+    if let Some(i) = d.italic {
+        look.italic = i;
+    }
+    if let Some(s) = d.small {
+        look.small = s;
+    }
+    if d.muted && look.pill == GlossPill::None {
+        look.muted = true;
+        look.color = None;
+    }
+    // A background is a pill on inline content only.
+    let inline = match display {
+        Some(Display::Inline) => true,
+        Some(_) => false,
+        None => !matches!(
+            tag,
+            "div" | "p" | "li" | "ul" | "ol" | "table" | "tr" | "details" | "summary"
+        ),
+    };
+    if inline && let Some(Paint::Argb(bg)) = d.background {
+        *next_pill += 1;
+        look.pill = GlossPill::Own;
+        look.pill_color = Some(bg);
+        look.pill_id = *next_pill;
+        look.small = true;
+        look.muted = false;
+        look.color = None;
+        look.tone = GlossTone::Plain;
+    }
+    match d.color {
+        Some(Paint::Muted) => {
+            look.muted = true;
+            look.color = None;
+            look.tone = GlossTone::Plain;
+        }
+        Some(Paint::Clear) => look.color = None,
+        Some(Paint::Argb(c)) if look.pill == GlossPill::Own => look.color = Some(c),
+        Some(Paint::Argb(c)) if grey(c) => {
+            look.muted = true;
+            look.color = None;
+            look.tone = GlossTone::Plain;
+        }
+        // Near-white or near-black text without a pill would vanish
+        // on one of the themes: keep the theme's ink.
+        Some(Paint::Argb(c)) if achromatic(c) => look.color = None,
+        Some(Paint::Argb(c)) => {
+            look.color = Some(c);
+            look.muted = false;
+            look.tone = GlossTone::Plain;
+        }
+        None => {}
+    }
+    look
+}
+
+fn kebab(s: &str) -> Cow<'_, str> {
+    if !s.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Cow::Borrowed(s);
+    }
     let mut o = String::with_capacity(s.len() + 4);
     for c in s.chars() {
         if c.is_ascii_uppercase() {
@@ -905,7 +963,7 @@ fn kebab(s: &str) -> String {
             o.push(c);
         }
     }
-    o
+    Cow::Owned(o)
 }
 
 fn same_look(a: &GlossSpan, b: &GlossSpan) -> bool {
@@ -977,7 +1035,28 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn squeeze(s: &str) -> String {
+fn squeeze(s: &str) -> Cow<'_, str> {
+    let b = s.as_bytes();
+    let mut needs = false;
+    let mut prev_space = false;
+    for &c in b {
+        if c == b'\t' || c == b'\r' {
+            needs = true;
+            break;
+        }
+        if c == b' ' {
+            if prev_space {
+                needs = true;
+                break;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+    }
+    if !needs {
+        return Cow::Borrowed(s);
+    }
     let mut out = String::with_capacity(s.len());
     let mut space = false;
     for c in s.chars() {
@@ -991,7 +1070,7 @@ fn squeeze(s: &str) -> String {
             space = false;
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 fn small_size(v: &Value) -> bool {
@@ -1112,13 +1191,96 @@ fn short(v: &Value) -> bool {
     }
 }
 
+/// The glossary array (raw JSON) as styled lines + plain text lines, parsed in a single JSON pass.
+pub(crate) fn gloss_lines_with_plain(
+    raw_json: &[u8],
+    sheet: Option<&Sheet>,
+) -> (Vec<GlossLine>, Vec<String>) {
+    let Ok(v) = serde_json::from_slice::<Value>(raw_json) else {
+        return (Vec::new(), Vec::new());
+    };
+    let lines = gloss_lines_from_value(&v, sheet);
+    let plain = plain_from_value(&v);
+    (lines, plain)
+}
+
+fn plain_from_value(v: &Value) -> Vec<String> {
+    let mut buf = String::with_capacity(256);
+    fn walk(v: &Value, buf: &mut String, cap: usize) {
+        if buf.len() >= cap {
+            return;
+        }
+        match v {
+            Value::String(s) => {
+                if !s.is_empty() {
+                    buf.push_str(s);
+                }
+            }
+            Value::Array(a) => {
+                for x in a {
+                    if !x.is_array() {
+                        walk(x, buf, cap);
+                        if !buf.ends_with('\n') && !buf.is_empty() {
+                            buf.push('\n');
+                        }
+                    }
+                }
+            }
+            Value::Object(o) => {
+                if o.get("type").and_then(Value::as_str) == Some("image") {
+                    return;
+                }
+                if let Some(t) = o.get("text").and_then(Value::as_str) {
+                    buf.push_str(t);
+                    return;
+                }
+                let tag = o.get("tag").and_then(Value::as_str).unwrap_or("");
+                if matches!(tag, "rt" | "rp" | "img") {
+                    return;
+                }
+                if tag == "br" {
+                    buf.push('\n');
+                    return;
+                }
+                let block = matches!(
+                    tag,
+                    "div" | "p" | "li" | "tr" | "table" | "details" | "summary"
+                );
+                if block && !buf.ends_with('\n') && !buf.is_empty() {
+                    buf.push('\n');
+                }
+                if let Some(c) = o.get("content") {
+                    walk(c, buf, cap);
+                }
+                if block && !buf.ends_with('\n') && !buf.is_empty() {
+                    buf.push('\n');
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(v, &mut buf, 16 * 1024);
+    let mut out = Vec::new();
+    for line in buf.lines() {
+        let t = line.trim();
+        if !t.is_empty() && !out.iter().any(|l: &String| l == t) {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
 /// The glossary array (raw JSON) as lines, styled by the dictionary's
 /// stylesheet. Empty when it does not parse.
 pub(crate) fn gloss_lines(raw_json: &[u8], sheet: Option<&Sheet>) -> Vec<GlossLine> {
     let Ok(v) = serde_json::from_slice::<Value>(raw_json) else {
         return Vec::new();
     };
-    let items: Vec<&Value> = match &v {
+    gloss_lines_from_value(&v, sheet)
+}
+
+fn gloss_lines_from_value(v: &Value, sheet: Option<&Sheet>) -> Vec<GlossLine> {
+    let items: Vec<&Value> = match v {
         // Deinflection entries (arrays) are not shown.
         Value::Array(a) => a.iter().filter(|x| !x.is_array()).collect(),
         other => vec![other],

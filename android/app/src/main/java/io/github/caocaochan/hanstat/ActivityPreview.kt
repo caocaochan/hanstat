@@ -132,9 +132,9 @@ internal fun ActivityPreview(
     val day = LocalDate.ofEpochDay(selectedDay)
     val monday = day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val month = YearMonth.from(day)
-    val monthTitle = DateTimeFormatter.ofPattern("LLLL yyyy", locale)
-    val dateTitle = DateTimeFormatter.ofPattern("d MMM", locale)
-    val fullDayTitle = DateTimeFormatter.ofPattern("EEE, d MMM yyyy", locale)
+    val monthTitle = remember(locale) { DateTimeFormatter.ofPattern("LLLL yyyy", locale) }
+    val dateTitle = remember(locale) { DateTimeFormatter.ofPattern("d MMM", locale) }
+    val fullDayTitle = remember(locale) { DateTimeFormatter.ofPattern("EEE, d MMM yyyy", locale) }
     val currentPeriod = when (period) {
         ActivityPeriod.Day -> day == today
         ActivityPeriod.Week -> !monday.plusDays(7).isBefore(today.plusDays(1))
@@ -553,6 +553,17 @@ internal fun ActivityYearHeatmap(
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted)
     val locale = LocalConfiguration.current.locales[0]
+    val monthLayouts = remember(days, locale, labelStyle) {
+        buildList {
+            days.forEachIndexed { i, day ->
+                if (day.dayOfMonth == 1) {
+                    val col = (i + lead) / 7
+                    val name = day.month.getDisplayName(TextStyle.SHORT, locale)
+                    add(col to measurer.measure(name, labelStyle))
+                }
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gap = 2.dp
         val cell = (maxWidth - gap * (weeks - 1)) / weeks
@@ -577,12 +588,9 @@ internal fun ActivityYearHeatmap(
             val g = gap.toPx()
             val top = labelHeight.toPx()
             val radius = CornerRadius(c * .22f)
-            // Month names over the week column holding each month's first day.
-            days.forEachIndexed { i, day ->
-                if (day.dayOfMonth != 1) return@forEachIndexed
-                val x = ((i + lead) / 7) * (c + g)
-                val name = day.month.getDisplayName(TextStyle.SHORT, locale)
-                val layout = measurer.measure(name, labelStyle)
+            // Month names over the week column holding each month's first day (pre-measured outside onDraw).
+            for ((col, layout) in monthLayouts) {
+                val x = col * (c + g)
                 if (x + layout.size.width <= size.width) drawText(layout, topLeft = Offset(x, 0f))
             }
             days.forEachIndexed { i, day ->
