@@ -958,6 +958,40 @@ impl YeduStore {
     pub fn cover_for(&self, id: &str) -> Option<&CoverAsset> {
         self.covers.get(id)
     }
+
+    /// Migrate a Library book's history entry, reading stats/place, known-read
+    /// record, and in-memory row from `old` to `new` after an EPUB was rebuilt
+    /// in place (e.g. adding chapters to a JJWXC novel).
+    pub fn rekey_book(&mut self, old: &str, new: &str, spine_map: &[u32]) {
+        if old.is_empty() || new.is_empty() || old == new {
+            return;
+        }
+        let (mut hist, _) = History::load();
+        let _ = hist.rekey(old, new);
+        hanstat::books::delete(&hanstat::books::dir_in(&History::path()), old);
+        rs::rekey(old, new, |s| {
+            spine_map.get(s as usize).copied().unwrap_or(s)
+        });
+        let _ = rs::save();
+        let mut known_changed = false;
+        for r in &mut self.known.read {
+            if r.id == old {
+                r.id = new.to_owned();
+                known_changed = true;
+            }
+        }
+        if known_changed {
+            let _ = self.known.save();
+        }
+        if let Some(cov) = self.covers.remove(old) {
+            self.covers.insert(new.to_owned(), cov);
+        }
+        if let Some(row) = self.books.iter_mut().find(|b| b.id == old) {
+            row.id = new.to_owned();
+            self.books_rev = self.books_rev.wrapping_add(1);
+        }
+        self.refresh_reading_summary();
+    }
 }
 
 /// Compute a book's displayed reading progress (`0.0..=1.0`):

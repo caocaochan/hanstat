@@ -423,123 +423,699 @@ pub struct JjwxcNovelPreview {
     pub id: String,
     pub title: String,
     pub author: String,
-    pub free_chapters: Vec<(u32, String)>,
+    pub free_count: usize,
     pub vip_count: usize,
-    pub novel: Option<jj_client::Novel>,
+    pub novel: jj_client::Novel,
+    pub saved_chapters: Vec<u32>,
+    pub saved_notes: Option<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub struct JjwxcDownloadOutcome {
+    pub path: Option<PathBuf>,
+    pub book_id: Option<String>,
+    /// `(old_book_id, old_spine_to_new_spine)` when an existing Library book was rebuilt.
+    pub before: Option<(String, Vec<u32>)>,
+    pub message: String,
+    pub problem: bool,
+    pub signed_out: bool,
+}
+
+/// Canonical JJWXC encrypted session slot (`jjwxc.session`, matching legacy DPAPI migration).
+pub const JJ_SESSION_SLOT: Slot = Slot {
+    what: "JJWXC session",
+    target: "Yedu/JJWXC",
+    file: "jjwxc.session",
+    entropy: b"hanstat jjwxc session",
+    service: "hanstat: JJWXC",
+    account: "jjwxc-session",
+    purpose: "jjwxc-session",
+    label: "hanstat: JJWXC session",
+};
+
+const JJWXC_LOGIN_URL: &str = "https://m.jjwxc.net/my/login?login_mode=jjwxc";
+const JJWXC_DEFAULT_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+
+/// Serialize access to the `--jjwxc-web` helper so two WebView instances never
+/// contend for the same profile directory.
+static JJ_WEBVIEW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const JJ_LOGIN_PROBE: &str = r#"(() => {
+  const visible = el => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const captcha = document.querySelector('#captcha_wrapper *');
+  const code = document.getElementById('checkdevicecode');
+  const title = document.getElementById('current_device_title');
+  return {
+    host: location.host,
+    path: location.pathname,
+    ready: document.readyState,
+    form: !!document.getElementById('loginname'),
+    code: visible(code),
+    challenge: visible(captcha) || (visible(title) && !visible(code))
+  };
+})()"#;
+
+const JJ_VIP_PROBE: &str = r#"(() => {
+  if (window.__yeduStale) return { status: 'navigating' };
+  if (location.pathname.indexOf(__PATH__) !== 0) {
+    if (location.pathname.indexOf('/login') >= 0) return { status: 'locked', signIn: true };
+    return { status: 'navigating' };
+  }
+  const text = document.body ? document.body.innerText || '' : '';
+  const li = document.querySelector('ul.content_ul > li');
+  if (!li) {
+    if (text.includes('请先登') || text.includes('请登入') || text.includes('请登录')) return { status: 'locked', signIn: true };
+    if (text.includes('需要购买') || text.includes('购买本章') || text.includes('订阅本章')) return { status: 'locked', signIn: false };
+    if (text.includes('访问过于频繁') || text.includes('操作过于频繁')) return { status: 'rate' };
+    if (text.includes('Unable to Complete Request')) return { status: 'error', detail: 'unable to complete request' };
+    return { status: 'waiting' };
+  }
+  const t = (li.textContent || '').trim();
+  if (!t || t.includes('vip内容加载中') || t.length < 40) return { status: 'waiting' };
+  if (t.includes('vip内容加载失败') || t.includes('vip内容解码错误')) return { status: 'error', detail: t.slice(0, 80) };
+  const m = (document.documentElement.innerHTML || '').match(/jjwxcfont_[a-zA-Z0-9_]+/);
+  const note = document.getElementById('note_str');
+  return { status: 'ok', html: li.innerHTML, note: note ? note.innerHTML || '' : '', font: m ? m[0] : '' };
+})()"#;
+
+fn jjwxc_webview_profile() -> PathBuf {
+    hanstat::models::app_dir().join("jjwxc").join("webview")
+}
+
+fn load_jj_session_cookies() -> Option<std::collections::BTreeMap<String, String>> {
+    let text = JJ_SESSION_SLOT.load().ok()??;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let cookies: std::collections::BTreeMap<String, String> =
+        serde_json::from_value(v.get("cookies")?.clone()).ok()?;
+    (!cookies.is_empty()).then_some(cookies)
+}
+
+fn save_jj_session_cookies(
+    cookies: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    if cookies.is_empty() {
+        return Ok(());
+    }
+    let payload = serde_json::json!({
+        "savedAt": crate::store::now_unix(),
+        "cookies": cookies,
+    });
+    JJ_SESSION_SLOT.store(&payload.to_string())
+}
+
+fn jjwxc_client_with(
+    user_agent: Option<&str>,
+    cookies: std::collections::BTreeMap<String, String>,
+) -> jj_client::Client {
+    let jar = jj_client::Jar::default();
+    if !cookies.is_empty() {
+        jar.set_all(cookies);
+    }
+    jj_client::Client::new(
+        user_agent
+            .filter(|u| !u.is_empty())
+            .unwrap_or(JJWXC_DEFAULT_UA)
+            .to_owned(),
+        jar,
+        hanstat::models::cache_dir().join("jjwxc"),
+    )
+}
+
+fn jjwxc_client() -> jj_client::Client {
+    jjwxc_client_with(None, load_jj_session_cookies().unwrap_or_default())
+}
+
+/// Restore any cookies saved in `JJ_SESSION_SLOT` that the WebView jar lost,
+/// and return the merged cookie map (WebView wins on clashes).
+fn sync_webview_cookies(
+    web: &mut hanstat::jjwxc_core::web::Web,
+) -> std::collections::BTreeMap<String, String> {
+    let saved = load_jj_session_cookies();
+    let current = web.cookies().unwrap_or_default();
+    if let Some(saved) = &saved {
+        let missing: std::collections::BTreeMap<String, String> = saved
+            .iter()
+            .filter(|(k, _)| !current.contains_key(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !missing.is_empty()
+            && let Err(e) = web.set_cookies(&missing)
+        {
+            eprintln!("JJWXC: {e}");
+        }
+    }
+    let fresh = web.cookies().unwrap_or(current);
+    let mut merged = saved.unwrap_or_default();
+    merged.extend(fresh);
+    merged
 }
 
 pub fn parse_jjwxc_novel_id(input: &str) -> Option<String> {
     jj_client::parse_novel_id(input)
 }
 
-fn jjwxc_client() -> jj_client::Client {
-    jj_client::Client::new(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36".to_owned(),
-        jj_client::Jar::default(),
-        hanstat::models::cache_dir().join("jjwxc"),
-    )
-}
-
 pub fn fetch_jjwxc_novel(novel_id: &str) -> Result<JjwxcNovelPreview, String> {
     let client = jjwxc_client();
     let novel = client.fetch_novel(novel_id)?;
-    let mut free_chapters = Vec::new();
-    let mut vip_count = 0usize;
-    for ch in &novel.chapters {
-        if ch.vip {
-            vip_count += 1;
-        } else {
-            free_chapters.push((ch.number, ch.name.clone()));
-        }
-    }
+    let free_count = novel
+        .chapters
+        .iter()
+        .filter(|c| !c.vip && c.available)
+        .count();
+    let vip_count = novel
+        .chapters
+        .iter()
+        .filter(|c| c.vip && c.available)
+        .count();
+    let state = hanstat::jjwxc_core::store::Store::new().state(&novel.id);
+    let saved_chapters = state
+        .as_ref()
+        .map(|s| s.chapters.clone())
+        .unwrap_or_default();
+    let saved_notes = state.as_ref().map(|s| s.notes);
     Ok(JjwxcNovelPreview {
         id: novel.id.clone(),
         title: novel.title.clone(),
         author: novel.author.clone(),
-        free_chapters,
+        free_count,
         vip_count,
-        novel: Some(novel),
+        novel,
+        saved_chapters,
+        saved_notes,
     })
 }
 
-/// Launch the embedded JJWXC WebView helper (`--jjwxc-web`) so the user can
-/// sign in to their JJWXC account for VIP chapter access.
+/// Check whether the user currently has a valid JJWXC session, checking the
+/// saved encrypted slot first and falling back to any cookies already present
+/// in the persistent WebView profile.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-pub fn open_jjwxc_signin_webview() -> Result<String, String> {
-    let profile = hanstat::models::app_dir().join("jjwxc").join("webview");
-    let _ = std::fs::create_dir_all(&profile);
-    let mut web = hanstat::jjwxc_core::web::Web::start(&profile)?;
-    web.load("https://my.jjwxc.net/login.php")?;
-    web.show("Sign in to JJWXC (close window when signed in)")?;
-    // Wait until the user closes the login window (up to 10 minutes)
-    let deadline = std::time::Instant::now() + Duration::from_secs(600);
-    while web.alive() && !web.take_closed() && std::time::Instant::now() < deadline {
-        web.poll();
-        std::thread::sleep(Duration::from_millis(120));
+pub fn check_jjwxc_session() -> Result<bool, String> {
+    let saved = load_jj_session_cookies();
+    if let Some(ref cookies) = saved {
+        match jjwxc_client_with(None, cookies.clone()).check_signed_in() {
+            Ok(true) => return Ok(true),
+            Err(_) => return Ok(true), // offline: keep signed-in status
+            Ok(false) => {}
+        }
     }
-    let cookies = web.cookies().unwrap_or_default();
-    if cookies.is_empty() {
-        Ok("JJWXC WebView closed".to_owned())
-    } else {
-        Ok(format!(
-            "JJWXC session captured ({} cookies saved in WebView profile)",
-            cookies.len()
-        ))
+    let profile = jjwxc_webview_profile();
+    if !profile.exists() {
+        return Ok(false);
+    }
+    let _guard = JJ_WEBVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut web = hanstat::jjwxc_core::web::Web::start(&profile)?;
+    let current = web.cookies().unwrap_or_default();
+    if current.is_empty() {
+        return Ok(false);
+    }
+    let client = jjwxc_client_with(Some(&web.user_agent), current.clone());
+    match client.check_signed_in() {
+        Ok(true) => {
+            if let Err(e) = save_jj_session_cookies(&current) {
+                eprintln!("JJWXC: can't save the sign-in: {e}");
+            }
+            Ok(true)
+        }
+        Ok(false) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
-pub fn download_jjwxc_free_chapters(
-    novel: &JjwxcNovelPreview,
-    selected_nums: &[u32],
-    include_notes: bool,
-) -> Result<PathBuf, String> {
-    let client = jjwxc_client();
-    let targets: Vec<(u32, String)> = if selected_nums.is_empty() {
-        novel.free_chapters.iter().take(25).cloned().collect()
-    } else {
-        novel
-            .free_chapters
-            .iter()
-            .filter(|(n, _)| selected_nums.contains(n))
-            .cloned()
-            .collect()
-    };
-    let mut chapters_data = Vec::new();
-    for (num, name) in &targets {
-        if let jj_client::Fetch::Ok(text) = client.fetch_free_chapter(&novel.id, *num) {
-            chapters_data.push((*num, name.clone(), text));
+/// Launch the embedded JJWXC WebView helper (`--jjwxc-web`) so the user can
+/// sign in to their JJWXC account for VIP chapter access. Automatically detects
+/// completed sign-in, saves the session cookies, and closes the WebView.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub fn open_jjwxc_signin_webview() -> Result<bool, String> {
+    let _guard = JJ_WEBVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let profile = jjwxc_webview_profile();
+    let _ = std::fs::create_dir_all(&profile);
+    let mut web = hanstat::jjwxc_core::web::Web::start(&profile)?;
+
+    // If the WebView profile (or restored slot) already holds a valid session,
+    // capture and persist it immediately without forcing the user to sign in again.
+    let initial = sync_webview_cookies(&mut web);
+    if !initial.is_empty()
+        && jjwxc_client_with(Some(&web.user_agent), initial.clone())
+            .check_signed_in()
+            .unwrap_or(false)
+    {
+        if let Err(e) = save_jj_session_cookies(&initial) {
+            eprintln!("JJWXC: can't save the sign-in: {e}");
         }
-        std::thread::sleep(Duration::from_millis(180));
+        return Ok(true);
     }
-    if chapters_data.is_empty() {
-        return Err("Could not download any selected chapters from JJWXC".to_owned());
-    }
-    if let Some(real_novel) = &novel.novel {
-        let empty_note: Vec<String> = Vec::new();
-        let mut ch_items: Vec<hanstat::jjwxc_core::epub::Chapter<'_>> = Vec::new();
-        for (num, _, text) in &chapters_data {
-            if let Some(info) = real_novel.chapters.iter().find(|c| c.number == *num) {
-                ch_items.push(hanstat::jjwxc_core::epub::Chapter {
-                    info,
-                    paragraphs: &text.lines,
-                    note: if include_notes {
-                        &text.note
-                    } else {
-                        &empty_note
-                    },
-                });
+
+    web.load(JJWXC_LOGIN_URL)?;
+    web.show("Sign in to JJWXC · 夜读")?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let mut last_check = std::time::Instant::now();
+    while web.alive() && !web.take_closed() && std::time::Instant::now() < deadline {
+        web.poll();
+        if last_check.elapsed() >= Duration::from_millis(1200) {
+            last_check = std::time::Instant::now();
+            if let Some(s) = web.eval(JJ_LOGIN_PROBE, Duration::from_secs(3))
+                && s["ready"] == "complete"
+                && s["form"] != true
+                && s["code"] != true
+                && s["challenge"] != true
+                && s["host"].as_str().unwrap_or("").ends_with("jjwxc.net")
+            {
+                let current = web.cookies().unwrap_or_default();
+                if !current.is_empty()
+                    && jjwxc_client_with(Some(&web.user_agent), current.clone())
+                        .check_signed_in()
+                        .unwrap_or(false)
+                {
+                    if let Err(e) = save_jj_session_cookies(&current) {
+                        eprintln!("JJWXC: can't save the sign-in: {e}");
+                    }
+                    let _ = web.hide();
+                    return Ok(true);
+                }
             }
         }
-        let now = crate::store::now_unix() as i64;
-        let built = hanstat::jjwxc_core::epub::write(real_novel, None, &mut ch_items, now)?;
-        let dir = hanstat::models::app_dir().join("jjwxc");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let dest = dir.join(hanstat::jjwxc_core::store::file_name(
-            &real_novel.title,
-            &real_novel.id,
-        ));
-        hanstat::jjwxc_core::store::write_atomically(&dest, &built.bytes)?;
-        return Ok(dest);
+        std::thread::sleep(Duration::from_millis(150));
     }
-    Err("Missing JJWXC novel metadata".to_owned())
+
+    // Even if the user closed the window manually, check if they finished signing in.
+    if web.alive() {
+        let current = web.cookies().unwrap_or_default();
+        if !current.is_empty()
+            && jjwxc_client_with(Some(&web.user_agent), current.clone())
+                .check_signed_in()
+                .unwrap_or(false)
+        {
+            if let Err(e) = save_jj_session_cookies(&current) {
+                eprintln!("JJWXC: can't save the sign-in: {e}");
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Sign out of JJWXC by clearing both the encrypted session slot and the
+/// WebView's persistent cookie jar.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub fn sign_out_jjwxc() -> Result<(), String> {
+    let _ = JJ_SESSION_SLOT.store("");
+    let profile = jjwxc_webview_profile();
+    if profile.exists() {
+        let _guard = JJ_WEBVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut web) = hanstat::jjwxc_core::web::Web::start(&profile) {
+            let _ = web.clear_cookies();
+        }
+    }
+    Ok(())
+}
+
+fn jjwxc_fetch_vip(
+    web: &mut hanstat::jjwxc_core::web::Web,
+    client: &jj_client::Client,
+    novel: &str,
+    number: u32,
+) -> jj_client::Fetch {
+    let path = format!("/vip/{novel}/{number}");
+    let path_js = serde_json::to_string(&path).unwrap_or_else(|_| "\"\"".to_owned());
+    let probe = JJ_VIP_PROBE.replace("__PATH__", &path_js);
+    let probe_wait = Duration::from_secs(3);
+    // Mark the previous page so the probe never reads stale content.
+    web.eval("window.__yeduStale = 1", probe_wait);
+    if let Err(e) = web.load(&format!("https://m.jjwxc.net{path}")) {
+        return jj_client::Fetch::Failed(e);
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(25);
+    while std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(300));
+        let Some(v) = web.eval(&probe, probe_wait) else {
+            continue;
+        };
+        match v["status"].as_str() {
+            Some("ok") => {
+                let font = v["font"].as_str().filter(|f| !f.is_empty());
+                return client.decode(
+                    v["html"].as_str().unwrap_or(""),
+                    v["note"].as_str().unwrap_or(""),
+                    font,
+                );
+            }
+            Some("locked") => {
+                return jj_client::Fetch::Locked {
+                    sign_in: v["signIn"] == true,
+                };
+            }
+            Some("rate") => return jj_client::Fetch::RateLimited,
+            Some("error") => {
+                return jj_client::Fetch::Failed(
+                    v["detail"].as_str().unwrap_or("error").to_owned(),
+                );
+            }
+            _ => {}
+        }
+    }
+    jj_client::Fetch::Failed("timed out".to_owned())
+}
+
+fn jjwxc_free_path(folder: &std::path::Path, name: &str, id: &str) -> PathBuf {
+    let p = folder.join(name);
+    if !p.exists() {
+        return p;
+    }
+    let stem = name.strip_suffix(".epub").unwrap_or(name);
+    folder.join(format!("{stem} [{id}].epub"))
+}
+
+/// Download selected free and/or VIP chapters of a JJWXC novel, preserving any
+/// previously downloaded chapters in `jjwxc_core::store::Store` and rebuilding
+/// the EPUB in place.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub fn download_jjwxc_chapters(
+    novel: &jj_client::Novel,
+    selected_nums: &[u32],
+    previous: Option<&hanstat::jjwxc_core::store::BookState>,
+    include_notes: bool,
+    stop: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(usize, usize, String),
+) -> JjwxcDownloadOutcome {
+    use hanstat::jjwxc_core::epub::{self, Heading};
+    use hanstat::jjwxc_core::store::{self, BookState, Store};
+    use std::collections::{BTreeMap, HashSet};
+    use std::sync::atomic::Ordering;
+
+    let store = Store::new();
+    let in_book: HashSet<u32> = previous
+        .map(|p| p.chapters.iter().copied().collect())
+        .unwrap_or_default();
+    let by_number: BTreeMap<u32, &jj_client::ChapterInfo> =
+        novel.chapters.iter().map(|c| (c.number, c)).collect();
+
+    let missing = |n: u32| {
+        store.chapter(&novel.id, n).is_none()
+            || (include_notes && store.note(&novel.id, n).is_none())
+    };
+    let mut targets: Vec<u32> = selected_nums
+        .iter()
+        .copied()
+        .chain(in_book.iter().copied().filter(|n| missing(*n)))
+        .filter(|n| by_number.get(n).is_some_and(|c| c.available))
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+
+    let needs_webview = targets
+        .iter()
+        .any(|n| missing(*n) && by_number.get(n).is_some_and(|c| c.vip));
+
+    let _wv_guard = if needs_webview {
+        Some(JJ_WEBVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
+    } else {
+        None
+    };
+
+    let mut web: Option<hanstat::jjwxc_core::web::Web> = None;
+    let mut client = jjwxc_client();
+    if needs_webview {
+        let profile = jjwxc_webview_profile();
+        let _ = std::fs::create_dir_all(&profile);
+        match hanstat::jjwxc_core::web::Web::start(&profile) {
+            Ok(mut w) => {
+                let merged = sync_webview_cookies(&mut w);
+                client = jjwxc_client_with(Some(&w.user_agent), merged);
+                web = Some(w);
+            }
+            Err(e) => {
+                return JjwxcDownloadOutcome {
+                    path: None,
+                    book_id: None,
+                    before: None,
+                    message: format!("Couldn’t start JJWXC WebView for VIP chapters: {e}"),
+                    problem: true,
+                    signed_out: false,
+                };
+            }
+        }
+    }
+
+    let (mut added, mut not_bought, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut sign_in, mut rate_limited) = (false, false);
+    let mut last_network: Option<std::time::Instant> = None;
+    let total = targets.len();
+
+    for (index, &number) in targets.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) || sign_in || rate_limited {
+            break;
+        }
+        let chapter = by_number[&number];
+        on_progress(index, total, Heading::of(chapter).toc_label());
+        if !missing(number) {
+            added.push(number);
+            continue;
+        }
+        let mut attempt = 0;
+        loop {
+            let gap = Duration::from_millis(if chapter.vip { 2000 } else { 500 });
+            if let Some(t) = last_network {
+                let since = t.elapsed();
+                if since < gap {
+                    std::thread::sleep(gap - since);
+                }
+            }
+            let result = if chapter.vip {
+                if let Some(w) = web.as_mut() {
+                    jjwxc_fetch_vip(w, &client, &novel.id, number)
+                } else {
+                    jj_client::Fetch::Failed("JJWXC WebView unavailable".to_owned())
+                }
+            } else {
+                client.fetch_free_chapter(&novel.id, number)
+            };
+            last_network = Some(std::time::Instant::now());
+            match result {
+                jj_client::Fetch::Ok(text) => {
+                    let saved = store
+                        .save_chapter(&novel.id, number, &text.lines)
+                        .and_then(|_| store.save_note(&novel.id, number, &text.note));
+                    if let Err(e) = saved {
+                        eprintln!("JJWXC: {e}");
+                        failed.push(number);
+                    } else {
+                        added.push(number);
+                    }
+                }
+                jj_client::Fetch::Locked { sign_in: false } => not_bought.push(number),
+                jj_client::Fetch::Locked { sign_in: true } => {
+                    if let Some(w) = web.as_mut() {
+                        let merged = sync_webview_cookies(w);
+                        client.jar.set_all(merged);
+                    }
+                    match client.check_signed_in() {
+                        Ok(false) => sign_in = true,
+                        _ if attempt == 0 => {
+                            attempt += 1;
+                            std::thread::sleep(Duration::from_secs(2));
+                            continue;
+                        }
+                        _ => failed.push(number),
+                    }
+                }
+                jj_client::Fetch::RateLimited if attempt == 0 => {
+                    attempt += 1;
+                    on_progress(
+                        index,
+                        total,
+                        "JJWXC asked to slow down — waiting 30 s…".to_owned(),
+                    );
+                    std::thread::sleep(Duration::from_secs(30));
+                    continue;
+                }
+                jj_client::Fetch::RateLimited => rate_limited = true,
+                jj_client::Fetch::Failed(e) if attempt == 0 => {
+                    eprintln!("JJWXC: chapter {number}: {e}");
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_secs(3));
+                    continue;
+                }
+                jj_client::Fetch::Failed(e) => {
+                    eprintln!("JJWXC: chapter {number}: {e}");
+                    failed.push(number);
+                }
+            }
+            break;
+        }
+    }
+
+    if !sign_in && let Some(w) = web.as_mut() {
+        let merged = sync_webview_cookies(w);
+        if !merged.is_empty() {
+            let _ = save_jj_session_cookies(&merged);
+        }
+    }
+    drop(web);
+
+    on_progress(total, total, "Building the book…".to_owned());
+
+    let mut final_numbers: Vec<u32> = in_book
+        .iter()
+        .chain(&added)
+        .copied()
+        .filter(|n| by_number.contains_key(n))
+        .collect();
+    final_numbers.sort_unstable();
+    final_numbers.dedup();
+    let new_ones: Vec<u32> = final_numbers
+        .iter()
+        .copied()
+        .filter(|n| !in_book.contains(n))
+        .collect();
+    let notes_changed = previous.is_some_and(|p| p.notes != include_notes);
+
+    let mut built_path: Option<PathBuf> = None;
+    let mut built_id: Option<String> = None;
+    let mut built_before: Option<(String, Vec<u32>)> = None;
+    let mut build_error: Option<String> = None;
+
+    if !new_ones.is_empty() || notes_changed {
+        let texts: Vec<(&jj_client::ChapterInfo, Vec<String>, Vec<String>)> = final_numbers
+            .iter()
+            .filter_map(|n| {
+                let info = novel.chapters.iter().find(|c| c.number == *n)?;
+                let note = if include_notes {
+                    store.note(&novel.id, *n).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                Some((info, store.chapter(&novel.id, *n)?, note))
+            })
+            .collect();
+        let mut ch_items: Vec<epub::Chapter<'_>> = texts
+            .iter()
+            .map(|(info, p, note)| epub::Chapter {
+                info,
+                paragraphs: p,
+                note,
+            })
+            .collect();
+        let cover = store.cover(&novel.id).or_else(|| {
+            let b = client.fetch_cover(novel.cover_url.as_deref()?)?;
+            let _ = store.save_cover(&novel.id, &b);
+            Some(b)
+        });
+        let now = crate::store::now_unix() as i64;
+        match epub::write(novel, cover.as_deref(), &mut ch_items, now) {
+            Ok(built) => {
+                let path = match store.state(&novel.id) {
+                    Some(s) => s.path,
+                    None => jjwxc_free_path(
+                        &Store::books_folder(),
+                        &store::file_name(&novel.title, &novel.id),
+                        &novel.id,
+                    ),
+                };
+                match store::write_atomically(&path, &built.bytes).and_then(|()| {
+                    hanstat::history::file_id(&path)
+                        .map_err(|e| format!("Can't read {} back: {e}", path.display()))
+                }) {
+                    Ok(id) => {
+                        let before = previous.map(|p| {
+                            let map = p
+                                .spine
+                                .iter()
+                                .enumerate()
+                                .map(|(i, sid)| {
+                                    built.spine.iter().position(|x| x == sid).unwrap_or(i) as u32
+                                })
+                                .collect();
+                            (p.book_id.clone(), map)
+                        });
+                        let state = BookState {
+                            novel_id: novel.id.clone(),
+                            title: novel.title.clone(),
+                            author: novel.author.clone(),
+                            path: path.clone(),
+                            book_id: id.clone(),
+                            chapters: ch_items.iter().map(|c| c.info.number).collect(),
+                            spine: built.spine,
+                            notes: include_notes,
+                        };
+                        if let Err(e) = store.save_state(&state) {
+                            build_error = Some(e);
+                        } else {
+                            built_path = Some(path);
+                            built_id = Some(id);
+                            built_before = before;
+                        }
+                    }
+                    Err(e) => build_error = Some(e),
+                }
+            }
+            Err(e) => build_error = Some(e),
+        }
+    }
+
+    let list = |n: &[u32]| {
+        let shown: Vec<String> = n.iter().take(8).map(|n| format!("第{n}章")).collect();
+        let mut s = shown.join("、");
+        if n.len() > 8 {
+            s.push('…');
+        }
+        s
+    };
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let stopped = stop.load(Ordering::Relaxed);
+    let mut lines = Vec::new();
+    match (&build_error, new_ones.len(), in_book.is_empty()) {
+        (Some(e), _, _) => lines.push(format!("Couldn’t write the book: {e}")),
+        (None, 0, _) if notes_changed => lines.push(if include_notes {
+            "Added the author’s notes to the book.".to_owned()
+        } else {
+            "Took the author’s notes out of the book.".to_owned()
+        }),
+        (None, 0, _) => lines.push("No new chapters were added.".to_owned()),
+        (None, n, true) => lines.push(format!(
+            "Downloaded 《{}》 ({n} chapter{}).",
+            novel.title,
+            plural(n)
+        )),
+        (None, n, false) => lines.push(format!(
+            "Added {n} chapter{} to 《{}》.",
+            plural(n),
+            novel.title
+        )),
+    }
+    if !not_bought.is_empty() {
+        lines.push(format!("Not bought on JJWXC: {}.", list(&not_bought)));
+    }
+    if !failed.is_empty() {
+        lines.push(format!(
+            "Couldn’t download: {}. Try them again later.",
+            list(&failed)
+        ));
+    }
+    if rate_limited {
+        lines.push(
+            "JJWXC asked to slow down, so the download stopped. Try again in a few minutes."
+                .to_owned(),
+        );
+    }
+    if sign_in {
+        lines.push("JJWXC signed you out. Sign in again to download VIP chapters.".to_owned());
+    }
+    if stopped {
+        lines.push("Stopped early.".to_owned());
+    }
+
+    JjwxcDownloadOutcome {
+        problem: built_path.is_none()
+            || !not_bought.is_empty()
+            || !failed.is_empty()
+            || rate_limited
+            || sign_in,
+        signed_out: sign_in,
+        path: built_path,
+        book_id: built_id,
+        before: built_before,
+        message: lines.join(" "),
+    }
 }

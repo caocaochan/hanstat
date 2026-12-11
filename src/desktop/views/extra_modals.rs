@@ -1755,6 +1755,10 @@ pub fn render_catalogues_modal(
                 .jj_input
                 .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
             let saved_jj = hanstat::jjwxc_core::store::Store::new().all_states();
+            let signed_in = app.jj_signed_in;
+            let checking = app.jj_checking_session;
+            let signing_in = app.jj_signing_in;
+            let downloading = app.jj_downloading;
             let mut c = card(th)
                 .p(px(18.0))
                 .flex()
@@ -1765,12 +1769,13 @@ pub fn render_catalogues_modal(
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .child(kicker("JJWXC (晋江文学城)", th.mauve_ink))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(10.0))
+                                .gap(px(8.0))
                                 .child(
                                     div()
                                         .flex()
@@ -1782,27 +1787,66 @@ pub fn render_catalogues_modal(
                                         .child(
                                             toggle_switch("jj-notes", app.jj_include_notes, th)
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.jj_include_notes = !this.jj_include_notes;
-                                                    cx.notify();
+                                                    if !this.jj_downloading {
+                                                        this.jj_include_notes =
+                                                            !this.jj_include_notes;
+                                                        cx.notify();
+                                                    }
                                                 })),
                                         ),
                                 )
-                                .child(
-                                    button(
-                                        "jj-vip-signin",
-                                        "Sign in (VIP WebView)…",
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        th,
+                                .child(pill_badge(
+                                    if checking {
+                                        "Checking…"
+                                    } else if signed_in {
+                                        "Signed in"
+                                    } else {
+                                        "Free chapters only"
+                                    },
+                                    if signed_in { th.green } else { th.surface2 },
+                                    if signed_in { th.green_ink } else { th.muted },
+                                    th.dark,
+                                ))
+                                .when(!signed_in, |d| {
+                                    d.child(
+                                        button(
+                                            "jj-vip-signin",
+                                            if signing_in {
+                                                "Signing in…"
+                                            } else {
+                                                "Sign in"
+                                            },
+                                            None,
+                                            ButtonVariant::Primary,
+                                            signing_in || downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(25.0))
+                                        .px(px(10.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.launch_jjwxc_vip_signin(cx);
+                                        })),
                                     )
-                                    .h(th.sz(25.0))
-                                    .px(px(9.0))
-                                    .text_size(gpui::rems(11.0 / 16.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.launch_jjwxc_vip_signin(cx);
-                                    })),
-                                ),
+                                })
+                                .when(signed_in, |d| {
+                                    d.child(
+                                        button(
+                                            "jj-vip-signout",
+                                            if signing_in { "Signing out…" } else { "Sign out" },
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            signing_in || downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(25.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.sign_out_jjwxc_account(cx);
+                                        })),
+                                    )
+                                }),
                         ),
                 )
                 .child(
@@ -1817,7 +1861,7 @@ pub fn render_catalogues_modal(
                                 if app.jj_loading { "Fetching…" } else { "Look up" },
                                 Some(Icon::MagnifyingGlass),
                                 ButtonVariant::Primary,
-                                app.jj_loading,
+                                app.jj_loading || downloading,
                                 th,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1826,99 +1870,438 @@ pub fn render_catalogues_modal(
                         ),
                 );
             if let Some(novel) = &app.jj_novel {
-                let sel_count = app.jj_selected_chapters.len();
-                let all_free: Vec<u32> = novel.free_chapters.iter().map(|(n, _)| *n).collect();
-                let mut ch_chips = div().flex().flex_wrap().gap(px(4.0));
-                for &(num, ref cname) in novel.free_chapters.iter().take(40) {
-                    let is_sel = app.jj_selected_chapters.contains(&num);
-                    ch_chips = ch_chips.child(
-                        button(
-                            ("jj-ch", num as usize),
-                            format!("{num}. {}", cname.chars().take(12).collect::<String>()),
-                            None,
-                            if is_sel { ButtonVariant::Primary } else { ButtonVariant::Secondary },
-                            false,
-                            th,
-                        )
-                        .h(th.sz(22.0))
-                        .px(px(7.0))
-                        .text_size(gpui::rems(10.5 / 16.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.jj_selected_chapters.remove(&num) {
-                                this.jj_selected_chapters.insert(num);
-                            }
-                            cx.notify();
-                        })),
-                    );
-                }
-                c = c.child(
-                    div()
-                        .p(px(12.0))
-                        .rounded(px(9.0))
-                        .bg(th.mantle)
-                        .border_1()
-                        .border_color(th.hairline)
+                let in_book: HashSet<u32> = novel.saved_chapters.iter().copied().collect();
+                let selectable_free: Vec<u32> = novel
+                    .novel
+                    .chapters
+                    .iter()
+                    .filter(|ch| ch.available && !ch.vip && !in_book.contains(&ch.number))
+                    .map(|ch| ch.number)
+                    .collect();
+                let selectable_vip: Vec<u32> = novel
+                    .novel
+                    .chapters
+                    .iter()
+                    .filter(|ch| ch.available && ch.vip && !in_book.contains(&ch.number))
+                    .map(|ch| ch.number)
+                    .collect();
+                let selectable_all: Vec<u32> = novel
+                    .novel
+                    .chapters
+                    .iter()
+                    .filter(|ch| {
+                        ch.available && (!ch.vip || signed_in) && !in_book.contains(&ch.number)
+                    })
+                    .map(|ch| ch.number)
+                    .collect();
+                let sel_count = app
+                    .jj_selected_chapters
+                    .iter()
+                    .filter(|n| selectable_all.contains(n))
+                    .count();
+                let notes_changed = novel
+                    .saved_notes
+                    .is_some_and(|n| n != app.jj_include_notes);
+
+                let mut ch_list = div()
+                    .id("jj-chapter-list")
+                    .max_h(px(260.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .pr(px(4.0));
+                for ch in &novel.novel.chapters {
+                    let num = ch.number;
+                    let owned = in_book.contains(&num);
+                    let vip_blocked = ch.vip && !signed_in;
+                    let enabled = ch.available && !owned && !vip_blocked && !downloading;
+                    let checked = owned || app.jj_selected_chapters.contains(&num);
+                    let h = hanstat::jjwxc_core::epub::Heading::of(ch);
+                    let title = match &h.label {
+                        Some(l) => format!("{l}　{}", h.title),
+                        None => h.title.clone(),
+                    };
+                    let mut meta_parts = Vec::new();
+                    if let Some(sub) = &h.subtitle {
+                        meta_parts.push(sub.clone());
+                    }
+                    if ch.words > 0 {
+                        meta_parts.push(format!("{} 字", ch.words));
+                    }
+                    let meta = meta_parts.join(" · ");
+
+                    let row = div()
+                        .id(("jj-ch-row", num as usize))
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .justify_between()
                         .gap(px(8.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(if checked && !owned {
+                            with_alpha(th.mauve, 0.14)
+                        } else {
+                            th.surface0
+                        })
+                        .when(enabled, |d| {
+                            d.cursor(CursorStyle::PointingHand)
+                                .hover(|s| s.bg(with_alpha(th.mauve, 0.2)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.jj_selected_chapters.remove(&num) {
+                                        this.jj_selected_chapters.insert(num);
+                                    }
+                                    cx.notify();
+                                }))
+                        })
                         .child(
                             div()
-                                .text_size(gpui::rems(14.5 / 16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(th.text)
-                                .child(novel.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(gpui::rems(12.0 / 16.0))
-                                .text_color(th.subtext1)
-                                .child(format!(
-                                    "Author: {} · {} free chapters · {} VIP chapters",
-                                    novel.author,
-                                    novel.free_chapters.len(),
-                                    novel.vip_count
-                                )),
-                        )
-                        .when(!novel.free_chapters.is_empty(), |d| d.child(ch_chips))
-                        .child(
-                            div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(
-                                    button(
-                                        "jj-sel-all",
-                                        "Select all free",
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        th,
-                                    )
-                                    .h(th.sz(28.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.jj_selected_chapters = all_free.iter().copied().collect();
-                                        cx.notify();
-                                    })),
+                                    div()
+                                        .w(px(15.0))
+                                        .h(px(15.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .border_1()
+                                        .border_color(if checked {
+                                            if owned { th.green } else { th.mauve }
+                                        } else {
+                                            th.surface2
+                                        })
+                                        .bg(if checked {
+                                            if owned {
+                                                with_alpha(th.green, 0.25)
+                                            } else {
+                                                th.mauve
+                                            }
+                                        } else {
+                                            th.mantle
+                                        })
+                                        .when(checked, |d| {
+                                            d.child(icon(
+                                                Icon::Check,
+                                                10.0,
+                                                false,
+                                                if owned { th.green_ink } else { th.on_accent },
+                                            ))
+                                        }),
                                 )
                                 .child(
-                                    button(
-                                        "jj-dl-free",
-                                        if sel_count > 0 {
-                                            format!("Download {sel_count} Selected & Read")
-                                        } else {
-                                            "Download Free Chapters & Read".to_owned()
-                                        },
-                                        Some(Icon::Download),
-                                        ButtonVariant::Primary,
-                                        novel.free_chapters.is_empty(),
-                                        th,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.download_jjwxc_free(cx);
-                                    })),
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(gpui::rems(12.0 / 16.0))
+                                                .text_color(if enabled { th.text } else { th.muted })
+                                                .truncate()
+                                                .child(title),
+                                        )
+                                        .when(!meta.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(gpui::rems(10.5 / 16.0))
+                                                    .text_color(th.muted)
+                                                    .truncate()
+                                                    .child(meta),
+                                            )
+                                        }),
                                 ),
-                        ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .when(owned, |d| {
+                                    d.child(pill_badge("In book", th.green, th.green_ink, th.dark))
+                                })
+                                .when(!owned && !ch.available, |d| {
+                                    d.child(pill_badge("Locked", th.surface2, th.muted, th.dark))
+                                })
+                                .when(!owned && ch.available && ch.vip, |d| {
+                                    d.child(pill_badge(
+                                        if signed_in { "VIP" } else { "VIP · sign in" },
+                                        if signed_in { th.peach } else { th.surface2 },
+                                        if signed_in { th.peach_ink } else { th.muted },
+                                        th.dark,
+                                    ))
+                                }),
+                        );
+                    ch_list = ch_list.child(row);
+                }
+
+                let plural = if sel_count == 1 { "" } else { "s" };
+                let dl_label = if sel_count == 0 && notes_changed {
+                    if app.jj_include_notes {
+                        "Add author notes to book".to_owned()
+                    } else {
+                        "Remove author notes from book".to_owned()
+                    }
+                } else if sel_count == 0 && selectable_all.is_empty() {
+                    if !signed_in && !selectable_vip.is_empty() {
+                        "Sign in for VIP chapters".to_owned()
+                    } else {
+                        "All available chapters saved".to_owned()
+                    }
+                } else if sel_count == 0 {
+                    "Select chapters to download".to_owned()
+                } else if in_book.is_empty() {
+                    format!("Download {sel_count} chapter{plural} & Read")
+                } else {
+                    format!("Add {sel_count} chapter{plural} to book")
+                };
+
+                let mut summary = format!(
+                    "Author: {} · {} free · {} VIP",
+                    novel.author, novel.free_count, novel.vip_count
                 );
+                if !in_book.is_empty() {
+                    summary.push_str(&format!(" · {} in book", in_book.len()));
+                }
+
+                let mut novel_box = div()
+                    .p(px(12.0))
+                    .rounded(px(9.0))
+                    .bg(th.mantle)
+                    .border_1()
+                    .border_color(th.hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(14.5 / 16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.text)
+                                    .child(novel.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(th.muted)
+                                    .child(format!("{sel_count} selected")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .text_color(th.subtext1)
+                            .child(summary),
+                    );
+
+                if !signed_in && novel.vip_count > 0 {
+                    novel_box = novel_box.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(th.peach, 0.12))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(th.peach_ink)
+                            .child("Sign in above to unlock and download your purchased VIP chapters."),
+                    );
+                }
+
+                if !novel.novel.chapters.is_empty() {
+                    novel_box = novel_box
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .when(!selectable_free.is_empty(), |d| {
+                                    let free_nums = selectable_free.clone();
+                                    d.child(
+                                        button(
+                                            "jj-sel-free",
+                                            "Select free",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.jj_selected_chapters.extend(free_nums.iter().copied());
+                                            cx.notify();
+                                        })),
+                                    )
+                                })
+                                .when(signed_in && !selectable_vip.is_empty(), |d| {
+                                    let vip_nums = selectable_vip.clone();
+                                    d.child(
+                                        button(
+                                            "jj-sel-vip",
+                                            "Select VIP",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.jj_selected_chapters.extend(vip_nums.iter().copied());
+                                            cx.notify();
+                                        })),
+                                    )
+                                })
+                                .when(!selectable_all.is_empty(), |d| {
+                                    let all_nums = selectable_all.clone();
+                                    d.child(
+                                        button(
+                                            "jj-sel-all",
+                                            "Select all",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.jj_selected_chapters =
+                                                all_nums.iter().copied().collect();
+                                            cx.notify();
+                                        })),
+                                    )
+                                })
+                                .when(sel_count > 0, |d| {
+                                    d.child(
+                                        button(
+                                            "jj-sel-clear",
+                                            "Clear",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.jj_selected_chapters.clear();
+                                            cx.notify();
+                                        })),
+                                    )
+                                }),
+                        )
+                        .child(ch_list);
+                }
+
+                if let Some((done, total, ref label)) = app.jj_download_progress {
+                    let frac = if total > 0 {
+                        (done as f32 / total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let progress_text = if total > 0 {
+                        format!("{done}/{total} · {label}")
+                    } else {
+                        label.clone()
+                    };
+                    novel_box = novel_box.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(gpui::rems(11.5 / 16.0))
+                                            .text_color(th.subtext1)
+                                            .truncate()
+                                            .child(progress_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(px(5.0))
+                                            .rounded(px(3.0))
+                                            .bg(th.surface1)
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(gpui::relative(frac))
+                                                    .bg(th.mauve),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                button(
+                                    "jj-dl-stop",
+                                    "Stop",
+                                    Some(Icon::Stop),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(28.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_jjwxc_download(cx);
+                                })),
+                            ),
+                    );
+                } else {
+                    novel_box = novel_box.child(
+                        div().flex().items_center().gap(px(8.0)).child(
+                            button(
+                                "jj-dl-selected",
+                                dl_label,
+                                Some(Icon::Download),
+                                ButtonVariant::Primary,
+                                sel_count == 0 && !notes_changed,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.download_jjwxc_selected(cx);
+                            })),
+                        ),
+                    );
+                }
+
+                if let Some((ref msg, problem)) = app.jj_status_message {
+                    novel_box = novel_box.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(if problem { th.peach } else { th.green }, 0.14))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(if problem { th.peach_ink } else { th.green_ink })
+                            .child(msg.clone()),
+                    );
+                }
+
+                c = c.child(novel_box);
             }
             if !saved_jj.is_empty() {
                 let mut shelf = div()
@@ -1935,6 +2318,7 @@ pub fn render_catalogues_modal(
                 for (si, st) in saved_jj.into_iter().enumerate() {
                     let p_open = st.path.clone();
                     let t_open = st.title.clone();
+                    let nid = st.novel_id.clone();
                     shelf = shelf.child(
                         div()
                             .id(("jj-shelf", si))
@@ -1972,24 +2356,51 @@ pub fn render_catalogues_modal(
                                     ),
                             )
                             .child(
-                                button(
-                                    ("jj-open", si),
-                                    "Open",
-                                    Some(Icon::BookOpen),
-                                    ButtonVariant::Secondary,
-                                    !p_open.is_file(),
-                                    th,
-                                )
-                                .h(th.sz(24.0))
-                                .px(px(9.0))
-                                .text_size(gpui::rems(11.0 / 16.0))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.active_modal = None;
-                                    match this.store.open_book_from_path(&p_open, None, Some(&t_open)) {
-                                        Ok(()) => this.navigate(crate::app::Route::Reader, cx),
-                                        Err(e) => this.push_toast(e, cx),
-                                    }
-                                })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        button(
+                                            ("jj-more", si),
+                                            "Chapters",
+                                            Some(Icon::ListChecks),
+                                            ButtonVariant::Secondary,
+                                            app.jj_loading || downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.lookup_jjwxc_novel_id(nid.clone(), cx);
+                                        })),
+                                    )
+                                    .child(
+                                        button(
+                                            ("jj-open", si),
+                                            "Open",
+                                            Some(Icon::BookOpen),
+                                            ButtonVariant::Secondary,
+                                            !p_open.is_file(),
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.active_modal = None;
+                                            match this
+                                                .store
+                                                .open_book_from_path(&p_open, None, Some(&t_open))
+                                            {
+                                                Ok(()) => {
+                                                    this.navigate(crate::app::Route::Reader, cx)
+                                                }
+                                                Err(e) => this.push_toast(e, cx),
+                                            }
+                                        })),
+                                    ),
                             ),
                     );
                 }
@@ -2394,6 +2805,9 @@ pub fn render_catalogues_modal(
                                 .flex_1()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.catalogue_tab = CatalogueTab::Jjwxc;
+                                    if !this.jj_session_checked {
+                                        this.check_jjwxc_session_status(cx);
+                                    }
                                     cx.notify();
                                 })),
                         )

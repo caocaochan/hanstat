@@ -3,10 +3,11 @@
 //! route/modal dispatch.
 
 use crate::catalogues_backend::{
-    DuEntry, DuruEdition, JjwxcNovelPreview, SlowEpisode, download_duru_edition,
-    download_jjwxc_free_chapters, download_slow_chinese_episode_opts, duchinese_sign_in,
-    duchinese_sign_in_cookie, duchinese_sign_out, fetch_duchinese_catalogue, fetch_jjwxc_novel,
-    fetch_slow_chinese_catalogue, import_duchinese_course, parse_jjwxc_novel_id,
+    DuEntry, DuruEdition, JjwxcDownloadOutcome, JjwxcNovelPreview, SlowEpisode,
+    check_jjwxc_session, download_duru_edition, download_jjwxc_chapters,
+    download_slow_chinese_episode_opts, duchinese_sign_in, duchinese_sign_in_cookie,
+    duchinese_sign_out, fetch_duchinese_catalogue, fetch_jjwxc_novel, fetch_slow_chinese_catalogue,
+    import_duchinese_course, open_jjwxc_signin_webview, parse_jjwxc_novel_id, sign_out_jjwxc,
 };
 use crate::components::{
     ButtonVariant, button, compact_button, divider_h, divider_v, icon_button, menu_row,
@@ -780,6 +781,14 @@ pub struct YeduApp {
     pub jj_selected_chapters: HashSet<u32>,
     pub jj_include_notes: bool,
     pub jj_loading: bool,
+    pub jj_signed_in: bool,
+    pub jj_session_checked: bool,
+    pub jj_checking_session: bool,
+    pub jj_signing_in: bool,
+    pub jj_downloading: bool,
+    pub jj_download_progress: Option<(usize, usize, String)>,
+    pub jj_download_stop: Arc<std::sync::atomic::AtomicBool>,
+    pub jj_status_message: Option<(String, bool)>,
     pub quote_text: String,
     pub quote_book_title: String,
     pub quote_chapter_label: String,
@@ -1749,6 +1758,14 @@ impl YeduApp {
             jj_selected_chapters: HashSet::new(),
             jj_include_notes: true,
             jj_loading: false,
+            jj_signed_in: false,
+            jj_session_checked: false,
+            jj_checking_session: false,
+            jj_signing_in: false,
+            jj_downloading: false,
+            jj_download_progress: None,
+            jj_download_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            jj_status_message: None,
             quote_text: String::new(),
             quote_book_title: String::new(),
             quote_chapter_label: String::new(),
@@ -3445,6 +3462,37 @@ impl YeduApp {
         .detach();
     }
 
+    pub fn check_jjwxc_session_status(&mut self, cx: &mut Context<Self>) {
+        if self.jj_checking_session || self.jj_signing_in || self.jj_downloading {
+            return;
+        }
+        self.jj_checking_session = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { check_jjwxc_session() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.jj_checking_session = false;
+                app.jj_session_checked = true;
+                if let Ok(signed) = res {
+                    app.jj_signed_in = signed;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn lookup_jjwxc_novel_id(&mut self, novel_id: String, cx: &mut Context<Self>) {
+        self.jj_input.update(cx, |inp, cx| {
+            inp.set_value(novel_id);
+            cx.notify();
+        });
+        self.lookup_jjwxc_input(cx);
+    }
+
     pub fn lookup_jjwxc_input(&mut self, cx: &mut Context<Self>) {
         let raw = self.jj_input.read(cx).value.clone();
         let Some(id) = parse_jjwxc_novel_id(&raw) else {
@@ -3454,7 +3502,11 @@ impl YeduApp {
             );
             return;
         };
+        if !self.jj_session_checked {
+            self.check_jjwxc_session_status(cx);
+        }
         self.jj_loading = true;
+        self.jj_status_message = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -3465,6 +3517,10 @@ impl YeduApp {
                 app.jj_loading = false;
                 match res {
                     Ok(novel) => {
+                        app.jj_selected_chapters.clear();
+                        if let Some(saved_notes) = novel.saved_notes {
+                            app.jj_include_notes = saved_notes;
+                        }
                         app.push_toast(format!("Found “{}”", novel.title), cx);
                         app.jj_novel = Some(novel);
                     }
@@ -3476,47 +3532,222 @@ impl YeduApp {
         .detach();
     }
 
-    pub fn download_jjwxc_free(&mut self, cx: &mut Context<Self>) {
-        let Some(novel) = self.jj_novel.clone() else {
+    pub fn download_jjwxc_selected(&mut self, cx: &mut Context<Self>) {
+        if self.jj_downloading || self.jj_signing_in {
+            return;
+        }
+        let Some(preview) = self.jj_novel.clone() else {
             return;
         };
         let selected: Vec<u32> = self.jj_selected_chapters.iter().copied().collect();
         let notes = self.jj_include_notes;
-        self.push_toast(format!("Downloading chapters of “{}”…", novel.title), cx);
+        let previous = hanstat::jjwxc_core::store::Store::new()
+            .state(&preview.id)
+            .filter(|st| {
+                self.store.books.iter().any(|b| {
+                    b.id == st.book_id
+                        || hanstat::duchinese_core::store::same_file(&b.path, &st.path)
+                })
+            });
+        let notes_changed = previous.as_ref().is_some_and(|p| p.notes != notes);
+        if selected.is_empty() && !notes_changed {
+            self.push_toast("Select at least one chapter to download", cx);
+            return;
+        }
+        let needs_vip = selected.iter().any(|num| {
+            preview
+                .novel
+                .chapters
+                .iter()
+                .any(|c| c.number == *num && c.vip)
+        });
+        if needs_vip && !self.jj_signed_in {
+            self.push_toast("Sign in to JJWXC first to download VIP chapters", cx);
+            return;
+        }
+
+        let stop = self.jj_download_stop.clone();
+        stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.jj_downloading = true;
+        self.jj_status_message = None;
+        self.jj_download_progress = Some((0, selected.len(), "Preparing download…".to_owned()));
+        cx.notify();
+
+        enum JjDlMsg {
+            Progress(usize, usize, String),
+            Done(JjwxcDownloadOutcome),
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<JjDlMsg>();
+        let novel_for_bg = preview.novel.clone();
+        let novel_id = preview.id.clone();
+        let title = preview.title.clone();
+        std::thread::Builder::new()
+            .name("jjwxc-dl".into())
+            .spawn(move || {
+                let outcome = download_jjwxc_chapters(
+                    &novel_for_bg,
+                    &selected,
+                    previous.as_ref(),
+                    notes,
+                    &stop,
+                    |done, total, label| {
+                        let _ = tx.send(JjDlMsg::Progress(done, total, label));
+                    },
+                );
+                let _ = tx.send(JjDlMsg::Done(outcome));
+            })
+            .expect("spawn jjwxc download thread");
+
         cx.spawn(async move |this, cx| {
-            let title = novel.title.clone();
-            let res = cx
-                .background_executor()
-                .spawn(async move { download_jjwxc_free_chapters(&novel, &selected, notes) })
-                .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(path) => {
-                    app.active_modal = None;
-                    match app.store.open_book_from_path(&path, None, Some(&title)) {
-                        Ok(()) => {
-                            app.trigger_book_analysis(cx);
-                            app.navigate(Route::Reader, cx);
-                            app.push_toast(format!("Downloaded “{title}”"), cx);
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let mut progress: Option<(usize, usize, String)> = None;
+                let mut done: Option<JjwxcDownloadOutcome> = None;
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(JjDlMsg::Progress(d, t, l)) => progress = Some((d, t, l)),
+                        Ok(JjDlMsg::Done(o)) => {
+                            done = Some(o);
+                            break;
                         }
-                        Err(e) => app.push_toast(e, cx),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
                     }
                 }
-                Err(e) => app.push_toast(e, cx),
+                if let Some(p) = progress {
+                    let _ = this.update(cx, |app, cx| {
+                        app.jj_download_progress = Some(p);
+                        cx.notify();
+                    });
+                }
+                if let Some(outcome) = done {
+                    let _ = this.update(cx, |app, cx| {
+                        app.jj_downloading = false;
+                        app.jj_download_progress = None;
+                        if outcome.signed_out {
+                            app.jj_signed_in = false;
+                        }
+                        if let Some(st) = hanstat::jjwxc_core::store::Store::new().state(&novel_id)
+                        {
+                            for ch in &st.chapters {
+                                app.jj_selected_chapters.remove(ch);
+                            }
+                            if let Some(cur) = app.jj_novel.as_mut()
+                                && cur.id == novel_id
+                            {
+                                cur.saved_chapters = st.chapters;
+                                cur.saved_notes = Some(st.notes);
+                            }
+                        }
+                        app.jj_status_message = Some((outcome.message.clone(), outcome.problem));
+                        app.push_toast(outcome.message.clone(), cx);
+                        if let Some(path) = outcome.path {
+                            if let (Some(new_id), Some((old_id, spine_map))) =
+                                (outcome.book_id.as_deref(), outcome.before.as_ref())
+                            {
+                                app.store.rekey_book(old_id, new_id, spine_map);
+                            }
+                            match app.store.open_book_from_path(&path, None, Some(&title)) {
+                                Ok(()) => {
+                                    app.trigger_book_analysis(cx);
+                                    if !outcome.problem {
+                                        app.active_modal = None;
+                                        app.navigate(Route::Reader, cx);
+                                    }
+                                }
+                                Err(e) => app.push_toast(e, cx),
+                            }
+                        }
+                        cx.notify();
+                    });
+                    break;
+                }
+                if disconnected {
+                    let _ = this.update(cx, |app, cx| {
+                        app.jj_downloading = false;
+                        app.jj_download_progress = None;
+                        cx.notify();
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn cancel_jjwxc_download(&mut self, cx: &mut Context<Self>) {
+        self.jj_download_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        cx.notify();
+    }
+
+    pub fn launch_jjwxc_vip_signin(&mut self, cx: &mut Context<Self>) {
+        if self.jj_signing_in || self.jj_downloading {
+            return;
+        }
+        self.jj_signing_in = true;
+        self.jj_status_message = None;
+        self.push_toast("Opening JJWXC sign-in window…", cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { open_jjwxc_signin_webview() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.jj_signing_in = false;
+                app.jj_session_checked = true;
+                match res {
+                    Ok(true) => {
+                        app.jj_signed_in = true;
+                        app.push_toast("Signed in to JJWXC — VIP chapters unlocked", cx);
+                    }
+                    Ok(false) => {
+                        app.jj_signed_in = false;
+                        app.push_toast("JJWXC sign-in was not completed", cx);
+                    }
+                    Err(e) => app.push_toast(format!("JJWXC sign-in: {e}"), cx),
+                }
+                cx.notify();
             });
         })
         .detach();
     }
 
-    pub fn launch_jjwxc_vip_signin(&mut self, cx: &mut Context<Self>) {
-        self.push_toast("Opening JJWXC sign-in window…", cx);
+    pub fn sign_out_jjwxc_account(&mut self, cx: &mut Context<Self>) {
+        if self.jj_signing_in || self.jj_downloading {
+            return;
+        }
+        self.jj_signing_in = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = cx
+            let _ = cx
                 .background_executor()
-                .spawn(async move { crate::catalogues_backend::open_jjwxc_signin_webview() })
+                .spawn(async move { sign_out_jjwxc() })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(msg) => app.push_toast(msg, cx),
-                Err(e) => app.push_toast(format!("JJWXC sign-in: {e}"), cx),
+            let _ = this.update(cx, |app, cx| {
+                app.jj_signing_in = false;
+                app.jj_signed_in = false;
+                app.jj_session_checked = true;
+                if let Some(novel) = &app.jj_novel {
+                    let vip_nums: HashSet<u32> = novel
+                        .novel
+                        .chapters
+                        .iter()
+                        .filter(|c| c.vip)
+                        .map(|c| c.number)
+                        .collect();
+                    app.jj_selected_chapters.retain(|n| !vip_nums.contains(n));
+                }
+                app.push_toast("Signed out of JJWXC", cx);
+                cx.notify();
             });
         })
         .detach();
@@ -3941,6 +4172,8 @@ impl YeduApp {
         self.modal_epoch += 1;
         if tab == CatalogueTab::DuChinese && self.du_entries.is_empty() {
             self.load_duchinese_catalogue(cx);
+        } else if tab == CatalogueTab::Jjwxc && !self.jj_session_checked {
+            self.check_jjwxc_session_status(cx);
         } else if tab == CatalogueTab::SlowChinese && self.slow_episodes.is_empty() {
             self.load_slow_chinese_catalogue(cx);
         }
@@ -6447,7 +6680,12 @@ impl YeduApp {
             Some("Wait for voice synthesis to finish before moving the data folder.")
         } else if self.update_installing {
             Some("Wait for the update install to finish before moving the data folder.")
-        } else if self.du_loading || self.slow_loading || self.jj_loading {
+        } else if self.du_loading
+            || self.slow_loading
+            || self.jj_loading
+            || self.jj_downloading
+            || self.jj_signing_in
+        {
             Some("Wait for the catalogue operation to finish before moving the data folder.")
         } else {
             None

@@ -237,28 +237,50 @@ impl Client {
     /// Signed in when the account page answers instead of redirecting to the
     /// login page. `Err`: JJWXC couldn't be asked.
     pub fn check_signed_in(&self) -> Result<bool, String> {
-        let url = "https://m.jjwxc.net/my";
-        let mut req = self.http.get(url).header("User-Agent", &self.user_agent);
         let cookies = self.jar.header();
-        if !cookies.is_empty() {
-            req = req.header("Cookie", &cookies);
+        if cookies.is_empty() {
+            return Ok(false);
         }
-        let mut r = req.call().map_err(|e| e.to_string())?;
-        let code = r.status().as_u16();
-        if (300..400).contains(&code) {
-            let to = r
+        let mut target = "https://m.jjwxc.net/my".to_owned();
+        for _ in 0..4 {
+            let mut r = self
+                .http
+                .get(&target)
+                .header("User-Agent", &self.user_agent)
+                .header("Cookie", &cookies)
+                .call()
+                .map_err(|e| e.to_string())?;
+            let code = r.status().as_u16();
+            if (300..400).contains(&code) {
+                let to = r
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if to.is_empty() || to.contains("/login") || to.contains("login.php") {
+                    return Ok(false);
+                }
+                target = absolute(&target, to).replacen("http://", "https://", 1);
+                continue;
+            }
+            if !(200..300).contains(&code) {
+                return Err(format!("JJWXC answered HTTP {code}"));
+            }
+            let utf8 = r
                 .headers()
-                .get("location")
+                .get("content-type")
                 .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            return Ok(!to.contains("/login"));
+                .is_some_and(|t| t.to_ascii_lowercase().contains("utf-8"));
+            let body = read_limited(&mut r, PAGE_LIMIT)?;
+            let enc = if utf8 {
+                encoding_rs::UTF_8
+            } else {
+                encoding_rs::GB18030
+            };
+            let (text, _, _) = enc.decode(&body);
+            return Ok(!text.contains("id=\"loginname\""));
         }
-        if !(200..300).contains(&code) {
-            return Err(format!("JJWXC answered HTTP {code}"));
-        }
-        let body = read_limited(&mut r, PAGE_LIMIT)?;
-        let (text, _, _) = encoding_rs::GB18030.decode(&body);
-        Ok(!text.contains("id=\"loginname\""))
+        Ok(false)
     }
 
     fn fetch_text(&self, url: &str, agent: &str, cookies: bool) -> Result<String, String> {
@@ -783,6 +805,12 @@ mod tests {
             [1, 2, 3]
         );
         assert!(parse_novel("8", "<html></html>").is_err());
+    }
+
+    #[test]
+    fn empty_jar_is_signed_out_without_network() {
+        let c = Client::new(DESKTOP_UA.into(), Jar::default(), std::env::temp_dir());
+        assert_eq!(c.check_signed_in(), Ok(false));
     }
 
     /// The public book page and a free chapter of 《放学等我》, signed out.

@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.11.06] - 2026-12-11
+
+### Fixed
+
+- **JJWXC sign-in persistence and VIP chapter downloads (Desktop).** Fixed the GPUI Catalogues → JJWXC modal discarding WebView login cookies and showing only free chapters: the app now automatically detects and persists JJWXC sessions in the OS credential store (including existing WebView2 logins), opens the mobile sign-in page with automatic sign-in detection and sign-out support, displays signed-in status alongside all free, VIP, locked, and already-saved chapters with live progress/cancellation, decrypts purchased VIP chapters via WebView + obfuscation-font decoding, and rebuilds existing JJWXC books in place while preserving reading progress and stats.
+
 ## [2026.12.11.05] - 2026-12-11
 
 ### Added
