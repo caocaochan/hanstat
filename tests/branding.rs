@@ -29,6 +29,12 @@ const ALLOWED: &[(&str, &str)] = &[
         "src/desktop/catalogues_backend.rs",
         "hanstat: DuChinese session",
     ),
+    ("src/desktop/catalogues_backend.rs", "hanstat jjwxc session"),
+    ("src/desktop/catalogues_backend.rs", "hanstat: JJWXC"),
+    (
+        "src/desktop/catalogues_backend.rs",
+        "hanstat: JJWXC session",
+    ),
     ("src/desktop/tts_engine.rs", "hanstat azure speech key"),
     ("src/desktop/tts_engine.rs", "hanstat: Azure Speech"),
     ("src/desktop/tts_engine.rs", "hanstat: Azure Speech key"),
