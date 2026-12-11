@@ -1200,9 +1200,8 @@ impl TtsController {
                                             }
                                         })
                                         .unwrap_or("");
-                                    let chars = crate::reader_state::count_counted_chars(
-                                        clip_text, korean,
-                                    );
+                                    let chars =
+                                        crate::reader_state::count_counted_chars(clip_text, korean);
                                     let spd = f64::from(
                                         f32::from_bits(speed_bits.load(Ordering::Relaxed))
                                             .clamp(0.6, 2.0),
@@ -1355,8 +1354,7 @@ impl TtsController {
                                 break;
                             }
                             let spd = f64::from(
-                                f32::from_bits(speed_bits.load(Ordering::Relaxed))
-                                    .clamp(0.6, 2.0),
+                                f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.6, 2.0),
                             );
                             (samples.len() as f64 / f64::from(rate.max(1))) / spd
                         }

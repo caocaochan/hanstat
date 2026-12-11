@@ -5132,7 +5132,11 @@ impl YeduApp {
         };
         let top_ix = list_state.logical_scroll_top().item_ix;
         let block_end = top_ix.min(chapter.blocks.len());
-        let hw = *self.reader_timer.scroll_high_water.get(ch_idx).unwrap_or(&0);
+        let hw = *self
+            .reader_timer
+            .scroll_high_water
+            .get(ch_idx)
+            .unwrap_or(&0);
         let can_count = self.reader_timer.can_count_chars(self.reader_tts_playing);
         if mark_activity {
             self.reader_timer.note_activity();
@@ -5159,7 +5163,9 @@ impl YeduApp {
                 }
                 self.reader_timer.add_chars(gained);
             }
-            self.reader_timer.scroll_high_water.insert(*ch_idx, block_end);
+            self.reader_timer
+                .scroll_high_water
+                .insert(*ch_idx, block_end);
         }
     }
 
@@ -9285,7 +9291,8 @@ impl YeduApp {
                         app.reader_search_active_hit = None;
                         app.reader_search_searching = false;
                         app.reader_pending_search_jump = None;
-                        app.reader_search_input.update(cx, |inp, _| inp.set_value(""));
+                        app.reader_search_input
+                            .update(cx, |inp, _| inp.set_value(""));
                         app.reader_timer.reset();
                         app.book_word_counts = word_counts;
                         app.ensure_chapter_images_async(ch_idx, cx);
@@ -10123,7 +10130,11 @@ impl YeduApp {
         };
         let remaining_scroll_chars = if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
             let chapter = &open.chapters[ch_idx];
-            let hw = *self.reader_timer.scroll_high_water.get(&ch_idx).unwrap_or(&0);
+            let hw = *self
+                .reader_timer
+                .scroll_high_water
+                .get(&ch_idx)
+                .unwrap_or(&0);
             let mut rem = 0u64;
             for blk in chapter.blocks.get(hw..).unwrap_or(&[]) {
                 match blk {
@@ -10278,7 +10289,11 @@ impl YeduApp {
                     && self.reader_layout == ReaderLayoutMode::ContinuousScroll
                     && let Some(ch) = b.chapters.get(cur_ch)
                 {
-                    let hw = *self.reader_timer.scroll_high_water.get(&cur_ch).unwrap_or(&0);
+                    let hw = *self
+                        .reader_timer
+                        .scroll_high_water
+                        .get(&cur_ch)
+                        .unwrap_or(&0);
                     let mut rem = 0u64;
                     for blk in ch.blocks.get(hw..).unwrap_or(&[]) {
                         match blk {

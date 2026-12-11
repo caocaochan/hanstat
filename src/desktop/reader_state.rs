@@ -821,7 +821,13 @@ impl ReaderSessionTimer {
     }
 
     /// Credit a page/slide once when stepping forward; returns true if newly credited.
-    pub fn credit_page_once(&mut self, chapter: usize, page_idx: usize, chars: u64, tts_playing: bool) -> bool {
+    pub fn credit_page_once(
+        &mut self,
+        chapter: usize,
+        page_idx: usize,
+        chars: u64,
+        tts_playing: bool,
+    ) -> bool {
         if !self.can_count_chars(tts_playing) {
             return false;
         }
@@ -834,7 +840,13 @@ impl ReaderSessionTimer {
     }
 
     /// Undo a previously credited page/slide when stepping backward within a chapter.
-    pub fn uncredit_page(&mut self, chapter: usize, page_idx: usize, chars: u64, tts_playing: bool) {
+    pub fn uncredit_page(
+        &mut self,
+        chapter: usize,
+        page_idx: usize,
+        chars: u64,
+        tts_playing: bool,
+    ) {
         if !self.can_count_chars(tts_playing) {
             return;
         }
@@ -877,7 +889,8 @@ impl ReaderSessionTimer {
     }
 
     pub fn unflushed_read_chars(&self) -> u64 {
-        self.chars_read.saturating_sub(self.flushed_totals.read_chars)
+        self.chars_read
+            .saturating_sub(self.flushed_totals.read_chars)
     }
 
     pub fn tick(&mut self, menus_open: bool, peeking: bool, tts_playing: bool, idle_mins: u32) {
@@ -1664,7 +1677,10 @@ mod tests {
 
     #[test]
     fn find_page_for_para_byte_locates_split_paragraph_tail() {
-        let long_para = format!("{}目标词在这里。", "这是一段很长的中文测试段落。".repeat(45));
+        let long_para = format!(
+            "{}目标词在这里。",
+            "这是一段很长的中文测试段落。".repeat(45)
+        );
         let target_byte = long_para.find("目标词").unwrap();
         let ch = ChapterView {
             spine_idx: 0,
@@ -1705,7 +1721,10 @@ mod tests {
 
     #[test]
     fn tracker_settings_default_idle_is_10_minutes() {
-        assert_eq!(hanstat::reading_stats::TrackerSettings::default().idle_mins, 10);
+        assert_eq!(
+            hanstat::reading_stats::TrackerSettings::default().idle_mins,
+            10
+        );
     }
 
     #[test]

@@ -4695,104 +4695,114 @@ fn render_search_drawer(
         let match_hl_bg = with_alpha(hex(rth.orange), if rth.dark { 0.36 } else { 0.34 });
         let font_opt = cjk_ui_font.clone();
 
-        gpui::uniform_list("reader-search-results", hit_count, move |range, _win, _cx| {
-            let mut rows = Vec::with_capacity(range.len());
-            for i in range {
-                let hit = &hits_arc[i];
-                let is_active = active_hit == Some(i);
-                let ent_click = ent.clone();
-                let font_row = font_opt.clone();
-                let snippet_text = if hit.snippet_match_range.start < hit.snippet_match_range.end
-                    && hit.snippet_match_range.end <= hit.snippet.len()
-                    && hit.snippet.is_char_boundary(hit.snippet_match_range.start)
-                    && hit.snippet.is_char_boundary(hit.snippet_match_range.end)
-                {
-                    StyledText::new(SharedString::from(hit.snippet.clone())).with_highlights(vec![
-                        (
-                            hit.snippet_match_range.clone(),
-                            HighlightStyle {
-                                background_color: Some(match_hl_bg),
-                                color: Some(text_col),
-                                font_weight: Some(FontWeight::SEMIBOLD),
-                                ..Default::default()
-                            },
-                        ),
-                    ])
-                } else {
-                    StyledText::new(SharedString::from(hit.snippet.clone()))
-                };
+        gpui::uniform_list(
+            "reader-search-results",
+            hit_count,
+            move |range, _win, _cx| {
+                let mut rows = Vec::with_capacity(range.len());
+                for i in range {
+                    let hit = &hits_arc[i];
+                    let is_active = active_hit == Some(i);
+                    let ent_click = ent.clone();
+                    let font_row = font_opt.clone();
+                    let snippet_text =
+                        if hit.snippet_match_range.start < hit.snippet_match_range.end
+                            && hit.snippet_match_range.end <= hit.snippet.len()
+                            && hit.snippet.is_char_boundary(hit.snippet_match_range.start)
+                            && hit.snippet.is_char_boundary(hit.snippet_match_range.end)
+                        {
+                            StyledText::new(SharedString::from(hit.snippet.clone()))
+                                .with_highlights(vec![(
+                                    hit.snippet_match_range.clone(),
+                                    HighlightStyle {
+                                        background_color: Some(match_hl_bg),
+                                        color: Some(text_col),
+                                        font_weight: Some(FontWeight::SEMIBOLD),
+                                        ..Default::default()
+                                    },
+                                )])
+                        } else {
+                            StyledText::new(SharedString::from(hit.snippet.clone()))
+                        };
 
-                rows.push(
-                    div().w_full().h(px(76.0)).px(px(10.0)).py(px(3.0)).child(
-                        div()
-                            .id(("srch-hit", i))
-                            .size_full()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .overflow_hidden()
-                            .bg(if is_active { active_bg } else { idle_bg })
-                            .border_1()
-                            .border_color(if is_active {
-                                active_border
-                            } else {
-                                idle_border
-                            })
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_, _, cx| {
-                                ent_click.update(cx, |this, cx| {
-                                    this.jump_to_search_hit(i, cx);
-                                });
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .when_some(font_row.clone(), |d, f| d.font_family(f))
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(gpui::rems(11.0 / 16.0))
-                                            .line_height(gpui::rems(14.0 / 16.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(accent)
-                                            .truncate()
-                                            .child(hit.chapter_label.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(gpui::rems(10.5 / 16.0))
-                                            .line_height(gpui::rems(14.0 / 16.0))
-                                            .text_color(if is_active { accent } else { muted_col })
-                                            .child(format!("#{}", fmt_int((i + 1) as u64))),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .when_some(font_row, |d, f| d.font_family(f))
-                                    .w_full()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_hidden()
-                                    .text_size(gpui::rems(12.5 / 16.0))
-                                    .line_height(gpui::rems(18.0 / 16.0))
-                                    .text_color(text_col)
-                                    .child(snippet_text),
-                            ),
-                    ),
-                );
-            }
-            rows
-        })
+                    rows.push(
+                        div().w_full().h(px(76.0)).px(px(10.0)).py(px(3.0)).child(
+                            div()
+                                .id(("srch-hit", i))
+                                .size_full()
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(8.0))
+                                .overflow_hidden()
+                                .bg(if is_active { active_bg } else { idle_bg })
+                                .border_1()
+                                .border_color(if is_active {
+                                    active_border
+                                } else {
+                                    idle_border
+                                })
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(move |_, _, cx| {
+                                    ent_click.update(cx, |this, cx| {
+                                        this.jump_to_search_hit(i, cx);
+                                    });
+                                })
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .when_some(font_row.clone(), |d, f| {
+                                                    d.font_family(f)
+                                                })
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(gpui::rems(11.0 / 16.0))
+                                                .line_height(gpui::rems(14.0 / 16.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(accent)
+                                                .truncate()
+                                                .child(hit.chapter_label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(gpui::rems(10.5 / 16.0))
+                                                .line_height(gpui::rems(14.0 / 16.0))
+                                                .text_color(if is_active {
+                                                    accent
+                                                } else {
+                                                    muted_col
+                                                })
+                                                .child(format!("#{}", fmt_int((i + 1) as u64))),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .when_some(font_row, |d, f| d.font_family(f))
+                                        .w_full()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_hidden()
+                                        .text_size(gpui::rems(12.5 / 16.0))
+                                        .line_height(gpui::rems(18.0 / 16.0))
+                                        .text_color(text_col)
+                                        .child(snippet_text),
+                                ),
+                        ),
+                    );
+                }
+                rows
+            },
+        )
         .track_scroll(app.reader_search_scroll.clone())
         .flex_1()
         .min_h_0()
@@ -5156,10 +5166,8 @@ fn render_stats_popover(
                                     } else {
                                         app.reader_timer.chars_read
                                     };
-                                    let mut parts = vec![format!(
-                                        "Session: {}",
-                                        fmt_duration(eff_secs)
-                                    )];
+                                    let mut parts =
+                                        vec![format!("Session: {}", fmt_duration(eff_secs))];
                                     if eff_chars > 0 {
                                         parts.push(format!("{} ch", fmt_int(eff_chars)));
                                     }

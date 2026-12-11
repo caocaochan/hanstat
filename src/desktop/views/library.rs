@@ -4784,7 +4784,10 @@ fn render_reading_activity_stats(
             if in_library {
                 row = row
                     .cursor(CursorStyle::PointingHand)
-                    .tooltip(tip("Click to resume in Reader · Right-click for options", th.dark))
+                    .tooltip(tip(
+                        "Click to resume in Reader · Right-click for options",
+                        th.dark,
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_book_in_reader(&id_open, cx);
                     }));
