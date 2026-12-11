@@ -16,8 +16,7 @@ internal const val LastingTalesApiBase = "https://lastingtales.vercel.app/api/v1
 internal const val LastingTalesAuthorizeUrl = "https://jzcxypvivkjmlzkjswwl.supabase.co/auth/v1/oauth/authorize"
 internal const val LastingTalesTokenUrl = "https://jzcxypvivkjmlzkjswwl.supabase.co/auth/v1/oauth/token"
 
-// TODO: Replace with the real LastingTales mobile OAuth client_id once registered.
-internal const val LastingTalesClientId = "00000000-0000-4000-8000-000000000000"
+internal const val LastingTalesClientId = "448adc7e-6f03-4c2e-a93d-09cb2522c3cf"
 internal const val LastingTalesRedirectUri = "yedu://lastingtales/callback"
 
 internal const val LtMaxProgress = 100_000
