@@ -433,9 +433,12 @@ pub fn exchange(
         }
         offers.push(offer);
     }
-    lan::validate_offers(&offers).map_err(io::Error::other)?;
-    lan::validate_settings(&offered_settings).map_err(io::Error::other)?;
-    lan::validate_sessions(&offered_sessions).map_err(io::Error::other)?;
+    lan::validate_offers(&offers)
+        .map_err(|e| io::Error::other(format!("Local offer validation failed: {e}")))?;
+    lan::validate_settings(&offered_settings)
+        .map_err(|e| io::Error::other(format!("Local settings validation failed: {e}")))?;
+    lan::validate_sessions(&offered_sessions)
+        .map_err(|e| io::Error::other(format!("Local reading session validation failed: {e}")))?;
     write_frame(
         stream,
         &Manifest {

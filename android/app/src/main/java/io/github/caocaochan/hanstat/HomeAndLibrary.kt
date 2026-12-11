@@ -97,6 +97,8 @@ internal fun HomeScreen(
     onHideRecent: ((String) -> Unit)? = null,
     onResetBookData: ((ImportedBook) -> Unit)? = null,
     onDeleteBook: ((ImportedBook) -> Unit)? = null,
+    lastingTalesSummary: (String) -> String? = { null },
+    onOpenLastingTales: ((ImportedBook) -> Unit)? = null,
 ) {
     var confirmResetBook by remember { mutableStateOf<ImportedBook?>(null) }
     var confirmDeleteBook by remember { mutableStateOf<ImportedBook?>(null) }
@@ -170,6 +172,8 @@ internal fun HomeScreen(
                                 onHideRecent = onHideRecent?.let { fn -> { fn(current.id) } },
                                 onResetData = current.imported?.let { imp -> onResetBookData?.let { { confirmResetBook = imp } } },
                                 onDelete = current.imported?.let { imp -> onDeleteBook?.let { { confirmDeleteBook = imp } } },
+                                lastingTalesSummary = lastingTalesSummary(current.id),
+                                onLastingTales = current.imported?.let { imp -> onOpenLastingTales?.let { fn -> { fn(imp) } } },
                                 modifier = Modifier.weight(1.35f),
                             )
                             TodayCard(readingGoal, todayStats, trackerSettings, onActivity, Modifier.weight(1f))
@@ -185,6 +189,8 @@ internal fun HomeScreen(
                         onHideRecent = onHideRecent?.let { fn -> { fn(current.id) } },
                         onResetData = current.imported?.let { imp -> onResetBookData?.let { { confirmResetBook = imp } } },
                         onDelete = current.imported?.let { imp -> onDeleteBook?.let { { confirmDeleteBook = imp } } },
+                        lastingTalesSummary = lastingTalesSummary(current.id),
+                        onLastingTales = current.imported?.let { imp -> onOpenLastingTales?.let { fn -> { fn(imp) } } },
                     )
                 }
             } else {
@@ -236,6 +242,8 @@ internal fun HomeScreen(
                                                     book = book,
                                                     onDismiss = { menuOpen = false },
                                                     onOverview = { menuOpen = false; onBook(book) },
+                                                    lastingTalesSummary = lastingTalesSummary(book.id),
+                                                    onLastingTales = onOpenLastingTales?.let { fn -> { menuOpen = false; fn(imp) } },
                                                     onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn(imp) } },
                                                     onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn(book.id) } },
                                                     onResetData = onResetBookData?.let { { menuOpen = false; confirmResetBook = imp } },
@@ -396,6 +404,8 @@ private fun HomeBookMenu(
     book: LibraryBook,
     onDismiss: () -> Unit,
     onOverview: () -> Unit,
+    lastingTalesSummary: String? = null,
+    onLastingTales: (() -> Unit)? = null,
     onToggleRead: (() -> Unit)?,
     onHideRecent: (() -> Unit)?,
     onResetData: (() -> Unit)?,
@@ -405,6 +415,17 @@ private fun HomeBookMenu(
     val isRead = book.imported?.read == true
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(text = { Text("Overview") }, onClick = onOverview)
+        onLastingTales?.let { fn ->
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (lastingTalesSummary != null) "LastingTales · $lastingTalesSummary"
+                        else "LastingTales",
+                    )
+                },
+                onClick = fn,
+            )
+        }
         onToggleRead?.let { fn ->
             DropdownMenuItem(
                 text = { Text(if (isRead) "Unmark as read" else "Mark as read") },
@@ -468,6 +489,8 @@ private fun ContinueCard(
     onHideRecent: (() -> Unit)? = null,
     onResetData: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    lastingTalesSummary: String? = null,
+    onLastingTales: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalYedu.current
@@ -493,6 +516,8 @@ private fun ContinueCard(
                                 book = book,
                                 onDismiss = { menuOpen = false },
                                 onOverview = { menuOpen = false; onOverview?.invoke() },
+                                lastingTalesSummary = lastingTalesSummary,
+                                onLastingTales = onLastingTales?.let { fn -> { menuOpen = false; fn() } },
                                 onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn() } },
                                 onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn() } },
                                 onResetData = onResetData?.let { fn -> { menuOpen = false; fn() } },
@@ -1104,6 +1129,9 @@ internal fun BookScreen(
     onResetReadingData: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     sourceBadge: String? = null,
+    lastingTalesSummary: String? = null,
+    lastingTalesActive: Boolean = false,
+    onLastingTales: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -1230,6 +1258,34 @@ internal fun BookScreen(
                     book.duration.takeIf(String::isNotBlank),
                 ).joinToString(" · ")
                 ActionRow("Book analysis", detail, onClick = onAnalysis)
+            }
+        }
+        if (book.imported != null && onLastingTales != null) {
+            item {
+                val ltTint = if (lastingTalesActive) p.mauve else p.muted
+                val ltDetail = lastingTalesSummary ?: "Link book, edit chapter counts, or post progress"
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.mantle)
+                        .border(
+                            1.dp,
+                            if (lastingTalesActive) p.mauve.copy(alpha = 0.40f) else p.border.copy(alpha = 0.5f),
+                            RoundedCornerShape(12.dp),
+                        )
+                        .clickable(onClick = onLastingTales)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    LastingTalesIcon(20.dp, ltTint)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("LastingTales", style = MaterialTheme.typography.titleSmall, color = p.text)
+                        Text(ltDetail, style = MaterialTheme.typography.bodySmall, color = if (lastingTalesActive) p.mauve else p.muted)
+                    }
+                    Symbol(Glyph.Next, p.muted, 18)
+                }
             }
         }
         item {

@@ -4235,7 +4235,11 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 ))
                 .child(setting_row(
                     "Pause while popup dictionary is open",
-                    "Applies to Azure Neural, Local Qwen3-TTS, and DuChinese native audio",
+                    if app.store.settings.duchinese.enabled {
+                        "Applies to Azure Neural, Local Qwen3-TTS, and DuChinese native audio"
+                    } else {
+                        "Applies to Azure Neural, Local Qwen3-TTS, and native chapter audio"
+                    },
                     toggle_switch("set-tts-pause-pop", app.tts_pause_for_popup, th).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.tts_pause_for_popup = !this.tts_pause_for_popup;
@@ -4247,8 +4251,16 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     th,
                 ))
                 .child(setting_row(
-                    "Prefer DuChinese native narration",
-                    "Play recorded human narration when available on imported DuChinese books",
+                    if app.store.settings.duchinese.enabled {
+                        "Prefer DuChinese / native chapter narration"
+                    } else {
+                        "Prefer native chapter narration"
+                    },
+                    if app.store.settings.duchinese.enabled {
+                        "Play recorded human narration (DuChinese, Slow Chinese, EPUB SMIL) when available"
+                    } else {
+                        "Play recorded human narration (Slow Chinese, 두루책방, EPUB SMIL) when available"
+                    },
                     toggle_switch("set-tts-du-pref", cfg.prefer_duchinese_audio, th).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.tts.config.prefer_duchinese_audio =
@@ -5006,51 +5018,53 @@ fn render_settings_path(
                     .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("×")),
                 th,
             ))
-            .child(setting_row(
-                "DuChinese imports on Reading Path",
-                "Choose whether imported DuChinese lessons appear on your reading path",
-                segmented_track(th)
-                    .child(
-                        segmented_item(
-                            "sp-du-none",
-                            "Include all",
-                            ps.duchinese_out == DuChineseOut::Nothing,
-                            th,
+            .when(app.store.settings.duchinese.enabled, |d| {
+                d.child(setting_row(
+                    "DuChinese imports on Reading Path",
+                    "Choose whether imported DuChinese lessons appear on your reading path",
+                    segmented_track(th)
+                        .child(
+                            segmented_item(
+                                "sp-du-none",
+                                "Include all",
+                                ps.duchinese_out == DuChineseOut::Nothing,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_settings.duchinese_out = DuChineseOut::Nothing;
+                                let _ = this.plan_settings.save();
+                                this.trigger_library_recompute(cx);
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.plan_settings.duchinese_out = DuChineseOut::Nothing;
-                            let _ = this.plan_settings.save();
-                            this.trigger_library_recompute(cx);
-                        })),
-                    )
-                    .child(
-                        segmented_item(
-                            "sp-du-art",
-                            "Skip articles",
-                            ps.duchinese_out == DuChineseOut::Articles,
-                            th,
+                        .child(
+                            segmented_item(
+                                "sp-du-art",
+                                "Skip articles",
+                                ps.duchinese_out == DuChineseOut::Articles,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_settings.duchinese_out = DuChineseOut::Articles;
+                                let _ = this.plan_settings.save();
+                                this.trigger_library_recompute(cx);
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.plan_settings.duchinese_out = DuChineseOut::Articles;
-                            let _ = this.plan_settings.save();
-                            this.trigger_library_recompute(cx);
-                        })),
-                    )
-                    .child(
-                        segmented_item(
-                            "sp-du-all",
-                            "Leave out all",
-                            ps.duchinese_out == DuChineseOut::All,
-                            th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.plan_settings.duchinese_out = DuChineseOut::All;
-                            let _ = this.plan_settings.save();
-                            this.trigger_library_recompute(cx);
-                        })),
-                    ),
-                th,
-            )),
+                        .child(
+                            segmented_item(
+                                "sp-du-all",
+                                "Leave out all",
+                                ps.duchinese_out == DuChineseOut::All,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_settings.duchinese_out = DuChineseOut::All;
+                                let _ = this.plan_settings.save();
+                                this.trigger_library_recompute(cx);
+                            })),
+                        ),
+                    th,
+                ))
+            }),
     )
 }
 
@@ -5519,10 +5533,8 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     "Browse the DuChinese graded catalogue and import stories offline",
                     toggle_switch("set-du-on", app.store.settings.duchinese.enabled, th).on_click(
                         cx.listener(|this, _, _, cx| {
-                            this.store.settings.duchinese.enabled =
-                                !this.store.settings.duchinese.enabled;
-                            let _ = this.store.settings.save();
-                            cx.notify();
+                            let next = !this.store.settings.duchinese.enabled;
+                            this.set_duchinese_enabled(next, cx);
                         }),
                     ),
                     th,

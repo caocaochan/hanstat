@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.11.02] - 2026-12-11
+
+### Added
+
+- **LastingTales integration on Android (standard & e-reader).** Added full LastingTales support on Android with OAuth 2.1 PKCE sign-in, encrypted Keystore token storage, per-book linking and chapter calibration from Home, Library, Book overview, and Reader, automatic/manual progress posting, journey finishing, edition counts, and media suggestions — synced seamlessly with desktop over LAN and Dropbox.
+
+### Fixed
+
+- **LAN & Dropbox reading-session sync validation (Desktop & Android).** Fixed `"The peer sent an invalid reading session."` errors caused by colliding desktop session IDs (switched GPUI sessions from 1-second timestamps to millisecond + monotonic sequence IDs and added global ID deduplication/repair on export), UTF-8 byte-length overflow on long CJK book titles (truncating to ≤ 512 UTF-8 bytes instead of 250 characters on both desktop and Android), and unclamped or non-finite session counters; improved validation errors to report the exact failing field and distinguish local vs. peer data.
+- **Desktop DuChinese toggle consistency.** Turning DuChinese off in Settings now cleanly hides DuChinese-specific UI (catalogue tab, Reading Path filter, and sync labels) and cancels/clears in-flight DuChinese state.
+
 ## [2026.12.11.01] - 2026-12-11
 
 ### Added

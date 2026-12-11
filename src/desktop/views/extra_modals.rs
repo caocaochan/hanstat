@@ -664,7 +664,11 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         pref_chip(
                                             "pp-au",
                                             "Audio",
-                                            "Sync DuChinese native audio and cached TTS clips",
+                                            if app.store.settings.duchinese.enabled {
+                                                "Sync DuChinese native audio and cached TTS clips"
+                                            } else {
+                                                "Sync native chapter audio and cached TTS clips"
+                                            },
                                             prefs.audio,
                                         )
                                         .on_click(
@@ -986,9 +990,15 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                             .text_size(gpui::rems(13.0 / 16.0))
                             .line_height(th.sz(20.0))
                             .text_color(th.subtext1)
-                            .child(format!(
-                                "Device name: {device_name}. Syncs your complete library automatically — books, DuChinese & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
-                            )),
+                            .child(if app.store.settings.duchinese.enabled {
+                                format!(
+                                    "Device name: {device_name}. Syncs your complete library automatically — books, DuChinese & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
+                                )
+                            } else {
+                                format!(
+                                    "Device name: {device_name}. Syncs your complete library automatically — books, chapter & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
+                                )
+                            }),
                     )
                     .when_some(app.dropbox_status.clone(), |d, st| {
                         d.child(
@@ -1099,7 +1109,11 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                             dbx_chip(
                                                 "dbx-p-au",
                                                 "Audio",
-                                                "Sync DuChinese native narration and cached TTS audio",
+                                                if app.store.settings.duchinese.enabled {
+                                                    "Sync DuChinese native narration and cached TTS audio"
+                                                } else {
+                                                    "Sync native chapter narration and cached TTS audio"
+                                                },
                                                 dprefs.audio,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1345,7 +1359,12 @@ pub fn render_catalogues_modal(
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let tab = app.catalogue_tab;
+    let du_enabled = app.store.settings.duchinese.enabled;
+    let tab = if !du_enabled && app.catalogue_tab == CatalogueTab::DuChinese {
+        CatalogueTab::Jjwxc
+    } else {
+        app.catalogue_tab
+    };
 
     let live_body: Div = match tab {
         CatalogueTab::DuChinese => {
@@ -2350,22 +2369,26 @@ pub fn render_catalogues_modal(
                 .bg(th.mantle)
                 .child(
                     segmented_track(th)
-                        .child(
-                            segmented_item(
-                                "ct-du",
-                                "DuChinese",
-                                tab == CatalogueTab::DuChinese,
-                                th,
+                        .when(du_enabled, |d| {
+                            d.child(
+                                segmented_item(
+                                    "ct-du",
+                                    "DuChinese",
+                                    tab == CatalogueTab::DuChinese,
+                                    th,
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.catalogue_tab = CatalogueTab::DuChinese;
+                                        if this.du_entries.is_empty() {
+                                            this.load_duchinese_catalogue(cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.catalogue_tab = CatalogueTab::DuChinese;
-                                if this.du_entries.is_empty() {
-                                    this.load_duchinese_catalogue(cx);
-                                }
-                                cx.notify();
-                            })),
-                        )
+                        })
                         .child(
                             segmented_item("ct-jj", "JJWXC", tab == CatalogueTab::Jjwxc, th)
                                 .flex_1()

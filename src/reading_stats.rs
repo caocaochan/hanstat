@@ -12,7 +12,7 @@
 //! no dependency (and no feature of one) is added.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 const DB_FILE: &str = "reading-stats.sqlite";
@@ -738,62 +738,154 @@ pub fn is_hidden_recent(id: &str) -> bool {
     store().stats.hidden_recent.contains(id)
 }
 
-/// Export desktop reading sessions with stable IDs for cross-device sync.
-/// Legacy desktop sessions without a stored ID are assigned a deterministic
-/// ID derived from `(book_id, start, end, seq)` so re-exporting is stable.
-pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
-    let mut s = store();
-    let day_start = s.stats.settings.day_start_hour;
+const MAX_SYNC_SESSION_SECS: f64 = 86_400.0 * 7.0;
+const MAX_SYNC_SESSION_CHARS: u64 = 50_000_000;
+const MAX_SYNC_SESSION_AUDIO_MS: u64 = 86_400_000 * 7;
+const MAX_SYNC_SESSION_TITLE_BYTES: usize = 512;
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    s[..end].to_owned()
+}
+
+fn is_valid_sync_session_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 64 && !id.chars().any(char::is_control)
+}
+
+fn make_unique_sync_session_id(
+    seen: &HashSet<String>,
+    prefix: &str,
+    start: u64,
+    end: u64,
+    seq: usize,
+) -> String {
+    let base = format!("d-{prefix}-{start}-{end}-{seq}");
+    let base = if base.len() <= 56 {
+        base
+    } else {
+        format!("d-{prefix}-{:x}-{seq}", start ^ end.rotate_left(17))
+    };
+    if is_valid_sync_session_id(&base) && !seen.contains(&base) {
+        return base;
+    }
+    for n in 2usize.. {
+        let candidate = format!("{base}-{n}");
+        if candidate.len() <= 64 && !seen.contains(&candidate) {
+            return candidate;
+        }
+        if candidate.len() > 64 {
+            let short = format!("d-{prefix}-{seq}-{n}");
+            if short.len() <= 64 && !seen.contains(&short) {
+                return short;
+            }
+        }
+    }
+    unreachable!()
+}
+
+fn clamp_session_secs(secs: f64) -> u32 {
+    if secs.is_finite() {
+        secs.round().clamp(0.0, MAX_SYNC_SESSION_SECS) as u32
+    } else {
+        0
+    }
+}
+
+fn clamp_session_audio_ms(secs: f64) -> u64 {
+    if secs.is_finite() {
+        ((secs.clamp(0.0, MAX_SYNC_SESSION_SECS) * 1000.0).round() as u64)
+            .min(MAX_SYNC_SESSION_AUDIO_MS)
+    } else {
+        0
+    }
+}
+
+/// Export reading sessions from `stats` with guaranteed-valid, globally unique IDs,
+/// UTF-8 byte-bounded titles, and clamped totals. Returns `(sessions, dirty_book_ids)`.
+pub fn export_sync_sessions_from(
+    stats: &mut ReadingStats,
+) -> (Vec<hanstat_reading_core::lan::SyncSession>, Vec<String>) {
+    let day_start = stats.settings.day_start_hour;
     let mut dirty_books = Vec::new();
+    let mut seen_ids = HashSet::new();
     let mut out = Vec::new();
-    for (book_id, book) in &mut s.stats.books {
+    for (book_id, book) in &mut stats.books {
         if !hanstat_reading_core::lan::is_book_id(book_id) {
             continue;
         }
         let prefix = &book_id[..12];
+        let book_title = truncate_utf8_bytes(&book.title, MAX_SYNC_SESSION_TITLE_BYTES);
         let mut book_dirty = false;
         for (seq, sess) in book.sessions.iter_mut().enumerate() {
             if sess.totals.is_empty() {
                 continue;
             }
             let id = match &sess.id {
-                Some(id) if !id.is_empty() => id.clone(),
+                Some(id) if is_valid_sync_session_id(id) && !seen_ids.contains(id) => id.clone(),
                 _ => {
-                    let generated = format!("d-{prefix}-{}-{}-{seq}", sess.start, sess.end);
+                    let generated =
+                        make_unique_sync_session_id(&seen_ids, prefix, sess.start, sess.end, seq);
                     sess.id = Some(generated.clone());
                     book_dirty = true;
                     generated
                 }
             };
+            seen_ids.insert(id.clone());
             let day_epoch = local_day(sess.start as f64, day_start);
             out.push(hanstat_reading_core::lan::SyncSession {
                 id,
                 book_id: book_id.clone(),
-                book_title: book.title.chars().take(250).collect(),
+                book_title: book_title.clone(),
                 korean: book.korean,
                 day_epoch,
                 started_secs: sess.start,
                 ended_secs: sess.end.max(sess.start),
-                read_secs: sess.totals.read_secs.round().clamp(0.0, 86_400.0 * 7.0) as u32,
-                read_chars: sess.totals.read_chars,
-                listen_secs: sess.totals.listen_secs.round().clamp(0.0, 86_400.0 * 7.0) as u32,
-                listen_chars: sess.totals.listen_chars,
+                read_secs: clamp_session_secs(sess.totals.read_secs),
+                read_chars: sess.totals.read_chars.min(MAX_SYNC_SESSION_CHARS),
+                listen_secs: clamp_session_secs(sess.totals.listen_secs),
+                listen_chars: sess.totals.listen_chars.min(MAX_SYNC_SESSION_CHARS),
                 page_turns: 0,
-                audio_secs_ms: (sess.totals.audio_secs.max(0.0) * 1000.0).round() as u64,
-                audio_chars: sess.totals.audio_chars,
+                audio_secs_ms: clamp_session_audio_ms(sess.totals.audio_secs),
+                audio_chars: sess.totals.audio_chars.min(MAX_SYNC_SESSION_CHARS),
             });
         }
         if book_dirty {
             dirty_books.push(book_id.clone());
         }
     }
-    for id in dirty_books {
-        s.dirty.insert(id);
-        s.revision += 1;
-    }
     out.sort_by_key(|sess| std::cmp::Reverse(sess.started_secs));
     out.truncate(hanstat_reading_core::lan::MAX_SYNC_SESSIONS);
     out.reverse();
+    (out, dirty_books)
+}
+
+/// Export desktop reading sessions with stable IDs for cross-device sync.
+/// Legacy desktop sessions without a stored ID (or with duplicate/invalid IDs)
+/// are assigned a deterministic unique ID derived from `(book_id, start, end, seq)`.
+pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
+    let (out, has_dirty) = {
+        let mut s = store();
+        let (out, dirty_books) = export_sync_sessions_from(&mut s.stats);
+        let has_dirty = !dirty_books.is_empty();
+        for id in dirty_books {
+            s.dirty.insert(id);
+            s.revision += 1;
+        }
+        (out, has_dirty)
+    };
+    if has_dirty {
+        let _ = save();
+    }
     out
 }
 
@@ -1593,7 +1685,7 @@ mod db {
                         end: r.get::<_, i64>(2)? as u64,
                         totals: Day {
                             audio_secs: r.get(8)?,
-                            audio_chars: r.get::<_, i64>(9)? as u64,
+                            audio_chars: r.get::<_, i64>(9)?.max(0) as u64,
                             ..day_of_row(r, 3)?
                         },
                     },
@@ -1652,9 +1744,9 @@ mod db {
     fn day_of_row(r: &rusqlite::Row, i: usize) -> rusqlite::Result<Day> {
         Ok(Day {
             read_secs: r.get(i)?,
-            read_chars: r.get::<_, i64>(i + 1)? as u64,
+            read_chars: r.get::<_, i64>(i + 1)?.max(0) as u64,
             listen_secs: r.get(i + 2)?,
-            listen_chars: r.get::<_, i64>(i + 3)? as u64,
+            listen_chars: r.get::<_, i64>(i + 3)?.max(0) as u64,
             ..Day::default()
         })
     }
@@ -2914,6 +3006,130 @@ mod tests {
         let (again, changed_again) = merge_sessions_into_counted(&mut stats, &grown);
         assert!(again.is_empty());
         assert_eq!(changed_again, 0);
+    }
+
+    #[test]
+    fn export_sync_sessions_sanitizes_duplicates_long_cjk_titles_and_bounds() {
+        let book_a = "a".repeat(64);
+        let book_b = "b".repeat(64);
+        let mut stats = ReadingStats::default();
+
+        // Book A: 250-char CJK title (750 UTF-8 bytes > 512 limit), duplicate IDs within the
+        // same book, invalid/control/oversized IDs, and out-of-range totals.
+        stats.books.insert(
+            book_a.clone(),
+            BookStats {
+                title: "天官赐福".repeat(70), // 280 chars = 840 UTF-8 bytes
+                sessions: vec![
+                    Session {
+                        id: Some("gpui-1796850000".into()),
+                        start: 1_796_849_900,
+                        end: 1_796_850_000,
+                        totals: Day {
+                            read_secs: 100.0,
+                            read_chars: 99_000_000, // > 50_000_000
+                            listen_secs: 999_999.0, // > 86_400 * 7
+                            listen_chars: 77_000_000,
+                            audio_secs: 999_999.0,
+                            audio_chars: 88_000_000,
+                        },
+                    },
+                    // Same-second collision inside the same book:
+                    Session {
+                        id: Some("gpui-1796850000".into()),
+                        start: 1_796_849_950,
+                        end: 1_796_850_000,
+                        totals: Day {
+                            read_secs: 50.0,
+                            read_chars: 200,
+                            ..Day::default()
+                        },
+                    },
+                    // Blank / control / >64-byte IDs:
+                    Session {
+                        id: Some("   ".into()),
+                        start: 1_796_850_100,
+                        end: 1_796_850_160,
+                        totals: Day {
+                            read_secs: 60.0,
+                            read_chars: 300,
+                            ..Day::default()
+                        },
+                    },
+                    Session {
+                        id: Some("x".repeat(80)),
+                        start: 1_796_850_200,
+                        end: 1_796_850_260,
+                        totals: Day {
+                            read_secs: 60.0,
+                            read_chars: 300,
+                            ..Day::default()
+                        },
+                    },
+                    Session {
+                        id: Some("bad\nid".into()),
+                        start: 1_796_850_300,
+                        end: 1_796_850_360,
+                        totals: Day {
+                            read_secs: f64::NAN,
+                            read_chars: 10,
+                            ..Day::default()
+                        },
+                    },
+                ],
+                ..BookStats::default()
+            },
+        );
+
+        // Book B: cross-book duplicate `sync_id` matching Book A's first session.
+        stats.books.insert(
+            book_b.clone(),
+            BookStats {
+                title: "雾渡".into(),
+                sessions: vec![Session {
+                    id: Some("gpui-1796850000".into()),
+                    start: 1_796_849_900,
+                    end: 1_796_850_000,
+                    totals: Day {
+                        read_secs: 100.0,
+                        read_chars: 400,
+                        ..Day::default()
+                    },
+                }],
+                ..BookStats::default()
+            },
+        );
+
+        let (exported, dirty) = export_sync_sessions_from(&mut stats);
+        assert_eq!(exported.len(), 6);
+        assert!(dirty.contains(&book_a));
+        assert!(dirty.contains(&book_b));
+
+        // Every exported session must pass strict wire validation.
+        hanstat_reading_core::lan::validate_sessions(&exported)
+            .expect("exported sessions must always validate");
+
+        // Long CJK title must be truncated to <= 512 UTF-8 bytes on char boundaries.
+        for s in exported.iter().filter(|s| s.book_id == book_a) {
+            assert!(s.book_title.len() <= 512);
+            assert!(s.book_title.len() >= 509); // 170 CJK chars = 510 bytes
+        }
+
+        // Totals must be clamped to validator bounds.
+        let first = exported
+            .iter()
+            .find(|s| s.id == "gpui-1796850000")
+            .expect("first valid id preserved");
+        assert_eq!(first.read_chars, 50_000_000);
+        assert_eq!(first.listen_secs, 86_400 * 7);
+        assert_eq!(first.listen_chars, 50_000_000);
+        assert_eq!(first.audio_secs_ms, 86_400_000 * 7);
+        assert_eq!(first.audio_chars, 50_000_000);
+
+        // Re-exporting after repair must be stable with zero dirty books.
+        let (exported_again, dirty_again) = export_sync_sessions_from(&mut stats);
+        assert!(dirty_again.is_empty());
+        assert_eq!(exported, exported_again);
     }
 
     #[test]

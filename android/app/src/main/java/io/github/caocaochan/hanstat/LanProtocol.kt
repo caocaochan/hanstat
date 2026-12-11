@@ -1202,6 +1202,27 @@ internal fun JSONArray.readSavedItems(): List<LanSavedItem> {
     }
 }
 
+internal fun truncateUtf8Bytes(text: String, maxBytes: Int): String {
+    if (text.encodeToByteArray().size <= maxBytes) return text
+    val out = StringBuilder(text.length.coerceAtMost(maxBytes))
+    var bytes = 0
+    var i = 0
+    while (i < text.length) {
+        val cp = Character.codePointAt(text, i)
+        val cpBytes = when {
+            cp <= 0x7F -> 1
+            cp <= 0x7FF -> 2
+            cp <= 0xFFFF -> 3
+            else -> 4
+        }
+        if (bytes + cpBytes > maxBytes) break
+        out.appendCodePoint(cp)
+        bytes += cpBytes
+        i += Character.charCount(cp)
+    }
+    return out.toString()
+}
+
 internal fun JSONArray.readSyncSessions(): List<LanSyncSession> {
     if (length() > MaxLanSessions) throw IOException("Too many reading sessions in this transfer.")
     val seen = hashSetOf<String>()
@@ -1221,12 +1242,19 @@ internal fun JSONArray.readSyncSessions(): List<LanSyncSession> {
         val pageTurns = row.optInt("page_turns", 0)
         val audioSecsMs = row.optLong("audio_secs_ms", 0L).coerceAtLeast(0L)
         val audioChars = row.optLong("audio_chars", 0L).coerceAtLeast(0L)
-        if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl) ||
-            !seen.add(id) || bookTitle.encodeToByteArray().size > 512 ||
-            readSecs < 0 || readSecs > 86_400 * 7 || listenSecs < 0 || listenSecs > 86_400 * 7 ||
+        if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl)) {
+            throw IOException("The desktop sent a reading session with an invalid id.")
+        }
+        if (!seen.add(id)) {
+            throw IOException("The desktop sent a duplicate reading session id.")
+        }
+        if (bookTitle.encodeToByteArray().size > 512) {
+            throw IOException("The desktop sent a reading session with an oversized title.")
+        }
+        if (readSecs < 0 || readSecs > 86_400 * 7 || listenSecs < 0 || listenSecs > 86_400 * 7 ||
             readChars < 0 || readChars > 50_000_000L || listenChars < 0 || listenChars > 50_000_000L ||
             audioSecsMs > 86_400_000L * 7 || audioChars > 50_000_000L) {
-            throw IOException("The desktop sent an invalid reading session.")
+            throw IOException("The desktop sent a reading session with out-of-range totals.")
         }
         LanSyncSession(
             id, bookId, bookTitle, korean, dayEpoch, startedSecs, endedSecs,

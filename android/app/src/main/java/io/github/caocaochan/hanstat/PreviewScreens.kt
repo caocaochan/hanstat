@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -62,6 +64,8 @@ internal fun SettingsPreview(
     onUiScale: (Float) -> Unit,
     onSync: () -> Unit,
     onDropbox: () -> Unit,
+    onLastingTales: () -> Unit = {},
+    lastingTalesDetail: String = "Track reading progress, journeys & chapter counts",
     onUpdates: () -> Unit,
     onDetail: (SettingsGroup) -> Unit,
     onCatalogues: () -> Unit,
@@ -184,6 +188,23 @@ internal fun SettingsPreview(
         liveGroups.forEach { group -> ActionRow(group.title, group.detail) { onDetail(group) } }
         HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Books, onClick = onCatalogues)
+        val compact = BuildConfig.EREADER_BUILD
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(if (compact) 8.dp else 12.dp))
+                .clickable(onClick = onLastingTales)
+                .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+        ) {
+            LastingTalesIcon(if (compact) 18.dp else 21.dp, p.mauve)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)) {
+                Text("LastingTales", style = MaterialTheme.typography.titleSmall, color = p.text)
+                Text(lastingTalesDetail, style = MaterialTheme.typography.bodySmall, color = p.muted)
+            }
+            Symbol(Glyph.Next, p.muted, 18)
+        }
         ActionRow("Sync with desktop", "Books, settings, vocabulary and reading progress", Glyph.Sync, onClick = onSync)
         ActionRow("Sync with Dropbox", "Automatic cloud sync across devices", Glyph.Sync, onClick = onDropbox)
         ActionRow("About & updates", "Check for updates and view What's New", Glyph.Info, onClick = onUpdates)

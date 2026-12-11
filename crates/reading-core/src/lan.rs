@@ -931,18 +931,26 @@ pub fn validate_sessions(sessions: &[SyncSession]) -> Result<(), &'static str> {
     }
     let mut ids = BTreeSet::new();
     for s in sessions {
-        if s.id.trim().is_empty()
-            || s.id.len() > 64
-            || s.id.chars().any(char::is_control)
-            || !ids.insert(s.id.as_str())
-            || !is_book_id(&s.book_id)
-            || s.book_title.len() > 512
-            || s.read_secs > 86_400 * 7
+        if s.id.trim().is_empty() || s.id.len() > 64 || s.id.chars().any(char::is_control) {
+            return Err("The peer sent a reading session with an invalid id.");
+        }
+        if !ids.insert(s.id.as_str()) {
+            return Err("The peer sent a duplicate reading session id.");
+        }
+        if !is_book_id(&s.book_id) {
+            return Err("The peer sent a reading session with an invalid book id.");
+        }
+        if s.book_title.len() > 512 {
+            return Err("The peer sent a reading session with an oversized title.");
+        }
+        if s.read_secs > 86_400 * 7
             || s.listen_secs > 86_400 * 7
             || s.read_chars > 50_000_000
             || s.listen_chars > 50_000_000
+            || s.audio_secs_ms > 86_400_000 * 7
+            || s.audio_chars > 50_000_000
         {
-            return Err("The peer sent an invalid reading session.");
+            return Err("The peer sent a reading session with out-of-range totals.");
         }
     }
     Ok(())
@@ -1593,8 +1601,21 @@ mod tests {
             audio_chars: 0,
         };
         assert!(validate_sessions(std::slice::from_ref(&sess)).is_ok());
-        // Duplicate session IDs must be rejected.
-        assert!(validate_sessions(&[sess.clone(), sess]).is_err());
+        // Duplicate session IDs must be rejected with a specific reason.
+        let dup_err = validate_sessions(&[sess.clone(), sess.clone()]).unwrap_err();
+        assert!(dup_err.contains("duplicate"), "unexpected err: {dup_err}");
+
+        // Oversized UTF-8 book_title (>512 bytes) must be rejected.
+        let mut long_title = sess.clone();
+        long_title.book_title = "天".repeat(171); // 513 UTF-8 bytes
+        let title_err = validate_sessions(&[long_title]).unwrap_err();
+        assert!(title_err.contains("title"), "unexpected err: {title_err}");
+
+        // Out-of-range audio totals must be rejected (parity with Android).
+        let mut huge_audio = sess;
+        huge_audio.audio_secs_ms = 86_400_000 * 7 + 1;
+        let audio_err = validate_sessions(&[huge_audio]).unwrap_err();
+        assert!(audio_err.contains("totals"), "unexpected err: {audio_err}");
     }
 
     #[test]

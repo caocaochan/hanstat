@@ -78,6 +78,7 @@ internal class MainActivity : ComponentActivity() {
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         offlineLibrary.lan.onAppForeground(night)
         offlineLibrary.dropbox.onAppForeground(night)
+        offlineLibrary.lastingTales.onAppForeground()
     }
 
     override fun onStop() {
@@ -89,13 +90,19 @@ internal class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.data?.let { offlineLibrary.dropbox.handleAuthCallback(it) }
+        intent.data?.let {
+            offlineLibrary.dropbox.handleAuthCallback(it)
+            offlineLibrary.lastingTales.handleAuthCallback(it)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLogStore.install(applicationContext)
-        intent?.data?.let { offlineLibrary.dropbox.handleAuthCallback(it) }
+        intent?.data?.let {
+            offlineLibrary.dropbox.handleAuthCallback(it)
+            offlineLibrary.lastingTales.handleAuthCallback(it)
+        }
         ReaderTypefaces.init(this)
         val activityCallback = window.callback
         // Let reader commands reach both the Compose controls and the focused WebView.
@@ -212,6 +219,7 @@ private enum class Destination(val title: String, val glyph: Glyph) {
 
 private enum class DetailScreen(val title: String) {
     Book("Book"), Reader("Reader"), Sync("Sync with desktop"), Dropbox("Sync with Dropbox"),
+    LastingTales("LastingTales"),
     Updates("About & updates"), Analysis("Book analysis"), ShelfTools("Library tools"), SettingsDetail("Settings"),
 }
 
@@ -263,6 +271,10 @@ private fun YeduApp(
     LaunchedEffect(offlineLibrary.dropbox.openScreenTick) {
         if (offlineLibrary.dropbox.openScreenTick > 0) detail = DetailScreen.Dropbox
     }
+    LaunchedEffect(offlineLibrary.lastingTales.openSettingsTick) {
+        if (offlineLibrary.lastingTales.openSettingsTick > 0) detail = DetailScreen.LastingTales
+    }
+    var lastingTalesModal by remember { mutableStateOf<LastingTalesModalTarget?>(null) }
     // Release builds look for a newer GitHub release once per start and ask.
     val appContext = androidx.compose.ui.platform.LocalContext.current
     var startupUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
@@ -508,20 +520,38 @@ private fun YeduApp(
                             )
                         }
                     },
+                    lastingTalesSummary = imported?.let { offlineLibrary.lastingTales.bookSummary(it.id) },
+                    lastingTalesActive = imported?.let { offlineLibrary.lastingTales.bookHasActiveJourney(it.id) } ?: false,
+                    onOpenLastingTales = imported?.let { target ->
+                        { spine ->
+                            lastingTalesModal = LastingTalesModalTarget.Book(target, currentSpine = spine)
+                        }
+                    },
+                    onChapterChanged = imported?.let { target ->
+                        { spine ->
+                            offlineLibrary.lastingTales.onReaderChapterChanged(target.id, spine)
+                        }
+                    },
                     )
                 }
                 if (imported == null) {
                     read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _, _ -> }, null, {})
                 } else {
+                    var lastReaderSpine by remember(imported.id) {
+                        mutableIntStateOf(offlineLibrary.places[imported.id]?.position?.spine?.toInt() ?: 0)
+                    }
                     DisposableEffect(imported.id) {
                         offlineLibrary.dropbox.setActiveReaderBook(imported.id)
                         onDispose {
                             offlineLibrary.dropbox.setActiveReaderBook(null)
+                            offlineLibrary.lastingTales.onReaderClosed(imported.id, lastReaderSpine)
                         }
                     }
                     OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, offlineLibrary.settingsVersion, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
+                        lastReaderSpine = position.spine.toInt()
                         offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
                     }) { session, position, move, save, display, changeDisplay ->
+                        lastReaderSpine = position.chapter
                         read(session, position, move, save, display, changeDisplay)
                     }
                 }
@@ -655,6 +685,14 @@ private fun YeduApp(
                                                 detail = bookParent
                                             }
                                         },
+                                        lastingTalesSummary = imported?.let { offlineLibrary.lastingTales.bookSummary(it.id) },
+                                        lastingTalesActive = imported?.let { offlineLibrary.lastingTales.bookHasActiveJourney(it.id) } ?: false,
+                                        onLastingTales = imported?.let { book ->
+                                            {
+                                                val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
+                                                lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
+                                            }
+                                        },
                                     )
                                 }
                                 DetailScreen.Analysis -> if (selectedBook != null) {
@@ -667,6 +705,24 @@ private fun YeduApp(
                                 )
                                 DetailScreen.Dropbox -> screenState.SaveableStateProvider("dropbox") {
                                     DropboxSyncScreen(offlineLibrary.dropbox, offlineLibrary.books)
+                                }
+                                DetailScreen.LastingTales -> screenState.SaveableStateProvider("lastingtales") {
+                                    LastingTalesSettingsScreen(
+                                        model = offlineLibrary.lastingTales,
+                                        localBooks = offlineLibrary.books,
+                                        onManageBook = { book ->
+                                            val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
+                                            lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
+                                        },
+                                        onFinishJourney = { journey, linked ->
+                                            lastingTalesModal = if (linked != null) {
+                                                val spine = offlineLibrary.places[linked.id]?.position?.spine?.toInt()
+                                                LastingTalesModalTarget.Book(linked, currentSpine = spine, initialTab = LtModalTab.Finish)
+                                            } else {
+                                                LastingTalesModalTarget.StandaloneJourney(journey)
+                                            }
+                                        },
+                                    )
                                 }
                                 DetailScreen.ShelfTools -> screenState.SaveableStateProvider("shelf/${shelfTool.name}") {
                                     when (shelfTool) {
@@ -805,6 +861,11 @@ private fun YeduApp(
                                             onHideRecent = offlineLibrary::hideFromRecent,
                                             onResetBookData = offlineLibrary::resetBookReadingData,
                                             onDeleteBook = offlineLibrary::deleteBook,
+                                            lastingTalesSummary = offlineLibrary.lastingTales::bookSummary,
+                                            onOpenLastingTales = { book ->
+                                                val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
+                                                lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
+                                            },
                                         )
                                         if (showMascot) {
                                             MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))
@@ -857,6 +918,16 @@ private fun YeduApp(
                                         onUiScale = onUiScale,
                                         onSync = { detail = DetailScreen.Sync },
                                         onDropbox = { detail = DetailScreen.Dropbox },
+                                        onLastingTales = { detail = DetailScreen.LastingTales },
+                                        lastingTalesDetail = when {
+                                            offlineLibrary.lastingTales.connected -> {
+                                                val count = offlineLibrary.lastingTales.journeys.size
+                                                if (count > 0) "Connected · $count open journey${if (count == 1) "" else "s"}"
+                                                else "Connected · ${offlineLibrary.lastingTales.postMode.label}"
+                                            }
+                                            offlineLibrary.lastingTales.signingIn -> "Connecting…"
+                                            else -> "Track reading progress, journeys & chapter counts"
+                                        },
                                         onUpdates = { detail = DetailScreen.Updates },
                                         onDetail = { settingsGroup = it; detail = DetailScreen.SettingsDetail },
                                         onCatalogues = {
@@ -927,6 +998,18 @@ private fun YeduApp(
                 bookParent = null
                 bookId = id
                 detail = DetailScreen.Book
+            },
+        )
+    }
+    lastingTalesModal?.let { modalTarget ->
+        LastingTalesBookDialog(
+            target = modalTarget,
+            model = offlineLibrary.lastingTales,
+            onDismiss = { lastingTalesModal = null },
+            onOpenSettings = {
+                lastingTalesModal = null
+                fullscreen = false
+                detail = DetailScreen.LastingTales
             },
         )
     }

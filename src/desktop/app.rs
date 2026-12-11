@@ -1415,6 +1415,7 @@ impl YeduApp {
             })
             .detach();
 
+        let du_enabled = store.settings.duchinese.enabled;
         let du_traditional = store.settings.duchinese.traditional;
         let parent_for_unlisted_r = cx.entity().downgrade();
         let popup_unlisted_reading_input = cx.new(|cx| {
@@ -1665,7 +1666,11 @@ impl YeduApp {
             #[cfg(feature = "lastingtales")]
             lt_last_reader_pos: None,
             sync_conflicts: Vec::new(),
-            catalogue_tab: CatalogueTab::DuChinese,
+            catalogue_tab: if du_enabled {
+                CatalogueTab::DuChinese
+            } else {
+                CatalogueTab::Jjwxc
+            },
             du_entries: Vec::new(),
             du_loading: false,
             du_show_signin: false,
@@ -3017,8 +3022,22 @@ impl YeduApp {
         }
     }
 
+    pub fn set_duchinese_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.store.settings.duchinese.enabled = enabled;
+        if !enabled {
+            if self.catalogue_tab == CatalogueTab::DuChinese {
+                self.catalogue_tab = CatalogueTab::Jjwxc;
+            }
+            self.du_entries.clear();
+            self.du_loading = false;
+            self.du_show_signin = false;
+        }
+        let _ = self.store.settings.save();
+        cx.notify();
+    }
+
     pub fn load_duchinese_catalogue(&mut self, cx: &mut Context<Self>) {
-        if self.du_loading {
+        if !self.store.settings.duchinese.enabled || self.du_loading {
             return;
         }
         self.du_loading = true;
@@ -3030,6 +3049,10 @@ impl YeduApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.du_loading = false;
+                if !app.store.settings.duchinese.enabled {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(list) => {
                         app.push_toast(format!("Loaded {} DuChinese titles", list.len()), cx);
@@ -3108,6 +3131,9 @@ impl YeduApp {
     }
 
     pub fn sign_in_duchinese_email(&mut self, cx: &mut Context<Self>) {
+        if !self.store.settings.duchinese.enabled {
+            return;
+        }
         let email = self.du_email_input.read(cx).value.trim().to_owned();
         let pass = self.du_password_input.read(cx).value.clone();
         if email.is_empty() || pass.is_empty() {
@@ -3120,19 +3146,27 @@ impl YeduApp {
                 .background_executor()
                 .spawn(async move { duchinese_sign_in(&email, &pass) })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(msg) => {
-                    app.du_show_signin = false;
-                    app.push_toast(msg, cx);
-                    app.load_duchinese_catalogue(cx);
+            let _ = this.update(cx, |app, cx| {
+                if !app.store.settings.duchinese.enabled {
+                    return;
                 }
-                Err(e) => app.push_toast(format!("DuChinese sign-in failed: {e}"), cx),
+                match res {
+                    Ok(msg) => {
+                        app.du_show_signin = false;
+                        app.push_toast(msg, cx);
+                        app.load_duchinese_catalogue(cx);
+                    }
+                    Err(e) => app.push_toast(format!("DuChinese sign-in failed: {e}"), cx),
+                }
             });
         })
         .detach();
     }
 
     pub fn sign_in_duchinese_cookie(&mut self, cx: &mut Context<Self>) {
+        if !self.store.settings.duchinese.enabled {
+            return;
+        }
         let raw = self.du_cookie_input.read(cx).value.trim().to_owned();
         if raw.is_empty() {
             self.push_toast("Paste a DuChinese Cookie header first", cx);
@@ -3144,13 +3178,18 @@ impl YeduApp {
                 .background_executor()
                 .spawn(async move { duchinese_sign_in_cookie(&raw) })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(msg) => {
-                    app.du_show_signin = false;
-                    app.push_toast(msg, cx);
-                    app.load_duchinese_catalogue(cx);
+            let _ = this.update(cx, |app, cx| {
+                if !app.store.settings.duchinese.enabled {
+                    return;
                 }
-                Err(e) => app.push_toast(e, cx),
+                match res {
+                    Ok(msg) => {
+                        app.du_show_signin = false;
+                        app.push_toast(msg, cx);
+                        app.load_duchinese_catalogue(cx);
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
             });
         })
         .detach();
@@ -3167,6 +3206,9 @@ impl YeduApp {
     }
 
     pub fn import_duchinese_entry(&mut self, entry: DuEntry, cx: &mut Context<Self>) {
+        if !self.store.settings.duchinese.enabled {
+            return;
+        }
         let trad = self.du_traditional;
         let trans = self.du_translations;
         let audio = self.du_with_audio;
@@ -3756,6 +3798,11 @@ impl YeduApp {
 
     pub fn open_catalogue_modal(&mut self, tab: CatalogueTab, cx: &mut Context<Self>) {
         self.open_menu = None;
+        let tab = if tab == CatalogueTab::DuChinese && !self.store.settings.duchinese.enabled {
+            CatalogueTab::Jjwxc
+        } else {
+            tab
+        };
         self.catalogue_tab = tab;
         self.active_modal = Some(ActiveModal::Catalogues);
         self.modal_epoch += 1;
@@ -4504,8 +4551,17 @@ impl YeduApp {
             let d = b.days.entry(day).or_default();
             d.read_secs += secs;
             d.read_chars += chars;
+            let seq = {
+                static GPUI_SESSION_SEQ: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                GPUI_SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            };
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_else(|_| u128::from(now) * 1000);
             b.sessions.push(rs::Session {
-                id: Some(format!("gpui-{now}")),
+                id: Some(format!("gpui-{now_ms}-{seq}")),
                 start,
                 end: now,
                 totals: rs::Day {
@@ -9146,7 +9202,14 @@ impl YeduApp {
                     false,
                     &th,
                 )
-                .tooltip(tip("Import local EPUB/TXT/HBOOK files or browse DuChinese, JJWXC, Slow Chinese & Duru (Ctrl+O)", th.dark))
+                .tooltip(tip(
+                    if self.store.settings.duchinese.enabled {
+                        "Import local EPUB/TXT/HBOOK files or browse DuChinese, JJWXC, Slow Chinese & Duru (Ctrl+O)"
+                    } else {
+                        "Import local EPUB/TXT/HBOOK files or browse JJWXC, Slow Chinese & Duru (Ctrl+O)"
+                    },
+                    th.dark,
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_menu = if this.open_menu == Some(OpenMenu::AddBooks) {
                         None
@@ -9444,12 +9507,14 @@ impl YeduApp {
                         .on_click(cx.listener(|this, _, _, cx| this.pick_and_open_book(cx))),
                     )
                     .child(divider_h(&th))
-                    .child(
-                        menu_row("m-add-du", "DuChinese…", Some(Icon::BookOpen), None, &th)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_catalogue_modal(CatalogueTab::DuChinese, cx);
-                            })),
-                    )
+                    .when(self.store.settings.duchinese.enabled, |d| {
+                        d.child(
+                            menu_row("m-add-du", "DuChinese…", Some(Icon::BookOpen), None, &th)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_catalogue_modal(CatalogueTab::DuChinese, cx);
+                                })),
+                        )
+                    })
                     .child(
                         menu_row(
                             "m-add-jj",

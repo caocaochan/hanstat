@@ -35,7 +35,10 @@ abstract class GenerateBrandAssets : DefaultTask() {
             val name = file.name.lowercase(Locale.ROOT).replace('-', '_')
             val target = when (file.extension) {
                 "ttf" -> resOutput.file("font/$name")
-                "png" -> resOutput.file("drawable-nodpi/yedu_icon.png")
+                "png" -> when (name) {
+                    "lastingtales.png" -> resOutput.file("drawable-nodpi/lastingtales_icon.png")
+                    else -> resOutput.file("drawable-nodpi/yedu_icon.png")
+                }
                 "md" -> assetOutput.file(file.name)
                 else -> assetOutput.file("licenses/${file.name}")
             }
@@ -226,6 +229,7 @@ androidComponents.onVariants { variant ->
         inputsToBundle.from(
             rootProject.layout.projectDirectory.file("../CHANGELOG.md"),
             desktopAssets.file("icon.png"),
+            desktopAssets.file("lastingtales.png"),
             desktopAssets.dir("fonts").asFileTree.matching {
                 include("Inter-Regular.ttf", "Inter-SemiBold.ttf", "Phosphor.ttf", "Phosphor-Fill.ttf", "Inter-LICENSE.txt", "Phosphor-LICENSE.txt")
             },

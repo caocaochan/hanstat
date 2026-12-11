@@ -4321,6 +4321,292 @@ class ReaderNativeTest {
         assertTrue(mitmC != cMac && mitmS != sMac)
     }
 
+    @Test
+    fun lastingTalesAuthApiCoverStoreAndChapters() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // 1. PKCE RFC 7636 S256 vector, verifier charset, authorize URL, and callback parsing.
+        val rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        val rfcExpected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        assertEquals(rfcExpected, LtPkcePair.challengeFor(rfcVerifier))
+
+        val pair = LtPkcePair.generate()
+        assertEquals(43, pair.codeVerifier.length)
+        assertFalse(pair.codeVerifier.contains('='))
+        assertFalse(pair.codeChallenge.contains('='))
+        assertFalse(pair.toString().contains(pair.codeVerifier))
+        val authUrl = pair.authorizeUrl()
+        assertTrue(authUrl.startsWith(LastingTalesAuthorizeUrl))
+        assertTrue(authUrl.contains("client_id=$LastingTalesClientId"))
+        assertTrue(authUrl.contains("redirect_uri=yedu%3A%2F%2Flastingtales%2Fcallback"))
+        assertTrue(authUrl.contains("code_challenge_method=S256"))
+
+        assertEquals(
+            LtCallbackOutcome.Code("abc123"),
+            parseLtCallbackParams("abc123", "st-1", null, null, "st-1"),
+        )
+        assertEquals(
+            LtCallbackOutcome.StateMismatch,
+            parseLtCallbackParams("abc123", "wrong", null, null, "st-1"),
+        )
+        assertEquals(
+            LtCallbackOutcome.Denied,
+            parseLtCallbackParams(null, "st-1", "access_denied", null, "st-1"),
+        )
+
+        // 2. Android Keystore encrypted token store round-trip (no plaintext on disk).
+        val tokFile = File(target.cacheDir, "lt_tok_test_${UUID.randomUUID()}.enc")
+        val alias = "yedu-lt-test-${UUID.randomUUID()}"
+        try {
+            val ksStore = AndroidKeystoreLtTokenStore(target, tokFile, alias)
+            assertNull(ksStore.loadRefreshToken())
+            val secretRefresh = "rt_super_secret_token_987654321"
+            ksStore.saveRefreshToken(secretRefresh)
+            val diskText = tokFile.readText(Charsets.UTF_8)
+            assertTrue("Must be Keystore-encrypted", diskText.startsWith("enc:"))
+            assertFalse("Refresh token must never appear in plaintext", diskText.contains(secretRefresh))
+            assertEquals(secretRefresh, ksStore.loadRefreshToken())
+            ksStore.clearRefreshToken()
+            assertNull(ksStore.loadRefreshToken())
+            assertFalse(tokFile.exists())
+        } finally {
+            tokFile.delete()
+            runCatching {
+                java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+            }
+        }
+
+        // 3. Single-flight parallel rotating refresh (6 concurrent threads -> exactly 1 refresh).
+        var memRefresh: String? = null
+        val memStore = object : LtTokenStore {
+            override fun loadRefreshToken(): String? = memRefresh
+            override fun saveRefreshToken(refreshToken: String) { memRefresh = refreshToken }
+            override fun clearRefreshToken() { memRefresh = null }
+        }
+        val refreshCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val failInvalidGrant = java.util.concurrent.atomic.AtomicBoolean(false)
+        val mockEndpoint = object : LtTokenEndpoint {
+            override fun exchangeCode(code: String, codeVerifier: String): LtTokenResult =
+                LtTokenResult.Ok(LtTokenResponse("acc-0", "ref-0", 3600L))
+            override fun refresh(refreshToken: String): LtTokenResult {
+                if (failInvalidGrant.get()) return LtTokenResult.Err(LtTokenError.InvalidGrant)
+                val n = refreshCount.incrementAndGet()
+                Thread.sleep(40L)
+                return LtTokenResult.Ok(LtTokenResponse("acc-$n", "ref-$n", 3600L))
+            }
+        }
+        val tokenMgr = LastingTalesTokenManager(mockEndpoint, memStore)
+        assertTrue(tokenMgr.completeSignIn("code1", "ver1").isSuccess)
+        assertEquals("ref-0", memRefresh)
+        tokenMgr.forceExpiryForTest()
+
+        val results = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val threads = List(6) {
+            Thread {
+                val tok = tokenMgr.getValidToken().getOrThrow().accessToken
+                results.add(tok)
+            }.also { it.start() }
+        }
+        threads.forEach { it.join() }
+        assertEquals(1, refreshCount.get())
+        assertEquals(6, results.size)
+        assertTrue(results.all { it == "acc-1" })
+        assertEquals("ref-1", memRefresh)
+
+        // 4. API client: 401 retry-once, PATCH tri-state (no includeExtras), finish half-stars, 409/429 errors, multipart suggestion.
+        val recordedRequests = mutableListOf<LtHttpRequest>()
+        val responses = ArrayDeque<LtHttpResponse>()
+        val mockTransport = object : LtHttpTransport {
+            override fun send(request: LtHttpRequest): LtHttpResponse {
+                recordedRequests.add(request)
+                return responses.removeFirst()
+            }
+        }
+        val api = LastingTalesApiClient(tokenMgr, mockTransport, "https://example.test/api/v1")
+
+        // 4a. GET /journeys with 401 -> refresh -> retry once -> 200
+        responses.addLast(LtHttpResponse(401, """{"error":{"code":"unauthorized","message":"Expired"}}"""))
+        responses.addLast(
+            LtHttpResponse(
+                200,
+                """{"journeys":[{"journeyId":"j1","mediaId":"m1","title":"诡秘之主","mediaType":"web_novel","status":"in_progress","startedOn":"2026-12-01","progress":87,"total":1394,"characterCount":4460000,"mainChapterCount":1394,"extraChapterCount":38}]}""",
+            ),
+        )
+        val jList = (api.listJourneys() as LtResult.Ok).value
+        assertEquals(1, jList.size)
+        assertEquals(1394, jList.single().mainChapterCount)
+        assertEquals(38, jList.single().extraChapterCount)
+        assertEquals(2, refreshCount.get())
+        assertEquals("Bearer acc-2", recordedRequests.last().authHeader)
+
+        // 4b. PATCH /journeys/j1 omits Unchanged, sends null for Clear, sends int for Set, never sends includeExtras
+        responses.addLast(
+            LtHttpResponse(
+                200,
+                """{"journey":{"journeyId":"j1","mediaId":"m1","title":"诡秘之主","mediaType":"web_novel","status":"in_progress","startedOn":"2026-12-01","progress":87,"total":1400,"characterCount":null,"mainChapterCount":1400,"extraChapterCount":40}}""",
+            ),
+        )
+        val patched = (api.patchJourney(
+            "j1",
+            LtPatchJourneyRequest(
+                characterCount = LtPatchField.Clear,
+                mainChapterCount = LtPatchField.Set(1400),
+                extraChapterCount = LtPatchField.Unchanged,
+            ),
+        ) as LtResult.Ok).value
+        assertEquals(1400, patched.mainChapterCount)
+        val patchBody = String(recordedRequests.last().body, Charsets.UTF_8)
+        assertTrue(patchBody.contains("\"characterCount\":null"))
+        assertTrue(patchBody.contains("\"mainChapterCount\":1400"))
+        assertFalse(patchBody.contains("extraChapterCount"))
+        assertFalse(patchBody.contains("includeExtras"))
+
+        // 4c. POST /journeys/j1/finish with 4.5 stars and omitted progress
+        responses.addLast(LtHttpResponse(201, """{"eventId":"ev-fin-1"}"""))
+        val fin = (api.finishJourney(
+            "j1",
+            LtFinishJourneyRequest(progress = null, comment = "Great", ratingHalfStars = 9, review = "Loved it."),
+        ) as LtResult.Ok).value
+        assertEquals("ev-fin-1", fin.eventId)
+        val finJson = org.json.JSONObject(String(recordedRequests.last().body, Charsets.UTF_8))
+        assertFalse(finJson.has("progress"))
+        assertEquals(4.5, finJson.getDouble("rating"), 0.001)
+        assertEquals("Great", finJson.getString("comment"))
+        assertEquals("Loved it.", finJson.getString("review"))
+
+        // 4d. 409 progress_above_total & 429 monthly_limit_reached
+        responses.addLast(LtHttpResponse(409, """{"error":{"code":"progress_above_total","message":"Too high","total":1432}}"""))
+        val capErr = (api.postProgress("j1", 2000, null) as LtResult.Err).error as LtApiError.Remote
+        assertEquals(LtApiErrorCode.ProgressAboveTotal(1432), capErr.code)
+
+        responses.addLast(LtHttpResponse(429, """{"error":{"code":"monthly_limit_reached","message":"Limit reached"}}"""))
+        val rlErr = (api.search("tianguan", "", 1) as LtResult.Err).error as LtApiError.Remote
+        assertEquals(LtApiErrorCode.MonthlyLimitReached, rlErr.code)
+
+        // 4e. Cover compression on noisy 1400x1800 bitmap <= 256_000 bytes + multipart suggestion < 300_000 bytes
+        val noisy = android.graphics.Bitmap.createBitmap(1400, 1800, android.graphics.Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(1400 * 1800)
+        for (i in pixels.indices) {
+            val h = i * 2654435761L
+            pixels[i] = (0xFF shl 24) or ((h.toInt() and 0xFFFFFF))
+        }
+        noisy.setPixels(pixels, 0, 1400, 0, 0, 1400, 1800)
+        val pngOut = java.io.ByteArrayOutputStream()
+        noisy.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, pngOut)
+        noisy.recycle()
+        val prepared = prepareLtCover(pngOut.toByteArray()).getOrThrow()
+        assertTrue("Cover must be <= 250 KB, got ${prepared.bytes.size}", prepared.bytes.size <= LtMaxCoverBytes)
+        assertTrue(prepared.width in 1..LtMaxCoverSidePx && prepared.height in 1..LtMaxCoverSidePx)
+
+        responses.addLast(LtHttpResponse(201, """{"id":"sug-1","status":"pending","imageAdded":true}"""))
+        val sug = (api.suggestTitle(
+            LtSuggestionRequest(
+                mediaType = LtMediaType.WebNovel,
+                name = "Test Novel",
+                language = "zh-Hans",
+                author = "Author",
+                region = "CN",
+                characterCount = 123456,
+                mainChapterCount = 50,
+                extraChapterCount = 2,
+                cover = prepared,
+            ),
+        ) as LtResult.Ok).value
+        assertEquals("sug-1", sug.id)
+        assertEquals(true, sug.imageAdded)
+        assertTrue(recordedRequests.last().contentType!!.startsWith("multipart/form-data; boundary="))
+        assertTrue(recordedRequests.last().body.size <= LtMaxMultipartBytes)
+
+        // 4f. invalid_grant on refresh disconnects and clears token
+        failInvalidGrant.set(true)
+        tokenMgr.forceExpiryForTest()
+        val ended = (api.listJourneys() as LtResult.Err).error
+        assertTrue(ended.isSessionEnded)
+        assertNull(memRefresh)
+        assertFalse(tokenMgr.isConnected())
+
+        // 5. Chapter regex detection (3-tier + 番外 extra chapters) & store rekey/calibration.
+        val toc = listOf(
+            io.github.caocaochan.hanstat.readerbridge.ContentsEntry("封面", 0u, 0u, null),
+            io.github.caocaochan.hanstat.readerbridge.ContentsEntry("序章", 0u, 1u, null),
+            io.github.caocaochan.hanstat.readerbridge.ContentsEntry("第一章 初遇", 0u, 2u, null),
+            io.github.caocaochan.hanstat.readerbridge.ContentsEntry("第二章 离别", 0u, 3u, null),
+            io.github.caocaochan.hanstat.readerbridge.ContentsEntry("番外一 重逢", 0u, 4u, null),
+        )
+        val detected = detectLtChaptersFromToc(toc)
+        assertEquals(2, detected.mainChapters)
+        assertEquals(1, detected.extraChapters)
+        assertEquals(2, detected.firstMainSpine)
+
+        val syncFile = File(target.cacheDir, "lt_sync_${UUID.randomUUID()}.json")
+        val cacheFile = File(target.cacheDir, "lt_cache_${UUID.randomUUID()}.json")
+        try {
+            val dataStore = LastingTalesDataStore(target, syncFile, cacheFile)
+            val b1 = "a".repeat(64)
+            val b2 = "b".repeat(64)
+            val link = ltLinkFromJourney(jList.single(), chapterOffset = -1)
+            assertEquals(1, link.chapterForSpine(2))
+            val cal = link.calibrated(spine = 2, chapter = 5)
+            assertEquals(5, cal.chapterForSpine(2))
+            dataStore.saveSync(LanLastingTalesSync(links = mapOf(b1 to cal), postMode = "on_book_close", settingsUpdatedAt = 100L))
+            assertTrue(dataStore.rekey(b1, b2))
+            val reloaded = dataStore.loadSync()
+            assertNull(reloaded.links[b1])
+            assertEquals(cal.journeyId, reloaded.links[b2]?.journeyId)
+            assertEquals("on_book_close", reloaded.postMode)
+        } finally {
+            syncFile.delete()
+            cacheFile.delete()
+        }
+    }
+
+    @Test
+    fun lanSyncSessionSanitizationAndUtf8TitleTruncation() {
+        // 280 CJK characters = 840 UTF-8 bytes; must truncate on codepoint boundary to <= 512 bytes (170 chars = 510 bytes).
+        val longCjk = "天官赐福".repeat(70)
+        val truncCjk = truncateUtf8Bytes(longCjk, 512)
+        assertTrue(truncCjk.encodeToByteArray().size <= 512)
+        assertEquals(510, truncCjk.encodeToByteArray().size)
+        assertEquals(170, truncCjk.length)
+
+        // 4-byte supplementary CJK characters (UTF-16 surrogate pairs) must never split a surrogate pair.
+        val longSupp = "𠀀".repeat(200) // 800 UTF-8 bytes
+        val truncSupp = truncateUtf8Bytes(longSupp, 512)
+        assertEquals(512, truncSupp.encodeToByteArray().size)
+        assertEquals(128, truncSupp.codePointCount(0, truncSupp.length))
+        assertEquals(0, truncSupp.length % 2)
+
+        // Truncated session passes strict readSyncSessions() validation.
+        val bookId = "c".repeat(64)
+        val valid = LanSyncSession(
+            id = "sess-utf8-1",
+            bookId = bookId,
+            bookTitle = truncCjk,
+            korean = false,
+            dayEpoch = 20_500L,
+            startedSecs = 1_796_850_000L,
+            endedSecs = 1_796_850_120L,
+            readSecs = 120,
+            readChars = 500L,
+        )
+        val parsed = JSONArray().put(valid.json()).readSyncSessions()
+        assertEquals(1, parsed.size)
+        assertEquals(truncCjk, parsed.single().bookTitle)
+
+        // Oversized UTF-8 title (>512 bytes) is rejected with a specific error message.
+        val oversized = valid.copy(bookTitle = "天".repeat(171))
+        val titleEx = runCatching { JSONArray().put(oversized.json()).readSyncSessions() }.exceptionOrNull()
+        assertNotNull(titleEx)
+        assertTrue(titleEx?.message?.contains("title", ignoreCase = true) == true)
+
+        // Duplicate IDs are rejected with a specific error message.
+        val dupEx = runCatching {
+            JSONArray().put(valid.json()).put(valid.json()).readSyncSessions()
+        }.exceptionOrNull()
+        assertNotNull(dupEx)
+        assertTrue(dupEx?.message?.contains("duplicate", ignoreCase = true) == true)
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

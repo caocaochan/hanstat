@@ -181,6 +181,10 @@ internal fun ReaderScreen(
     initialReadAloudSpeed: Float = 1.0f,
     isBookRead: Boolean = false,
     onMarkBookRead: (() -> Unit)? = null,
+    lastingTalesSummary: String? = null,
+    lastingTalesActive: Boolean = false,
+    onOpenLastingTales: ((Int) -> Unit)? = null,
+    onChapterChanged: ((Int) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -309,6 +313,13 @@ internal fun ReaderScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     val visible = peek ?: position
+    var lastReportedChapter by remember(book.id) { mutableIntStateOf(position.chapter) }
+    LaunchedEffect(position.chapter) {
+        if (position.chapter != lastReportedChapter) {
+            lastReportedChapter = position.chapter
+            onChapterChanged?.invoke(position.chapter)
+        }
+    }
     val previewing = peek != null
     val shelfEntry = book.chapters[visible.chapter]
     var retryChapter by remember(visible.chapter) { mutableIntStateOf(0) }
@@ -1050,6 +1061,13 @@ internal fun ReaderScreen(
                         GlyphButton(Glyph.Search, "Find in book") { panel = ReaderPanel.Find }
                         if (book.imported != null && !liveAudioActive && spoken == null) {
                             GlyphButton(Glyph.Play, "Read aloud") { startLiveReadAloud(startOfPage.chapter, startOfPage.offset) }
+                        }
+                        if (book.imported != null && onOpenLastingTales != null) {
+                            LastingTalesIconButton(
+                                description = lastingTalesSummary?.let { "LastingTales ($it)" } ?: "LastingTales",
+                                tint = if (lastingTalesActive) p.mauve else p.text,
+                                onClick = { onOpenLastingTales(visible.chapter) },
+                            )
                         }
                         GlyphButton(Glyph.Contents, "Contents") { panel = ReaderPanel.Contents }
                         TextButton(
@@ -1801,6 +1819,31 @@ internal fun ReaderScreen(
                 ReaderPanel.Actions -> {
                     SectionHeading("Reading tools")
                     ActionRow("Find in book", glyph = Glyph.Search) { panel = ReaderPanel.Find }
+                    if (book.imported != null && onOpenLastingTales != null) {
+                        val compact = BuildConfig.EREADER_BUILD
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    panel = null
+                                    onOpenLastingTales(visible.chapter)
+                                }
+                                .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+                        ) {
+                            LastingTalesIcon(if (compact) 18.dp else 21.dp, if (lastingTalesActive) p.mauve else p.accent)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)) {
+                                Text("LastingTales", style = MaterialTheme.typography.titleSmall, color = p.text)
+                                Text(
+                                    lastingTalesSummary ?: "Link book, edit counts, or post progress",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = p.muted,
+                                )
+                            }
+                            Symbol(Glyph.Next, p.muted, 18)
+                        }
+                    }
                     ReaderSavedItemsStatus(saved)
                     val bookmarks = items.filter { it.passage == null && it.position.chapter in book.chapters.indices }
                     val currentBookmark = page?.let { measured ->

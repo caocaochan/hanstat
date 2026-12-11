@@ -180,9 +180,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     internal val lan = LanSyncModel(this, appContext, viewModelScope)
     internal val dropbox = DropboxSyncModel(this, appContext, viewModelScope)
+    internal val lastingTales = LastingTalesModel(this, appContext, viewModelScope)
     private val syncSettingsTs = appContext.getSharedPreferences("sync_settings_ts", android.content.Context.MODE_PRIVATE)
-    private val lastingTalesSyncFile = File(appContext.filesDir, "lastingtales_sync.json")
-    private val lastingTalesLock = Any()
 
     internal fun touchSyncSettingTs(vararg keys: String) {
         val now = System.currentTimeMillis()
@@ -216,90 +215,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (ts > prev) syncSettingsTs.edit().putLong(key, ts).apply()
     }
 
-    private fun loadLastingTalesSync(): LanLastingTalesSync? = synchronized(lastingTalesLock) {
-        if (!lastingTalesSyncFile.isFile) return null
-        runCatching {
-            val raw = lastingTalesSyncFile.readText(Charsets.UTF_8)
-            org.json.JSONObject().put("lastingtales", org.json.JSONObject(raw)).readPortableSettings().lastingtales
-        }.getOrNull()
-    }
+    private fun loadLastingTalesSync(): LanLastingTalesSync? =
+        lastingTales.dataStore.loadSync().takeIf { it.any }
 
-    private fun mergeLastingTalesSync(incoming: LanLastingTalesSync): Boolean = synchronized(lastingTalesLock) {
-        val cur = loadLastingTalesSync() ?: LanLastingTalesSync()
-        val links = LinkedHashMap(cur.links)
-        val removed = LinkedHashMap(cur.removed)
-        var changed = false
-        for ((bid, delTs) in incoming.removed) {
-            val prevDel = removed[bid] ?: 0L
-            if (delTs > prevDel) {
-                removed[bid] = delTs
-                changed = true
-            }
-            val local = links[bid]
-            if (local != null && local.updatedAt < delTs) {
-                links.remove(bid)
-                changed = true
-            }
-        }
-        for ((bid, inc) in incoming.links) {
-            val delTs = removed[bid] ?: 0L
-            if (delTs > inc.updatedAt) continue
-            val local = links[bid]
-            if (local == null) {
-                removed.remove(bid)
-                links[bid] = inc
-                changed = true
-            } else {
-                val sameJourney = local.journeyId != null && local.journeyId == inc.journeyId
-                val maxProg = when {
-                    sameJourney && local.lastPostedProgress != null && inc.lastPostedProgress != null ->
-                        maxOf(local.lastPostedProgress, inc.lastPostedProgress)
-                    sameJourney && local.lastPostedProgress != null -> local.lastPostedProgress
-                    inc.lastPostedProgress != null -> inc.lastPostedProgress
-                    else -> local.lastPostedProgress
-                }
-                val adopt = inc.updatedAt > local.updatedAt ||
-                    (inc.updatedAt == local.updatedAt && local.journeyId == null && inc.journeyId != null)
-                if (adopt) {
-                    val next = if (sameJourney) inc.copy(lastPostedProgress = maxProg) else inc
-                    if (next != local) {
-                        links[bid] = next
-                        changed = true
-                    }
-                } else if (sameJourney && local.lastPostedProgress != maxProg) {
-                    links[bid] = local.copy(lastPostedProgress = maxProg)
-                    changed = true
-                }
-            }
-        }
-        var postMode = cur.postMode
-        var fetchOnStart = cur.fetchJourneysOnStart
-        var setTs = cur.settingsUpdatedAt
-        if (incoming.settingsUpdatedAt > cur.settingsUpdatedAt ||
-            (cur.postMode == null && incoming.postMode != null) ||
-            (cur.fetchJourneysOnStart == null && incoming.fetchJourneysOnStart != null)) {
-            if (incoming.postMode != null && incoming.postMode != postMode) {
-                postMode = incoming.postMode
-                changed = true
-            }
-            if (incoming.fetchJourneysOnStart != null && incoming.fetchJourneysOnStart != fetchOnStart) {
-                fetchOnStart = incoming.fetchJourneysOnStart
-                changed = true
-            }
-            if (incoming.settingsUpdatedAt > setTs) setTs = incoming.settingsUpdatedAt
-        }
-        if (changed || !lastingTalesSyncFile.isFile) {
-            val merged = LanLastingTalesSync(links, removed, postMode, fetchOnStart, setTs)
-            if (merged.any) {
-                val tmp = File(lastingTalesSyncFile.parentFile, "lastingtales_sync.tmp")
-                tmp.writeText(merged.json().toString(), Charsets.UTF_8)
-                if (!tmp.renameTo(lastingTalesSyncFile)) {
-                    tmp.copyTo(lastingTalesSyncFile, overwrite = true)
-                    tmp.delete()
-                }
-            }
-        }
-        changed
+    private fun mergeLastingTalesSync(incoming: LanLastingTalesSync): Boolean {
+        val changed = lastingTales.dataStore.mergeSync(incoming)
+        if (changed) lastingTales.reloadFromSync()
+        return changed
     }
 
     internal fun collectBookAudioFiles(bookId: String): Map<String, File> =
@@ -1302,6 +1224,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabStore.rekeyReadBook(previous.id, book.id)
             libraryMetaStore.rekeyBook(previous.id, book.id)
             libraryMetaStore.rekeyBookAnalysisOverrides(previous.id, book.id)
+            if (lastingTales.dataStore.rekey(previous.id, book.id)) {
+                lastingTales.reloadFromSync()
+            }
             moveSavedItems(previous.id, book.id, remapSpine)
             synchronized(sessionLock) {
                 if (cachedSessionKey == previous.positionKey) {
@@ -2972,6 +2897,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 vocabStore.rekeyReadBook(previous.id, incoming.id)
                 libraryMetaStore.rekeyBook(previous.id, incoming.id)
                 val overrides = libraryMetaStore.rekeyBookAnalysisOverrides(previous.id, incoming.id)
+                if (lastingTales.dataStore.rekey(previous.id, incoming.id)) {
+                    lastingTales.reloadFromSync()
+                }
                 moveSavedItems(previous.id, incoming.id) { old ->
                     old.takeIf { it in 0 until incoming.chapterCount }
                 }
@@ -3414,6 +3342,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (appliedDictEnabled) adoptSyncSettingTs("dict_enabled", maxOf(incTs["dict_enabled"] ?: 0L, fallbackTs))
         if (appliedTracker) adoptSyncSettingTs("tracker", maxOf(incTs["tracker"] ?: 0L, fallbackTs))
         if (appliedSkipHapax) adoptSyncSettingTs("skip_hapax", maxOf(incTs["skip_hapax"] ?: 0L, fallbackTs))
+        if (appliedLastingTales) adoptSyncSettingTs("lastingtales", maxOf(incTs["lastingtales"] ?: 0L, fallbackTs))
         val applied = LanSettingsChoice(
             appliedDirection, appliedTypography, appliedTheme, appliedDictOrder, appliedDictEnabled, appliedVocab,
             appliedTracker, appliedCustomCols, appliedSkipHapax, appliedLastingTales,
@@ -3455,25 +3384,53 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     suspend fun exportSyncSessions(): List<LanSyncSession> = withContext(Dispatchers.IO) {
+        val seenIds = hashSetOf<String>()
         stats.allSessions()
             .filter { it.bookId.length == 64 && it.bookId.all { c -> c in '0'..'9' || c in 'a'..'f' } }
             .takeLast(MaxLanSessions)
-            .map {
+            .mapIndexed { idx, it ->
+                val startedSecs = (it.startedMs / 1000L).coerceAtLeast(0L)
+                val endedSecs = (it.endedMs / 1000L).coerceAtLeast(startedSecs)
+                val validId = it.id.isNotBlank() &&
+                    it.id.encodeToByteArray().size <= 64 &&
+                    !it.id.any(Char::isISOControl) &&
+                    seenIds.add(it.id)
+                val safeId = if (validId) {
+                    it.id
+                } else {
+                    val prefix = it.bookId.take(12)
+                    val base = "a-$prefix-$startedSecs-$endedSecs-$idx".let { b ->
+                        if (b.encodeToByteArray().size <= 56) b else "a-$prefix-$idx"
+                    }
+                    var candidate = base
+                    var suffix = 2
+                    while (!seenIds.add(candidate)) {
+                        candidate = "$base-$suffix"
+                        suffix++
+                    }
+                    candidate
+                }
+                val audioMs = if (it.audioSeconds.isFinite()) {
+                    (it.audioSeconds.coerceIn(0.0, 86_400.0 * 7.0) * 1000.0).toLong()
+                        .coerceIn(0L, 86_400_000L * 7L)
+                } else {
+                    0L
+                }
                 LanSyncSession(
-                    id = it.id,
+                    id = safeId,
                     bookId = it.bookId,
-                    bookTitle = it.bookTitle.take(250),
+                    bookTitle = truncateUtf8Bytes(it.bookTitle, 512),
                     korean = it.korean,
                     dayEpoch = it.dayEpoch,
-                    startedSecs = (it.startedMs / 1000L).coerceAtLeast(0L),
-                    endedSecs = (it.endedMs / 1000L).coerceAtLeast(0L),
-                    readSecs = it.seconds.coerceAtLeast(0),
-                    readChars = it.chars.toLong().coerceAtLeast(0L),
-                    listenSecs = it.listenSeconds.coerceAtLeast(0),
-                    listenChars = it.listenChars.toLong().coerceAtLeast(0L),
+                    startedSecs = startedSecs,
+                    endedSecs = endedSecs,
+                    readSecs = it.seconds.coerceIn(0, 86_400 * 7),
+                    readChars = it.chars.toLong().coerceIn(0L, 50_000_000L),
+                    listenSecs = it.listenSeconds.coerceIn(0, 86_400 * 7),
+                    listenChars = it.listenChars.toLong().coerceIn(0L, 50_000_000L),
                     pageTurns = it.pageTurns.coerceAtLeast(0),
-                    audioSecsMs = (it.audioSeconds * 1000.0).toLong().coerceAtLeast(0L),
-                    audioChars = it.audioChars.toLong().coerceAtLeast(0L),
+                    audioSecsMs = audioMs,
+                    audioChars = it.audioChars.toLong().coerceIn(0L, 50_000_000L),
                 )
             }
     }
