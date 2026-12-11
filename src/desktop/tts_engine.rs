@@ -734,6 +734,7 @@ pub struct TtsController {
     pub skip_req: Arc<AtomicIsize>,
     pub active_para: Arc<AtomicUsize>,
     pub active_sentence: ActiveSentence,
+    pub completed_sentences: Arc<Mutex<Vec<(u64, f64)>>>,
     pub speed_bits: Arc<AtomicU32>,
     pub error: Arc<Mutex<Option<String>>>,
     pub active_source_label: Arc<Mutex<Option<String>>>,
@@ -755,6 +756,7 @@ impl TtsController {
             skip_req: Arc::new(AtomicIsize::new(0)),
             active_para: Arc::new(AtomicUsize::new(usize::MAX)),
             active_sentence: Arc::new(Mutex::new(None)),
+            completed_sentences: Arc::new(Mutex::new(Vec::new())),
             speed_bits: Arc::new(AtomicU32::new(speed_bits)),
             error: Arc::new(Mutex::new(None)),
             active_source_label: Arc::new(Mutex::new(None)),
@@ -781,6 +783,7 @@ impl TtsController {
             skip_req: Arc::new(AtomicIsize::new(0)),
             active_para: Arc::new(AtomicUsize::new(usize::MAX)),
             active_sentence: Arc::new(Mutex::new(None)),
+            completed_sentences: Arc::new(Mutex::new(Vec::new())),
             speed_bits: Arc::new(AtomicU32::new(speed_bits)),
             error: Arc::new(Mutex::new(None)),
             active_source_label: Arc::new(Mutex::new(None)),
@@ -828,6 +831,14 @@ impl TtsController {
             return None;
         }
         self.active_sentence.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn drain_completed_sentences(&self) -> Vec<(u64, f64)> {
+        self.completed_sentences
+            .lock()
+            .ok()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
     }
 
     pub fn last_error(&self) -> Option<String> {
@@ -1115,6 +1126,10 @@ impl TtsController {
         self.active_sentence = active_sentence.clone();
         let speed_bits = self.speed_bits.clone();
         let err_slot = self.error.clone();
+        let completed_sentences = self.completed_sentences.clone();
+        if let Ok(mut g) = completed_sentences.lock() {
+            g.clear();
+        }
 
         // Flatten chapter into target-language spoken sentences only (skipping English
         // translations, spoilers, and pure-punctuation fragments) while preserving exact `para_idx`.
@@ -1170,6 +1185,38 @@ impl TtsController {
                                     break;
                                 }
                                 let delta = skip_req.swap(0, Ordering::SeqCst);
+                                if delta == 0 && !stop_flag.load(Ordering::Relaxed) {
+                                    let clip_text = paragraphs
+                                        .get(clip.para_idx)
+                                        .map(|p| {
+                                            if !clip.range.is_empty()
+                                                && clip.range.end <= p.len()
+                                                && p.is_char_boundary(clip.range.start)
+                                                && p.is_char_boundary(clip.range.end)
+                                            {
+                                                &p[clip.range.clone()]
+                                            } else {
+                                                p.as_str()
+                                            }
+                                        })
+                                        .unwrap_or("");
+                                    let chars = crate::reader_state::count_counted_chars(
+                                        clip_text, korean,
+                                    );
+                                    let spd = f64::from(
+                                        f32::from_bits(speed_bits.load(Ordering::Relaxed))
+                                            .clamp(0.6, 2.0),
+                                    );
+                                    let audio_secs = (clip.samples.len() as f64
+                                        / f64::from(clip.rate.max(1)))
+                                        / spd;
+                                    if chars > 0
+                                        && audio_secs > 0.05
+                                        && let Ok(mut g) = completed_sentences.lock()
+                                    {
+                                        g.push((chars, audio_secs));
+                                    }
+                                }
                                 if delta < 0 {
                                     ci = ci.saturating_sub((-delta) as usize);
                                 } else if delta > 0 {
@@ -1292,7 +1339,7 @@ impl TtsController {
                     if stop_flag.load(Ordering::Relaxed) {
                         break;
                     }
-                    match decoded {
+                    let played_dur = match decoded {
                         Ok((samples, rate)) => {
                             if let Err(e) = play_samples_blocking(
                                 &samples,
@@ -1307,6 +1354,11 @@ impl TtsController {
                                 }
                                 break;
                             }
+                            let spd = f64::from(
+                                f32::from_bits(speed_bits.load(Ordering::Relaxed))
+                                    .clamp(0.6, 2.0),
+                            );
+                            (samples.len() as f64 / f64::from(rate.max(1))) / spd
                         }
                         Err(e) => {
                             if let Ok(mut g) = err_slot.lock() {
@@ -1314,9 +1366,18 @@ impl TtsController {
                             }
                             break;
                         }
-                    }
+                    };
 
                     let delta = skip_req.swap(0, Ordering::SeqCst);
+                    if delta == 0 && !stop_flag.load(Ordering::Relaxed) {
+                        let chars = crate::reader_state::count_counted_chars(trimmed, korean);
+                        if chars > 0
+                            && played_dur > 0.05
+                            && let Ok(mut g) = completed_sentences.lock()
+                        {
+                            g.push((chars, played_dur));
+                        }
+                    }
                     if delta < 0 {
                         si = si.saturating_sub((-delta) as usize);
                     } else if delta > 0 {

@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
@@ -228,6 +229,60 @@ private class ReaderHudState {
     }
 }
 
+private val ReaderHudSaver = listSaver<ReaderHudState, Int>(
+    save = { listOf(it.readingSeconds, it.charsRead, it.pageTurns, it.charDebt) },
+    restore = { saved ->
+        ReaderHudState().apply {
+            if (saved.size >= 4) {
+                readingSeconds = saved[0].coerceAtLeast(0)
+                charsRead = saved[1].coerceAtLeast(0)
+                pageTurns = saved[2].coerceAtLeast(0)
+                charDebt = saved[3].coerceAtLeast(0)
+            }
+        }
+    },
+)
+
+private val IntPairSetSaver = listSaver<HashSet<Pair<Int, Int>>, Int>(
+    save = { set ->
+        ArrayList<Int>(set.size * 2).apply {
+            for ((a, b) in set) {
+                add(a)
+                add(b)
+            }
+        }
+    },
+    restore = { list ->
+        HashSet<Pair<Int, Int>>(list.size / 2).apply {
+            var i = 0
+            while (i + 1 < list.size) {
+                add(list[i] to list[i + 1])
+                i += 2
+            }
+        }
+    },
+)
+
+private val IntMapSaver = listSaver<HashMap<Int, Int>, Int>(
+    save = { map ->
+        ArrayList<Int>(map.size * 2).apply {
+            for ((k, v) in map) {
+                add(k)
+                add(v)
+            }
+        }
+    },
+    restore = { list ->
+        HashMap<Int, Int>(list.size / 2).apply {
+            var i = 0
+            while (i + 1 < list.size) {
+                put(list[i], list[i + 1])
+                i += 2
+            }
+        }
+    },
+)
+
 @Stable
 private data class ReaderBottomBarConfig(
     val isContinuous: Boolean,
@@ -437,19 +492,22 @@ internal fun ReaderScreen(
     var sessionId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var sessionStartMs by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
     var sessionDayEpoch by rememberSaveable { mutableLongStateOf(localReadingDayEpoch(trackerSettings.dayStartHour)) }
-    val hud = remember(book.id) { ReaderHudState() }
-    val liveReadingSecondsRef = remember(sessionId) { intArrayOf(hud.readingSeconds) }
+    val hud = rememberSaveable(book.id, saver = ReaderHudSaver) { ReaderHudState() }
+    val timerEngine = remember(book.id) {
+        ReadingTimerEngine(initialSeconds = hud.readingSeconds, nowMs = SystemClock.elapsedRealtime())
+    }
     var creditedFinish by rememberSaveable { mutableStateOf(false) }
     var listenSeconds by rememberSaveable { mutableIntStateOf(0) }
     var listenChars by rememberSaveable { mutableIntStateOf(0) }
     var audioSeconds by rememberSaveable { mutableDoubleStateOf(0.0) }
     var audioChars by rememberSaveable { mutableIntStateOf(0) }
     var timerPaused by rememberSaveable { mutableStateOf(!trackerSettings.autoStartTimer) }
-    val lastInteractionRef = remember { longArrayOf(System.currentTimeMillis()) }
-    var idleTrimmed by remember { mutableStateOf(false) }
-    val lastFlushedCharsRef = remember { intArrayOf(0) }
-    val countedPages = remember { HashSet<Pair<Int, Int>>() }
-    val scrollHighWater = remember { HashMap<Int, Int>() }
+    val liveAudioPlayingRef = remember { booleanArrayOf(false) }
+    val lastFlushedCharsRef = remember { intArrayOf(hud.charsRead) }
+    val sessionFlushedRef = remember { booleanArrayOf(hud.readingSeconds > 0 || hud.charsRead > 0) }
+    val countedPages = rememberSaveable(book.id, saver = IntPairSetSaver) { HashSet() }
+    val countedVnSlides = rememberSaveable(book.id, saver = IntPairSetSaver) { HashSet() }
+    val scrollHighWater = rememberSaveable(book.id, saver = IntMapSaver) { HashMap() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     val visible = peek ?: position
@@ -462,6 +520,11 @@ internal fun ReaderScreen(
         }
     }
     val previewing = peek != null
+    fun noteInteraction() {
+        timerEngine.noteInteraction(SystemClock.elapsedRealtime())
+    }
+    fun canCountReadingChars(): Boolean =
+        !previewing && !timerPaused && !timerEngine.idlePaused && !liveAudioPlayingRef[0]
     val shelfEntry = book.chapters[visible.chapter]
     var retryChapter by remember(visible.chapter) { mutableIntStateOf(0) }
     val syncChapter = remember(native, visible.chapter, retryChapter) {
@@ -540,13 +603,23 @@ internal fun ReaderScreen(
         }
     }
     val sentences = preparedSentences.orEmpty()
-    val languageTotals by produceState(LanguageReadingTotals(), book.language, panel, trackerSettings.speedAudio) {
+    val languageTotals by produceState(
+        LanguageReadingTotals(),
+        book.language,
+        panel,
+        trackerSettings.speedAudio,
+        todaySummary,
+        sessionId,
+    ) {
         value = loadLanguageTotals(book.language == BookLanguage.Korean)
     }
     val flushSession: (Boolean) -> Unit = { sync ->
-        val curReadingSeconds = maxOf(hud.readingSeconds, liveReadingSecondsRef[0])
+        val curReadingSeconds = timerEngine.seconds
         if (curReadingSeconds != hud.readingSeconds) hud.readingSeconds = curReadingSeconds
-        if (curReadingSeconds > 0 || hud.charsRead > 0 || hud.pageTurns > 0 || listenSeconds > 0 || listenChars > 0 || audioChars > 0) {
+        val hasAny = curReadingSeconds > 0 || hud.charsRead > 0 || hud.pageTurns > 0 ||
+            listenSeconds > 0 || listenChars > 0 || audioChars > 0
+        if (hasAny || sessionFlushedRef[0]) {
+            sessionFlushedRef[0] = hasAny
             lastFlushedCharsRef[0] = hud.charsRead
             onRecordSession(
                 ReadingSessionRecord(
@@ -581,6 +654,7 @@ internal fun ReaderScreen(
     val spoken = if (playbackStarted) sentences.getOrNull(playbackIndex) else null
     val liveAudio by ReadAloudEngine.state.collectAsState()
     val liveAudioActive = liveAudio.active && liveAudio.bookId == book.id
+    liveAudioPlayingRef[0] = liveAudioActive && liveAudio.playing
     var tapToJumpAudio by rememberSaveable { mutableStateOf(false) }
     var selectedVoiceProfile by rememberSaveable(book.id) { mutableStateOf(initialPreferredVoiceProfile) }
     var bookVoiceProfiles by remember(book.id) {
@@ -660,8 +734,9 @@ internal fun ReaderScreen(
             )
         }
     }
-    val dismissLookup: () -> Unit = remember(lookupPerformance, lookupState, syncViewportLookupOverlay) {
+    val dismissLookup: () -> Unit = remember(lookupPerformance, lookupState, syncViewportLookupOverlay, timerEngine) {
         {
+            timerEngine.noteInteraction(SystemClock.elapsedRealtime())
             lookupPerformance.cancel()
             lookupState.hide()
             syncViewportLookupOverlay()
@@ -729,10 +804,14 @@ internal fun ReaderScreen(
                     liveScroll.bottomOffset = snap.bottomOffset
                     liveScroll.fraction = snap.chapterFraction
                     if (snap.isUserScroll) {
+                        val canCount = canCountReadingChars()
+                        noteInteraction()
                         val hw = scrollHighWater[visible.chapter] ?: snap.topOffset
                         val targetEnd = if (snap.atBottom) snap.bottomOffset else snap.topOffset
                         if (targetEnd > hw) {
-                            hud.charsRead += (charPrefixIndex.countBefore(targetEnd) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
+                            if (canCount) {
+                                hud.charsRead += (charPrefixIndex.countBefore(targetEnd) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
+                            }
                             scrollHighWater[visible.chapter] = targetEnd
                         }
                     }
@@ -862,17 +941,19 @@ internal fun ReaderScreen(
         val prevOffset = hud.liveOffset
         performance.begin("Yedu.reader.turn")
         val turnedInPlace = !chapterChanged && viewportController.turnImmediate(target.offset)
-        lastInteractionRef[0] = System.currentTimeMillis()
-        idleTrimmed = false
+        val canCount = canCountReadingChars()
+        noteInteraction()
         if (peek == null) {
-            hud.pageTurns++
-            val forward = chapterChanged || target.offset > prevOffset
-            if (forward && prevMeasured != null && countedPages.add(visible.chapter to prevMeasured.start)) {
-                val end = prevMeasured.next ?: Int.MAX_VALUE
-                hud.addForwardChars((charPrefixIndex.countBefore(end) - charPrefixIndex.countBefore(prevMeasured.start)).coerceAtLeast(0))
-            } else if (!forward && prevMeasured != null && !chapterChanged) {
-                if (countedPages.remove(visible.chapter to target.offset)) {
-                    hud.subtractBackwardChars((charPrefixIndex.countBefore(prevMeasured.start) - charPrefixIndex.countBefore(target.offset)).coerceAtLeast(0))
+            if (canCount) {
+                hud.pageTurns++
+                val forward = if (chapterChanged) target.chapter > visible.chapter else target.offset > prevOffset
+                if (forward && prevMeasured != null && countedPages.add(visible.chapter to prevMeasured.start)) {
+                    val end = prevMeasured.next ?: Int.MAX_VALUE
+                    hud.addForwardChars((charPrefixIndex.countBefore(end) - charPrefixIndex.countBefore(prevMeasured.start)).coerceAtLeast(0))
+                } else if (!forward && prevMeasured != null && !chapterChanged) {
+                    if (countedPages.remove(visible.chapter to target.offset)) {
+                        hud.subtractBackwardChars((charPrefixIndex.countBefore(prevMeasured.start) - charPrefixIndex.countBefore(target.offset)).coerceAtLeast(0))
+                    }
                 }
             }
             if (chapterChanged) flushSession(true)
@@ -888,16 +969,21 @@ internal fun ReaderScreen(
         einkRefresh.recordTurn(einkSettings, chapterChanged, leftIllustration, hostView)
     }
     val handleChapterAdvance: (Boolean) -> Unit = { forward ->
-        lastInteractionRef[0] = System.currentTimeMillis()
+        val canCount = canCountReadingChars()
+        noteInteraction()
         playing = false
         if (forward) {
             if (!previewing) {
-                val snap = viewportController.currentScrollSnapshot()
-                val bottomOff = snap?.bottomOffset ?: liveScroll.bottomOffset
-                val hw = scrollHighWater[visible.chapter] ?: 0
-                if (bottomOff > hw) {
-                    hud.charsRead += (charPrefixIndex.countBefore(bottomOff) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
-                    scrollHighWater[visible.chapter] = bottomOff
+                if (isContinuous) {
+                    val snap = viewportController.currentScrollSnapshot()
+                    val bottomOff = snap?.bottomOffset ?: liveScroll.bottomOffset
+                    val hw = scrollHighWater[visible.chapter] ?: 0
+                    if (bottomOff > hw) {
+                        if (canCount) {
+                            hud.charsRead += (charPrefixIndex.countBefore(bottomOff) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
+                        }
+                        scrollHighWater[visible.chapter] = bottomOff
+                    }
                 }
                 flushPendingProgress(true)
                 flushSession(true)
@@ -920,7 +1006,7 @@ internal fun ReaderScreen(
     }
     val stepViewport: (Boolean) -> Unit = { forward ->
         if (isContinuous) {
-            lastInteractionRef[0] = System.currentTimeMillis()
+            noteInteraction()
             viewportController.scrollByPage(forward)
         } else {
             (if (forward) computeNext() else computePrevious())?.let(turnPage)
@@ -1034,49 +1120,40 @@ internal fun ReaderScreen(
     }
     val showLiveTimer = (!fullscreen && (bottomBarSettings.sessionTime || bottomBarSettings.sessionSpeed)) ||
         panel == ReaderPanel.Session
+    val showLiveTimerState = rememberUpdatedState(showLiveTimer)
     LaunchedEffect(showLiveTimer) {
-        if (showLiveTimer && liveReadingSecondsRef[0] != hud.readingSeconds) {
-            hud.readingSeconds = liveReadingSecondsRef[0]
+        val cur = timerEngine.seconds
+        if (showLiveTimer && cur != hud.readingSeconds) {
+            hud.readingSeconds = cur
         }
     }
-    LaunchedEffect(lifecycle, panel, peek != null, timerPaused, trackerSettings.idleMinutes, liveAudioActive, liveAudio.playing, showLiveTimer) {
+    LaunchedEffect(lifecycle, panel, peek != null, timerPaused, trackerSettings.idleMinutes, liveAudioActive, liveAudio.playing) {
         if (panel == null && peek == null && !timerPaused && !(liveAudioActive && liveAudio.playing)) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                lastInteractionRef[0] = System.currentTimeMillis()
-                idleTrimmed = false
-                liveReadingSecondsRef[0] = hud.readingSeconds
-                val idleMs = trackerSettings.idleMinutes.coerceIn(1, 60) * 60_000L
+                timerEngine.resumeClock(SystemClock.elapsedRealtime())
+                var lastFlushedSec = timerEngine.seconds
                 try {
                     while (true) {
                         delay(1_000)
-                        if (lookupState.visible) continue
-                        val elapsed = System.currentTimeMillis() - lastInteractionRef[0]
-                        if (elapsed <= idleMs) {
-                            idleTrimmed = false
-                            val nextSec = liveReadingSecondsRef[0] + 1
-                            liveReadingSecondsRef[0] = nextSec
-                            if (showLiveTimer) {
-                                hud.readingSeconds = nextSec
+                        // Desktop parity: dictionary lookups keep the reading timer running.
+                        val tick = timerEngine.tick(SystemClock.elapsedRealtime(), trackerSettings.idleMinutes)
+                        if (tick.trimmedNow) {
+                            hud.readingSeconds = tick.seconds
+                            lastFlushedSec = tick.seconds
+                            flushSession(false)
+                        } else if (!tick.idlePaused) {
+                            if (showLiveTimerState.value && hud.readingSeconds != tick.seconds) {
+                                hud.readingSeconds = tick.seconds
                             }
-                            if (nextSec % 10 == 0) {
-                                hud.readingSeconds = nextSec
-                                flushSession(false)
-                            }
-                        } else if (!idleTrimmed) {
-                            // Trim the idle tail back to the last interaction, matching desktop Tracker.
-                            idleTrimmed = true
-                            val curSec = liveReadingSecondsRef[0]
-                            val trimSecs = ((elapsed - 1_000L) / 1_000L).toInt().coerceAtMost(curSec)
-                            if (trimSecs > 0) {
-                                val trimmed = (curSec - trimSecs).coerceAtLeast(0)
-                                liveReadingSecondsRef[0] = trimmed
-                                hud.readingSeconds = trimmed
+                            if (tick.seconds - lastFlushedSec >= 10) {
+                                hud.readingSeconds = tick.seconds
+                                lastFlushedSec = tick.seconds
                                 flushSession(false)
                             }
                         }
                     }
                 } finally {
-                    hud.readingSeconds = liveReadingSecondsRef[0]
+                    hud.readingSeconds = timerEngine.seconds
                     flushPendingProgress(true)
                     flushSession(true)
                 }
@@ -1297,6 +1374,7 @@ internal fun ReaderScreen(
                     else -> null
                 }
                 val handleWordTap: (ViewportSelection, Int?) -> Unit = { tapped, performanceId ->
+                    noteInteraction()
                     if (liveAudioActive && tapToJumpAudio) {
                         if (liveAudio.spine == visible.chapter) {
                             ReadAloudEngine.jumpToOffset(tapped.offset)
@@ -1374,6 +1452,7 @@ internal fun ReaderScreen(
                     }
                 }
                 val handleSelection: (ViewportSelection) -> Unit = { selection ->
+                    noteInteraction()
                     if (selection.text.isNotBlank()) {
                         selectedText = selection.text
                         selectionPosition = visible.copy(offset = selection.offset)
@@ -1424,12 +1503,18 @@ internal fun ReaderScreen(
                         onStepSlide = { nextIdx ->
                             val target = vnSlides.getOrNull(nextIdx) ?: return@VisualNovelViewport
                             val forward = nextIdx > vnSlideIndex
-                            val prevSlide = vnSlides.getOrNull(vnSlideIndex)
+                            val prevIdx = vnSlideIndex
+                            val prevSlide = vnSlides.getOrNull(prevIdx)
+                            val canCount = canCountReadingChars()
                             vnSlideIndex = nextIdx
-                            lastInteractionRef[0] = System.currentTimeMillis()
-                            if (forward && !previewing && prevSlide is VnSlide.Text) {
-                                hud.charsRead += (charPrefixIndex.countBefore(prevSlide.utf16End) - charPrefixIndex.countBefore(prevSlide.utf16Start)).coerceAtLeast(0)
-                                hud.pageTurns++
+                            noteInteraction()
+                            if (canCount) {
+                                if (forward && prevSlide is VnSlide.Text && countedVnSlides.add(visible.chapter to prevIdx)) {
+                                    hud.addForwardChars((charPrefixIndex.countBefore(prevSlide.utf16End) - charPrefixIndex.countBefore(prevSlide.utf16Start)).coerceAtLeast(0))
+                                    hud.pageTurns++
+                                } else if (!forward && target is VnSlide.Text && countedVnSlides.remove(visible.chapter to nextIdx)) {
+                                    hud.subtractBackwardChars((charPrefixIndex.countBefore(target.utf16End) - charPrefixIndex.countBefore(target.utf16Start)).coerceAtLeast(0))
+                                }
                             }
                             val newPos = ReaderPosition(visible.chapter, target.utf16Start)
                             if (previewing) peek = newPos else onProgress(newPos)
@@ -1487,7 +1572,7 @@ internal fun ReaderScreen(
                             if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
                             if (!previewing) {
                                 saveMeasured(measured)
-                                if (!creditedFinish && visible.chapter == book.chapters.lastIndex && measured.next == null) {
+                                if (canCountReadingChars() && !creditedFinish && visible.chapter == book.chapters.lastIndex && measured.next == null) {
                                     if (countedPages.add(visible.chapter to measured.start)) {
                                         hud.addForwardChars((charPrefixIndex.total - charPrefixIndex.countBefore(measured.start)).coerceAtLeast(0))
                                         creditedFinish = true
@@ -1521,21 +1606,24 @@ internal fun ReaderScreen(
                                 val existing = scrollHighWater[visible.chapter] ?: 0
                                 scrollHighWater[visible.chapter] = maxOf(existing, sp.topOffset)
                             } else {
-                                lastInteractionRef[0] = System.currentTimeMillis()
+                                val canCount = canCountReadingChars()
+                                noteInteraction()
                                 val hw = scrollHighWater[visible.chapter] ?: sp.topOffset
                                 val targetEnd = if (sp.atBottom) sp.bottomOffset else sp.topOffset
                                 if (targetEnd > hw) {
-                                    hud.charsRead += (charPrefixIndex.countBefore(targetEnd) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
+                                    if (canCount) {
+                                        hud.charsRead += (charPrefixIndex.countBefore(targetEnd) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
+                                    }
                                     scrollHighWater[visible.chapter] = targetEnd
                                 }
-                                if (sp.settled && hud.charsRead - lastFlushedCharsRef[0] >= 80) {
+                                if (canCount && sp.settled && hud.charsRead - lastFlushedCharsRef[0] >= 80) {
                                     flushSession(false)
                                 }
                             }
                         }
                     },
                     onChapterAdvance = handleChapterAdvance,
-                    onScrollInteraction = { lastInteractionRef[0] = System.currentTimeMillis() },
+                    onScrollInteraction = { noteInteraction() },
                     hasPreviousChapter = visible.chapter > 0,
                     hasNextChapter = visible.chapter < book.chapters.lastIndex,
                     lookupPerformance = lookupPerformance,
@@ -2226,16 +2314,17 @@ internal fun ReaderScreen(
                         onTogglePause = {
                             timerPaused = !timerPaused
                             if (!timerPaused) {
-                                lastInteractionRef[0] = System.currentTimeMillis()
-                                idleTrimmed = false
+                                timerEngine.resumeClock(SystemClock.elapsedRealtime())
                             }
                         },
                         onDiscardSession = {
                             val oldId = sessionId
                             hud.readingSeconds = 0
-                            liveReadingSecondsRef[0] = 0
+                            timerEngine.reset(SystemClock.elapsedRealtime())
                             hud.charsRead = 0
                             hud.charDebt = 0
+                            lastFlushedCharsRef[0] = 0
+                            sessionFlushedRef[0] = false
                             creditedFinish = false
                             hud.pageTurns = 0
                             listenSeconds = 0
@@ -2243,6 +2332,7 @@ internal fun ReaderScreen(
                             audioSeconds = 0.0
                             audioChars = 0
                             countedPages.clear()
+                            countedVnSlides.clear()
                             scrollHighWater.clear()
                             sessionId = UUID.randomUUID().toString()
                             sessionStartMs = System.currentTimeMillis()
@@ -2357,7 +2447,7 @@ private fun countReadingCharsRange(text: String, start: Int, end: Int, korean: B
     while (i < end) {
         val cp = text.codePointAt(i)
         if (korean) {
-            if (cp in 0xAC00..0xD7A3) count++
+            if (cp in 0xAC00..0xD7A3 || cp in 0x1100..0x1112) count++
         } else {
             if (cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0xF900..0xFAFF || cp in 0x20000..0x323AF) count++
         }

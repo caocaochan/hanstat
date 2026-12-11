@@ -54,6 +54,9 @@ internal fun StatsScreen(
                 goalListening = offlineLibrary.trackerSettings.goalListening,
                 speedAudio = offlineLibrary.trackerSettings.speedAudio,
                 goalForDay = offlineLibrary.trackerSettings::goalForDay,
+                libraryBookIds = books.mapTo(HashSet()) { it.id },
+                syncActive = offlineLibrary.isSyncActive,
+                onDeleteBookStats = offlineLibrary::deleteBookReadingStats,
             )
             StatsPage.Collection -> CollectionPreview(books, offlineLibrary, onOpenBook, onActivity = null)
         }

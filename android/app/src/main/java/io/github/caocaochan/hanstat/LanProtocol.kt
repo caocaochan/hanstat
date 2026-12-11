@@ -332,7 +332,7 @@ internal data class LanSyncSession(
 internal data class LanTrackerSettings(
     val dailyGoalMinutes: Int = 25,
     val dailyGoalChars: Int = 0,
-    val idleMinutes: Int = 3,
+    val idleMinutes: Int = 10,
     val dayStartHour: Int = 4,
     val autoStart: Boolean = true,
     val goalListening: Boolean = false,
@@ -1259,7 +1259,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         LanTrackerSettings(
             dailyGoalMinutes = t.optInt("daily_goal_minutes", 25).coerceIn(0, 600),
             dailyGoalChars = t.optInt("daily_goal_chars", 0).coerceIn(0, 200_000),
-            idleMinutes = t.optInt("idle_minutes", 3).coerceIn(1, 60),
+            idleMinutes = t.optInt("idle_minutes", 10).coerceIn(1, 60),
             dayStartHour = t.optInt("day_start_hour", 4).coerceIn(0, 23),
             autoStart = t.optBoolean("auto_start", true),
             goalListening = t.optBoolean("goal_listening", false),

@@ -108,6 +108,16 @@ fn render_reset_book_confirm_modal(
     };
     let has_stats =
         info.read_secs >= 1.0 || info.read_chars > 0 || info.listen_secs >= 1.0 || info.finished;
+    let heading = if info.from_stats_delete {
+        "Delete reading stats?"
+    } else {
+        "Reset reading data"
+    };
+    let confirm_label = if info.from_stats_delete {
+        "Delete"
+    } else {
+        "Reset"
+    };
     let body = if has_stats {
         let mut bits = Vec::new();
         if info.read_secs >= 1.0 {
@@ -127,15 +137,46 @@ fn render_reset_book_confirm_modal(
         } else {
             bits.join(" · ")
         };
-        format!(
-            "Reset all reading data for “{}”? This removes {stats_note} and resets your saved page to the start. This can’t be undone.",
-            info.title
-        )
-    } else {
+        if info.in_library {
+            if info.from_stats_delete {
+                format!(
+                    "Delete all reading stats for “{}”? This removes {stats_note} and resets your saved page to the start. This can’t be undone.",
+                    info.title
+                )
+            } else {
+                format!(
+                    "Reset all reading data for “{}”? This removes {stats_note} and resets your saved page to the start. This can’t be undone.",
+                    info.title
+                )
+            }
+        } else {
+            format!(
+                "Delete all reading stats for “{}”? This removes {stats_note} from your reading history. This can’t be undone.",
+                info.title
+            )
+        }
+    } else if info.in_library {
         format!(
             "Reset reading progress for “{}”? Your saved page will be reset to the start and it will be taken off Recently read.",
             info.title
         )
+    } else {
+        format!(
+            "Delete reading history for “{}”? This can’t be undone.",
+            info.title
+        )
+    };
+    let sync_note = match (info.in_library, app.is_sync_active()) {
+        (true, true) => {
+            if info.from_stats_delete {
+                "The book stays in your Library. This will also remove its reading stats on synced devices."
+            } else {
+                "The book stays in your Library. This will also reset it on synced devices."
+            }
+        }
+        (true, false) => "The book stays in your Library.",
+        (false, true) => "This will also remove its reading stats on synced devices.",
+        (false, false) => "This permanently removes it from your reading history.",
     };
 
     div()
@@ -155,7 +196,7 @@ fn render_reset_book_confirm_modal(
                 .text_size(th.sz(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(th.text)
-                .child("Reset reading data"),
+                .child(heading),
         )
         .child(
             div()
@@ -168,11 +209,7 @@ fn render_reset_book_confirm_modal(
             div()
                 .text_size(th.sz(12.0))
                 .text_color(th.muted)
-                .child(if app.is_sync_active() {
-                    "The book stays in your Library. This will also reset it on synced devices."
-                } else {
-                    "The book stays in your Library."
-                }),
+                .child(sync_note),
         )
         .child(
             div()
@@ -200,7 +237,7 @@ fn render_reset_book_confirm_modal(
                 .child(
                     button(
                         "reset-bk-confirm",
-                        "Reset",
+                        confirm_label,
                         None,
                         ButtonVariant::Danger,
                         false,

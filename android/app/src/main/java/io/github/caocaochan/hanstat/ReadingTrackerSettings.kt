@@ -24,7 +24,7 @@ internal data class ReadingTrackerSettings(
     /** Daily character/syllable goal (0 = disabled, max 200,000). */
     val dailyGoalChars: Int = 0,
     /** Minutes without interaction before the reading timer pauses (1..60). */
-    val idleMinutes: Int = 3,
+    val idleMinutes: Int = 10,
     /** Local hour (0..23) when a new reading day begins (default 04:00, matching desktop). */
     val dayStartHour: Int = 4,
     /** Start timing automatically when a book opens; false = start manually. */
@@ -108,7 +108,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
         return ReadingTrackerSettings(
             dailyGoalMinutes = prefs.getInt("reading_goal_minutes", 25).coerceIn(0, 600),
             dailyGoalChars = prefs.getInt("reading_goal_chars", 0).coerceIn(0, 200_000),
-            idleMinutes = prefs.getInt("tracker_idle_minutes", 3).coerceIn(1, 60),
+            idleMinutes = prefs.getInt("tracker_idle_minutes", 10).coerceIn(1, 60),
             dayStartHour = prefs.getInt("tracker_day_start_hour", 4).coerceIn(0, 23),
             autoStartTimer = prefs.getBoolean("tracker_auto_start", true),
             goalListening = prefs.getBoolean("tracker_goal_listening", false),
@@ -201,4 +201,76 @@ internal fun formatMinutesShort(seconds: Int): String {
 internal fun computeSpeedCpm(chars: Int, seconds: Double, minSeconds: Double = 15.0): Int? {
     if (chars <= 0 || seconds < minSeconds) return null
     return ((chars.toDouble() * 60.0) / seconds).toInt().takeIf { it > 0 }
+}
+
+internal data class ReadingTimerTickResult(
+    val seconds: Int,
+    val trimmedNow: Boolean,
+    val idlePaused: Boolean,
+)
+
+/**
+ * Monotonic reading timer engine shared by [ReaderScreen] and JVM unit tests.
+ * Uses Option A idle handling: when idle timeout elapses, pauses and rewinds ONLY
+ * the exact milliseconds actually ticked since the last user interaction (never wall-clock
+ * time across pauses/sleep/menus), matching desktop's `ReaderSessionTimer`.
+ */
+internal class ReadingTimerEngine(initialSeconds: Int = 0, nowMs: Long = 0L) {
+    private var activeMs: Long = initialSeconds.coerceAtLeast(0) * 1_000L
+    private var lastTickMs: Long = nowMs
+    private var lastInteractionMs: Long = nowMs
+    private var idleTickedMs: Long = 0L
+    @Volatile var idlePaused: Boolean = false
+        private set
+
+    val seconds: Int get() = (activeMs / 1_000L).toInt()
+
+    fun noteInteraction(nowMs: Long) {
+        lastInteractionMs = nowMs
+        idleTickedMs = 0L
+        idlePaused = false
+    }
+
+    /** Called when the active timer loop starts/resumes (e.g. closing a sheet, unpausing, ON_RESUME). */
+    fun resumeClock(nowMs: Long) {
+        lastTickMs = nowMs
+        lastInteractionMs = nowMs
+        idleTickedMs = 0L
+        idlePaused = false
+    }
+
+    fun reset(nowMs: Long) {
+        activeMs = 0L
+        lastTickMs = nowMs
+        lastInteractionMs = nowMs
+        idleTickedMs = 0L
+        idlePaused = false
+    }
+
+    fun restoreSeconds(savedSeconds: Int, nowMs: Long) {
+        activeMs = savedSeconds.coerceAtLeast(0) * 1_000L
+        lastTickMs = nowMs
+        lastInteractionMs = nowMs
+        idleTickedMs = 0L
+        idlePaused = false
+    }
+
+    fun tick(nowMs: Long, idleMinutes: Int): ReadingTimerTickResult {
+        val dt = (nowMs - lastTickMs).coerceAtLeast(0L)
+        lastTickMs = nowMs
+        val validDt = if (dt in 1L..9_999L) dt else 0L
+        val idleMs = idleMinutes.coerceIn(1, 60) * 60_000L
+        if (!idlePaused && (nowMs - lastInteractionMs) >= idleMs) {
+            idlePaused = true
+            val trimMs = minOf(idleTickedMs, activeMs)
+            activeMs = (activeMs - trimMs).coerceAtLeast(0L)
+            idleTickedMs = 0L
+            return ReadingTimerTickResult(seconds = seconds, trimmedNow = true, idlePaused = true)
+        }
+        if (!idlePaused && validDt > 0L) {
+            activeMs += validDt
+            idleTickedMs += validDt
+        }
+        return ReadingTimerTickResult(seconds = seconds, trimmedNow = false, idlePaused = idlePaused)
+    }
 }

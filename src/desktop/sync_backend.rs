@@ -1066,9 +1066,12 @@ fn apply_lan_transfer(
     for (bid, &reset_ts) in &tombstones.synced.book_resets {
         let prev = prev_book_resets.get(bid).copied().unwrap_or(0);
         if reset_ts > prev {
-            stats_pruned |= reading_stats::prune_book_sessions_before(bid, reset_ts);
-            if reading_stats::clear_place_if_older(bid, reset_ts) {
+            let pruned_sessions = reading_stats::prune_book_sessions_before(bid, reset_ts);
+            let cleared_place = reading_stats::clear_place_if_older(bid, reset_ts);
+            if cleared_place {
                 revisions.forget(bid);
+            }
+            if pruned_sessions || cleared_place {
                 stats_pruned = true;
                 out.reset_book_ids.push(bid.clone());
             }
@@ -2714,9 +2717,12 @@ pub fn sync_dropbox_now_blocking(
     for (bid, &reset_ts) in &tombstones.synced.book_resets {
         let prev = prev_book_resets.get(bid).copied().unwrap_or(0);
         if reset_ts > prev {
-            stats_pruned |= reading_stats::prune_book_sessions_before(bid, reset_ts);
-            if reading_stats::clear_place_if_older(bid, reset_ts) {
+            let pruned_sessions = reading_stats::prune_book_sessions_before(bid, reset_ts);
+            let cleared_place = reading_stats::clear_place_if_older(bid, reset_ts);
+            if cleared_place {
                 revisions.forget(bid);
+            }
+            if pruned_sessions || cleared_place {
                 stats_pruned = true;
                 outcome.reset_book_ids.push(bid.clone());
             }

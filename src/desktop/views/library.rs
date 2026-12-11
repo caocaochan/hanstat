@@ -6,7 +6,7 @@
 
 use crate::app::{
     HomeCoverMenu, LibColResizeDrag, LibrarySort, LibraryStatsSub, LibraryTab, ReadingMeasure,
-    ReadingUnit, YeduApp,
+    ReadingUnit, StatsBookMenu, YeduApp,
 };
 use crate::charts::{
     BarItem, CoverageCurveProps, RunningTotalBook, RunningTotalData, ScatterDot,
@@ -4635,6 +4635,8 @@ fn render_reading_activity_stats(
         for (i, (id, br, counted, spd)) in reader_rows.iter().take(40).enumerate() {
             let lib_book = book_map.get(id.as_str()).copied();
             let id_open = id.clone();
+            let id_ctx = id.clone();
+            let in_library = lib_book.is_some();
             let completed = br.finished.is_some() || lib_book.is_some_and(|lb| lb.marked_read);
             let pct_text = if completed {
                 "100%".to_owned()
@@ -4672,6 +4674,20 @@ fn render_reading_activity_stats(
                 .py(th.sz(7.0))
                 .rounded(px(8.0))
                 .hover(|s| s.bg(th.hover_fill))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.home_cover_menu = None;
+                        this.open_menu = None;
+                        this.stats_book_menu = Some(StatsBookMenu {
+                            book_id: id_ctx.clone(),
+                            in_library,
+                            position: ev.position,
+                        });
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .when_some(
@@ -4765,13 +4781,15 @@ fn render_reading_activity_stats(
                         .truncate()
                         .child(pct_text),
                 );
-            if lib_book.is_some() {
+            if in_library {
                 row = row
                     .cursor(CursorStyle::PointingHand)
-                    .tooltip(tip("Click to resume in Reader", th.dark))
+                    .tooltip(tip("Click to resume in Reader · Right-click for options", th.dark))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_book_in_reader(&id_open, cx);
                     }));
+            } else {
+                row = row.tooltip(tip("Right-click to delete reading stats", th.dark));
             }
             rows = rows.child(row);
         }

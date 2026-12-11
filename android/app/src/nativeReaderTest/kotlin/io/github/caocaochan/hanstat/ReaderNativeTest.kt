@@ -4866,6 +4866,82 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun readingTimerEngineOptionAIdleTrimDefaultsAndSplitSessionDelete() {
+        // Default idle timeout is 10 minutes across local settings and LAN sync protocol.
+        assertEquals(10, ReadingTrackerSettings().idleMinutes)
+        assertEquals(10, LanTrackerSettings().idleMinutes)
+
+        // Option A: active 120s with periodic interactions (e.g. page turns / word lookups),
+        // then 10m idle -> trims ONLY the 600 idle seconds, keeping all 120s of earlier reading.
+        var nowMs = 1_000_000L
+        val engine = ReadingTimerEngine(initialSeconds = 0, nowMs = nowMs)
+        for (sec in 1..120) {
+            nowMs += 1_000L
+            val r = engine.tick(nowMs, idleMinutes = 10)
+            assertFalse(r.idlePaused)
+            if (sec % 30 == 0) engine.noteInteraction(nowMs)
+        }
+        assertEquals(120, engine.seconds)
+
+        var trimmed = false
+        for (sec in 1..600) {
+            nowMs += 1_000L
+            val r = engine.tick(nowMs, idleMinutes = 10)
+            if (r.trimmedNow) trimmed = true
+        }
+        assertTrue("Expected idle trim at 10 minutes", trimmed)
+        assertTrue(engine.idlePaused)
+        assertEquals(120, engine.seconds)
+
+        // Resume, read 25s, then simulate a 15-minute Doze/sleep jump without ticks:
+        // must rewind ONLY the 25s actually ticked since interaction, never 900s of wall clock.
+        engine.noteInteraction(nowMs)
+        for (sec in 1..25) {
+            nowMs += 1_000L
+            engine.tick(nowMs, idleMinutes = 10)
+        }
+        assertEquals(145, engine.seconds)
+        nowMs += 900_000L
+        val afterSleep = engine.tick(nowMs, idleMinutes = 10)
+        assertTrue(afterSleep.trimmedNow)
+        assertTrue(afterSleep.idlePaused)
+        assertEquals(120, engine.seconds)
+
+        // deleteSession removes both the primary row and any day-boundary-split `_d*` slices.
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "reading_timer_test_${UUID.randomUUID().toString().take(8)}.db"
+        val store = ReadingStatsStore(ctx, dbName)
+        try {
+            val zone = java.time.ZoneId.of("UTC")
+            val startMs = java.time.ZonedDateTime.of(2026, 12, 11, 3, 50, 0, 0, zone).toInstant().toEpochMilli()
+            val endMs = java.time.ZonedDateTime.of(2026, 12, 11, 4, 10, 0, 0, zone).toInstant().toEpochMilli()
+            val parts = store.upsertSessionSplit(
+                ReadingSessionRecord(
+                    id = "split-sess-1",
+                    bookId = "b".repeat(64),
+                    bookTitle = "Split Test",
+                    korean = false,
+                    dayEpoch = localReadingDayEpoch(4, startMs, zone),
+                    startedMs = startMs,
+                    endedMs = endMs,
+                    seconds = 1200,
+                    chars = 2400,
+                    pageTurns = 10,
+                ),
+                dayStartHour = 4,
+                zone = zone,
+            )
+            assertEquals(2, parts.size)
+            assertEquals(2, store.allSessions().size)
+            store.deleteSession("split-sess-1")
+            assertEquals(0, store.allSessions().size)
+        } finally {
+            store.close()
+            ctx.deleteDatabase(dbName)
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

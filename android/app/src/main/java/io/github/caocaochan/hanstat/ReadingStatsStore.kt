@@ -394,11 +394,21 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     }
 
     fun deleteSession(sessionId: String) {
-        writableDatabase.delete("sessions", "id = ?", arrayOf(sessionId))
+        writableDatabase.delete("sessions", "id = ? OR id LIKE ?", arrayOf(sessionId, "${sessionId}_d%"))
     }
 
     fun resetBookStats(bookId: String) {
         writableDatabase.delete("sessions", "book_id = ?", arrayOf(bookId))
+    }
+
+    /** Latest recorded session timestamp (Unix ms) for [bookId], or 0 if none. */
+    fun maxBookSessionEndMs(bookId: String): Long {
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(MAX(MAX(ended_ms, started_ms)), 0) FROM sessions WHERE book_id = ?",
+            arrayOf(bookId),
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getLong(0).coerceAtLeast(0L) else 0L
+        }
     }
 
     fun resetAllStats() {

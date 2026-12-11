@@ -62,7 +62,7 @@ impl Default for TrackerSettings {
     fn default() -> Self {
         TrackerSettings {
             auto_start: true,
-            idle_mins: 5,
+            idle_mins: 10,
             day_start_hour: 4,
             live_line: true,
             goal_listening: false,
@@ -723,6 +723,29 @@ pub fn reset_book(id: &str) {
     s.revision += 1;
 }
 
+/// Latest recorded timestamp (Unix ms) across sessions, first/finished dates, and
+/// saved reading place for `id` (0 if none). Used to guarantee a `book_resets`
+/// tombstone watermark is never older than the local data being deleted.
+pub fn max_book_timestamp_ms(id: &str) -> u64 {
+    let s = store();
+    let mut max_secs = 0u64;
+    if let Some(book) = s.stats.books.get(id) {
+        if let Some(fr) = book.first_read {
+            max_secs = max_secs.max(fr);
+        }
+        if let Some(fin) = book.finished {
+            max_secs = max_secs.max(fin);
+        }
+        for sess in &book.sessions {
+            max_secs = max_secs.max(sess.end.max(sess.start));
+        }
+    }
+    if let Some(place) = s.stats.places.get(id) {
+        max_secs = max_secs.max(place.saved);
+    }
+    max_secs.saturating_mul(1000)
+}
+
 /// Remove reading sessions for `book_id` that ended at or before `cutoff_ms` (Unix ms),
 /// rebuilding per-day totals from remaining sessions. Returns whether anything changed.
 pub fn prune_book_sessions_before(book_id: &str, cutoff_ms: u64) -> bool {
@@ -738,15 +761,19 @@ pub fn prune_book_sessions_before(book_id: &str, cutoff_ms: u64) -> bool {
     let before = book.sessions.len();
     book.sessions
         .retain(|sess| sess.end.max(sess.start).saturating_mul(1000) > cutoff_ms);
-    let legacy_empty =
-        !had_sessions && book.first_read.unwrap_or(0).saturating_mul(1000) <= cutoff_ms;
+    let finished_kept = book
+        .finished
+        .is_some_and(|f| f.saturating_mul(1000) > cutoff_ms);
     let finished_cleared = book
         .finished
         .is_some_and(|f| f.saturating_mul(1000) <= cutoff_ms);
+    let legacy_empty = !had_sessions
+        && !finished_kept
+        && book.first_read.unwrap_or(0).saturating_mul(1000) <= cutoff_ms;
     if book.sessions.len() == before && !legacy_empty && !finished_cleared {
         return false;
     }
-    if book.sessions.is_empty() {
+    if book.sessions.is_empty() && !finished_kept {
         s.stats.books.remove(book_id);
         s.dirty.remove(book_id);
         s.removed.insert(book_id.to_owned());
@@ -3432,5 +3459,30 @@ mod tests {
 
         reset_book(&book_a);
         reset_book(&book_b);
+    }
+
+    #[test]
+    fn prune_book_sessions_handles_finished_only_and_max_timestamp() {
+        let fin_book = "d".repeat(64);
+        reset_book(&fin_book);
+        {
+            let mut s = store();
+            s.stats.books.insert(
+                fin_book.clone(),
+                BookStats {
+                    title: "Finished Only".to_owned(),
+                    finished: Some(1_700_000_500),
+                    ..BookStats::default()
+                },
+            );
+        }
+        assert_eq!(max_book_timestamp_ms(&fin_book), 1_700_000_500_000);
+        // An older cutoff must NOT remove a newer finished timestamp.
+        assert!(!prune_book_sessions_before(&fin_book, 1_700_000_000_000));
+        assert!(with(|s| s.books.contains_key(&fin_book)));
+        // A cutoff >= finished removes the finished-only entry completely.
+        assert!(prune_book_sessions_before(&fin_book, 1_700_000_500_000));
+        assert!(with(|s| !s.books.contains_key(&fin_book)));
+        reset_book(&fin_book);
     }
 }

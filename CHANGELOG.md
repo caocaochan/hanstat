@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026.12.11.08] - 2026-12-11
+
+### Added
+
+- **Delete per-book reading stats from Activity / Reading Stats (Desktop & Android, LAN & Dropbox sync).** Added a right-click menu on Desktop (**Library → Stats → Books read in the reader**) and a long-press menu on Android (**Activity → Books read in the reader**) to delete reading stats for any book — including books already removed from the library — propagating a `book_resets` tombstone watermark across LAN and Dropbox sync.
+- **Upgraded desktop in-book `Ctrl+F` search drawer & page highlights (Desktop).** Added uncapped off-thread in-book search with Traditional↔Simplified folding, exact UTF-8 match byte ranges, direct jump to the matching page or continuous-scroll paragraph, passive and active match highlights on reader pages, a Return-to-reading-place peek pill, and IME composition awareness when pressing Enter.
+
+### Fixed
+
+- **Reading timer accuracy, idle trimming, and character counting (Desktop & Android).**
+  - **Lookup timing & 10-minute default idle timeout:** Kept the Android reading timer running during dictionary lookups (matching desktop), counted word taps/dismissals, selections, paged touches, and continuous scrolling as reading activity on both platforms, and set the default idle timeout to **10 minutes** across Desktop, Android, and sync defaults.
+  - **Option A monotonic idle trimming:** Both platforms now track the exact active time ticked since the last interaction and rewind only those idle seconds on timeout (never raw wall-clock time across pauses, menus, or OS sleep/Doze), removing stale DB rows if a session is trimmed down to zero.
+  - **Accurate character & Read Aloud accounting:** Stopped counting characters while the timer is paused, idle-paused, or during active Read Aloud; fixed Android backward chapter turns counting the current page as forward, Visual Novel double-counting, configuration-change `ReaderHudState` resets, toolbar-toggle timer restarts, async flush vs. discard races, and split-session deletion across `dayStartHour`; added deduplicated page counting with backward subtraction, end-of-book phantom-count prevention, progressive Continuous Scroll counting, Read Aloud (`listen`/`audio`) tracking, and crash-safe periodic session persistence on Desktop; updated Desktop's Home Today goal ring and live Reader bar/popover to honor **Count listening toward daily goal** and **Count listening toward reading speed**.
+- **Book reset watermark pruning for finished-only books (Desktop & Android sync).** Ensured `book_resets` tombstones cover `max_book_timestamp_ms` and properly prune or preserve finished-only book entries during LAN and Dropbox sync.
+
 ## [2026.12.11.07] - 2026-12-11
 
 ### Performance

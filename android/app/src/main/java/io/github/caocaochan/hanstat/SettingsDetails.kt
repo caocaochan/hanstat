@@ -459,7 +459,7 @@ private fun ReadingGoalAndSpeedSettings(
         idleOptions.map { "$it min" },
         "${settings.idleMinutes} min",
     ) { chosen ->
-        val mins = chosen.removeSuffix(" min").toIntOrNull() ?: 3
+        val mins = chosen.removeSuffix(" min").toIntOrNull() ?: 10
         onUpdate { it.copy(idleMinutes = mins) }
     }
 

@@ -212,6 +212,13 @@ pub struct HomeCoverMenu {
 }
 
 #[derive(Clone, Debug)]
+pub struct StatsBookMenu {
+    pub book_id: String,
+    pub in_library: bool,
+    pub position: gpui::Point<gpui::Pixels>,
+}
+
+#[derive(Clone, Debug)]
 pub struct ResetBookConfirm {
     pub id: String,
     pub title: String,
@@ -219,6 +226,8 @@ pub struct ResetBookConfirm {
     pub read_chars: u64,
     pub listen_secs: f64,
     pub finished: bool,
+    pub in_library: bool,
+    pub from_stats_delete: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +312,20 @@ impl ReaderSelection {
         let b = self.anchor_byte.max(self.focus_byte);
         a..b
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReaderPeekReturn {
+    pub chapter: usize,
+    pub page: usize,
+    pub char_offset: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingSearchJump {
+    pub chapter: usize,
+    pub para_idx: usize,
+    pub byte_offset: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -530,6 +553,7 @@ pub struct YeduApp {
     pub modal_epoch: usize,
     pub home_hovered_cover: Option<String>,
     pub home_cover_menu: Option<HomeCoverMenu>,
+    pub stats_book_menu: Option<StatsBookMenu>,
     pub reset_book_confirm: Option<ResetBookConfirm>,
     pub pending_book_undo: Option<PendingBookUndo>,
 
@@ -593,14 +617,19 @@ pub struct YeduApp {
     pub reader_aa_open: bool,
     pub reader_search_open: bool,
     pub reader_search_input: Entity<TextInput>,
-    pub reader_search_hits: Vec<SearchHit>,
+    pub reader_search_hits: Arc<Vec<SearchHit>>,
+    pub reader_search_norm_query: Arc<Vec<char>>,
+    pub reader_search_active_hit: Option<usize>,
+    pub reader_search_searching: bool,
+    pub reader_search_scroll: gpui::UniformListScrollHandle,
+    pub reader_pending_search_jump: Option<PendingSearchJump>,
     pub reader_search_seq: u64,
     pub book_open_gen: u64,
     pub reader_scroll_list: Option<((String, usize, usize), gpui::ListState)>,
     pub reader_stats_open: bool,
     pub reader_tts_open: bool,
     pub reader_word_highlights: WordHighlightMode,
-    pub reader_peek_return: Option<usize>,
+    pub reader_peek_return: Option<ReaderPeekReturn>,
     pub reader_tts_playing: bool,
     pub tts_pause_for_popup: bool,
     pub tts: TtsController,
@@ -1401,6 +1430,12 @@ impl YeduApp {
                         if is_second {
                             app.maybe_auto_sync_dropbox(cx);
                             if app.route == Route::Reader {
+                                for (chars, audio_secs) in app.tts.drain_completed_sentences() {
+                                    app.reader_timer.record_tts_sentence(chars, audio_secs);
+                                }
+                                if app.reader_layout == ReaderLayoutMode::ContinuousScroll {
+                                    app.sync_continuous_scroll_chars(false);
+                                }
                                 let menus = app.active_modal.is_some()
                                     || app.reader_contents_open
                                     || app.reader_aa_open
@@ -1410,17 +1445,26 @@ impl YeduApp {
                                 let idle_mins = rs::with(|st| st.settings.idle_mins);
                                 let prev_secs = app.reader_timer.active_secs as u64;
                                 let prev_cpm = app.reader_timer.cpm().map(|v| v.round() as u64);
+                                let prev_idle = app.reader_timer.idle_paused;
                                 let prev_paused =
                                     app.reader_timer.paused || app.reader_timer.idle_paused;
                                 app.reader_timer.tick(
                                     menus,
                                     app.reader_peek_return.is_some(),
+                                    app.reader_tts_playing,
                                     idle_mins,
                                 );
                                 let cur_secs = app.reader_timer.active_secs as u64;
                                 let cur_cpm = app.reader_timer.cpm().map(|v| v.round() as u64);
                                 let cur_paused =
                                     app.reader_timer.paused || app.reader_timer.idle_paused;
+                                let just_idled = !prev_idle && app.reader_timer.idle_paused;
+                                if just_idled
+                                    || app.reader_timer.last_flush_at.elapsed()
+                                        >= Duration::from_secs(30)
+                                {
+                                    app.sync_live_reading_session();
+                                }
                                 // Only repaint Reader when pause state, displayed session time, or live CPM changes.
                                 let time_display_changed = cur_secs != prev_secs
                                     && (app.reader_stats_open
@@ -1514,6 +1558,7 @@ impl YeduApp {
             modal_epoch: 1,
             home_hovered_cover: None,
             home_cover_menu: None,
+            stats_book_menu: None,
             reset_book_confirm: None,
             pending_book_undo: None,
             library_tab: LibraryTab::Books,
@@ -1571,7 +1616,12 @@ impl YeduApp {
             reader_aa_open: false,
             reader_search_open: false,
             reader_search_input,
-            reader_search_hits: Vec::new(),
+            reader_search_hits: Arc::new(Vec::new()),
+            reader_search_norm_query: Arc::new(Vec::new()),
+            reader_search_active_hit: None,
+            reader_search_searching: false,
+            reader_search_scroll: gpui::UniformListScrollHandle::new(),
+            reader_pending_search_jump: None,
             reader_search_seq: 0,
             book_open_gen: 0,
             reader_scroll_list: None,
@@ -4181,28 +4231,46 @@ impl YeduApp {
     }
 
     pub fn open_reset_book_modal(&mut self, book_id: &str, cx: &mut Context<Self>) {
+        self.open_book_stats_reset_modal(book_id, false, cx);
+    }
+
+    pub fn open_delete_book_stats_modal(&mut self, book_id: &str, cx: &mut Context<Self>) {
+        self.open_book_stats_reset_modal(book_id, true, cx);
+    }
+
+    fn open_book_stats_reset_modal(
+        &mut self,
+        book_id: &str,
+        from_stats_delete: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.home_cover_menu = None;
-        let title = self
+        self.stats_book_menu = None;
+        let lib_title = self
             .store
             .books
             .iter()
             .find(|b| b.id == book_id)
-            .map(|b| b.title.clone())
-            .unwrap_or_else(|| "this book".to_owned());
-        let (read_secs, read_chars, listen_secs, finished) = rs::with(|st| {
+            .map(|b| b.title.clone());
+        let in_library = lib_title.is_some();
+        let (stats_title, read_secs, read_chars, listen_secs, finished) = rs::with(|st| {
             st.books
                 .get(book_id)
                 .map(|b| {
                     let t = b.totals();
                     (
+                        (!b.title.trim().is_empty()).then(|| b.title.clone()),
                         t.read_secs,
                         t.read_chars,
                         t.listen_secs,
                         b.finished.is_some(),
                     )
                 })
-                .unwrap_or((0.0, 0, 0.0, false))
+                .unwrap_or((None, 0.0, 0, 0.0, false))
         });
+        let title = lib_title
+            .or(stats_title)
+            .unwrap_or_else(|| "this book".to_owned());
         self.reset_book_confirm = Some(ResetBookConfirm {
             id: book_id.to_owned(),
             title,
@@ -4210,6 +4278,8 @@ impl YeduApp {
             read_chars,
             listen_secs,
             finished,
+            in_library,
+            from_stats_delete,
         });
         self.active_modal = Some(ActiveModal::ResetBookConfirm);
         self.modal_epoch += 1;
@@ -4332,6 +4402,9 @@ impl YeduApp {
             return;
         };
         self.active_modal = None;
+        self.stats_book_menu = None;
+        let reset_ts_ms = hanstat::android_lan_core::tombstones::now_unix_ms()
+            .max(rs::max_book_timestamp_ms(&info.id));
         rs::reset_book(&info.id);
         let _ = rs::save();
         let mut revs = hanstat::android_lan_core::revisions::Revisions::load();
@@ -4339,10 +4412,7 @@ impl YeduApp {
             let _ = revs.save();
         }
         let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-        ts.record_book_reset(
-            &info.id,
-            hanstat::android_lan_core::tombstones::now_unix_ms(),
-        );
+        ts.record_book_reset(&info.id, reset_ts_ms);
         let _ = ts.save();
         // Clear any legacy position saved in `reader.json`.
         if let Some(pos_map) = self
@@ -4364,7 +4434,12 @@ impl YeduApp {
         self.store.refresh_reading_summary();
         self.trigger_library_recompute(cx);
         self.trigger_dropbox_sync_soon(cx);
-        self.push_toast(format!("Reset reading data for “{}”", info.title), cx);
+        let toast = if info.from_stats_delete {
+            format!("Deleted reading stats for “{}”", info.title)
+        } else {
+            format!("Reset reading data for “{}”", info.title)
+        };
+        self.push_toast(toast, cx);
     }
 
     fn finalize_pending_book_undo(&mut self, cx: &mut Context<Self>) {
@@ -5036,31 +5111,110 @@ impl YeduApp {
         YeduTheme::for_dark(self.dark_mode).with_scale(self.store.settings.text_scale())
     }
 
-    pub fn flush_reading_session(&mut self) {
-        // Always persist the exact reading place first (even if the user read
-        // for < 5 seconds or had the reading timer paused!).
-        self.save_reading_position();
-
-        let secs = self.reader_timer.active_secs;
-        let chars = self.reader_timer.chars_read;
-        if secs < 5.0 && chars == 0 {
-            if self.store.open_book.is_some() {
-                self.store.refresh_reading_summary();
+    /// Count newly scrolled blocks in Continuous Scroll mode (never double-counting).
+    pub fn sync_continuous_scroll_chars(&mut self, mark_activity: bool) {
+        if self.reader_layout != ReaderLayoutMode::ContinuousScroll
+            || self.reader_peek_return.is_some()
+        {
+            return;
+        }
+        let Some(((bid, ch_idx, _), list_state)) = &self.reader_scroll_list else {
+            return;
+        };
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        if open.id != *bid || open.current_chapter != *ch_idx {
+            return;
+        }
+        let Some(chapter) = open.chapters.get(*ch_idx) else {
+            return;
+        };
+        let top_ix = list_state.logical_scroll_top().item_ix;
+        let block_end = top_ix.min(chapter.blocks.len());
+        let hw = *self.reader_timer.scroll_high_water.get(ch_idx).unwrap_or(&0);
+        let can_count = self.reader_timer.can_count_chars(self.reader_tts_playing);
+        if mark_activity {
+            self.reader_timer.note_activity();
+        }
+        if block_end > hw {
+            if can_count {
+                let mut gained = 0u64;
+                for blk in &chapter.blocks[hw..block_end] {
+                    match blk {
+                        crate::store::ChapterBlock::Heading { text, uncounted } if !*uncounted => {
+                            gained += crate::reader_state::count_counted_chars(text, open.korean);
+                        }
+                        crate::store::ChapterBlock::Paragraph {
+                            para_idx,
+                            uncounted,
+                            ..
+                        } if !*uncounted => {
+                            if let Some(p) = chapter.paragraphs.get(*para_idx) {
+                                gained += crate::reader_state::count_counted_chars(p, open.korean);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.reader_timer.add_chars(gained);
             }
+            self.reader_timer.scroll_high_water.insert(*ch_idx, block_end);
+        }
+    }
+
+    /// Persist any incremental delta of the live reading session into `reading_stats`
+    /// without resetting `reader_timer` (crash-safe, day-boundary accurate, and reversible on Discard).
+    pub fn sync_live_reading_session(&mut self) {
+        if !self.reader_timer.has_session_data() && self.reader_timer.flushed_by_day.is_empty() {
             return;
         }
         let Some(open) = &self.store.open_book else {
             return;
         };
+        let cur = self.reader_timer.current_day_totals();
+        let prev = self.reader_timer.flushed_totals;
+        let d_read_secs = cur.read_secs - prev.read_secs;
+        let d_read_chars = cur.read_chars as i64 - prev.read_chars as i64;
+        let d_listen_secs = cur.listen_secs - prev.listen_secs;
+        let d_listen_chars = cur.listen_chars as i64 - prev.listen_chars as i64;
+        let d_audio_secs = cur.audio_secs - prev.audio_secs;
+        let d_audio_chars = cur.audio_chars as i64 - prev.audio_chars as i64;
+
+        if d_read_secs.abs() < 0.5
+            && d_read_chars == 0
+            && d_listen_secs.abs() < 0.5
+            && d_listen_chars == 0
+            && d_audio_secs.abs() < 0.05
+            && d_audio_chars == 0
+        {
+            self.reader_timer.last_flush_at = Instant::now();
+            return;
+        }
+
         let book_id = open.id.clone();
         let title = open.title.clone();
         let korean = open.korean;
         let total_chars: u64 = open.book_total_chars();
         let now = crate::store::now_unix();
-        let start = now.saturating_sub(secs.round() as u64);
+        let base_id = self.reader_timer.session_id.clone();
+        let first_day = self.reader_timer.flushed_by_day.keys().next().copied();
 
-        rs::edit(|st| {
+        let apply_i64 = |v: u64, d: i64| -> u64 {
+            if d >= 0 {
+                v.saturating_add(d as u64)
+            } else {
+                v.saturating_sub((-d) as u64)
+            }
+        };
+
+        let day = rs::edit(|st| {
             let day = rs::day_of(now, &st.settings);
+            let sess_id = match first_day {
+                None => base_id.clone(),
+                Some(fd) if fd == day => base_id.clone(),
+                Some(_) => format!("{base_id}-d{day}"),
+            };
             let b = st.books.entry(book_id.clone()).or_default();
             if b.title.is_empty() {
                 b.title = title;
@@ -5071,36 +5225,133 @@ impl YeduApp {
             if total_chars > 0 && b.han_total != total_chars {
                 b.han_total = total_chars;
             }
-            if b.first_read.is_none() {
-                b.first_read = Some(start);
-            }
             let d = b.days.entry(day).or_default();
-            d.read_secs += secs;
-            d.read_chars += chars;
-            let seq = {
-                static GPUI_SESSION_SEQ: std::sync::atomic::AtomicU64 =
-                    std::sync::atomic::AtomicU64::new(1);
-                GPUI_SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            };
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or_else(|_| u128::from(now) * 1000);
-            b.sessions.push(rs::Session {
-                id: Some(format!("gpui-{now_ms}-{seq}")),
-                start,
-                end: now,
-                totals: rs::Day {
-                    read_secs: secs,
-                    read_chars: chars,
-                    ..Default::default()
-                },
-            });
+            d.read_secs = (d.read_secs + d_read_secs).max(0.0);
+            d.read_chars = apply_i64(d.read_chars, d_read_chars);
+            d.listen_secs = (d.listen_secs + d_listen_secs).max(0.0);
+            d.listen_chars = apply_i64(d.listen_chars, d_listen_chars);
+            d.audio_secs = (d.audio_secs + d_audio_secs).max(0.0);
+            d.audio_chars = apply_i64(d.audio_chars, d_audio_chars);
+
+            if let Some(existing) = b
+                .sessions
+                .iter_mut()
+                .find(|s| s.id.as_deref() == Some(sess_id.as_str()))
+            {
+                existing.end = existing.end.max(now);
+                existing.totals.read_secs = (existing.totals.read_secs + d_read_secs).max(0.0);
+                existing.totals.read_chars = apply_i64(existing.totals.read_chars, d_read_chars);
+                existing.totals.listen_secs =
+                    (existing.totals.listen_secs + d_listen_secs).max(0.0);
+                existing.totals.listen_chars =
+                    apply_i64(existing.totals.listen_chars, d_listen_chars);
+                existing.totals.audio_secs = (existing.totals.audio_secs + d_audio_secs).max(0.0);
+                existing.totals.audio_chars = apply_i64(existing.totals.audio_chars, d_audio_chars);
+                if existing.totals.is_empty() {
+                    b.sessions
+                        .retain(|s| s.id.as_deref() != Some(sess_id.as_str()));
+                }
+            } else {
+                let start_span = (d_read_secs.max(0.0) + d_listen_secs.max(0.0)).round() as u64;
+                let start = now.saturating_sub(start_span);
+                if b.first_read.is_none() {
+                    b.first_read = Some(start);
+                }
+                let totals = rs::Day {
+                    read_secs: d_read_secs.max(0.0),
+                    read_chars: d_read_chars.max(0) as u64,
+                    listen_secs: d_listen_secs.max(0.0),
+                    listen_chars: d_listen_chars.max(0) as u64,
+                    audio_secs: d_audio_secs.max(0.0),
+                    audio_chars: d_audio_chars.max(0) as u64,
+                };
+                if !totals.is_empty() {
+                    b.sessions.push(rs::Session {
+                        id: Some(sess_id),
+                        start,
+                        end: now,
+                        totals,
+                    });
+                }
+            }
+            day
         });
+
+        let entry = self.reader_timer.flushed_by_day.entry(day).or_default();
+        entry.read_secs = (entry.read_secs + d_read_secs).max(0.0);
+        entry.read_chars = apply_i64(entry.read_chars, d_read_chars);
+        entry.listen_secs = (entry.listen_secs + d_listen_secs).max(0.0);
+        entry.listen_chars = apply_i64(entry.listen_chars, d_listen_chars);
+        entry.audio_secs = (entry.audio_secs + d_audio_secs).max(0.0);
+        entry.audio_chars = apply_i64(entry.audio_chars, d_audio_chars);
+        self.reader_timer.flushed_totals = cur;
+        self.reader_timer.session_flushed_book_id = Some(book_id.clone());
+        self.reader_timer.last_flush_at = Instant::now();
+
         rs::book_changed(&book_id);
         let _ = rs::save();
-        self.reader_timer.reset();
         self.store.refresh_reading_summary();
+    }
+
+    pub fn discard_reading_session(&mut self, cx: &mut Context<Self>) {
+        if let Some(book_id) = self.reader_timer.session_flushed_book_id.take() {
+            let base_id = self.reader_timer.session_id.clone();
+            let prefix = format!("{base_id}-d");
+            let flushed_by_day = std::mem::take(&mut self.reader_timer.flushed_by_day);
+            rs::edit(|st| {
+                if let Some(b) = st.books.get_mut(&book_id) {
+                    b.sessions.retain(|s| {
+                        let Some(id) = s.id.as_deref() else {
+                            return true;
+                        };
+                        id != base_id && !id.starts_with(&prefix)
+                    });
+                    for (day, amt) in flushed_by_day {
+                        if let Some(d) = b.days.get_mut(&day) {
+                            d.read_secs = (d.read_secs - amt.read_secs).max(0.0);
+                            d.read_chars = d.read_chars.saturating_sub(amt.read_chars);
+                            d.listen_secs = (d.listen_secs - amt.listen_secs).max(0.0);
+                            d.listen_chars = d.listen_chars.saturating_sub(amt.listen_chars);
+                            d.audio_secs = (d.audio_secs - amt.audio_secs).max(0.0);
+                            d.audio_chars = d.audio_chars.saturating_sub(amt.audio_chars);
+                            if d.is_empty() {
+                                b.days.remove(&day);
+                            }
+                        }
+                    }
+                }
+            });
+            rs::book_changed(&book_id);
+            let _ = rs::save();
+            self.store.refresh_reading_summary();
+        }
+        self.reader_timer.discard();
+        self.push_toast("Session discarded", cx);
+    }
+
+    pub fn flush_reading_session(&mut self) {
+        // Always persist the exact reading place first (even if the user read
+        // for < 5 seconds or had the reading timer paused!).
+        self.save_reading_position();
+        for (chars, audio_secs) in self.tts.drain_completed_sentences() {
+            self.reader_timer.record_tts_sentence(chars, audio_secs);
+        }
+        if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
+            self.sync_continuous_scroll_chars(false);
+        }
+
+        let worthy = self.reader_timer.active_secs >= 5.0
+            || self.reader_timer.chars_read > 0
+            || self.reader_timer.listen_secs >= 5.0
+            || self.reader_timer.listen_chars > 0
+            || self.reader_timer.audio_chars > 0
+            || !self.reader_timer.flushed_by_day.is_empty();
+        if worthy {
+            self.sync_live_reading_session();
+        } else if self.store.open_book.is_some() {
+            self.store.refresh_reading_summary();
+        }
+        self.reader_timer.reset();
     }
 
     pub fn invalidate_popup_anki_cache(&mut self) {
@@ -5903,6 +6154,7 @@ impl YeduApp {
         let dwell_word = lookup.groups.first().map(|g| g.book_word.clone());
         let dwell_book = self.store.open_book.as_ref().map(|b| b.id.clone());
 
+        self.reader_timer.note_activity();
         self.tts.set_popup_pause(true);
         self.popup_children.clear();
         self.popup_open_folds.clear();
@@ -7381,11 +7633,35 @@ impl YeduApp {
                 .get(&self.store.summary.today)
                 .copied()
                 .unwrap_or_default();
-            let mins_ok = goal.minutes == 0
-                || (today.read_secs + self.reader_timer.active_secs)
-                    >= f64::from(goal.minutes) * 60.0;
-            let chars_ok =
-                goal.chars == 0 || (today.read_chars + self.reader_timer.chars_read) >= goal.chars;
+            let goal_listening = self.store.summary.goal_listening;
+            let base_secs = if goal_listening {
+                today.read_secs + today.listen_secs
+            } else {
+                today.read_secs
+            };
+            let base_chars = if goal_listening {
+                today.read_chars + today.listen_chars
+            } else {
+                today.read_chars
+            };
+            let live_secs = self.reader_timer.unflushed_read_secs()
+                + if goal_listening {
+                    (self.reader_timer.listen_secs - self.reader_timer.flushed_totals.listen_secs)
+                        .max(0.0)
+                } else {
+                    0.0
+                };
+            let live_chars = self.reader_timer.unflushed_read_chars()
+                + if goal_listening {
+                    self.reader_timer
+                        .listen_chars
+                        .saturating_sub(self.reader_timer.flushed_totals.listen_chars)
+                } else {
+                    0
+                };
+            let mins_ok =
+                goal.minutes == 0 || (base_secs + live_secs) >= f64::from(goal.minutes) * 60.0;
+            let chars_ok = goal.chars == 0 || (base_chars + live_chars) >= goal.chars;
             (goal.minutes > 0 || goal.chars > 0) && mins_ok && chars_ok
         } else {
             false
@@ -7978,6 +8254,7 @@ impl YeduApp {
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.home_cover_menu = None;
+        self.stats_book_menu = None;
         let leaving_reader = self.route == Route::Reader && route != Route::Reader;
         if leaving_reader {
             if let Some(b) = &self.store.open_book {
@@ -8665,8 +8942,13 @@ impl YeduApp {
     pub fn schedule_reader_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.reader_search_seq = self.reader_search_seq.wrapping_add(1);
         let seq = self.reader_search_seq;
-        if query.trim().is_empty() {
-            self.reader_search_hits.clear();
+        let norm_q = hanstat_reading_core::search::norm_query(&query);
+        self.reader_search_norm_query = Arc::new(norm_q);
+        self.reader_search_active_hit = None;
+        self.reader_pending_search_jump = None;
+        if self.reader_search_norm_query.is_empty() {
+            self.reader_search_hits = Arc::new(Vec::new());
+            self.reader_search_searching = false;
             cx.notify();
             return;
         }
@@ -8676,10 +8958,13 @@ impl YeduApp {
             .as_ref()
             .map(|b| Arc::clone(&b.chapters))
         else {
-            self.reader_search_hits.clear();
+            self.reader_search_hits = Arc::new(Vec::new());
+            self.reader_search_searching = false;
             cx.notify();
             return;
         };
+        self.reader_search_searching = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(120))
@@ -8696,12 +8981,160 @@ impl YeduApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if app.reader_search_seq == seq {
-                    app.reader_search_hits = hits;
+                    app.reader_search_hits = Arc::new(hits);
+                    app.reader_search_searching = false;
+                    app.reader_search_scroll
+                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    fn current_reader_peek_snapshot(&self) -> Option<ReaderPeekReturn> {
+        let open = self.store.open_book.as_ref()?;
+        let ch_idx = open
+            .current_chapter
+            .min(open.chapters.len().saturating_sub(1));
+        let char_offset = match self.reader_layout {
+            ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => {
+                let pages_match = self
+                    .reader_pages_cache_key
+                    .as_ref()
+                    .is_some_and(|k| k.0 == open.id && k.1 == ch_idx && k.2 == self.reader_layout);
+                if pages_match && !self.reader_pages_cache.is_empty() {
+                    let cur = open.current_page.min(self.reader_pages_cache.len() - 1);
+                    Some(self.reader_pages_cache[cur].chars_before as usize)
+                } else {
+                    open.pending_restore_offset
+                }
+            }
+            ReaderLayoutMode::VisualNovel => {
+                let vn_match = self
+                    .vn_slides_cache_key
+                    .as_ref()
+                    .is_some_and(|k| k.0 == open.id && k.1 == ch_idx);
+                if vn_match && !self.vn_slides_cache.is_empty() {
+                    let cur = open.current_page.min(self.vn_slides_cache.len() - 1);
+                    Some(self.vn_slides_cache[cur].chars_before as usize)
+                } else {
+                    open.pending_restore_offset
+                }
+            }
+            ReaderLayoutMode::Vertical | ReaderLayoutMode::ContinuousScroll => None,
+        };
+        Some(ReaderPeekReturn {
+            chapter: ch_idx,
+            page: open.current_page,
+            char_offset,
+        })
+    }
+
+    /// Return from a search/bookmark peek back to the user's exact reading place.
+    pub fn return_from_reader_peek(&mut self, cx: &mut Context<Self>) {
+        let Some(ret) = self.reader_peek_return.take() else {
+            return;
+        };
+        self.reader_pending_search_jump = None;
+        let mut need_imgs: Option<usize> = None;
+        if let Some(b) = &mut self.store.open_book {
+            let clamped = ret.chapter.min(b.chapters.len().saturating_sub(1));
+            let chapter_changed = clamped != b.current_chapter;
+            b.ensure_chapter_loaded(clamped);
+            b.current_chapter = clamped;
+            b.current_page = ret.page;
+            b.pending_restore_offset = if chapter_changed {
+                ret.char_offset
+            } else {
+                None
+            };
+            if chapter_changed {
+                need_imgs = Some(clamped);
+                self.reader_pages_cache_key = None;
+                self.vn_slides_cache_key = None;
+                self.reader_scroll_list = None;
+            }
+            self.vn_reveal_start = None;
+            self.vn_card_hidden = false;
+            self.reader_turn_epoch += 1;
+            self.active_lookup = None;
+            self.popup_children.clear();
+            cx.notify();
+        }
+        if let Some(ch) = need_imgs {
+            self.ensure_chapter_images_async(ch, cx);
+        }
+    }
+
+    /// Jump directly to a specific `Ctrl+F` search hit (exact chapter, paragraph, and page/slide).
+    pub fn jump_to_search_hit(&mut self, hit_idx: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.reader_search_hits.get(hit_idx).cloned() else {
+            return;
+        };
+        if self.reader_peek_return.is_none() {
+            self.reader_peek_return = self.current_reader_peek_snapshot();
+        }
+        let mut need_imgs: Option<usize> = None;
+        if let Some(b) = &mut self.store.open_book {
+            let clamped = hit.chapter.min(b.chapters.len().saturating_sub(1));
+            let chapter_changed = clamped != b.current_chapter;
+            b.ensure_chapter_loaded(clamped);
+            if chapter_changed {
+                b.current_chapter = clamped;
+                b.current_page = 0;
+                b.pending_restore_offset = None;
+                need_imgs = Some(clamped);
+                self.reader_pages_cache_key = None;
+                self.vn_slides_cache_key = None;
+                self.reader_scroll_list = None;
+                self.reader_turn_epoch += 1;
+            }
+            self.reader_pending_search_jump = Some(PendingSearchJump {
+                chapter: clamped,
+                para_idx: hit.para_idx,
+                byte_offset: hit.byte_range.start,
+            });
+            self.reader_search_active_hit = Some(hit_idx);
+            self.vn_reveal_start = None;
+            self.vn_card_hidden = false;
+            self.active_lookup = None;
+            self.popup_children.clear();
+            if let Some(tr) = self.reader_translation.take() {
+                tr.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            cx.notify();
+        }
+        if let Some(ch) = need_imgs {
+            self.ensure_chapter_images_async(ch, cx);
+        }
+    }
+
+    /// Step to the next (`delta > 0`) or previous (`delta < 0`) search result, wrapping around.
+    pub fn step_reader_search_hit(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.reader_search_hits.len();
+        if len == 0 {
+            return;
+        }
+        let next = match self.reader_search_active_hit {
+            Some(cur) => {
+                if delta >= 0 {
+                    (cur + 1) % len
+                } else {
+                    (cur + len - 1) % len
+                }
+            }
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    len - 1
+                }
+            }
+        };
+        self.reader_search_scroll
+            .scroll_to_item(next, gpui::ScrollStrategy::Center);
+        self.jump_to_search_hit(next, cx);
     }
 
     /// Decode missing embedded images for chapter `ch_idx` on a background thread
@@ -8734,21 +9167,28 @@ impl YeduApp {
     }
 
     pub fn jump_reader_chapter(&mut self, chapter: usize, is_peek: bool, cx: &mut Context<Self>) {
+        let peek_snap = if is_peek && self.reader_peek_return.is_none() {
+            self.current_reader_peek_snapshot()
+        } else {
+            None
+        };
         let mut need_imgs: Option<usize> = None;
         if let Some(b) = &mut self.store.open_book {
             let clamped = chapter.min(b.chapters.len().saturating_sub(1));
             if clamped != b.current_chapter || !is_peek {
                 if is_peek && self.reader_peek_return.is_none() {
-                    self.reader_peek_return = Some(b.current_chapter);
+                    self.reader_peek_return = peek_snap;
                 } else if !is_peek {
                     self.reader_peek_return = None;
                 }
                 b.current_chapter = clamped;
                 b.current_page = 0;
                 b.pending_restore_offset = None;
+                self.reader_pending_search_jump = None;
                 need_imgs = Some(clamped);
                 self.reader_pages_cache_key = None;
                 self.vn_slides_cache_key = None;
+                self.reader_scroll_list = None;
                 self.vn_reveal_start = None;
                 self.vn_card_hidden = false;
                 self.reader_turn_epoch += 1;
@@ -8840,7 +9280,12 @@ impl YeduApp {
                         app.reader_peek_return = None;
                         app.dismiss_reader_translation();
                         app.reader_revealed_spoilers.clear();
-                        app.reader_search_hits.clear();
+                        app.reader_search_hits = Arc::new(Vec::new());
+                        app.reader_search_norm_query = Arc::new(Vec::new());
+                        app.reader_search_active_hit = None;
+                        app.reader_search_searching = false;
+                        app.reader_pending_search_jump = None;
+                        app.reader_search_input.update(cx, |inp, _| inp.set_value(""));
                         app.reader_timer.reset();
                         app.book_word_counts = word_counts;
                         app.ensure_chapter_images_async(ch_idx, cx);
@@ -9098,6 +9543,12 @@ impl YeduApp {
                     ob.apply_hydrated_chapters(hydrated);
                     app.save_reading_position();
                     app.store.refresh_reading_summary();
+                    if app.reader_search_open {
+                        let q = app.reader_search_input.read(cx).value.clone();
+                        if !q.trim().is_empty() {
+                            app.schedule_reader_search(q, cx);
+                        }
+                    }
                     cx.notify();
                 }
             });
@@ -9161,6 +9612,7 @@ impl YeduApp {
             && kms == ms100
             && !self.reader_pages_cache.is_empty()
         {
+            self.resolve_pending_search_jump_for_pages();
             return;
         }
         if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
@@ -9205,6 +9657,39 @@ impl YeduApp {
                 target
             };
         }
+        self.resolve_pending_search_jump_for_pages();
+    }
+
+    fn resolve_pending_search_jump_for_pages(&mut self) {
+        if !matches!(
+            self.reader_layout,
+            ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread
+        ) {
+            return;
+        }
+        let Some(open) = &mut self.store.open_book else {
+            return;
+        };
+        if let Some(jump) = self.reader_pending_search_jump
+            && jump.chapter == open.current_chapter
+        {
+            self.reader_pending_search_jump = None;
+            let target = crate::reader_state::find_page_for_para_byte(
+                &self.reader_pages_cache,
+                jump.para_idx,
+                jump.byte_offset,
+            )
+            .unwrap_or(0);
+            let next_page = if self.reader_layout == ReaderLayoutMode::TwoPageSpread {
+                target - (target % 2)
+            } else {
+                target
+            };
+            if next_page != open.current_page {
+                open.current_page = next_page;
+                self.reader_turn_epoch += 1;
+            }
+        }
     }
 
     /// Ensure cached VN slides match the active book, chapter, and VN slicing options.
@@ -9247,6 +9732,49 @@ impl YeduApp {
                 .rposition(|s| s.chars_before <= char_off as u64)
                 .unwrap_or(0);
             open.current_page = target;
+        }
+        if self.reader_layout == ReaderLayoutMode::VisualNovel
+            && let Some(open) = &mut self.store.open_book
+            && let Some(jump) = self.reader_pending_search_jump
+            && jump.chapter == open.current_chapter
+        {
+            self.reader_pending_search_jump = None;
+            let para_text = open
+                .chapters
+                .get(ch_idx)
+                .and_then(|c| c.paragraphs.get(jump.para_idx))
+                .map(String::as_str)
+                .unwrap_or("");
+            let mut cursor = 0usize;
+            let mut matched_slide: Option<usize> = None;
+            let mut first_in_para: Option<usize> = None;
+            for (si, slide) in self.vn_slides_cache.iter().enumerate() {
+                if slide.para_idx() == Some(jump.para_idx) {
+                    if first_in_para.is_none() {
+                        first_in_para = Some(si);
+                    }
+                    if let Some(stext) = slide.text() {
+                        let slice_start = para_text
+                            .get(cursor..)
+                            .and_then(|rest| rest.find(stext))
+                            .map(|off| cursor + off)
+                            .unwrap_or(cursor);
+                        let slice_end = (slice_start + stext.len()).min(para_text.len());
+                        cursor = slice_end;
+                        if jump.byte_offset >= slice_start && jump.byte_offset < slice_end {
+                            matched_slide = Some(si);
+                            break;
+                        }
+                    }
+                }
+            }
+            let target = matched_slide.or(first_in_para).unwrap_or(0);
+            if target != open.current_page {
+                open.current_page = target;
+                self.reader_turn_epoch += 1;
+            }
+            self.vn_reveal_start = None;
+            self.vn_card_hidden = false;
         }
     }
 
@@ -9568,43 +10096,125 @@ impl YeduApp {
             dir
         };
         let cur_page = open.current_page.min(total_pages - 1);
+        let target = cur_page as isize + step;
+        let can_count = self.reader_timer.can_count_chars(self.reader_tts_playing)
+            && self.reader_peek_return.is_none();
+        let tts_playing = self.reader_tts_playing;
+        let chapter_korean = open.korean;
 
-        // Count characters read when moving forward (only while timer is running)
-        self.reader_timer.note_activity();
-        if dir > 0 && self.reader_peek_return.is_none() {
-            let gained = match self.reader_layout {
-                ReaderLayoutMode::SinglePage => self
+        // Precompute page/block char counts before mutating `open_book` or un-idling.
+        let page_chars_at = |idx: usize| -> u64 {
+            match self.reader_layout {
+                ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => self
                     .reader_pages_cache
-                    .get(cur_page)
+                    .get(idx)
                     .map(|p| p.chars_on_page)
                     .unwrap_or(0),
-                ReaderLayoutMode::TwoPageSpread => {
-                    let c0 = self
-                        .reader_pages_cache
-                        .get(cur_page)
-                        .map(|p| p.chars_on_page)
-                        .unwrap_or(0);
-                    let c1 = self
-                        .reader_pages_cache
-                        .get(cur_page + 1)
-                        .map(|p| p.chars_on_page)
-                        .unwrap_or(0);
-                    c0 + c1
-                }
                 ReaderLayoutMode::VisualNovel => self
                     .vn_slides_cache
-                    .get(cur_page)
+                    .get(idx)
                     .map(|s| s.chars_on_slide)
                     .unwrap_or(0),
                 ReaderLayoutMode::Vertical => {
                     (open.chapters[ch_idx].char_count as u64) / (total_pages as u64).max(1)
                 }
-                ReaderLayoutMode::ContinuousScroll => open.chapters[ch_idx].char_count as u64,
-            };
-            self.reader_timer.add_chars(gained);
+                ReaderLayoutMode::ContinuousScroll => 0,
+            }
+        };
+        let remaining_scroll_chars = if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
+            let chapter = &open.chapters[ch_idx];
+            let hw = *self.reader_timer.scroll_high_water.get(&ch_idx).unwrap_or(&0);
+            let mut rem = 0u64;
+            for blk in chapter.blocks.get(hw..).unwrap_or(&[]) {
+                match blk {
+                    crate::store::ChapterBlock::Heading { text, uncounted } if !*uncounted => {
+                        rem += crate::reader_state::count_counted_chars(text, chapter_korean);
+                    }
+                    crate::store::ChapterBlock::Paragraph {
+                        para_idx,
+                        uncounted,
+                        ..
+                    } if !*uncounted => {
+                        if let Some(p) = chapter.paragraphs.get(*para_idx) {
+                            rem += crate::reader_state::count_counted_chars(p, chapter_korean);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (rem, chapter.blocks.len())
+        } else {
+            (0, 0)
+        };
+
+        // Always mark activity so an idle timer resumes on the next page, but only
+        // credit/uncredit characters if the timer was actively running before this turn.
+        self.reader_timer.note_activity();
+        if can_count {
+            if dir > 0 {
+                let will_advance = target < total_pages as isize || ch_idx + 1 < total_chapters;
+                let credit_end_of_book = !will_advance && !self.reader_timer.credited_finish;
+                if will_advance || credit_end_of_book {
+                    if credit_end_of_book {
+                        self.reader_timer.credited_finish = true;
+                    }
+                    match self.reader_layout {
+                        ReaderLayoutMode::TwoPageSpread => {
+                            let c0 = page_chars_at(cur_page);
+                            self.reader_timer
+                                .credit_page_once(ch_idx, cur_page, c0, tts_playing);
+                            if cur_page + 1 < total_pages {
+                                let c1 = page_chars_at(cur_page + 1);
+                                self.reader_timer.credit_page_once(
+                                    ch_idx,
+                                    cur_page + 1,
+                                    c1,
+                                    tts_playing,
+                                );
+                            }
+                        }
+                        ReaderLayoutMode::ContinuousScroll => {
+                            let (rem, total_blocks) = remaining_scroll_chars;
+                            self.reader_timer.add_chars(rem);
+                            self.reader_timer
+                                .scroll_high_water
+                                .insert(ch_idx, total_blocks);
+                        }
+                        _ => {
+                            let c = page_chars_at(cur_page);
+                            self.reader_timer
+                                .credit_page_once(ch_idx, cur_page, c, tts_playing);
+                        }
+                    }
+                }
+            } else if dir < 0 && target >= 0 {
+                let prev_page = target as usize;
+                match self.reader_layout {
+                    ReaderLayoutMode::TwoPageSpread => {
+                        let c0 = page_chars_at(prev_page);
+                        self.reader_timer
+                            .uncredit_page(ch_idx, prev_page, c0, tts_playing);
+                        if prev_page + 1 < total_pages {
+                            let c1 = page_chars_at(prev_page + 1);
+                            self.reader_timer
+                                .uncredit_page(ch_idx, prev_page + 1, c1, tts_playing);
+                        }
+                    }
+                    ReaderLayoutMode::ContinuousScroll => {}
+                    _ => {
+                        let c = page_chars_at(prev_page);
+                        self.reader_timer
+                            .uncredit_page(ch_idx, prev_page, c, tts_playing);
+                    }
+                }
+            }
+        } else if dir > 0 && self.reader_layout == ReaderLayoutMode::ContinuousScroll {
+            // Advance high-water mark while paused/TTS so resuming doesn't retroactively count skipped text.
+            self.reader_timer
+                .scroll_high_water
+                .insert(ch_idx, remaining_scroll_chars.1);
         }
 
-        let target = cur_page as isize + step;
         if target >= 0 && (target as usize) < total_pages {
             if let Some(b) = &mut self.store.open_book {
                 b.current_page = target as usize;
@@ -9657,16 +10267,42 @@ impl YeduApp {
         let mut need_imgs: Option<usize> = None;
         if let Some(b) = &mut self.store.open_book {
             let max = b.chapters.len().saturating_sub(1);
-            let next = (b.current_chapter as isize + delta).clamp(0, max as isize) as usize;
-            if next != b.current_chapter {
+            let cur_ch = b.current_chapter;
+            let next = (cur_ch as isize + delta).clamp(0, max as isize) as usize;
+            if next != cur_ch {
+                let can_count = self.reader_timer.can_count_chars(self.reader_tts_playing)
+                    && self.reader_peek_return.is_none();
                 self.reader_timer.note_activity();
-                if delta > 0 && self.reader_peek_return.is_none() {
-                    let ch_chars = b
-                        .chapters
-                        .get(b.current_chapter)
-                        .map(|c| c.char_count as u64)
-                        .unwrap_or(0);
-                    self.reader_timer.add_chars(ch_chars);
+                if delta > 0
+                    && can_count
+                    && self.reader_layout == ReaderLayoutMode::ContinuousScroll
+                    && let Some(ch) = b.chapters.get(cur_ch)
+                {
+                    let hw = *self.reader_timer.scroll_high_water.get(&cur_ch).unwrap_or(&0);
+                    let mut rem = 0u64;
+                    for blk in ch.blocks.get(hw..).unwrap_or(&[]) {
+                        match blk {
+                            crate::store::ChapterBlock::Heading { text, uncounted }
+                                if !*uncounted =>
+                            {
+                                rem += crate::reader_state::count_counted_chars(text, b.korean);
+                            }
+                            crate::store::ChapterBlock::Paragraph {
+                                para_idx,
+                                uncounted,
+                                ..
+                            } if !*uncounted => {
+                                if let Some(p) = ch.paragraphs.get(*para_idx) {
+                                    rem += crate::reader_state::count_counted_chars(p, b.korean);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.reader_timer.add_chars(rem);
+                    self.reader_timer
+                        .scroll_high_water
+                        .insert(cur_ch, ch.blocks.len());
                 }
                 b.current_chapter = next;
                 b.current_page = 0;
@@ -9788,6 +10424,9 @@ impl YeduApp {
             } else if self.home_cover_menu.is_some() {
                 self.home_cover_menu = None;
                 cx.notify();
+            } else if self.stats_book_menu.is_some() {
+                self.stats_book_menu = None;
+                cx.notify();
             } else if self.open_menu.is_some() {
                 self.open_menu = None;
                 cx.notify();
@@ -9876,6 +10515,18 @@ impl YeduApp {
             self.reader_search_open = true;
             self.reader_search_input.read(cx).focus(window);
             cx.notify();
+            return;
+        }
+
+        if key == "enter"
+            && self.route == Route::Reader
+            && self.active_modal.is_none()
+            && self.reader_search_open
+            && !self.reader_search_hits.is_empty()
+            && !self.reader_search_input.read(cx).is_composing()
+        {
+            let delta = if ev.keystroke.modifiers.shift { -1 } else { 1 };
+            self.step_reader_search_hit(delta, cx);
             return;
         }
 
@@ -11468,6 +12119,111 @@ impl YeduApp {
         )
     }
 
+    fn render_stats_book_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let menu = self.stats_book_menu.clone()?;
+        let th = self.theme();
+        let reduce = self.reduce_motion;
+        let book_id = menu.book_id.clone();
+
+        let vp = window.viewport_size();
+        let vp_w: f32 = vp.width.into();
+        let vp_h: f32 = vp.height.into();
+        let menu_w = 228.0_f32 * th.ui_scale;
+        let menu_h = if menu.in_library { 126.0 } else { 52.0 } * th.ui_scale;
+        let min_top = 52.0_f32 * th.ui_scale;
+        let left_px = f32::from(menu.position.x)
+            .min((vp_w - menu_w - 14.0).max(14.0))
+            .max(14.0);
+        let top_px = (f32::from(menu.position.y) + 6.0)
+            .min((vp_h - menu_h - 14.0).max(min_top))
+            .max(min_top);
+
+        let mut pop = popover_surface(&th).w(px(menu_w));
+        if menu.in_library {
+            let id_read = book_id.clone();
+            let id_ov = book_id.clone();
+            pop = pop
+                .child(
+                    menu_row("sb-open", "Open in Reader", Some(Icon::BookOpen), None, &th)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.stats_book_menu = None;
+                            this.open_book_in_reader(&id_read, cx);
+                        })),
+                )
+                .child(
+                    menu_row("sb-overview", "Overview", Some(Icon::Books), None, &th).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.stats_book_menu = None;
+                            this.open_book_in_analysis(&id_ov, cx);
+                        }),
+                    ),
+                )
+                .child(divider_h(&th));
+        }
+        let id_del = book_id;
+        pop = pop.child(
+            div()
+                .id("sb-delete-stats")
+                .w_full()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(7.0))
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(with_alpha(th.red, 0.14)))
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .text_size(th.sz(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(th.red_ink)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_delete_book_stats_modal(&id_del, cx);
+                }))
+                .child(icon(Icon::Trash, 14.5, false, th.red_ink))
+                .child("Delete reading stats…"),
+        );
+
+        Some(
+            div()
+                .id("stats-book-menu-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.stats_book_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.stats_book_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(left_px))
+                        .top(px(top_px))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(pop.with_animation(
+                            "sb-menu-anim",
+                            motion::snappy(reduce),
+                            |el, t| el.opacity(t),
+                        )),
+                ),
+        )
+    }
+
     fn render_delete_books_confirm(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let targets = self.pending_delete_books.as_ref()?;
         let th = self.theme();
@@ -12053,6 +12809,9 @@ impl Render for YeduApp {
             }
             if let Some(cover_menu) = self.render_home_cover_menu(window, cx) {
                 shell = shell.child(cover_menu);
+            }
+            if let Some(stats_menu) = self.render_stats_book_menu(window, cx) {
+                shell = shell.child(stats_menu);
             }
             if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
                 shell = shell.child(modal);

@@ -7,7 +7,7 @@ use hanstat::anki::{Knowledge, Status};
 use hanstat::script::{self, Variant};
 use hanstat::segment::{Segmenter, SegmenterKind};
 use hanstat_reading_core::lan::SavedItem as LanSavedItem;
-use hanstat_reading_core::search::{MAX_HITS, find, norm_query};
+use hanstat_reading_core::search::{find, norm_query};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -290,13 +290,17 @@ impl BookmarksStore {
 }
 
 /// One in-book `Ctrl+F` search hit.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
     pub chapter: usize,
     pub chapter_label: String,
-    #[allow(dead_code)]
     pub para_idx: usize,
+    /// Exact UTF-8 byte range of the matched text inside `chapter.paragraphs[para_idx]`.
+    pub byte_range: Range<usize>,
+    /// Context snippet surrounding the match.
     pub snippet: String,
+    /// Exact UTF-8 byte range of the matched substring inside `snippet`.
+    pub snippet_match_range: Range<usize>,
 }
 
 /// Search across all chapters of `book` using Traditional↔Simplified folded matching.
@@ -305,23 +309,80 @@ pub fn search_book(book: &OpenBook, query: &str) -> Vec<SearchHit> {
     search_chapters(&book.chapters, query)
 }
 
-/// Search across a slice of chapters (safe to run off the UI thread with `Arc<Vec<ChapterView>>`).
+/// Find all UTF-8 byte ranges inside `text` matching a pre-normalized query `norm_q`
+/// (Traditional↔Simplified folded, case- and whitespace-insensitive).
+pub fn find_search_byte_ranges(text: &str, norm_q: &[char]) -> Vec<Range<usize>> {
+    if norm_q.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+    let mut chars = Vec::with_capacity(text.len() / 2);
+    let mut char_bytes = Vec::with_capacity(text.len() / 2 + 1);
+    for (bi, ch) in text.char_indices() {
+        chars.push(ch);
+        char_bytes.push(bi);
+    }
+    char_bytes.push(text.len());
+    find(&chars, norm_q, usize::MAX)
+        .into_iter()
+        .filter_map(|r| {
+            let s = *char_bytes.get(r.start as usize)?;
+            let e = *char_bytes.get(r.end as usize)?;
+            (s < e).then_some(s..e)
+        })
+        .collect()
+}
+
+/// Search across a slice of chapters without an artificial hit cap
+/// (safe to run off the UI thread with `Arc<Vec<ChapterView>>`).
 pub fn search_chapters(chapters: &[crate::store::ChapterView], query: &str) -> Vec<SearchHit> {
     let q = norm_query(query);
     if q.is_empty() {
         return Vec::new();
     }
     let mut hits = Vec::new();
+    let mut chars: Vec<char> = Vec::new();
+    let mut char_bytes: Vec<usize> = Vec::new();
     for (ci, ch) in chapters.iter().enumerate() {
         for (pi, para) in ch.paragraphs.iter().enumerate() {
-            let chars: Vec<char> = para.chars().collect();
-            let found = find(&chars, &q, MAX_HITS.saturating_sub(hits.len()));
+            if para.is_empty() {
+                continue;
+            }
+            chars.clear();
+            char_bytes.clear();
+            for (bi, c) in para.char_indices() {
+                chars.push(c);
+                char_bytes.push(bi);
+            }
+            char_bytes.push(para.len());
+            let found = find(&chars, &q, usize::MAX);
             for r in found {
-                let s = (r.start as usize).saturating_sub(18);
-                let e = (r.end as usize + 24).min(chars.len());
-                let mut snippet: String = chars[s..e].iter().collect();
+                let rs = r.start as usize;
+                let re = r.end as usize;
+                let Some(&byte_start) = char_bytes.get(rs) else {
+                    continue;
+                };
+                let Some(&byte_end) = char_bytes.get(re) else {
+                    continue;
+                };
+                if byte_start >= byte_end {
+                    continue;
+                }
+                let s = rs.saturating_sub(14);
+                let e = (re + 28).min(chars.len());
+                let mut snippet = String::with_capacity((e - s) * 3 + 6);
                 if s > 0 {
-                    snippet.insert(0, '…');
+                    snippet.push('…');
+                }
+                for &c in &chars[s..rs] {
+                    snippet.push(c);
+                }
+                let match_start = snippet.len();
+                for &c in &chars[rs..re] {
+                    snippet.push(c);
+                }
+                let match_end = snippet.len();
+                for &c in &chars[re..e] {
+                    snippet.push(c);
                 }
                 if e < chars.len() {
                     snippet.push('…');
@@ -330,11 +391,10 @@ pub fn search_chapters(chapters: &[crate::store::ChapterView], query: &str) -> V
                     chapter: ci,
                     chapter_label: ch.label.clone(),
                     para_idx: pi,
+                    byte_range: byte_start..byte_end,
                     snippet,
+                    snippet_match_range: match_start..match_end,
                 });
-                if hits.len() >= 200 {
-                    return hits;
-                }
             }
         }
     }
@@ -644,75 +704,249 @@ pub fn compute_word_marks(
 pub struct ReaderSessionTimer {
     pub active_secs: f64,
     pub chars_read: u64,
+    pub listen_secs: f64,
+    pub listen_chars: u64,
+    pub audio_secs: f64,
+    pub audio_chars: u64,
     pub last_tick: Instant,
     pub last_activity: Instant,
+    /// Exact seconds ticked into `active_secs` since `last_activity`, so idle trimming
+    /// only rewinds actual ticked time and never eats into earlier reading or menu/sleep gaps.
+    pub idle_ticked_secs: f64,
     pub paused: bool,
     pub idle_paused: bool,
+    pub counted_pages: HashSet<(usize, usize)>,
+    pub char_debt: u64,
+    pub scroll_high_water: HashMap<usize, usize>,
+    pub credited_finish: bool,
+    /// Stable base session ID for periodic crash-safe upserts; spans crossing `day_start_hour`
+    /// use `{session_id}-d{day}` per logical day.
+    pub session_id: String,
+    pub session_flushed_book_id: Option<String>,
+    pub flushed_by_day: std::collections::BTreeMap<i32, hanstat::reading_stats::Day>,
+    pub flushed_totals: hanstat::reading_stats::Day,
+    pub last_flush_at: Instant,
+}
+
+fn next_gpui_session_id() -> String {
+    static GPUI_SESSION_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = GPUI_SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("gpui-{now_ms}-{seq}")
 }
 
 impl ReaderSessionTimer {
     pub fn new() -> Self {
         let auto_start = hanstat::reading_stats::with(|st| st.settings.auto_start);
         let now = Instant::now();
+        Self::new_at(now, auto_start)
+    }
+
+    pub fn new_at(now: Instant, auto_start: bool) -> Self {
         Self {
             active_secs: 0.0,
             chars_read: 0,
+            listen_secs: 0.0,
+            listen_chars: 0,
+            audio_secs: 0.0,
+            audio_chars: 0,
             last_tick: now,
             last_activity: now,
+            idle_ticked_secs: 0.0,
             paused: !auto_start,
             idle_paused: false,
+            counted_pages: HashSet::new(),
+            char_debt: 0,
+            scroll_high_water: HashMap::new(),
+            credited_finish: false,
+            session_id: next_gpui_session_id(),
+            session_flushed_book_id: None,
+            flushed_by_day: std::collections::BTreeMap::new(),
+            flushed_totals: hanstat::reading_stats::Day::default(),
+            last_flush_at: now,
         }
     }
 
     pub fn reset(&mut self) {
         let auto_start = hanstat::reading_stats::with(|st| st.settings.auto_start);
-        let now = Instant::now();
-        self.active_secs = 0.0;
-        self.chars_read = 0;
-        self.last_tick = now;
-        self.last_activity = now;
-        self.paused = !auto_start;
-        self.idle_paused = false;
+        *self = Self::new_at(Instant::now(), auto_start);
     }
 
+    /// Clear current session counters while preserving the manual `paused` toggle.
     pub fn discard(&mut self) {
-        let now = Instant::now();
-        self.active_secs = 0.0;
-        self.chars_read = 0;
-        self.last_tick = now;
-        self.last_activity = now;
-        self.idle_paused = false;
+        let was_paused = self.paused;
+        *self = Self::new_at(Instant::now(), !was_paused);
     }
 
     pub fn note_activity(&mut self) {
-        self.last_activity = Instant::now();
+        self.note_activity_at(Instant::now());
+    }
+
+    pub fn note_activity_at(&mut self, now: Instant) {
+        self.last_activity = now;
+        self.idle_ticked_secs = 0.0;
         self.idle_paused = false;
     }
 
+    /// Whether silent reading characters may be credited right now.
+    pub fn can_count_chars(&self, tts_playing: bool) -> bool {
+        !self.paused && !self.idle_paused && !tts_playing
+    }
+
     pub fn add_chars(&mut self, chars: u64) {
-        if !self.paused && !self.idle_paused {
-            self.chars_read += chars;
+        if chars == 0 || self.paused || self.idle_paused {
+            return;
+        }
+        if self.char_debt >= chars {
+            self.char_debt -= chars;
+        } else {
+            self.chars_read += chars - self.char_debt;
+            self.char_debt = 0;
         }
     }
 
-    pub fn tick(&mut self, menus_open: bool, peeking: bool, idle_mins: u32) {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).as_secs_f64();
+    pub fn subtract_chars(&mut self, chars: u64) {
+        if chars == 0 || self.paused || self.idle_paused {
+            return;
+        }
+        if self.chars_read >= chars {
+            self.chars_read -= chars;
+        } else {
+            self.char_debt += chars - self.chars_read;
+            self.chars_read = 0;
+        }
+    }
+
+    /// Credit a page/slide once when stepping forward; returns true if newly credited.
+    pub fn credit_page_once(&mut self, chapter: usize, page_idx: usize, chars: u64, tts_playing: bool) -> bool {
+        if !self.can_count_chars(tts_playing) {
+            return false;
+        }
+        if self.counted_pages.insert((chapter, page_idx)) {
+            self.add_chars(chars);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Undo a previously credited page/slide when stepping backward within a chapter.
+    pub fn uncredit_page(&mut self, chapter: usize, page_idx: usize, chars: u64, tts_playing: bool) {
+        if !self.can_count_chars(tts_playing) {
+            return;
+        }
+        if self.counted_pages.remove(&(chapter, page_idx)) {
+            self.subtract_chars(chars);
+        }
+    }
+
+    pub fn record_tts_sentence(&mut self, chars: u64, audio_secs_at_speed: f64) {
+        if chars == 0 || !audio_secs_at_speed.is_finite() || audio_secs_at_speed <= 0.05 {
+            return;
+        }
+        self.listen_chars += chars;
+        self.audio_chars += chars;
+        self.audio_secs += audio_secs_at_speed;
+    }
+
+    pub fn has_session_data(&self) -> bool {
+        self.active_secs >= 1.0
+            || self.chars_read > 0
+            || self.listen_secs >= 1.0
+            || self.listen_chars > 0
+            || self.audio_chars > 0
+    }
+
+    pub fn current_day_totals(&self) -> hanstat::reading_stats::Day {
+        hanstat::reading_stats::Day {
+            read_secs: self.active_secs,
+            read_chars: self.chars_read,
+            listen_secs: self.listen_secs,
+            listen_chars: self.listen_chars,
+            audio_secs: self.audio_secs,
+            audio_chars: self.audio_chars,
+        }
+    }
+
+    /// Unflushed silent reading seconds (can be negative briefly after an idle trim, clamped at 0).
+    pub fn unflushed_read_secs(&self) -> f64 {
+        (self.active_secs - self.flushed_totals.read_secs).max(0.0)
+    }
+
+    pub fn unflushed_read_chars(&self) -> u64 {
+        self.chars_read.saturating_sub(self.flushed_totals.read_chars)
+    }
+
+    pub fn tick(&mut self, menus_open: bool, peeking: bool, tts_playing: bool, idle_mins: u32) {
+        self.tick_at(Instant::now(), menus_open, peeking, tts_playing, idle_mins);
+    }
+
+    pub fn tick_at(
+        &mut self,
+        now: Instant,
+        menus_open: bool,
+        peeking: bool,
+        tts_playing: bool,
+        idle_mins: u32,
+    ) {
+        let dt = now.saturating_duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
-        if !self.paused
+        let valid_dt = dt > 0.0 && dt < 10.0;
+
+        if tts_playing {
+            if valid_dt {
+                self.listen_secs += dt;
+            }
+            self.last_activity = now;
+            self.idle_ticked_secs = 0.0;
+            self.idle_paused = false;
+            return;
+        }
+
+        if menus_open || peeking || self.paused {
+            // Do not count menu/peek/paused time toward idle timeout so closing a panel
+            // never triggers a spurious idle pause or trims earlier active reading.
+            self.last_activity = now;
+            self.idle_ticked_secs = 0.0;
+            return;
+        }
+
+        if !self.idle_paused
             && idle_mins > 0
-            && now.duration_since(self.last_activity).as_secs() >= u64::from(idle_mins) * 60
+            && now.saturating_duration_since(self.last_activity).as_secs()
+                >= u64::from(idle_mins) * 60
         {
             self.idle_paused = true;
+            // Option A: rewind ONLY the exact seconds actually ticked since `last_activity`.
+            let trim = self.idle_ticked_secs.min(self.active_secs);
+            self.active_secs = (self.active_secs - trim).max(0.0);
+            self.idle_ticked_secs = 0.0;
         }
-        if !self.paused && !self.idle_paused && !menus_open && !peeking && dt > 0.0 && dt < 10.0 {
+
+        if !self.idle_paused && valid_dt {
             self.active_secs += dt;
+            self.idle_ticked_secs += dt;
         }
     }
 
     pub fn cpm(&self) -> Option<f64> {
-        if self.active_secs >= 15.0 && self.chars_read > 0 {
-            Some(self.chars_read as f64 / (self.active_secs / 60.0))
+        self.cpm_for(false)
+    }
+
+    pub fn cpm_for(&self, speed_audio: bool) -> Option<f64> {
+        let (chars, secs) = if speed_audio {
+            (
+                self.chars_read + self.audio_chars,
+                self.active_secs + self.audio_secs,
+            )
+        } else {
+            (self.chars_read, self.active_secs)
+        };
+        if secs >= 15.0 && chars > 0 {
+            Some(chars as f64 / (secs / 60.0))
         } else {
             None
         }
@@ -893,6 +1127,8 @@ pub enum PageItem {
     Paragraph {
         text: String,
         para_idx: usize,
+        /// Starting UTF-8 byte offset of `text` inside `chapter.paragraphs[para_idx]`.
+        byte_offset: usize,
         indent: bool,
         uncounted: bool,
         spoiler: bool,
@@ -1140,6 +1376,7 @@ pub fn paginate_chapter(
                     cur_items.push(PageItem::Paragraph {
                         text: text.to_owned(),
                         para_idx: *para_idx,
+                        byte_offset: 0,
                         indent: false,
                         uncounted: *uncounted,
                         spoiler: true,
@@ -1149,6 +1386,7 @@ pub fn paginate_chapter(
                 }
 
                 let mut remaining = text.to_owned();
+                let mut cur_byte_offset = 0usize;
                 let mut indent = true;
                 while !remaining.is_empty() {
                     let lines_needed =
@@ -1161,6 +1399,7 @@ pub fn paginate_chapter(
                         cur_items.push(PageItem::Paragraph {
                             text: remaining,
                             para_idx: *para_idx,
+                            byte_offset: cur_byte_offset,
                             indent,
                             uncounted: *uncounted,
                             spoiler: false,
@@ -1186,6 +1425,7 @@ pub fn paginate_chapter(
                             cur_items.push(PageItem::Paragraph {
                                 text: head,
                                 para_idx: *para_idx,
+                                byte_offset: cur_byte_offset,
                                 indent,
                                 uncounted: *uncounted,
                                 spoiler: false,
@@ -1197,6 +1437,7 @@ pub fn paginate_chapter(
                                 &mut cur_chars,
                                 &mut total_before,
                             );
+                            cur_byte_offset += remaining.len().saturating_sub(tail.len());
                             remaining = tail;
                             indent = false;
                             continue;
@@ -1223,6 +1464,7 @@ pub fn paginate_chapter(
                         cur_items.push(PageItem::Paragraph {
                             text: head,
                             para_idx: *para_idx,
+                            byte_offset: cur_byte_offset,
                             indent,
                             uncounted: *uncounted,
                             spoiler: false,
@@ -1234,6 +1476,7 @@ pub fn paginate_chapter(
                             &mut cur_chars,
                             &mut total_before,
                         );
+                        cur_byte_offset += remaining.len().saturating_sub(tail.len());
                         remaining = tail;
                         indent = false;
                     }
@@ -1258,6 +1501,35 @@ pub fn paginate_chapter(
         });
     }
     pages
+}
+
+/// Find the paginated page index containing `(para_idx, byte_offset)`.
+pub fn find_page_for_para_byte(
+    pages: &[PageSlice],
+    para_idx: usize,
+    byte_offset: usize,
+) -> Option<usize> {
+    let mut fallback: Option<usize> = None;
+    for (pi, page) in pages.iter().enumerate() {
+        for item in &page.items {
+            if let PageItem::Paragraph {
+                para_idx: p,
+                byte_offset: off,
+                text,
+                ..
+            } = item
+                && *p == para_idx
+            {
+                if fallback.is_none() {
+                    fallback = Some(pi);
+                }
+                if byte_offset >= *off && byte_offset < *off + text.len() {
+                    return Some(pi);
+                }
+            }
+        }
+    }
+    fallback
 }
 
 #[cfg(test)]
@@ -1344,5 +1616,174 @@ mod tests {
 
         timer.chars_read = 0;
         assert_eq!(timer.cpm(), None);
+    }
+
+    #[test]
+    fn search_chapters_has_no_200_or_1000_hit_cap_and_tracks_exact_ranges() {
+        let paras: Vec<String> = (0..1200)
+            .map(|i| format!("第{i}句：我们在隧道前再次遇见了花城。"))
+            .collect();
+        let blocks: Vec<ChapterBlock> = (0..paras.len())
+            .map(|i| ChapterBlock::Paragraph {
+                para_idx: i,
+                uncounted: false,
+                spoiler: false,
+            })
+            .collect();
+        let ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "Chapter 1".to_owned(),
+            page_header: Some("Chapter 1".to_owned()),
+            paragraphs: paras.clone(),
+            blocks,
+            char_count: 18000,
+            loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
+        };
+        let hits = search_chapters(&[ch], "花城");
+        assert_eq!(hits.len(), 1200);
+        for (i, hit) in hits.iter().enumerate() {
+            assert_eq!(hit.chapter, 0);
+            assert_eq!(hit.para_idx, i);
+            assert_eq!(&paras[i][hit.byte_range.clone()], "花城");
+            assert_eq!(&hit.snippet[hit.snippet_match_range.clone()], "花城");
+        }
+    }
+
+    #[test]
+    fn find_search_byte_ranges_folds_traditional_and_simplified() {
+        let text = "我們在浦島隧道遇见了我们曾经的梦想。";
+        let q = norm_query("我们");
+        let ranges = find_search_byte_ranges(text, &q);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(&text[ranges[0].clone()], "我們");
+        assert_eq!(&text[ranges[1].clone()], "我们");
+    }
+
+    #[test]
+    fn find_page_for_para_byte_locates_split_paragraph_tail() {
+        let long_para = format!("{}目标词在这里。", "这是一段很长的中文测试段落。".repeat(45));
+        let target_byte = long_para.find("目标词").unwrap();
+        let ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "Chapter 1".to_owned(),
+            page_header: Some("Chapter 1".to_owned()),
+            paragraphs: vec![long_para.clone()],
+            blocks: vec![ChapterBlock::Paragraph {
+                para_idx: 0,
+                uncounted: false,
+                spoiler: false,
+            }],
+            char_count: 600,
+            loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
+        };
+        let pages = paginate_chapter(&ch, false, 480.0, 320.0, 20.0, 1.75);
+        assert!(pages.len() >= 2);
+        // Every paginated slice must match its exact byte offset in the original paragraph
+        for page in &pages {
+            for item in &page.items {
+                if let PageItem::Paragraph {
+                    text,
+                    para_idx,
+                    byte_offset,
+                    ..
+                } = item
+                {
+                    assert_eq!(*para_idx, 0);
+                    assert_eq!(&long_para[*byte_offset..*byte_offset + text.len()], text);
+                }
+            }
+        }
+        let target_page = find_page_for_para_byte(&pages, 0, target_byte).unwrap();
+        assert_eq!(target_page, pages.len() - 1);
+    }
+
+    #[test]
+    fn tracker_settings_default_idle_is_10_minutes() {
+        assert_eq!(hanstat::reading_stats::TrackerSettings::default().idle_mins, 10);
+    }
+
+    #[test]
+    fn reader_session_timer_option_a_trims_only_actual_ticked_idle_seconds() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let mut timer = ReaderSessionTimer::new_at(t0, true);
+
+        // Read actively for 120 seconds with interactions every 30s.
+        let mut now = t0;
+        for sec in 1..=120u64 {
+            now += Duration::from_secs(1);
+            timer.tick_at(now, false, false, false, 10);
+            if sec % 30 == 0 {
+                timer.note_activity_at(now);
+            }
+        }
+        assert!((timer.active_secs - 120.0).abs() < 0.01);
+        assert!(!timer.idle_paused);
+
+        // Walk away for 10 minutes (600 ticks): Option A rewinds ONLY the 600 idle seconds,
+        // preserving all 120 seconds of earlier active reading.
+        for _ in 0..600 {
+            now += Duration::from_secs(1);
+            timer.tick_at(now, false, false, false, 10);
+        }
+        assert!(timer.idle_paused);
+        assert!((timer.active_secs - 120.0).abs() < 0.01);
+
+        // Resume, read 20s, then simulate a 15-minute OS sleep jump (no ticks during sleep):
+        // must rewind at most the 20s actually ticked since last activity, NEVER 900s.
+        timer.note_activity_at(now);
+        for _ in 0..20 {
+            now += Duration::from_secs(1);
+            timer.tick_at(now, false, false, false, 10);
+        }
+        assert!((timer.active_secs - 140.0).abs() < 0.01);
+        now += Duration::from_secs(900);
+        timer.tick_at(now, false, false, false, 10);
+        assert!(timer.idle_paused);
+        assert!((timer.active_secs - 120.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn reader_session_timer_blocks_chars_while_paused_idle_or_tts_and_dedups_pages() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let mut timer = ReaderSessionTimer::new_at(t0, true);
+
+        // Forward page 0 -> credits once; duplicate page 0 -> ignored.
+        assert!(timer.credit_page_once(0, 0, 250, false));
+        assert!(!timer.credit_page_once(0, 0, 250, false));
+        assert_eq!(timer.chars_read, 250);
+
+        // Back to page 0 subtracts; forward again restores to 250 (no double count).
+        timer.uncredit_page(0, 0, 250, false);
+        assert_eq!(timer.chars_read, 0);
+        assert!(timer.credit_page_once(0, 0, 250, false));
+        assert_eq!(timer.chars_read, 250);
+
+        // Paused blocks char counting.
+        timer.paused = true;
+        assert!(!timer.credit_page_once(0, 1, 300, false));
+        assert_eq!(timer.chars_read, 250);
+        timer.paused = false;
+
+        // TTS active blocks silent reading chars & ticks listen_secs instead of active_secs.
+        assert!(!timer.credit_page_once(0, 1, 300, true));
+        let mut now = t0;
+        for _ in 0..15 {
+            now += Duration::from_secs(1);
+            timer.tick_at(now, false, false, true, 10);
+        }
+        timer.record_tts_sentence(40, 12.5);
+        assert_eq!(timer.active_secs, 0.0);
+        assert!((timer.listen_secs - 15.0).abs() < 0.01);
+        assert_eq!(timer.listen_chars, 40);
+        assert_eq!(timer.audio_chars, 40);
+        assert!((timer.audio_secs - 12.5).abs() < 0.01);
     }
 }

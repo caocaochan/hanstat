@@ -82,6 +82,10 @@ impl TextInput {
         self.focus_handle.focus(window);
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.value.is_empty() || self.marked_range.is_some() {
             self.value.clear();

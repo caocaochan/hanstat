@@ -2101,13 +2101,13 @@ internal class NativePageView(context: Context) : View(context) {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                onScrollInteraction()
                 if (chapter.continuous) {
                     removeCallbacks(pendingSettledReport)
                     if (!scroller.isFinished) {
                         scroller.abortAnimation()
                         scrollFlinging = false
                     }
-                    onScrollInteraction()
                 }
                 if (hasSelection()) {
                     val startPos = handlePosition(chapter, selectionStart, isEnd = false)

@@ -83,6 +83,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
     private val resolver = application.contentResolver
     private val sessionLock = Any()
+    private val statsWriteLock = Any()
+    private val discardedSessionIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val sessionWriteSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private var cachedSessionKey: String? = null
     private var cachedSession: NativeBookSession? = null
     private val vocabLock = Any()
@@ -2803,29 +2806,47 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
 
     fun recordSession(session: ReadingSessionRecord, sync: Boolean = false) {
+        if (session.id in discardedSessionIds) return
         val ts = trackerSettings
         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        val seq = sessionWriteSeq.incrementAndGet()
+        val isEmpty = session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0 &&
+            session.listenSeconds <= 0 && session.listenChars <= 0 && session.audioChars <= 0
         if (sync) {
-            stats.upsertSessionSplit(session, ts.dayStartHour)
-            todayStats = stats.todaySummary(todayEpoch, ts.goalListening)
-            allTimeTotals = stats.allTimeTotals()
-            bookSeconds = stats.allBookSeconds()
+            val (updated, allTime, secs) = synchronized(statsWriteLock) {
+                if (session.id in discardedSessionIds) return
+                if (isEmpty) stats.deleteSession(session.id) else stats.upsertSessionSplit(session, ts.dayStartHour)
+                Triple(
+                    stats.todaySummary(todayEpoch, ts.goalListening),
+                    stats.allTimeTotals(),
+                    stats.allBookSeconds(),
+                )
+            }
+            todayStats = updated
+            allTimeTotals = allTime
+            bookSeconds = secs
             statsVersion++
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
         } else {
             viewModelScope.launch {
-                val (updated, allTime, secs) = withContext(Dispatchers.IO) {
-                    stats.upsertSessionSplit(session, ts.dayStartHour)
-                    Triple(
-                        stats.todaySummary(todayEpoch, ts.goalListening),
-                        stats.allTimeTotals(),
-                        stats.allBookSeconds(),
-                    )
-                }
-                todayStats = updated
-                allTimeTotals = allTime
-                bookSeconds = secs
+                val result = withContext(Dispatchers.IO) {
+                    synchronized(statsWriteLock) {
+                        // Drop stale async flushes if a newer flush, idle-trim, or discard superseded them.
+                        if (session.id in discardedSessionIds || sessionWriteSeq.get() != seq) {
+                            return@synchronized null
+                        }
+                        if (isEmpty) stats.deleteSession(session.id) else stats.upsertSessionSplit(session, ts.dayStartHour)
+                        Triple(
+                            stats.todaySummary(todayEpoch, ts.goalListening),
+                            stats.allTimeTotals(),
+                            stats.allBookSeconds(),
+                        )
+                    }
+                } ?: return@launch
+                todayStats = result.first
+                allTimeTotals = result.second
+                bookSeconds = result.third
                 statsVersion++
                 lan.notifyLocalChange()
                 dropbox.notifyLocalChange()
@@ -2834,16 +2855,20 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun discardSession(sessionId: String) {
+        discardedSessionIds.add(sessionId)
+        sessionWriteSeq.incrementAndGet()
         val ts = trackerSettings
         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
         viewModelScope.launch {
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
-                stats.deleteSession(sessionId)
-                Triple(
-                    stats.todaySummary(todayEpoch, ts.goalListening),
-                    stats.allTimeTotals(),
-                    stats.allBookSeconds(),
-                )
+                synchronized(statsWriteLock) {
+                    stats.deleteSession(sessionId)
+                    Triple(
+                        stats.todaySummary(todayEpoch, ts.goalListening),
+                        stats.allTimeTotals(),
+                        stats.allBookSeconds(),
+                    )
+                }
             }
             todayStats = updated
             allTimeTotals = allTime
@@ -2864,9 +2889,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         viewModelScope.launch {
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 for (book in targets) {
+                    val resetMs = maxOf(nowMs, stats.maxBookSessionEndMs(book.id))
                     stats.resetBookStats(book.id)
                     storage.clearPlace(book, commit = true)
-                    tombstonesStore.recordBookReset(book.id, nowMs)
+                    tombstonesStore.recordBookReset(book.id, resetMs)
                 }
                 Triple(
                     stats.todaySummary(todayEpoch, ts.goalListening),
@@ -2876,6 +2902,38 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             val ids = targets.mapTo(HashSet()) { it.id }
             places = places - ids
+            todayStats = updated
+            allTimeTotals = allTime
+            bookSeconds = secs
+            statsVersion++
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
+        }
+    }
+
+    /**
+     * Delete all reading stats (and saved place, if still in library) for [bookId] — works for
+     * both library books and previously-deleted books still listed under "Books read in the reader".
+     * Records a `book_resets` tombstone so Dropbox and LAN sync propagate the deletion cleanly.
+     */
+    fun deleteBookReadingStats(bookId: String) {
+        val ts = trackerSettings
+        val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        val nowMs = System.currentTimeMillis()
+        val matchingBook = books.firstOrNull { it.id == bookId }
+        viewModelScope.launch {
+            val (updated, allTime, secs) = withContext(Dispatchers.IO) {
+                val resetMs = maxOf(nowMs, stats.maxBookSessionEndMs(bookId))
+                stats.resetBookStats(bookId)
+                matchingBook?.let { book -> storage.clearPlace(book, commit = true) }
+                tombstonesStore.recordBookReset(bookId, resetMs)
+                Triple(
+                    stats.todaySummary(todayEpoch, ts.goalListening),
+                    stats.allTimeTotals(),
+                    stats.allBookSeconds(),
+                )
+            }
+            places = places - bookId
             todayStats = updated
             allTimeTotals = allTime
             bookSeconds = secs

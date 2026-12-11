@@ -1,7 +1,9 @@
 package io.github.caocaochan.hanstat
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
@@ -18,7 +20,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,6 +116,7 @@ internal fun computeDailySpeedPoints(
         DailySpeedPoint(dayEpoch, cpm, secs.toInt(), chars)
     }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ActivityPreview(
     goal: Int,
@@ -121,6 +128,9 @@ internal fun ActivityPreview(
     goalListening: Boolean = false,
     speedAudio: Boolean = false,
     goalForDay: (Long) -> Pair<Int, Int> = { goal to charGoal },
+    libraryBookIds: Set<String>? = null,
+    syncActive: Boolean = false,
+    onDeleteBookStats: ((String) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
@@ -351,19 +361,116 @@ internal fun ActivityPreview(
             ReadingSpeedOverTime(speedPoints, locale)
         }
         val booksRead = remember(allTime) { aggregateBooksReadInReader(allTime) }
+        var confirmDeleteBookStats by remember { mutableStateOf<ReaderBookAggregate?>(null) }
         if (booksRead.isNotEmpty()) {
             SectionHeading("Books read in the reader")
+            val compact = BuildConfig.EREADER_BUILD
             booksRead.take(25).forEach { b ->
                 val speedPart = if (b.seconds >= 60 && b.chars > 0) " · ${((b.chars * 60.0) / b.seconds).toInt()}/m" else ""
                 val detail = "${formatReadingDuration(b.seconds)} · ${numberFormat.format(b.chars)} chars$speedPart"
-                val canOpen = onOpenBookById != null
-                ActionRow(
-                    title = b.bookTitle,
-                    detail = detail,
-                    showChevron = canOpen,
-                    onClick = if (canOpen) { { onOpenBookById.invoke(b.bookId) } } else null,
-                )
+                val inLibrary = libraryBookIds == null || b.bookId in libraryBookIds
+                val canOpen = onOpenBookById != null && inLibrary
+                var menuOpen by remember(b.bookId) { mutableStateOf(false) }
+                val baseMod = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(if (compact) 8.dp else 12.dp))
+                val interactiveMod = when {
+                    onDeleteBookStats != null -> baseMod.combinedClickable(
+                        role = Role.Button,
+                        onClick = { if (canOpen) onOpenBookById.invoke(b.bookId) },
+                        onLongClick = { menuOpen = true },
+                    )
+                    canOpen -> baseMod.clickable(role = Role.Button) { onOpenBookById.invoke(b.bookId) }
+                    else -> baseMod
+                }
+                Row(
+                    interactiveMod.padding(
+                        horizontal = if (compact) 10.dp else 14.dp,
+                        vertical = if (compact) 6.dp else 13.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp),
+                    ) {
+                        Text(
+                            b.bookTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = if (!korean) LocalChineseUiFont.current else null,
+                        )
+                        Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (onDeleteBookStats != null) {
+                        Box {
+                            Box(
+                                Modifier
+                                    .size(if (compact) 28.dp else 32.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "More options for ${b.bookTitle}",
+                                    ) { menuOpen = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Symbol(Glyph.More, p.muted, if (compact) 16 else 18)
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (canOpen) {
+                                    DropdownMenuItem(
+                                        text = { Text("Open in Reader") },
+                                        onClick = {
+                                            menuOpen = false
+                                            onOpenBookById.invoke(b.bookId)
+                                        },
+                                    )
+                                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Delete reading stats…", color = p.red) },
+                                    onClick = {
+                                        menuOpen = false
+                                        confirmDeleteBookStats = b
+                                    },
+                                )
+                            }
+                        }
+                    } else if (canOpen) {
+                        Symbol(Glyph.Next, p.muted, if (compact) 15 else 17)
+                    }
+                }
             }
+        }
+        confirmDeleteBookStats?.let { target ->
+            val inLibrary = libraryBookIds != null && target.bookId in libraryBookIds
+            val statsNote = "${formatReadingDuration(target.seconds)} · ${numberFormat.format(target.chars)} chars"
+            val body = buildString {
+                append("Delete all reading stats ($statsNote) for “${target.bookTitle}”? ")
+                if (inLibrary) {
+                    append("The book stays in your library and its saved page resets to the start.")
+                } else {
+                    append("This permanently removes it from your reading history.")
+                }
+                if (syncActive) {
+                    append(" This will also remove its reading stats on synced devices.")
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { confirmDeleteBookStats = null },
+                title = { Text("Delete reading stats?") },
+                text = { Text(body) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val id = target.bookId
+                        confirmDeleteBookStats = null
+                        onDeleteBookStats?.invoke(id)
+                    }) { Text("Delete", color = p.red) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteBookStats = null }) { Text("Cancel") }
+                },
+            )
         }
     }
 }

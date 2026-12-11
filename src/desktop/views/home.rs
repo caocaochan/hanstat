@@ -431,17 +431,18 @@ fn render_today_card(
         .get(&app.store.summary.today)
         .copied()
         .unwrap_or_default();
-    let mins = (today.read_secs / 60.0).round() as u32;
+    let goal_today = app.store.summary.goal_day(&today);
+    let mins = (goal_today.read_secs / 60.0).round() as u32;
     let goal = app.store.summary.goal;
     let target_mins = goal.map(|g| g.minutes).unwrap_or(0);
     let target_chars = goal.map(|g| g.chars).unwrap_or(0);
     let mins_frac = if target_mins > 0 {
-        (today.read_secs as f32 / (target_mins as f32 * 60.0)).clamp(0.0, 1.0)
+        (goal_today.read_secs as f32 / (target_mins as f32 * 60.0)).clamp(0.0, 1.0)
     } else {
         0.0
     };
     let chars_frac = if target_chars > 0 {
-        (today.read_chars as f32 / target_chars as f32).clamp(0.0, 1.0)
+        (goal_today.read_chars as f32 / target_chars as f32).clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -451,8 +452,8 @@ fn render_today_card(
         mins_frac
     } else if target_chars > 0 {
         chars_frac
-    } else if today.read_secs > 0.0 {
-        (today.read_secs as f32 / (30.0 * 60.0)).clamp(0.08, 1.0)
+    } else if goal_today.read_secs > 0.0 {
+        (goal_today.read_secs as f32 / (30.0 * 60.0)).clamp(0.08, 1.0)
     } else {
         0.0
     };

@@ -3,7 +3,7 @@
 //! - 1-Page, 2-Page Spread (with spine gutter), Traditional `vertical-rl`, and Visual Novel modes
 //! - Character-level `WrappedLine` Shift-hover Yomitan lookup anchored above/below the word
 //! - Word-status underlines (`Off | Unknown | Anki status`) in the active reader theme's colours
-//! - Floating `Ctrl+F` in-book search with Peek & Return-to-reading-place pill
+//! - Slide-out `Ctrl+F` in-book search drawer with page highlights & Return-to-reading-place pill
 //! - Slide-in Contents Drawer (`Chapters | Bookmarks | Passages`) & live Reading Stats popover
 
 use crate::app::{
@@ -24,6 +24,7 @@ use crate::icons::{FONT_UI, Icon, icon};
 use crate::motion;
 use crate::reader_state::{
     ContentsTab, PageItem, PageSlice, WordHighlightMode, WordMark, compute_word_marks,
+    find_search_byte_ranges,
 };
 use crate::store::{fmt_duration, fmt_int};
 use crate::theme::{READER_THEMES, ReaderTheme, YeduTheme, hex, resolve_reader_theme, with_alpha};
@@ -475,7 +476,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                     } else {
                         app.reader_knowledge_zh.as_deref()
                     });
-            let cols = cached_vertical_columns(
+            let all_cols = cached_vertical_columns(
                 &open.id,
                 ch_idx,
                 &open.chapters[ch_idx],
@@ -484,12 +485,40 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 &app.user_names,
                 app.reader_word_highlights,
                 open.korean,
-            )
-            .len();
+            );
+            let cols = all_cols.len();
             let cols_per_page = (((f32::from(viewport.width) - 180.0).min(1160.0))
                 / (app.reader_font_size * 1.72))
                 .floor()
                 .max(6.0) as usize;
+            if let Some(jump) = app.reader_pending_search_jump
+                && jump.chapter == ch_idx
+            {
+                app.reader_pending_search_jump = None;
+                let mut fallback_col: Option<usize> = None;
+                let mut exact_col: Option<usize> = None;
+                for (ci, col) in all_cols.iter().enumerate() {
+                    for cell in col {
+                        if cell.para_idx == jump.para_idx {
+                            if fallback_col.is_none() {
+                                fallback_col = Some(ci);
+                            }
+                            if cell.byte_off.is_some_and(|b| b >= jump.byte_offset) {
+                                exact_col = Some(ci);
+                                break;
+                            }
+                        }
+                    }
+                    if exact_col.is_some() {
+                        break;
+                    }
+                }
+                let target_page = exact_col.or(fallback_col).unwrap_or(0) / cols_per_page;
+                if let Some(ob) = &mut app.store.open_book {
+                    ob.current_page = target_page;
+                }
+                open.current_page = target_page;
+            }
             cols.div_ceil(cols_per_page).max(1)
         }
         ReaderLayoutMode::ContinuousScroll => 1,
@@ -596,6 +625,25 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         if needs_new {
             let state = gpui::ListState::new(item_count, gpui::ListAlignment::Top, px(360.0));
             app.reader_scroll_list = Some((key, state));
+        }
+        if let Some(jump) = app.reader_pending_search_jump
+            && jump.chapter == ch_idx
+        {
+            app.reader_pending_search_jump = None;
+            if let Some(block_ix) = chapter.blocks.iter().position(|blk| {
+                matches!(
+                    blk,
+                    crate::store::ChapterBlock::Paragraph { para_idx, .. }
+                        if *para_idx == jump.para_idx
+                )
+            }) && let Some((_, state)) = app.reader_scroll_list.as_ref()
+            {
+                let target_ix = (block_ix + 1).saturating_sub(1);
+                state.scroll_to(gpui::ListOffset {
+                    item_ix: target_ix,
+                    offset_in_item: px(0.0),
+                });
+            }
         }
         app.reader_scroll_list.as_ref().map(|(_, s)| s.clone())
     } else {
@@ -755,7 +803,9 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     }
 
     if app.reader_search_open {
-        root = root.child(render_search_popover(app, rth, &app_th, reduce, window, cx));
+        root = root.child(render_search_drawer(
+            app, &open, rth, &app_th, reduce, window, cx,
+        ));
     }
 
     if app.reader_stats_open {
@@ -941,7 +991,7 @@ fn render_reader_bar(
                         .text_color(rth.muted())
                         .child(format!("{progress_pct:.0}%")),
                 )
-                .when_some(app.reader_peek_return, |d, orig_ch| {
+                .when_some(app.reader_peek_return, |d, _ret| {
                     d.child(
                         div()
                             .id("reader-peek-return")
@@ -961,12 +1011,7 @@ fn render_reader_bar(
                             .whitespace_nowrap()
                             .text_color(rth.accent())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(b) = &mut this.store.open_book {
-                                    b.current_chapter = orig_ch;
-                                }
-                                this.reader_peek_return = None;
-                                this.reader_turn_epoch += 1;
-                                cx.notify();
+                                this.return_from_reader_peek(cx);
                             }))
                             .child(icon(Icon::ArrowUUpLeft, 12.0, false, rth.accent()))
                             .child("Return to reading place"),
@@ -1072,6 +1117,8 @@ fn render_reader_bar(
                         this.reader_search_open = next;
                         if next {
                             this.reader_search_input.read(cx).focus(win);
+                        } else {
+                            this.focus_handle.focus(win);
                         }
                         cx.notify();
                     })),
@@ -1390,9 +1437,21 @@ fn render_reader_footer(
 ) -> Stateful<Div> {
     let bb = app.bottom_bar;
 
+    let goal_listening = app.store.summary.goal_listening;
+    let speed_audio = app.store.summary.speed_audio;
+    let eff_sess_secs = if goal_listening {
+        app.reader_timer.active_secs + app.reader_timer.listen_secs
+    } else {
+        app.reader_timer.active_secs
+    };
+    let eff_sess_chars = if goal_listening {
+        app.reader_timer.chars_read + app.reader_timer.listen_chars
+    } else {
+        app.reader_timer.chars_read
+    };
     let mut left_parts: Vec<String> = Vec::new();
     if bb.session_time {
-        let dur = fmt_duration(app.reader_timer.active_secs);
+        let dur = fmt_duration(eff_sess_secs);
         if app.reader_tts_playing {
             left_parts.push(format!("Listening · {dur}"));
         } else if app.reader_timer.paused {
@@ -1404,10 +1463,10 @@ fn render_reader_footer(
         }
     }
     if bb.session_chars {
-        left_parts.push(format!("{} ch", fmt_int(app.reader_timer.chars_read)));
+        left_parts.push(format!("{} ch", fmt_int(eff_sess_chars)));
     }
     if bb.session_speed {
-        if let Some(spd) = app.reader_timer.cpm() {
+        if let Some(spd) = app.reader_timer.cpm_for(speed_audio) {
             left_parts.push(format!("{} cpm", fmt_int(spd.round() as u64)));
         } else {
             left_parts.push("— cpm".to_owned());
@@ -1495,7 +1554,19 @@ fn render_reader_footer(
         .map(|g| g.minutes)
         .unwrap_or(30)
         .max(1);
-    let total_today_secs = today.read_secs + app.reader_timer.active_secs;
+    let goal_listening = app.store.summary.goal_listening;
+    let base_today_secs = if goal_listening {
+        today.read_secs + today.listen_secs
+    } else {
+        today.read_secs
+    };
+    let live_unflushed_secs = app.reader_timer.unflushed_read_secs()
+        + if goal_listening {
+            (app.reader_timer.listen_secs - app.reader_timer.flushed_totals.listen_secs).max(0.0)
+        } else {
+            0.0
+        };
+    let total_today_secs = base_today_secs + live_unflushed_secs;
     let goal_frac = (total_today_secs as f32 / (goal_mins as f32 * 60.0)).clamp(0.0, 1.0);
     let goal_fill = if goal_frac >= 1.0 {
         app_th.green
@@ -1639,8 +1710,21 @@ fn render_stage(
             }
         });
     let user_names = &app.user_names;
+    let search_norm_q: Arc<Vec<char>> = if app.reader_search_open {
+        Arc::clone(&app.reader_search_norm_query)
+    } else {
+        Arc::new(Vec::new())
+    };
+    let active_search_hit: Option<(usize, Range<usize>)> = if app.reader_search_open {
+        app.reader_search_active_hit
+            .and_then(|i| app.reader_search_hits.get(i))
+            .filter(|h| h.chapter == ch_idx)
+            .map(|h| (h.para_idx, h.byte_range.clone()))
+    } else {
+        None
+    };
 
-    let make_para = |idx: usize, text: &str, indent: bool| {
+    let make_para = |idx: usize, text: &str, byte_offset: usize, indent: bool| {
         let rendered = SharedString::from(text.to_owned());
         let first_line_indent = if indent && !open.korean {
             font_size * 2.0
@@ -1652,6 +1736,26 @@ fn render_stage(
             .filter(|a| a.chapter_idx == ch_idx && a.para_idx == idx)
             .map(|a| a.highlight_byte_ranges.clone())
             .unwrap_or_default();
+        let search_ranges = if search_norm_q.is_empty() {
+            Vec::new()
+        } else {
+            find_search_byte_ranges(&rendered, &search_norm_q)
+        };
+        let search_active_range = active_search_hit
+            .as_ref()
+            .filter(|(p, _)| *p == idx)
+            .and_then(|(_, r)| {
+                let slice_end = byte_offset + rendered.len();
+                if r.end <= byte_offset || r.start >= slice_end {
+                    return None;
+                }
+                let rel_s = r.start.saturating_sub(byte_offset);
+                let rel_e = r.end.min(slice_end).saturating_sub(byte_offset);
+                (rel_s < rel_e
+                    && rendered.is_char_boundary(rel_s)
+                    && rendered.is_char_boundary(rel_e))
+                .then_some(rel_s..rel_e)
+            });
         let selection_range = active_selection
             .as_ref()
             .filter(|s| s.chapter_idx == ch_idx && s.para_idx == idx)
@@ -1690,6 +1794,11 @@ fn render_stage(
             typo_opts,
             ink: rth.ink(),
             highlight_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.30 } else { 0.38 }),
+            search_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.26 } else { 0.36 }),
+            search_active_bg: with_alpha(hex(rth.orange), if rth.dark { 0.44 } else { 0.46 }),
+            search_active_border: hex(rth.orange),
+            search_ranges,
+            search_active_range,
             selection_bg: with_alpha(rth.accent(), if rth.dark { 0.34 } else { 0.26 }),
             selection_range,
             tts_sent_bg: with_alpha(hex(rth.cyan), if rth.dark { 0.28 } else { 0.24 }),
@@ -1813,6 +1922,7 @@ fn render_stage(
             PageItem::Paragraph {
                 text,
                 para_idx,
+                byte_offset,
                 indent,
                 uncounted,
                 spoiler,
@@ -1835,7 +1945,7 @@ fn render_stage(
                     )
                     .into_any_element();
                 }
-                let el = make_para(p_idx, text, *indent);
+                let el = make_para(p_idx, text, *byte_offset, *indent);
                 if *uncounted {
                     div()
                         .w_full()
@@ -1987,6 +2097,8 @@ fn render_stage(
             let user_names_c = app.user_names.clone();
             let active_lookup_c = active_lookup.clone();
             let active_selection_c = active_selection.clone();
+            let search_norm_q_c = Arc::clone(&search_norm_q);
+            let active_search_hit_c = active_search_hit.clone();
             let revealed_spoilers_c = app.reader_revealed_spoilers.clone();
             let tts_sent_c = app.tts.current_sentence();
             let tts_para_c = app.tts.current_para();
@@ -2119,6 +2231,22 @@ fn render_stage(
                                     .filter(|a| a.chapter_idx == ch_idx && a.para_idx == p_idx)
                                     .map(|a| a.highlight_byte_ranges.clone())
                                     .unwrap_or_default();
+                                let search_ranges = if search_norm_q_c.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    find_search_byte_ranges(&rendered, &search_norm_q_c)
+                                };
+                                let search_active_range = active_search_hit_c
+                                    .as_ref()
+                                    .filter(|(p, _)| *p == p_idx)
+                                    .and_then(|(_, r)| {
+                                        let a = r.start.min(rendered.len());
+                                        let b = r.end.min(rendered.len());
+                                        (a < b
+                                            && rendered.is_char_boundary(a)
+                                            && rendered.is_char_boundary(b))
+                                        .then_some(a..b)
+                                    });
                                 let selection_range = active_selection_c
                                     .as_ref()
                                     .filter(|s| s.chapter_idx == ch_idx && s.para_idx == p_idx)
@@ -2168,6 +2296,17 @@ fn render_stage(
                                         hex(rth_c.yellow),
                                         if rth_c.dark { 0.30 } else { 0.38 },
                                     ),
+                                    search_bg: with_alpha(
+                                        hex(rth_c.yellow),
+                                        if rth_c.dark { 0.26 } else { 0.36 },
+                                    ),
+                                    search_active_bg: with_alpha(
+                                        hex(rth_c.orange),
+                                        if rth_c.dark { 0.44 } else { 0.46 },
+                                    ),
+                                    search_active_border: hex(rth_c.orange),
+                                    search_ranges,
+                                    search_active_range,
                                     selection_bg: with_alpha(
                                         rth_c.accent(),
                                         if rth_c.dark { 0.34 } else { 0.26 },
@@ -2381,6 +2520,20 @@ fn render_stage(
                 .as_ref()
                 .filter(|a| a.chapter_idx == ch_idx)
                 .map(|a| (a.para_idx, a.highlight_byte_ranges.clone()));
+            let mut search_hl: std::collections::HashMap<usize, Vec<Range<usize>>> =
+                std::collections::HashMap::new();
+            if !search_norm_q.is_empty() && start_col < all_columns.len() {
+                for col in &all_columns[start_col..end_col] {
+                    for cell in col {
+                        if !search_hl.contains_key(&cell.para_idx)
+                            && let Some(para_txt) = chapter.paragraphs.get(cell.para_idx)
+                        {
+                            let ranges = find_search_byte_ranges(para_txt, &search_norm_q);
+                            search_hl.insert(cell.para_idx, ranges);
+                        }
+                    }
+                }
+            }
             let word_colors = [
                 hex(rth.words[0]),
                 hex(rth.words[1]),
@@ -2399,6 +2552,10 @@ fn render_stage(
                 korean: open.korean,
                 ink: rth.ink(),
                 hl_bg,
+                search_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.26 } else { 0.36 }),
+                search_active_bg: with_alpha(hex(rth.orange), if rth.dark { 0.44 } else { 0.46 }),
+                search_hl,
+                search_active_hl: active_search_hit.clone(),
                 word_colors,
                 active_hl,
                 modifier: app.dict_engine.modifier,
@@ -2895,7 +3052,43 @@ fn render_stage(
                                     .child(displayed),
                             );
                         } else if !displayed.is_empty() {
-                            card_body = card_body.child(make_para(*para_idx, &displayed, false));
+                            let slide_byte_offset = if active_search_hit
+                                .as_ref()
+                                .is_some_and(|(p, _)| *p == *para_idx)
+                            {
+                                let para_text = chapter
+                                    .paragraphs
+                                    .get(*para_idx)
+                                    .map(String::as_str)
+                                    .unwrap_or("");
+                                let mut cursor = 0usize;
+                                let mut found_off = 0usize;
+                                for (si, s) in slides.iter().enumerate() {
+                                    if s.para_idx() == Some(*para_idx)
+                                        && let Some(st) = s.text()
+                                    {
+                                        let off = para_text
+                                            .get(cursor..)
+                                            .and_then(|rest| rest.find(st))
+                                            .map(|d| cursor + d)
+                                            .unwrap_or(cursor);
+                                        if si == page_idx {
+                                            found_off = off;
+                                            break;
+                                        }
+                                        cursor = (off + st.len()).min(para_text.len());
+                                    }
+                                }
+                                found_off
+                            } else {
+                                0
+                            };
+                            card_body = card_body.child(make_para(
+                                *para_idx,
+                                &displayed,
+                                slide_byte_offset,
+                                false,
+                            ));
                         }
 
                         // Attached DuChinese blurred spoilers footer inside card
@@ -3021,9 +3214,11 @@ fn render_stage(
         .justify_center()
         .gap(px(8.0))
         .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
-            if !this.reader_prefs.mouse_wheel
-                || this.reader_layout == ReaderLayoutMode::ContinuousScroll
-            {
+            if this.reader_layout == ReaderLayoutMode::ContinuousScroll {
+                this.sync_continuous_scroll_chars(true);
+                return;
+            }
+            if !this.reader_prefs.mouse_wheel {
                 return;
             }
             let now = Instant::now();
@@ -3274,6 +3469,10 @@ struct VerticalPageElement {
     korean: bool,
     ink: Hsla,
     hl_bg: Hsla,
+    search_bg: Hsla,
+    search_active_bg: Hsla,
+    search_hl: std::collections::HashMap<usize, Vec<Range<usize>>>,
+    search_active_hl: Option<(usize, Range<usize>)>,
     word_colors: [Hsla; 5],
     active_hl: Option<(usize, Vec<Range<usize>>)>,
     modifier: LookupModifier,
@@ -3417,6 +3616,34 @@ impl Element for VerticalPageElement {
                     let y = top_edge + (ri as f32) * row_step;
                     if y > f32::from(bounds.bottom()) {
                         break;
+                    }
+                    let is_search_active = self
+                        .search_active_hl
+                        .as_ref()
+                        .filter(|(p, _)| *p == cell.para_idx)
+                        .and_then(|(_, r)| cell.byte_off.map(|b| b >= r.start && b < r.end))
+                        .unwrap_or(false);
+                    let is_search_match = !is_search_active
+                        && self
+                            .search_hl
+                            .get(&cell.para_idx)
+                            .and_then(|ranges| {
+                                cell.byte_off
+                                    .map(|b| ranges.iter().any(|r| b >= r.start && b < r.end))
+                            })
+                            .unwrap_or(false);
+                    if is_search_active || is_search_match {
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(point(px(col_x), px(y)), size(px(cell_w), px(cell_h))),
+                                if is_search_active {
+                                    self.search_active_bg
+                                } else {
+                                    self.search_bg
+                                },
+                            )
+                            .corner_radii(px(3.0)),
+                        );
                     }
                     let is_highlighted = self
                         .active_hl
@@ -3607,6 +3834,11 @@ struct ReaderParagraph {
     typo_opts: TypographyOpts,
     ink: Hsla,
     highlight_bg: Hsla,
+    search_bg: Hsla,
+    search_active_bg: Hsla,
+    search_active_border: Hsla,
+    search_ranges: Vec<Range<usize>>,
+    search_active_range: Option<Range<usize>>,
     selection_bg: Hsla,
     selection_range: Option<Range<usize>>,
     tts_sent_bg: Hsla,
@@ -3764,6 +3996,26 @@ impl Element for ReaderParagraph {
         if let Some(sr) = &self.tts_sent_range {
             for rect in typeset.highlight_rects(bounds, sr) {
                 window.paint_quad(fill(rect, self.tts_sent_bg).corner_radii(px(4.0)));
+            }
+        }
+
+        // In-book search highlights (passive matches + distinct active hit)
+        for range in &self.search_ranges {
+            if self.search_active_range.as_ref() == Some(range) {
+                continue;
+            }
+            for rect in typeset.highlight_rects(bounds, range) {
+                window.paint_quad(fill(rect, self.search_bg).corner_radii(px(3.0)));
+            }
+        }
+        if let Some(active) = &self.search_active_range {
+            for rect in typeset.highlight_rects(bounds, active) {
+                window.paint_quad(fill(rect, self.search_active_bg).corner_radii(px(4.0)));
+                let ul = Bounds::new(
+                    point(rect.origin.x + px(1.0), rect.bottom() - px(2.0)),
+                    size((rect.size.width - px(2.0)).max(px(4.0)), px(2.0)),
+                );
+                window.paint_quad(fill(ul, self.search_active_border).corner_radii(px(1.0)));
             }
         }
 
@@ -4387,8 +4639,9 @@ fn render_contents_drawer(
         )
 }
 
-fn render_search_popover(
+fn render_search_drawer(
     app: &YeduApp,
+    open: &crate::store::OpenBook,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
     reduce: bool,
@@ -4398,101 +4651,322 @@ fn render_search_popover(
     let input_el = app.reader_search_input.update(cx, |inp, cx| {
         inp.render_with_theme(app_th, window, cx).into_any_element()
     });
-    let hit_count = app.reader_search_hits.len();
+    let hits_arc = Arc::clone(&app.reader_search_hits);
+    let hit_count = hits_arc.len();
+    let active_hit = app.reader_search_active_hit;
+    let has_query = !app.reader_search_norm_query.is_empty();
+    let searching = app.reader_search_searching;
+    let drawer_w = f32::from(app_th.sz(380.0));
 
-    let mut results_inner = div().w_full().flex().flex_col().gap(px(4.0));
+    let count_label = if searching {
+        "Searching…".to_owned()
+    } else if !has_query {
+        String::new()
+    } else if hit_count == 0 {
+        "No matches".to_owned()
+    } else if let Some(cur) = active_hit.filter(|&i| i < hit_count) {
+        format!(
+            "{} / {}",
+            fmt_int((cur + 1) as u64),
+            fmt_int(hit_count as u64)
+        )
+    } else if hit_count == 1 {
+        "1 match".to_owned()
+    } else {
+        format!("{} matches", fmt_int(hit_count as u64))
+    };
 
-    for (i, hit) in app.reader_search_hits.iter().take(40).enumerate() {
-        let target_ch = hit.chapter;
-        results_inner = results_inner.child(
-            div()
-                .id(("srch-hit", i))
-                .flex_none()
-                .w_full()
-                .p(px(8.0))
-                .rounded(px(7.0))
-                .bg(with_alpha(rth.page(), 0.55))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(with_alpha(rth.accent(), 0.14)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.jump_reader_chapter(target_ch, true, cx);
-                    cx.notify();
-                }))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .w_full()
-                        .text_size(gpui::rems(11.0 / 16.0))
-                        .line_height(gpui::rems(1.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rth.accent())
-                        .truncate()
-                        .child(hit.chapter_label.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(gpui::rems(12.5 / 16.0))
-                        .line_height(gpui::rems(18.0 / 16.0))
-                        .text_color(rth.text())
-                        .child(hit.snippet.clone()),
-                ),
-        );
-    }
+    let cjk_ui_font = (!open.korean)
+        .then(|| app.chinese_ui_font_family())
+        .flatten();
 
-    let results = div()
-        .id("reader-search-results")
-        .max_h(px(320.0))
+    let body: AnyElement = if hit_count > 0 {
+        let ent = cx.entity().clone();
+        let accent = rth.accent();
+        let text_col = rth.text();
+        let muted_col = rth.muted();
+        let page_col = rth.page();
+        let border_col = rth.border();
+        let hover_bg = with_alpha(accent, 0.14);
+        let active_bg = with_alpha(accent, if rth.dark { 0.20 } else { 0.15 });
+        let active_border = with_alpha(accent, 0.55);
+        let idle_bg = with_alpha(page_col, 0.58);
+        let idle_border = with_alpha(border_col, 0.55);
+        let match_hl_bg = with_alpha(hex(rth.orange), if rth.dark { 0.36 } else { 0.34 });
+        let font_opt = cjk_ui_font.clone();
+
+        gpui::uniform_list("reader-search-results", hit_count, move |range, _win, _cx| {
+            let mut rows = Vec::with_capacity(range.len());
+            for i in range {
+                let hit = &hits_arc[i];
+                let is_active = active_hit == Some(i);
+                let ent_click = ent.clone();
+                let font_row = font_opt.clone();
+                let snippet_text = if hit.snippet_match_range.start < hit.snippet_match_range.end
+                    && hit.snippet_match_range.end <= hit.snippet.len()
+                    && hit.snippet.is_char_boundary(hit.snippet_match_range.start)
+                    && hit.snippet.is_char_boundary(hit.snippet_match_range.end)
+                {
+                    StyledText::new(SharedString::from(hit.snippet.clone())).with_highlights(vec![
+                        (
+                            hit.snippet_match_range.clone(),
+                            HighlightStyle {
+                                background_color: Some(match_hl_bg),
+                                color: Some(text_col),
+                                font_weight: Some(FontWeight::SEMIBOLD),
+                                ..Default::default()
+                            },
+                        ),
+                    ])
+                } else {
+                    StyledText::new(SharedString::from(hit.snippet.clone()))
+                };
+
+                rows.push(
+                    div().w_full().h(px(76.0)).px(px(10.0)).py(px(3.0)).child(
+                        div()
+                            .id(("srch-hit", i))
+                            .size_full()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(8.0))
+                            .overflow_hidden()
+                            .bg(if is_active { active_bg } else { idle_bg })
+                            .border_1()
+                            .border_color(if is_active {
+                                active_border
+                            } else {
+                                idle_border
+                            })
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(move |_, _, cx| {
+                                ent_click.update(cx, |this, cx| {
+                                    this.jump_to_search_hit(i, cx);
+                                });
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .when_some(font_row.clone(), |d, f| d.font_family(f))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .line_height(gpui::rems(14.0 / 16.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(accent)
+                                            .truncate()
+                                            .child(hit.chapter_label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(gpui::rems(10.5 / 16.0))
+                                            .line_height(gpui::rems(14.0 / 16.0))
+                                            .text_color(if is_active { accent } else { muted_col })
+                                            .child(format!("#{}", fmt_int((i + 1) as u64))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .when_some(font_row, |d, f| d.font_family(f))
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .text_size(gpui::rems(12.5 / 16.0))
+                                    .line_height(gpui::rems(18.0 / 16.0))
+                                    .text_color(text_col)
+                                    .child(snippet_text),
+                            ),
+                    ),
+                );
+            }
+            rows
+        })
+        .track_scroll(app.reader_search_scroll.clone())
+        .flex_1()
+        .min_h_0()
         .w_full()
-        .overflow_y_scroll()
-        .child(results_inner);
+        .py(px(8.0))
+        .into_any_element()
+    } else {
+        let msg = if searching {
+            "Searching book…"
+        } else if has_query {
+            "No matches found in this book."
+        } else {
+            "Search across every chapter in this book. Simplified and Traditional characters match automatically."
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(20.0))
+            .py(px(28.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.0))
+            .child(icon(Icon::MagnifyingGlass, 22.0, false, rth.muted()))
+            .child(
+                div()
+                    .text_center()
+                    .text_size(gpui::rems(12.5 / 16.0))
+                    .line_height(gpui::rems(19.0 / 16.0))
+                    .text_color(rth.muted())
+                    .child(msg),
+            )
+            .into_any_element()
+    };
+
+    let nav_hover = with_alpha(rth.muted(), 0.16);
+    let nav_btn = |id: &'static str, ic: Icon, tip_text: &'static str, delta: isize| {
+        div()
+            .id(id)
+            .w(app_th.sz(26.0))
+            .h(app_th.sz(26.0))
+            .rounded(px(6.0))
+            .bg(rth.desk())
+            .border_1()
+            .border_color(rth.border())
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(hit_count > 0, |d| {
+                d.cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(nav_hover))
+                    .tooltip(tip(tip_text, app_th.dark))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.step_reader_search_hit(delta, cx);
+                    }))
+            })
+            .when(hit_count == 0, |d| d.opacity(0.35))
+            .child(icon(ic, 12.5, false, rth.subtle()))
+    };
 
     div()
-        .id("reader-search-pop")
+        .id("reader-search-drawer")
         .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .absolute()
-        .top(app_th.sz(52.0))
-        .right(px(14.0))
-        .w(app_th.sz(360.0))
+        .top(app_th.sz(44.0))
+        .bottom(app_th.sz(32.0))
+        .right_0()
+        .w(px(drawer_w))
         .max_w_full()
-        .p(px(14.0))
-        .rounded(px(12.0))
         .bg(rth.bar())
-        .border_1()
+        .border_l_1()
         .border_color(rth.border())
-        .shadow(app_th.popover_shadow())
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0.0, 0.0, 0.0, if rth.dark { 0.42 } else { 0.14 }),
+            offset: gpui::point(px(-6.0), px(0.0)),
+            blur_radius: px(24.0),
+            spread_radius: px(0.0),
+        }])
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(
             div()
+                .flex_none()
+                .px(px(14.0))
+                .py(px(12.0))
+                .border_b_1()
+                .border_color(rth.border())
                 .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().flex_1().min_w_0().child(input_el))
+                .flex_col()
+                .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(gpui::rems(11.5 / 16.0))
-                        .text_color(rth.muted())
-                        .child(format!("{hit_count} hits")),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(13.5 / 16.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rth.text())
+                                        .child("Search"),
+                                )
+                                .when(!count_label.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(7.0))
+                                            .py(px(2.0))
+                                            .rounded_full()
+                                            .bg(with_alpha(rth.accent(), 0.14))
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rth.accent())
+                                            .child(count_label),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(nav_btn(
+                                    "search-hit-prev",
+                                    Icon::CaretUp,
+                                    "Previous match (Shift+Enter)",
+                                    -1,
+                                ))
+                                .child(nav_btn(
+                                    "search-hit-next",
+                                    Icon::CaretDown,
+                                    "Next match (Enter)",
+                                    1,
+                                ))
+                                .child(
+                                    div()
+                                        .id("search-pop-close")
+                                        .w(app_th.sz(26.0))
+                                        .h(app_th.sz(26.0))
+                                        .rounded(px(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(move |s| s.bg(nav_hover))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reader_search_open = false;
+                                            this.focus_handle.focus(window);
+                                            cx.notify();
+                                        }))
+                                        .child(icon(Icon::X, 15.0, false, rth.subtle())),
+                                ),
+                        ),
                 )
-                .child(
-                    div()
-                        .id("search-pop-close")
-                        .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.reader_search_open = false;
-                            this.focus_handle.focus(window);
-                            cx.notify();
-                        }))
-                        .child(icon(Icon::X, 14.0, false, rth.subtle())),
-                ),
+                .child(div().w_full().min_w_0().child(input_el)),
         )
-        .when(hit_count > 0, |d| d.child(results))
-        .with_animation("search-pop", motion::snappy(reduce), |el, t| el.opacity(t))
+        .child(body)
+        .with_animation(
+            ("search-drawer-slide", app.reader_search_open as usize),
+            motion::editorial(reduce),
+            move |el, t| {
+                let dx = if reduce { 0.0 } else { (1.0 - t) * drawer_w };
+                el.opacity(t).mr(px(-dx))
+            },
+        )
 }
 
 fn render_stats_popover(
@@ -4517,7 +4991,19 @@ fn render_stats_popover(
         .map(|g| g.minutes)
         .unwrap_or(30)
         .max(1);
-    let total_today_secs = today.read_secs + app.reader_timer.active_secs;
+    let goal_listening = app.store.summary.goal_listening;
+    let base_today_secs = if goal_listening {
+        today.read_secs + today.listen_secs
+    } else {
+        today.read_secs
+    };
+    let live_unflushed_secs = app.reader_timer.unflushed_read_secs()
+        + if goal_listening {
+            (app.reader_timer.listen_secs - app.reader_timer.flushed_totals.listen_secs).max(0.0)
+        } else {
+            0.0
+        };
+    let total_today_secs = base_today_secs + live_unflushed_secs;
     let frac = (total_today_secs as f32 / (goal_mins as f32 * 60.0)).clamp(0.0, 1.0);
     let paused = app.reader_timer.paused;
     let idle_paused = app.reader_timer.idle_paused;
@@ -4528,7 +5014,7 @@ fn render_stats_popover(
             st.settings.day_start_hour,
         )
     });
-    let has_session = app.reader_timer.active_secs >= 1.0 || app.reader_timer.chars_read > 0;
+    let has_session = app.reader_timer.has_session_data();
 
     div()
         .id("reader-stats-pop")
@@ -4586,8 +5072,7 @@ fn render_stats_popover(
                                 .tooltip(tip("Discard this session without saving it", app_th.dark))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.reader_timer.discard();
-                                        this.push_toast("Session discarded", cx);
+                                        this.discard_reading_session(cx);
                                     },
                                 )),
                             )
@@ -4660,17 +5145,25 @@ fn render_stats_popover(
                                 .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(rth.subtle())
                                 .child({
+                                    let speed_audio = app.store.summary.speed_audio;
+                                    let eff_secs = if goal_listening {
+                                        app.reader_timer.active_secs + app.reader_timer.listen_secs
+                                    } else {
+                                        app.reader_timer.active_secs
+                                    };
+                                    let eff_chars = if goal_listening {
+                                        app.reader_timer.chars_read + app.reader_timer.listen_chars
+                                    } else {
+                                        app.reader_timer.chars_read
+                                    };
                                     let mut parts = vec![format!(
                                         "Session: {}",
-                                        fmt_duration(app.reader_timer.active_secs)
+                                        fmt_duration(eff_secs)
                                     )];
-                                    if app.reader_timer.chars_read > 0 {
-                                        parts.push(format!(
-                                            "{} ch",
-                                            fmt_int(app.reader_timer.chars_read)
-                                        ));
+                                    if eff_chars > 0 {
+                                        parts.push(format!("{} ch", fmt_int(eff_chars)));
                                     }
-                                    if let Some(spd) = app.reader_timer.cpm() {
+                                    if let Some(spd) = app.reader_timer.cpm_for(speed_audio) {
                                         parts.push(format!("{} cpm", fmt_int(spd.round() as u64)));
                                     }
                                     parts.join(" · ")
