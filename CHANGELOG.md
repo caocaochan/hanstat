@@ -16,7 +16,7 @@
 ### Fixed
 
 - **Zero-data-loss sync hardening.** Replaced Android `CONFLICT_REPLACE` session merging with monotonic `max`/`min` merge so desktop syncs never wipe Android `page_turns` or shrink session totals; unified desktop/Android TTS clip hashing (`\u{1}` separator with transparent legacy fallback); added 32-revision `Place.history` ancestor chains and revision acknowledgment on both LAN and Dropbox to eliminate false position conflicts after offline moves; added per-category LWW timestamps (`updated_at`) for scalar settings; added LWW + unlink tombstones for LastingTales sync; and fixed the desktop Dropbox conflict dialog chapter off-by-one display.
-- **macOS 15+ system CJK font resolution.** Probed CoreText family names via `font_id` instead of feeding multi-face `.ttc`/`.otc` system collections into GPUI `add_fonts`.
+- **macOS 15+ system CJK font resolution.** Probed CoreText family names via `resolve_font` instead of feeding multi-face `.ttc`/`.otc` system collections into GPUI `add_fonts`.
 
 ## [2026.12.11.00] - 2026-12-11
 

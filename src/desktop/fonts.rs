@@ -160,15 +160,23 @@ pub fn finalize_scanned_fonts(
         .iter()
         .map(|n| (n.to_lowercase(), n.clone()))
         .collect();
+    #[cfg(target_os = "macos")]
+    let (macos_ts, macos_fallback_id, app_fonts_dir) = {
+        let ts = cx.text_system();
+        let fallback_id = ts.resolve_font(&gpui::font("__hanstat_nonexistent_probe__"));
+        (ts, fallback_id, hanstat::models::app_dir().join("fonts"))
+    };
     for fam in &mut families {
         fam.gpui_family = match_gpui_name(fam, &gpui_lookup);
         // On macOS 15+ (Sequoia/Tahoe), system CJK families like `PingFang SC`
         // may be omitted from `all_font_names()` yet still resolve cleanly via
-        // CoreText `select_family_by_name`. Probe `font_id` so we never feed
-        // system `.ttc` files into `add_fonts` (which hardcodes collection index 0).
+        // CoreText `select_family_by_name`. Probe `resolve_font` (against a
+        // guaranteed-missing fallback sentinel) so we never feed system `.ttc`
+        // files into `add_fonts` (which hardcodes collection index 0). Skip
+        // families residing solely in `app_dir()/fonts` so we don't query
+        // CoreText for app-downloaded fonts.
         #[cfg(target_os = "macos")]
-        if fam.gpui_family.is_none() {
-            let ts = cx.text_system();
+        if fam.gpui_family.is_none() && fam.paths.iter().any(|p| !p.starts_with(&app_fonts_dir)) {
             for candidate in [
                 Some(fam.name.as_str()),
                 fam.legacy_name.as_deref(),
@@ -177,7 +185,7 @@ pub fn finalize_scanned_fonts(
             .into_iter()
             .flatten()
             {
-                if ts.font_id(&gpui::font(candidate.to_owned())).is_ok() {
+                if probe_gpui_family(macos_ts, candidate, macos_fallback_id) {
                     fam.gpui_family = Some(candidate.to_owned());
                     break;
                 }
@@ -186,6 +194,17 @@ pub fn finalize_scanned_fonts(
     }
     sort_reader_fonts(&mut families);
     families
+}
+
+/// Probe whether GPUI's `TextSystem` resolves `family` natively (without
+/// falling back to `fallback_id`). Uses `FontStyle::Oblique` so a miss never
+/// poisons `TextSystem`'s negative cache for regular-style fonts loaded later
+/// via `add_fonts`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn probe_gpui_family(ts: &gpui::TextSystem, family: &str, fallback_id: gpui::FontId) -> bool {
+    let mut probe = gpui::font(family.to_owned());
+    probe.style = gpui::FontStyle::Oblique;
+    ts.resolve_font(&probe) != fallback_id
 }
 
 /// Scan system + user font folders for Chinese and Korean fonts only, keeping
@@ -498,7 +517,7 @@ pub fn resolve_chinese_ui_font(
                 return Some(found.render_family().to_owned());
             }
         }
-        return Some(FONT_LITERARY.to_owned());
+        Some(FONT_LITERARY.to_owned())
     }
     #[cfg(not(target_os = "macos"))]
     {

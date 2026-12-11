@@ -116,7 +116,7 @@ pub fn popup_body_fallbacks(korean: bool) -> gpui::FontFallbacks {
 /// instead of creating corrupted `CGFont`-roundtripped faces inside
 /// `id_for_native_font` (which causes shifted/garbled CJK glyphs on `.ttc`
 /// fonts like `PingFang.ttc` / `PingFangUI.ttc` on macOS).
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn warm_macos_cjk_fonts(cx: &App) {
     let ts = cx.text_system();
     for family in [
@@ -126,7 +126,7 @@ pub fn warm_macos_cjk_fonts(cx: &App) {
         "Apple SD Gothic Neo",
         "Songti SC",
     ] {
-        let _ = ts.font_id(&gpui::font(family));
+        let _ = ts.resolve_font(&gpui::font(family));
     }
 }
 
