@@ -2131,6 +2131,7 @@ fn render_settings_dictionary(
         .collect();
     let busy_updating = !app.dict_updating_ids.is_empty();
     let checking_updates = app.dict_checking_updates;
+    let busy = app.dict_importing || checking_updates || busy_updating;
 
     let mut header_actions = div()
         .flex()
@@ -2143,14 +2144,34 @@ fn render_settings_dictionary(
                 "Import .zip…",
                 Some(Icon::Download),
                 ButtonVariant::Primary,
-                false,
+                busy,
                 th,
             )
             .h(th.sz(26.0))
             .px(px(10.0))
             .text_size(th.sz(11.5))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.import_yomitan_zip_dialog(cx);
+                this.import_yomitan_dialog(false, cx);
+            })),
+        )
+        .child(
+            button(
+                "btn-dict-import-collection",
+                "Import collection…",
+                Some(Icon::Download),
+                ButtonVariant::Secondary,
+                busy,
+                th,
+            )
+            .h(th.sz(26.0))
+            .px(px(10.0))
+            .text_size(th.sz(11.5))
+            .tooltip(tip(
+                "Add missing dictionaries from Yomitan → Settings → Backup → Export Dictionary Collection (.json). Already installed dictionaries are skipped.",
+                th.dark,
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.import_yomitan_dialog(true, cx);
             })),
         )
         .child(
@@ -2163,7 +2184,7 @@ fn render_settings_dictionary(
                 },
                 Some(Icon::ArrowClockwise),
                 ButtonVariant::Secondary,
-                dicts.is_empty() || checking_updates || busy_updating,
+                dicts.is_empty() || busy,
                 th,
             )
             .h(th.sz(26.0))
@@ -2190,7 +2211,7 @@ fn render_settings_dictionary(
                 },
                 Some(Icon::Download),
                 ButtonVariant::Primary,
-                checking_updates || busy_updating,
+                busy,
                 th,
             )
             .h(th.sz(26.0))
@@ -2254,7 +2275,7 @@ fn render_settings_dictionary(
             div()
                 .text_size(th.sz(12.5))
                 .text_color(th.subtext1)
-                .child("No dictionaries imported yet. Import any Yomitan .zip dictionary above."),
+                .child("Import a Yomitan dictionary (.zip) or a dictionary collection (.json)."),
         );
     } else {
         let zh_dicts: Vec<crate::dict_popup::DictMetaRow> =
@@ -2362,7 +2383,7 @@ fn render_settings_dictionary(
                             if is_updating { "Updating…" } else { "Update" },
                             Some(Icon::Download),
                             ButtonVariant::Primary,
-                            is_updating || checking_updates,
+                            is_updating || checking_updates || app.dict_importing,
                             th,
                         )
                         .h(th.sz(24.0))

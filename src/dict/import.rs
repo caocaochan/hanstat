@@ -1,4 +1,4 @@
-//! Importing a Yomitan dictionary zip into the files of [`super::format`].
+//! Importing Yomitan dictionary zips and [collection] exports into [`super::format`].
 //!
 //! The term and frequency banks are read in parallel, one bank per worker at
 //! a time (a bank is a few MB; a whole dictionary unzipped can be gigabytes,
@@ -21,6 +21,8 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
+
+pub mod collection;
 
 /// A bank larger than this (unzipped) is refused, as is a zip whose files
 /// add up to more than [`MAX_TOTAL`]: a guard against zip bombs. The largest
@@ -72,6 +74,10 @@ impl Index {
     pub fn parse(text: &str) -> Result<Index, String> {
         let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|e| format!("index.json: {e}"))?;
+        Self::from_value(&v)
+    }
+
+    fn from_value(v: &serde_json::Value) -> Result<Index, String> {
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
         let title = s("title")
             .filter(|t| !t.trim().is_empty())
@@ -130,31 +136,31 @@ pub fn read_index(zip_path: &Path) -> Result<Index, String> {
 
 /// A term bank row, borrowing from the bank's bytes: `[expression, reading,
 /// definitionTags, rules, score, glossary, sequence, termTags]`. The glossary
-/// stays raw JSON.
+/// stays raw JSON. The field names also accept Yomitan's IndexedDB objects.
 #[derive(Deserialize)]
 struct TermRow<'a> {
-    #[serde(borrow)]
+    #[serde(borrow, rename = "expression")]
     expr: Cow<'a, str>,
     #[serde(borrow)]
     reading: Cow<'a, str>,
-    #[serde(borrow)]
+    #[serde(borrow, rename = "definitionTags")]
     def_tags: Option<Cow<'a, str>>,
     /// Kept raw: read only for a Korean dictionary.
     #[serde(borrow)]
     rules: &'a RawValue,
     score: f64,
-    #[serde(borrow)]
+    #[serde(borrow, rename = "glossary")]
     gloss: &'a RawValue,
-    #[serde(default)]
+    #[serde(default, rename = "sequence")]
     _seq: Option<i64>,
-    #[serde(default, borrow)]
+    #[serde(default, borrow, rename = "termTags")]
     term_tags: Option<Cow<'a, str>>,
 }
 
 /// A `term_meta` row: `[expression, mode, data]`.
 #[derive(Deserialize)]
 struct MetaRow<'a> {
-    #[serde(borrow)]
+    #[serde(borrow, rename = "expression")]
     expr: Cow<'a, str>,
     #[serde(borrow)]
     mode: Cow<'a, str>,
@@ -256,21 +262,67 @@ enum Kind {
     Meta,
 }
 
-fn read_entry(
-    z: &mut zip::ZipArchive<Cursor<&[u8]>>,
-    i: usize,
-) -> Result<(String, Vec<u8>), String> {
-    let mut f = z.by_index(i).map_err(|e| e.to_string())?;
-    let name = f.name().unwrap_or_default().to_string();
-    if f.size() > MAX_BANK && name.ends_with(".json") {
-        return Err(format!(
-            "{name}: {} MB unzipped, more than a bank can be",
-            f.size() >> 20
-        ));
+#[derive(Clone)]
+enum Source<'a> {
+    Zip(zip::ZipArchive<Cursor<&'a [u8]>>),
+    Collection {
+        banks: &'a [&'a [&'a RawValue]],
+        media: &'a [&'a RawValue],
+    },
+}
+
+enum Bank<'a> {
+    Zip(Vec<u8>),
+    Collection(&'a [&'a RawValue]),
+}
+
+impl Bank<'_> {
+    fn rows<'a, T: Deserialize<'a>>(&'a self, name: &str) -> Result<Vec<T>, String> {
+        match self {
+            Self::Zip(bytes) => serde_json::from_slice(bytes),
+            Self::Collection(rows) => rows.iter().map(|r| serde_json::from_str(r.get())).collect(),
+        }
+        .map_err(|e| format!("{name}: {e}"))
     }
-    let mut b = Vec::with_capacity(f.size().min(MAX_BANK) as usize);
-    f.read_to_end(&mut b).map_err(|e| format!("{name}: {e}"))?;
-    Ok((name, b))
+}
+
+impl<'a> Source<'a> {
+    fn bank(&mut self, i: usize) -> Result<(String, Bank<'a>), String> {
+        let z = match self {
+            Self::Zip(z) => z,
+            Self::Collection { banks, .. } => {
+                return Ok((format!("collection_{}", i + 1), Bank::Collection(banks[i])));
+            }
+        };
+        let mut f = z.by_index(i).map_err(|e| e.to_string())?;
+        let name = f.name().unwrap_or_default().to_string();
+        if f.size() > MAX_BANK && name.ends_with(".json") {
+            return Err(format!(
+                "{name}: {} MB unzipped, more than a bank can be",
+                f.size() >> 20
+            ));
+        }
+        let mut b = Vec::with_capacity(f.size().min(MAX_BANK) as usize);
+        f.read_to_end(&mut b).map_err(|e| format!("{name}: {e}"))?;
+        Ok((name, Bank::Zip(b)))
+    }
+
+    fn media(&mut self, i: usize, b: &mut Vec<u8>) -> Result<Option<String>, String> {
+        b.clear();
+        match self {
+            Self::Zip(z) => {
+                let mut f = z.by_index(i).map_err(|e| e.to_string())?;
+                let name = f.name().unwrap_or_default().to_string();
+                if f.size() > MAX_BANK {
+                    return Ok(None);
+                }
+                b.reserve(f.size() as usize);
+                f.read_to_end(b).map_err(|e| format!("{name}: {e}"))?;
+                Ok(Some(name))
+            }
+            Self::Collection { media, .. } => collection::decode_media(media[i], b).map(Some),
+        }
+    }
 }
 
 /// A bank's number from its name (`term_bank_12.json` → 12).
@@ -285,12 +337,12 @@ fn bank_number(name: &str) -> u64 {
 
 fn term_bank(
     name: &str,
-    b: &[u8],
+    b: &Bank,
     c: &mut zstd::bulk::Compressor,
     claims: &Claims,
     korean: bool,
 ) -> Result<BankOut, String> {
-    let rows: Vec<TermRow> = serde_json::from_slice(b).map_err(|e| format!("{name}: {e}"))?;
+    let rows: Vec<TermRow> = b.rows(name)?;
     let mut o = BankOut {
         terms: Vec::with_capacity(rows.len() * 48),
         keys: Vec::with_capacity(rows.len()),
@@ -340,8 +392,8 @@ fn term_bank(
     Ok(o)
 }
 
-fn meta_bank(name: &str, b: &[u8]) -> Result<BankOut, String> {
-    let rows: Vec<MetaRow> = serde_json::from_slice(b).map_err(|e| format!("{name}: {e}"))?;
+fn meta_bank(name: &str, b: &Bank) -> Result<BankOut, String> {
+    let rows: Vec<MetaRow> = b.rows(name)?;
     let mut o = BankOut::default();
     for r in &rows {
         let (reading, value, display) = match &*r.mode {
@@ -398,9 +450,9 @@ pub fn parse_ipa(data: &str) -> Option<(String, String)> {
 /// The zstd dictionary: trained on up to 2 MB of glossaries spread through
 /// the first term bank, as hoshidicts does. Empty when there is too little to
 /// learn from (the glossaries are then compressed without one).
-fn train(name: &str, b: &[u8]) -> Result<Vec<u8>, String> {
+fn train(name: &str, b: &Bank) -> Result<Vec<u8>, String> {
     const MAX: usize = 2 << 20;
-    let rows: Vec<TermRow> = serde_json::from_slice(b).map_err(|e| format!("{name}: {e}"))?;
+    let rows: Vec<TermRow> = b.rows(name)?;
     let total: usize = rows.iter().map(|r| r.gloss.get().len()).sum();
     let step = (total / MAX).max(1);
     let mut samples: Vec<&[u8]> = Vec::new();
@@ -476,8 +528,6 @@ pub fn import(
     progress: &Progress,
     cancel: &AtomicBool,
 ) -> Result<Meta, String> {
-    let _ = std::fs::remove_dir_all(out);
-    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let file = std::fs::File::open(zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
     let file_meta = file.metadata().map_err(|e| e.to_string())?;
     // Safety: the zip is only read; a zip changed by another program while it
@@ -537,9 +587,49 @@ pub fn import(
             total_size >> 30
         ));
     }
+    build(
+        Dictionary {
+            index: &index,
+            styles,
+            source: Source::Zip(z),
+            banks,
+            media,
+            zip_size: Some(file_meta.len()),
+        },
+        out,
+        progress,
+        cancel,
+    )
+}
+
+struct Dictionary<'a> {
+    index: &'a Index,
+    styles: String,
+    source: Source<'a>,
+    banks: Vec<(usize, Kind)>,
+    media: Vec<usize>,
+    zip_size: Option<u64>,
+}
+
+fn build(
+    dict: Dictionary,
+    out: &Path,
+    progress: &Progress,
+    cancel: &AtomicBool,
+) -> Result<Meta, String> {
+    let Dictionary {
+        index,
+        styles,
+        mut source,
+        banks,
+        media,
+        zip_size,
+    } = dict;
     if banks.is_empty() {
         return Err(format!("{}: no term or frequency banks", index.title));
     }
+    let _ = std::fs::remove_dir_all(out);
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     progress.total.store(banks.len(), Relaxed);
     progress.done.store(0, Relaxed);
 
@@ -547,7 +637,7 @@ pub fn import(
     let t0 = std::time::Instant::now();
     let zdict = match banks.iter().find(|b| matches!(b.1, Kind::Term)) {
         Some(&(i, _)) => {
-            let (name, b) = read_entry(&mut z, i)?;
+            let (name, b) = source.bank(i)?;
             train(&name, &b)?
         }
         None => Vec::new(),
@@ -589,22 +679,22 @@ pub fn import(
     let mut failed: Option<String> = None;
     let mut n_pron = 0u64;
     std::thread::scope(|s| {
-        let (z, zdict, claims, stop) = (z.clone(), &zdict, &claims, &stop);
+        let (source, zdict, claims, stop) = (source.clone(), &zdict, &claims, &stop);
         let pool = &pool;
         s.spawn(move || {
             pool.install(|| {
                 banks.par_iter().for_each_init(
                     || {
                         (
-                            z.clone(),
+                            source.clone(),
                             zstd::bulk::Compressor::with_dictionary(3, zdict).expect("zstd"),
                         )
                     },
-                    |(z, c), (i, kind)| {
+                    |(source, c), (i, kind)| {
                         if stop.load(Relaxed) || cancel.load(Relaxed) {
                             return;
                         }
-                        let r = read_entry(z, *i).and_then(|(name, b)| match kind {
+                        let r = source.bank(*i).and_then(|(name, b)| match kind {
                             Kind::Term => term_bank(&name, &b, c, claims, korean),
                             Kind::Meta => meta_bank(&name, &b),
                         });
@@ -734,14 +824,9 @@ pub fn import(
             if cancel.load(Relaxed) {
                 return Err("cancelled".into());
             }
-            let mut f = z.by_index(i).map_err(|e| e.to_string())?;
-            let name = f.name().unwrap_or_default().to_string();
-            if f.size() > MAX_BANK {
+            let Some(name) = source.media(i, &mut b)? else {
                 continue;
-            }
-            b.clear();
-            b.reserve(f.size() as usize);
-            f.read_to_end(&mut b).map_err(|e| format!("{name}: {e}"))?;
+            };
             bin.write_all(&b).map_err(|e| e.to_string())?;
             idx.insert(name, (off, b.len() as u64));
             off += b.len() as u64;
@@ -764,9 +849,7 @@ pub fn import(
             t0.elapsed() - t_index
         );
     }
-    meta.source = Some(SourceZip {
-        size: file_meta.len(),
-    });
+    meta.source = zip_size.map(|size| SourceZip { size });
     meta.bytes = std::fs::read_dir(out)
         .map(|d| {
             d.filter_map(|e| e.ok()?.metadata().ok())

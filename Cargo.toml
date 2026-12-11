@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1211.8"
+version = "2026.1211.9"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -28,6 +28,8 @@ lastingtales = []
 
 [dependencies]
 aho-corasick = "1.1.5"
+async-channel = "2.5"
+base64 = "0.22.1"
 chardetng = "1.0.0"
 # Reader read-aloud (src/reader/tts): sound output and MP3 decoding.
 cpal = "0.18.2"
@@ -97,7 +99,6 @@ zbus = { version = "6.5.0", default-features = false, features = ["default-rt", 
 # src/jjwxc/web_gtk.rs: the JJWXC page helper (WebKitGTK 6.0, GTK 4); its
 # stdin thread hands commands to the GTK loop over async-channel. gtk4 is
 # only here for v4_10: webkit6 names gtk::Accessible without asking for it.
-async-channel = "2.5"
 gtk4 = { version = "0.11.5", features = ["v4_10"] }
 webkit6 = "0.6.1"
 

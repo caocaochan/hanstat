@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.11.09] - 2026-12-11
+
+### Added
+
+- **Import Yomitan dictionary collections on desktop.** In Yomitan, choose **Settings → Backup → Export Dictionary Collection**. In 夜读, choose **Settings → Dictionary → Import collection…** or drop the exported JSON onto the window. The importer adds terms, frequencies, IPA pronunciations, styles and images. It skips dictionaries that match an installed title or update URL, preserving your existing order and settings.
+- **Background import with progress and a results summary.** Large collections are parsed in parallel. In a local release build on a Ryzen 9 5900X, a simulated 10.43 GB collection of 33 dictionaries imported in a median of 9.67 seconds across three warm-cache runs.
+
 ## [2026.12.11.08] - 2026-12-11
 
 ### Added

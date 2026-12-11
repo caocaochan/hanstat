@@ -3302,11 +3302,12 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1211.8"
+version = "2026.1211.9"
 dependencies = [
  "ab_glyph",
  "aho-corasick",
  "async-channel 2.5.0",
+ "base64 0.22.1",
  "chardetng",
  "cpal",
  "ego-tree",

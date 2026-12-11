@@ -1,0 +1,40 @@
+{
+  "formatName": "dexie",
+  "formatVersion": 1,
+  "data": {
+    "databaseName": "dict",
+    "databaseVersion": 6,
+    "tables": [
+      {"name":"dictionaries","schema":"++,title,version","rowCount":4},
+      {"name":"kanji","schema":"++,dictionary,character","rowCount":1},
+      {"name":"kanjiMeta","schema":"++,dictionary,character","rowCount":0},
+      {"name":"media","schema":"++id,dictionary,path","rowCount":1},
+      {"name":"tagMeta","schema":"++,dictionary,name","rowCount":0},
+      {"name":"termMeta","schema":"++,dictionary,expression","rowCount":2},
+      {"name":"terms","schema":"++id,dictionary,expression,reading,sequence,expressionReverse,readingReverse","rowCount":1}
+    ],
+    "data": [
+      {"tableName":"dictionaries","inbound":false,"rows":[
+        {"$":[1,{"title":"Words","revision":"2","version":3,"sourceLanguage":"zh","isUpdatable":true,"indexUrl":"https://example.org/i.json","downloadUrl":"https://example.org/d.zip","styles":"[data-sc-x] { color: red; }","importSuccess":true}],"$types":{"$":{"":"arrayNonindexKeys"}}},
+        {"$":[2,{"title":"Ranks","version":3,"revision":"4","frequencyMode":"rank-based"}],"$types":{"$":{"":"arrayNonindexKeys"}}},
+        {"$":[3,{"title":"IPA","version":3,"revision":"1","sourceLanguage":"ko"}],"$types":{"$":{"":"arrayNonindexKeys"}}},
+        {"$":[4,{"title":"Characters","version":3,"revision":"1"}],"$types":{"$":{"":"arrayNonindexKeys"}}}
+      ]},
+      {"tableName":"kanji","inbound":false,"rows":[
+        {"$":[1,{"character":"说","dictionary":"Characters","onyomi":"","kunyomi":"","tags":"","meanings":["speak"],"stats":{}}],"$types":{"$":{"":"arrayNonindexKeys","1.meanings":"arrayNonindexKeys"}}}
+      ]},
+      {"tableName":"kanjiMeta","inbound":false,"rows":[]},
+      {"tableName":"media","inbound":true,"rows":[
+        {"dictionary":"Words","path":"img/a.png","mediaType":"image/png","width":1,"height":1,"content":"iVBORw==","id":1,"$types":{"content":"arraybuffer"}}
+      ]},
+      {"tableName":"tagMeta","inbound":false,"rows":[]},
+      {"tableName":"termMeta","inbound":false,"rows":[
+        {"$":[1,{"expression":"说话","mode":"freq","data":{"reading":"shuō huà","frequency":{"value":194,"displayValue":"194★"}},"dictionary":"Ranks"}],"$types":{"$":{"":"arrayNonindexKeys"}}},
+        {"$":[2,{"expression":"국물","mode":"ipa","data":{"reading":"국물","transcriptions":[{"ipa":"궁물"}]},"dictionary":"IPA"}],"$types":{"$":{"":"arrayNonindexKeys","1.data.transcriptions":"arrayNonindexKeys"}}}
+      ]},
+      {"tableName":"terms","inbound":true,"rows":[
+        {"expression":"说话","reading":"shuō huà","definitionTags":"v","rules":"","score":1,"glossary":["to speak",{"type":"structured-content","content":[{"tag":"img","path":"img/a.png","width":1,"height":1}]}],"sequence":1,"termTags":"common","dictionary":"Words","id":1,"$types":{"glossary":"arrayNonindexKeys","glossary.1.content":"arrayNonindexKeys"}}
+      ]}
+    ]
+  }
+}

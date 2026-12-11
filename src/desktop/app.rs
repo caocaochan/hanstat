@@ -653,6 +653,7 @@ pub struct YeduApp {
     pub dict_popup_view: Entity<crate::views::reader::DictPopupOverlay>,
     pub reader_hover_targets: crate::views::reader::ReaderModifierLookupTargets,
     pub dict_checking_updates: bool,
+    pub dict_importing: bool,
     pub dict_updating_ids: HashSet<String>,
     pub dict_update_status: Option<String>,
     pub active_lookup: Option<ActiveLookup>,
@@ -1652,6 +1653,7 @@ impl YeduApp {
             dict_popup_view,
             reader_hover_targets: crate::views::reader::ReaderModifierLookupTargets::default(),
             dict_checking_updates: false,
+            dict_importing: false,
             dict_updating_ids: HashSet::new(),
             dict_update_status: None,
             active_lookup: None,
@@ -6603,36 +6605,94 @@ impl YeduApp {
         .detach();
     }
 
-    pub fn import_yomitan_zip_dialog(&mut self, cx: &mut Context<Self>) {
+    pub fn import_yomitan_dialog(&mut self, collection: bool, cx: &mut Context<Self>) {
+        if self.dict_importing || self.dict_checking_updates || !self.dict_updating_ids.is_empty() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
-            let picked = rfd::AsyncFileDialog::new()
-                .add_filter("Yomitan Dictionary (.zip)", &["zip"])
-                .pick_file()
-                .await;
-            let Some(handle) = picked else {
-                return;
+            let dialog = rfd::AsyncFileDialog::new();
+            let dialog = if collection {
+                dialog.add_filter("Yomitan Dictionary Collection (.json)", &["json"])
+            } else {
+                dialog.add_filter("Yomitan Dictionary (.zip)", &["zip"])
             };
-            let zip_path = handle.path().to_path_buf();
-            let _ = this.update(cx, |app, cx| {
-                app.push_toast("Importing Yomitan dictionary…", cx);
+            if let Some(handle) = dialog.pick_file().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.import_yomitan_bg(handle.path().to_path_buf(), collection, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn import_yomitan_bg(
+        &mut self,
+        path: std::path::PathBuf,
+        collection: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dict_importing
+            || self.dict_checking_updates
+            || !self.dict_updating_ids.is_empty()
+            || self.data_dir_moving.is_some()
+        {
+            self.push_toast(
+                "Wait for the current operation to finish before importing",
+                cx,
+            );
+            return;
+        }
+        self.dict_importing = true;
+        let start = if collection {
+            "Reading Yomitan dictionary collection…"
+        } else {
+            "Importing Yomitan dictionary…"
+        };
+        self.dict_update_status = Some(start.to_owned());
+        self.push_toast(start, cx);
+        let freq_sort = self.dict_engine.config.freq_sort.clone();
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            let worker = cx.background_executor().spawn(async move {
+                let res = if collection {
+                    hanstat::dict::import::collection::import(
+                        &hanstat::dict::root(),
+                        &path,
+                        |msg| {
+                            let _ = tx.try_send(msg);
+                        },
+                    )
+                } else {
+                    import_yomitan_zip_blocking(&path)
+                };
+                let loaded = res
+                    .is_ok()
+                    .then(|| crate::dict_popup::load_dict_engine_blocking(freq_sort.as_deref()));
+                (res, loaded)
             });
-            let res = cx
-                .background_executor()
-                .spawn(async move { import_yomitan_zip_blocking(&zip_path) })
-                .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(msg) => {
-                    app.dict_engine.reload();
-                    app.push_toast(msg, cx);
+            while let Ok(msg) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.dict_update_status = Some(msg);
+                    cx.notify();
+                });
+            }
+            let (res, loaded) = worker.await;
+            let _ = this.update(cx, |app, cx| {
+                app.dict_importing = false;
+                if let Some(loaded) = loaded {
+                    app.dict_engine.install_loaded(loaded);
+                    app.notify_dict_popup(cx);
                 }
-                Err(e) => app.push_toast(format!("Import failed: {e}"), cx),
+                let msg = res.unwrap_or_else(|e| format!("Import failed: {e}"));
+                app.dict_update_status = Some(msg.clone());
+                app.push_toast(msg, cx);
             });
         })
         .detach();
     }
 
     pub fn check_dict_updates_bg(&mut self, cx: &mut Context<Self>) {
-        if self.dict_checking_updates || !self.dict_updating_ids.is_empty() {
+        if self.dict_importing || self.dict_checking_updates || !self.dict_updating_ids.is_empty() {
             return;
         }
         let dicts = self.dict_engine.list_dicts_meta();
@@ -6716,7 +6776,7 @@ impl YeduApp {
         items: Vec<(String, String, String, String)>,
         cx: &mut Context<Self>,
     ) {
-        if self.dict_checking_updates {
+        if self.dict_importing || self.dict_checking_updates {
             return;
         }
         let queued: Vec<(String, String, String, String)> = items
@@ -6932,8 +6992,11 @@ impl YeduApp {
             Some("Wait for book analysis to finish before moving the data folder.")
         } else if self.style_rater.is_some() {
             Some("Wait for writing-style rating to finish before moving the data folder.")
-        } else if self.dict_checking_updates || !self.dict_updating_ids.is_empty() {
-            Some("Wait for dictionary updates to finish before moving the data folder.")
+        } else if self.dict_importing
+            || self.dict_checking_updates
+            || !self.dict_updating_ids.is_empty()
+        {
+            Some("Wait for dictionary imports and updates to finish before moving the data folder.")
         } else if self.vd_busy {
             Some("Wait for voice synthesis to finish before moving the data folder.")
         } else if self.update_installing {
@@ -9412,23 +9475,8 @@ impl YeduApp {
                 })
                 .detach();
             }
-            "zip" => {
-                self.push_toast("Importing dropped Yomitan dictionary…", cx);
-                cx.spawn(async move |this, cx| {
-                    let res = cx
-                        .background_executor()
-                        .spawn(async move { import_yomitan_zip_blocking(&path) })
-                        .await;
-                    let _ = this.update(cx, |app, cx| match res {
-                        Ok(msg) => {
-                            app.dict_engine.reload();
-                            app.push_toast(msg, cx);
-                        }
-                        Err(e) => app.push_toast(format!("Import failed: {e}"), cx),
-                    });
-                })
-                .detach();
-            }
+            "zip" => self.import_yomitan_bg(path, false, cx),
+            "json" => self.import_yomitan_bg(path, true, cx),
             "hbook" => {
                 let Ok(file) = std::fs::File::open(&path) else {
                     self.push_toast("Cannot open dropped .hbook file", cx);
@@ -9473,7 +9521,10 @@ impl YeduApp {
                     self.push_toast(format!("Imported .hbook “{stem}”"), cx);
                 }
             }
-            _ => self.push_toast("Drop an .epub, .txt, .hbook, or Yomitan .zip file", cx),
+            _ => self.push_toast(
+                "Drop an .epub, .txt, .hbook, Yomitan .zip or collection .json",
+                cx,
+            ),
         }
     }
 
