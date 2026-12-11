@@ -96,7 +96,8 @@ internal fun HomeScreen(
     onToggleRead: ((ImportedBook) -> Unit)? = null,
     onHideRecent: ((String) -> Unit)? = null,
     onResetBookData: ((ImportedBook) -> Unit)? = null,
-    onDeleteBook: ((ImportedBook) -> Unit)? = null,
+    onDeleteBook: ((ImportedBook, Boolean) -> Unit)? = null,
+    syncActive: Boolean = false,
     lastingTalesSummary: (String) -> String? = { null },
     onOpenLastingTales: ((ImportedBook) -> Unit)? = null,
 ) {
@@ -305,10 +306,14 @@ internal fun HomeScreen(
     }
 
     confirmResetBook?.let { target ->
+        val resetBody = buildString {
+            append("Clears saved reading position, reading time, and characters read for “${target.title}”. The book file stays in your library.")
+            if (syncActive) append(" This will also reset it on synced devices.")
+        }
         AlertDialog(
             onDismissRequest = { confirmResetBook = null },
             title = { Text("Reset reading data?") },
-            text = { Text("Clears saved reading position, reading time, and characters read for “${target.title}”. The book file stays in your library.") },
+            text = { Text(resetBody) },
             confirmButton = {
                 TextButton(onClick = {
                     val b = target
@@ -321,19 +326,129 @@ internal fun HomeScreen(
     }
 
     confirmDeleteBook?.let { target ->
-        AlertDialog(
-            onDismissRequest = { confirmDeleteBook = null },
-            title = { Text("Delete book?") },
-            text = { Text("Are you sure you want to delete “${target.title}” from your library? Reading history totals stay intact.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val b = target
-                    confirmDeleteBook = null
-                    onDeleteBook?.invoke(b)
-                }) { Text("Delete", color = LocalYedu.current.red) }
+        AdaptiveDeleteBooksDialog(
+            titles = listOf(target.title),
+            syncActive = syncActive,
+            onDismiss = { confirmDeleteBook = null },
+            onConfirm = { deleteAllDevices ->
+                val b = target
+                confirmDeleteBook = null
+                onDeleteBook?.invoke(b, deleteAllDevices)
             },
-            dismissButton = { TextButton(onClick = { confirmDeleteBook = null }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+internal fun AdaptiveDeleteBooksDialog(
+    titles: List<String>,
+    syncActive: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (deleteAllDevices: Boolean) -> Unit,
+) {
+    val p = LocalYedu.current
+    val n = titles.size
+    var deleteAllDevices by remember(titles, syncActive) { mutableStateOf(syncActive) }
+    val heading = if (n == 1) "Delete book?" else "Delete $n books?"
+    val description = if (n == 1) {
+        if (syncActive) {
+            "Choose how to remove “${titles.first()}” from your library. Reading history totals stay intact."
+        } else {
+            "Are you sure you want to delete “${titles.first()}” from your library? Reading history totals stay intact."
+        }
+    } else {
+        if (syncActive) {
+            "Choose how to remove $n selected books from your library. Reading history totals stay intact."
+        } else {
+            "Are you sure you want to delete $n selected books from your library? Reading history totals stay intact."
+        }
+    }
+    val confirmLabel = when {
+        !syncActive -> "Delete"
+        deleteAllDevices -> "Delete everywhere"
+        else -> "Remove locally"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(heading) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(description)
+                if (syncActive) {
+                    DeleteScopeOptionCard(
+                        title = "Delete on all devices",
+                        subtitle = "Removes from this device, Dropbox, and synced devices.",
+                        selected = deleteAllDevices,
+                        destructive = true,
+                        onClick = { deleteAllDevices = true },
+                    )
+                    DeleteScopeOptionCard(
+                        title = "Remove from this device only",
+                        subtitle = "Keeps copies on other devices and Dropbox; won’t auto-download here again.",
+                        selected = !deleteAllDevices,
+                        destructive = false,
+                        onClick = { deleteAllDevices = false },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(syncActive && deleteAllDevices) }) {
+                Text(confirmLabel, color = p.red)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun DeleteScopeOptionCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    destructive: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val borderColor = when {
+        selected && destructive -> p.red
+        selected -> p.accent
+        else -> p.border
+    }
+    val bgColor = when {
+        selected && destructive -> p.red.copy(alpha = 0.08f)
+        selected -> p.accent.copy(alpha = 0.08f)
+        else -> p.surface
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.RadioButton(
+            selected = selected,
+            onClick = null,
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (selected && destructive) p.red else p.text,
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.muted,
+            )
+        }
     }
 }
 
@@ -638,7 +753,8 @@ internal fun LibraryScreen(
     onImport: (() -> Unit)? = null,
     onBulkMarkRead: ((List<ImportedBook>, Boolean) -> Unit)? = null,
     onBulkResetStats: ((List<ImportedBook>) -> Unit)? = null,
-    onBulkDelete: ((List<ImportedBook>) -> Unit)? = null,
+    onBulkDelete: ((List<ImportedBook>, Boolean) -> Unit)? = null,
+    syncActive: Boolean = false,
 ) {
     val p = LocalYedu.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -993,7 +1109,14 @@ internal fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { confirmBulkReset = false },
             title = { Text("Reset reading data for ${selectedBooks.size} book${if (selectedBooks.size == 1) "" else "s"}?") },
-            text = { Text("Clears saved reading positions, time read, and characters read for the selected books. Book files stay in your library.") },
+            text = {
+                Text(
+                    buildString {
+                        append("Clears saved reading positions, time read, and characters read for the selected books. Book files stay in your library.")
+                        if (syncActive) append(" This will also reset them on synced devices.")
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     val targets = selectedBooks
@@ -1008,26 +1131,17 @@ internal fun LibraryScreen(
     }
 
     if (confirmBulkDelete && onBulkDelete != null && selectedBooks.isNotEmpty()) {
-        val n = selectedBooks.size
-        val message = if (n == 1) {
-            "Are you sure you want to delete “${selectedBooks[0].title}” from your library? Reading history totals stay intact."
-        } else {
-            "Are you sure you want to delete $n selected books from your library? Reading history totals stay intact."
-        }
-        AlertDialog(
-            onDismissRequest = { confirmBulkDelete = false },
-            title = { Text(if (n == 1) "Delete book?" else "Delete $n books?") },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = {
-                    val targets = selectedBooks
-                    confirmBulkDelete = false
-                    selecting = false
-                    selectedIds = emptyList()
-                    onBulkDelete(targets)
-                }) { Text("Delete", color = p.red) }
+        AdaptiveDeleteBooksDialog(
+            titles = selectedBooks.map { it.title },
+            syncActive = syncActive,
+            onDismiss = { confirmBulkDelete = false },
+            onConfirm = { deleteAllDevices ->
+                val targets = selectedBooks
+                confirmBulkDelete = false
+                selecting = false
+                selectedIds = emptyList()
+                onBulkDelete(targets, deleteAllDevices)
             },
-            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } },
         )
     }
 }
@@ -1127,7 +1241,8 @@ internal fun BookScreen(
     onUnmarkRead: (() -> Unit)? = null,
     onSetCustomValue: (String, String) -> Unit = { _, _ -> },
     onResetReadingData: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null,
+    onDelete: ((Boolean) -> Unit)? = null,
+    syncActive: Boolean = false,
     sourceBadge: String? = null,
     lastingTalesSummary: String? = null,
     lastingTalesActive: Boolean = false,
@@ -1403,7 +1518,14 @@ internal fun BookScreen(
         AlertDialog(
             onDismissRequest = { confirmingReset = false },
             title = { Text("Reset reading data?") },
-            text = { Text("Clears saved reading position, reading time, and characters read for “${book.title}”. The book file stays in your library.") },
+            text = {
+                Text(
+                    buildString {
+                        append("Clears saved reading position, reading time, and characters read for “${book.title}”. The book file stays in your library.")
+                        if (syncActive) append(" This will also reset it on synced devices.")
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(onClick = { confirmingReset = false; onResetReadingData() }) {
                     Text("Reset", color = p.red)
@@ -1542,17 +1664,13 @@ internal fun BookScreen(
     }
 
     if (confirmingDelete && onDelete != null) {
-        AlertDialog(
-            onDismissRequest = { confirmingDelete = false },
-            title = { Text("Delete book?") },
-            text = { Text("Are you sure you want to delete “${book.title}” from your library? Reading history totals stay intact.") },
-            confirmButton = {
-                TextButton(onClick = { confirmingDelete = false; onDelete() }) {
-                    Text("Delete", color = p.red)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmingDelete = false }) { Text("Cancel") }
+        AdaptiveDeleteBooksDialog(
+            titles = listOf(book.title),
+            syncActive = syncActive,
+            onDismiss = { confirmingDelete = false },
+            onConfirm = { deleteAllDevices ->
+                confirmingDelete = false
+                onDelete(deleteAllDevices)
             },
         )
     }

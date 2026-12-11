@@ -77,45 +77,16 @@ pub struct SavedLocalVoice {
 }
 
 pub fn load_saved_local_voices() -> Vec<SavedLocalVoice> {
-    let dir = hanstat::models::app_dir().join("voices");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let id = entry.file_name().to_string_lossy().into_owned();
-        if id.starts_with('.') {
-            continue;
-        }
-        let info_path = path.join("voice.json");
-        let Ok(raw) = std::fs::read_to_string(&info_path) else {
-            continue;
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        let name = v
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or(&id)
-            .to_owned();
-        let description = v
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        out.push(SavedLocalVoice {
-            id,
-            name,
-            description,
-        });
-    }
-    out.sort_by_key(|a| a.name.to_lowercase());
-    out
+    hanstat::tts_core::local::VoiceStore::default()
+        .list_voices()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| SavedLocalVoice {
+            id: v.id,
+            name: v.info.name,
+            description: v.info.description,
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1459,6 +1430,134 @@ pub fn delete_designed_voice_blocking(id: &str) -> Result<(), String> {
     hanstat::tts_core::local::VoiceStore::default().delete_voice(id)
 }
 
+/// Sanitize a saved voice display name into a portable `.voice` filename.
+pub fn voice_export_filename(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .take(60)
+        .map(|ch| {
+            if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches([' ', '.']);
+    if stem.is_empty() {
+        "voice.voice".into()
+    } else {
+        // The prefix also rules out Windows device names such as CON and NUL.
+        format!("voice-{stem}.voice")
+    }
+}
+
+/// Ensure a user-chosen save path ends in `.voice`, returning `(path, replace)`.
+///
+/// When the user picked an existing `.voice` path in the native Save dialog,
+/// the OS already confirmed overwrite (`replace = true`). When we append
+/// `.voice` to a stem the user typed without an extension, `replace` stays
+/// `false` so `VoiceStore::export_voice` will never silently clobber an
+/// unconfirmed sibling `.voice` file.
+pub fn normalize_voice_export_path(mut path: PathBuf) -> (PathBuf, bool) {
+    let has_ext = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("voice"));
+    if !has_ext {
+        path.as_mut_os_string().push(".voice");
+    }
+    (path, has_ext)
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct VoiceImportSummary {
+    pub imported: Vec<String>,
+    pub already_kept: usize,
+    pub errors: Vec<(String, String)>,
+}
+
+pub fn import_designed_voices_blocking(paths: &[PathBuf]) -> VoiceImportSummary {
+    let store = hanstat::tts_core::local::VoiceStore::default();
+    let mut summary = VoiceImportSummary::default();
+    let mut tombstones = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+    let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+    let mut tombstones_dirty = false;
+    for path in paths {
+        match store.import_voice_with_id(path) {
+            Ok(Some((id, name))) => {
+                tombstones.record_voice_added_manual(&id, now_ms);
+                tombstones_dirty = true;
+                summary.imported.push(name);
+            }
+            Ok(None) => summary.already_kept += 1,
+            Err(err) => {
+                let file = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("voice file")
+                    .to_owned();
+                summary.errors.push((file, err));
+            }
+        }
+    }
+    if tombstones_dirty {
+        let _ = tombstones.save();
+    }
+    summary
+}
+
+pub fn format_voice_import_toast(summary: &VoiceImportSummary) -> Option<String> {
+    let total = summary.imported.len() + summary.already_kept + summary.errors.len();
+    if total == 0 {
+        return None;
+    }
+    if total == 1 {
+        if let Some(name) = summary.imported.first() {
+            return Some(format!("Imported voice “{name}”"));
+        }
+        if summary.already_kept == 1 {
+            return Some("Voice is already imported".to_owned());
+        }
+        if let Some((_, err)) = summary.errors.first() {
+            return Some(err.clone());
+        }
+    }
+    let mut parts = Vec::new();
+    match summary.imported.len() {
+        0 => {}
+        1 => parts.push(format!("Imported “{}”", summary.imported[0])),
+        n => parts.push(format!("Imported {n} voices")),
+    }
+    if summary.already_kept > 0 {
+        if summary.imported.is_empty() && summary.errors.is_empty() {
+            return Some(format!(
+                "All {} voices were already imported",
+                summary.already_kept
+            ));
+        }
+        parts.push(format!("{} already imported", summary.already_kept));
+    }
+    if let Some((first_file, first_err)) = summary.errors.first() {
+        if summary.errors.len() == 1 {
+            parts.push(format!("failed {first_file}: {first_err}"));
+        } else {
+            parts.push(format!(
+                "{} failed (e.g. {first_file}: {first_err})",
+                summary.errors.len()
+            ));
+        }
+    }
+    Some(parts.join(" · "))
+}
+
+pub fn export_designed_voice_blocking(
+    id: &str,
+    path: &std::path::Path,
+    replace: bool,
+) -> Result<(), String> {
+    hanstat::tts_core::local::VoiceStore::default().export_voice(id, path, replace)
+}
+
 pub fn local_server_status_label() -> &'static str {
     match hanstat::tts_core::local::status() {
         hanstat::tts_core::local::Status::Loaded => "GPU Server Loaded",
@@ -2651,5 +2750,71 @@ mod tests {
             Some("1442")
         );
         assert_eq!(lesson_from_spine("OEBPS/ch1.xhtml"), None);
+    }
+
+    #[test]
+    fn voice_export_filename_and_path_rules() {
+        assert_eq!(
+            voice_export_filename("深夜 / Radio: narrator"),
+            "voice-深夜 _ Radio_ narrator.voice"
+        );
+        assert_eq!(voice_export_filename("  ...  "), "voice.voice");
+        assert_eq!(voice_export_filename("CON"), "voice-CON.voice");
+
+        let (p1, replace1) = normalize_voice_export_path(PathBuf::from("narrator.voice"));
+        assert_eq!(p1, PathBuf::from("narrator.voice"));
+        assert!(replace1);
+
+        let (p2, replace2) = normalize_voice_export_path(PathBuf::from("narrator.VOICE"));
+        assert_eq!(p2, PathBuf::from("narrator.VOICE"));
+        assert!(replace2);
+
+        let (p3, replace3) = normalize_voice_export_path(PathBuf::from("narrator"));
+        assert_eq!(p3, PathBuf::from("narrator.voice"));
+        assert!(!replace3);
+    }
+
+    #[test]
+    fn voice_import_toast_formatting() {
+        assert_eq!(
+            format_voice_import_toast(&VoiceImportSummary::default()),
+            None
+        );
+        assert_eq!(
+            format_voice_import_toast(&VoiceImportSummary {
+                imported: vec!["Narrator".into()],
+                already_kept: 0,
+                errors: Vec::new(),
+            })
+            .as_deref(),
+            Some("Imported voice “Narrator”")
+        );
+        assert_eq!(
+            format_voice_import_toast(&VoiceImportSummary {
+                imported: Vec::new(),
+                already_kept: 1,
+                errors: Vec::new(),
+            })
+            .as_deref(),
+            Some("Voice is already imported")
+        );
+        assert_eq!(
+            format_voice_import_toast(&VoiceImportSummary {
+                imported: Vec::new(),
+                already_kept: 2,
+                errors: Vec::new(),
+            })
+            .as_deref(),
+            Some("All 2 voices were already imported")
+        );
+        assert_eq!(
+            format_voice_import_toast(&VoiceImportSummary {
+                imported: vec!["A".into(), "B".into()],
+                already_kept: 1,
+                errors: vec![("bad.voice".into(), "not a voice".into())],
+            })
+            .as_deref(),
+            Some("Imported 2 voices · 1 already imported · failed bad.voice: not a voice")
+        );
     }
 }

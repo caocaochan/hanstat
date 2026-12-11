@@ -9,7 +9,8 @@ use crate::catalogues_backend::{
     fetch_slow_chinese_catalogue, import_duchinese_course, parse_jjwxc_novel_id,
 };
 use crate::components::{
-    compact_button, divider_h, divider_v, icon_button, menu_row, popover_surface, tip,
+    ButtonVariant, button, compact_button, divider_h, divider_v, icon_button, menu_row,
+    popover_surface, tip,
 };
 use crate::dict_popup::{
     ActiveLookup, DictPopupEngine, PopupGroup, add_to_anki_blocking,
@@ -59,7 +60,7 @@ use hanstat::reading_stats as rs;
 use hanstat::settings::Theme as SavedTheme;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +165,27 @@ pub enum OpenMenu {
     AddBooks,
     Vocabulary,
     Help,
+    Update,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateInstallStage {
+    Downloading { done: u64, total: u64 },
+    Installing,
+}
+
+pub fn format_update_tag(tag: &str) -> String {
+    format!("v{}", tag.trim_start_matches('v'))
+}
+
+fn update_notes_preview(notes: &str) -> String {
+    let trimmed = notes.trim();
+    let preview: String = trimmed.chars().take(600).collect();
+    if preview.len() < trimmed.len() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -477,10 +499,17 @@ enum BatchJob {
     },
     Import {
         path: std::path::PathBuf,
+        manual: bool,
     },
 }
 
 type ReaderPagesKey = (String, usize, ReaderLayoutMode, i32, i32, u32, u32, u32);
+
+pub struct PendingBookUndo {
+    pub taken: Vec<(usize, hanstat::history::Entry)>,
+    pub delete_all_devices: bool,
+    pub until: Instant,
+}
 
 pub struct YeduApp {
     pub focus_handle: FocusHandle,
@@ -495,7 +524,7 @@ pub struct YeduApp {
     pub home_hovered_cover: Option<String>,
     pub home_cover_menu: Option<HomeCoverMenu>,
     pub reset_book_confirm: Option<ResetBookConfirm>,
-    pub pending_book_undo: Option<(Vec<(usize, hanstat::history::Entry)>, Instant)>,
+    pub pending_book_undo: Option<PendingBookUndo>,
 
     // Library state
     pub library_tab: LibraryTab,
@@ -653,6 +682,7 @@ pub struct YeduApp {
     pub reader_font_dropdown: Option<crate::fonts::ReaderFontSlot>,
     pub chinese_ui_font_dropdown_open: bool,
     pub pending_delete_books: Option<Vec<(String, String)>>,
+    pub pending_delete_all_devices: bool,
     pub custom_themes: Vec<crate::theme::CustomThemeSpec>,
     pub custom_theme_draft: crate::theme::CustomThemeSpec,
     pub custom_theme_editing_id: Option<String>,
@@ -691,7 +721,10 @@ pub struct YeduApp {
     pub update_status: Option<String>,
     pub pending_update: Option<hanstat::update::Release>,
     pub installed_update: Option<(hanstat::update::Version, String)>,
+    pub update_checking: bool,
     pub update_installing: bool,
+    pub update_install_stage: Option<UpdateInstallStage>,
+    pub update_restart_after: bool,
     pub whats_new_since: Option<hanstat::update::Version>,
     pub capturing_shortcut: Option<String>,
     pub style_rater: Option<hanstat::style::Rater>,
@@ -1390,9 +1423,9 @@ impl YeduApp {
                             if app
                                 .pending_book_undo
                                 .as_ref()
-                                .is_some_and(|(_, until)| Instant::now() >= *until)
+                                .is_some_and(|u| Instant::now() >= u.until)
                             {
-                                app.finalize_pending_book_undo();
+                                app.finalize_pending_book_undo(cx);
                                 changed = true;
                             }
                         }
@@ -1610,6 +1643,7 @@ impl YeduApp {
             reader_font_dropdown: None,
             chinese_ui_font_dropdown_open: false,
             pending_delete_books: None,
+            pending_delete_all_devices: false,
             custom_themes,
             custom_theme_draft,
             custom_theme_editing_id: None,
@@ -1646,7 +1680,10 @@ impl YeduApp {
             update_status: None,
             pending_update: None,
             installed_update: None,
+            update_checking: false,
             update_installing: false,
+            update_install_stage: None,
+            update_restart_after: false,
             whats_new_since: None,
             capturing_shortcut: None,
             style_rater: None,
@@ -1976,8 +2013,14 @@ impl YeduApp {
             self.lt.store = hanstat::lastingtales::store::Store::load();
         }
         if !outcome.import_paths.is_empty() {
-            self.enqueue_import_paths(outcome.import_paths, cx);
+            self.enqueue_synced_import_paths(outcome.import_paths, cx);
         }
+        self.apply_remote_sync_tombstones(
+            outcome.deleted_book_ids,
+            outcome.reset_book_ids,
+            outcome.need_bookmarks_reload,
+            cx,
+        );
         if outcome.need_recompute {
             self.auto_refresh_done_key = None;
             self.trigger_library_recompute(cx);
@@ -1990,8 +2033,13 @@ impl YeduApp {
     }
 
     fn startup_updates_and_whats_new(&mut self, cx: &mut Context<Self>) {
-        // Clean up any `.old` executable left over from a self-update.
-        hanstat::update::clean_up_here();
+        // Capture our exe path before any self-update can rename it, then clean up
+        // leftover `.hanstat-old` / `.hanstat-new` files off the UI thread (cleanup
+        // retries for up to 10s while a just-restarted predecessor exits).
+        let _ = hanstat::update::exe_path();
+        if hanstat::update::disabled_reason().is_none() {
+            std::thread::spawn(hanstat::update::clean_up_here);
+        }
 
         // Check if the user just updated to a newer version and show What's New.
         let mut upd_settings = hanstat::update::Settings::load();
@@ -2188,7 +2236,16 @@ impl YeduApp {
                                 ob.id = canonical_id.clone();
                                 ob.path = canonical_path;
                             }
+                            let was_absent = app.store.history.find(&canonical_id).is_none();
                             let _ = app.store.history.record(entry, false);
+                            if was_absent {
+                                let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+                                ts.record_book_added_manual(
+                                    &canonical_id,
+                                    hanstat::android_lan_core::tombstones::now_unix_ms(),
+                                );
+                                let _ = ts.save();
+                            }
                             if let Some(asset) = cover {
                                 app.store.covers.insert(canonical_id.clone(), asset);
                             }
@@ -2328,12 +2385,29 @@ impl YeduApp {
     /// Import and analyse a list of local book files in the background, adding
     /// each one to the Library as it completes.
     pub fn enqueue_import_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        self.enqueue_import_paths_inner(paths, true, cx);
+    }
+
+    pub fn enqueue_synced_import_paths(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.enqueue_import_paths_inner(paths, false, cx);
+    }
+
+    fn enqueue_import_paths_inner(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }
         let jobs: Vec<BatchJob> = paths
             .into_iter()
-            .map(|path| BatchJob::Import { path })
+            .map(|path| BatchJob::Import { path, manual })
             .collect();
         if self.batch_cancel.is_none() {
             self.run_batch_jobs("Importing books", jobs, cx);
@@ -2348,7 +2422,7 @@ impl YeduApp {
             let mut added = 0usize;
             let mut last_rebuild = Instant::now() - Duration::from_secs(1);
             for job in jobs {
-                let BatchJob::Import { path } = job else {
+                let BatchJob::Import { path, manual } = job else {
                     continue;
                 };
                 let s = settings.clone();
@@ -2365,6 +2439,15 @@ impl YeduApp {
                 if let Ok((entry, cover)) = res {
                     added += 1;
                     let eid = entry.id.clone();
+                    if manual {
+                        let mut ts =
+                            hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+                        ts.record_book_added_manual(
+                            &eid,
+                            hanstat::android_lan_core::tombstones::now_unix_ms(),
+                        );
+                        let _ = ts.save();
+                    }
                     let do_rebuild = last_rebuild.elapsed() >= Duration::from_millis(500);
                     if do_rebuild {
                         last_rebuild = Instant::now();
@@ -2432,7 +2515,7 @@ impl YeduApp {
                     BatchJob::CoverageOnly { entry, .. } | BatchJob::Full { entry, .. } => {
                         entry.title.clone()
                     }
-                    BatchJob::Import { path } => path
+                    BatchJob::Import { path, .. } => path
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("book")
@@ -2517,9 +2600,17 @@ impl YeduApp {
                                     Err(_) => None,
                                 }
                             }
-                            BatchJob::Import { path } => {
+                            BatchJob::Import { path, manual } => {
                                 match analyze_book_full(None, &path, None, seg_kind, &s, &k) {
                                     Ok((_, e)) => {
+                                        if manual {
+                                            let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+                                            ts.record_book_added_manual(
+                                                &e.id,
+                                                hanstat::android_lan_core::tombstones::now_unix_ms(),
+                                            );
+                                            let _ = ts.save();
+                                        }
                                         let new_cover = crate::store::load_cover_from_disk(&e.id);
                                         Some((e, true, None, new_cover))
                                     }
@@ -3733,9 +3824,29 @@ impl YeduApp {
         if outcome.need_lt_reload {
             self.lt.store = hanstat::lastingtales::store::Store::load();
         }
-        if !outcome.import_paths.is_empty() {
-            self.enqueue_import_paths(outcome.import_paths, cx);
+        if outcome.need_voices_reload {
+            self.tts.config.saved_local_voices = crate::tts_engine::load_saved_local_voices();
+            if let Some(ref sel) = self.tts.config.local_designed
+                && !self
+                    .tts
+                    .config
+                    .saved_local_voices
+                    .iter()
+                    .any(|v| &v.id == sel)
+            {
+                self.tts.config.local_designed = None;
+                self.tts.config.save();
+            }
         }
+        if !outcome.import_paths.is_empty() {
+            self.enqueue_synced_import_paths(outcome.import_paths, cx);
+        }
+        self.apply_remote_sync_tombstones(
+            outcome.deleted_book_ids,
+            outcome.reset_book_ids,
+            outcome.need_bookmarks_reload,
+            cx,
+        );
         self.store.rebuild_books_from_history();
         self.store.refresh_reading_summary();
         if outcome.need_recompute || known_dirty {
@@ -3850,6 +3961,117 @@ impl YeduApp {
         cx.notify();
     }
 
+    pub fn is_sync_active(&self) -> bool {
+        is_dropbox_connected()
+            || self
+                .lan_server
+                .as_ref()
+                .is_some_and(|srv| !srv.paired_peers().is_empty())
+    }
+
+    /// Kick off an automatic background Dropbox sync soon after a destructive local sync event
+    /// (global book delete, book reset, or stats reset) so peers converge quickly.
+    pub fn trigger_dropbox_sync_soon(&mut self, cx: &mut Context<Self>) {
+        if !self.dropbox_syncing && self.dropbox_config.auto_sync && is_dropbox_connected() {
+            self.dropbox_startup_done = true;
+            self.dropbox_last_auto_sync = Instant::now();
+            self.sync_dropbox_internal(false, cx);
+        }
+    }
+
+    fn apply_remote_sync_tombstones(
+        &mut self,
+        deleted_book_ids: Vec<String>,
+        reset_book_ids: Vec<String>,
+        need_bookmarks_reload: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if need_bookmarks_reload {
+            self.bookmarks = crate::reader_state::BookmarksStore::load();
+        }
+        if !reset_book_ids.is_empty() {
+            let reset_set: HashSet<String> = reset_book_ids.into_iter().collect();
+            let mut prefs_dirty = false;
+            if let Some(pos_map) = self
+                .reader_prefs
+                .extra
+                .get_mut("positions")
+                .and_then(|v| v.as_object_mut())
+            {
+                for bid in &reset_set {
+                    if pos_map.remove(bid).is_some() {
+                        prefs_dirty = true;
+                    }
+                }
+            }
+            if prefs_dirty {
+                self.reader_prefs.save();
+            }
+            if let Some(ob) = &mut self.store.open_book
+                && reset_set.contains(&ob.id)
+            {
+                ob.current_chapter = 0;
+                ob.current_page = 0;
+                ob.pending_restore_offset = None;
+            }
+            self.store.refresh_reading_summary();
+        }
+        if !deleted_book_ids.is_empty() {
+            let del_set: HashSet<String> = deleted_book_ids.into_iter().collect();
+            if let Ok(taken) = self
+                .store
+                .history
+                .take_matching(|e| del_set.contains(&e.id))
+                && !taken.is_empty()
+            {
+                let mut cols_changed = false;
+                let mut left_out_changed = false;
+                for (_, entry) in &taken {
+                    self.store.history.forget(&entry.id);
+                    self.store.covers.remove(&entry.id);
+                    cols_changed |= self.store.columns.forget(&entry.id);
+                    left_out_changed |= self.store.left_out.remove(&entry.id);
+                }
+                if cols_changed {
+                    let _ = self.store.columns.save();
+                }
+                if left_out_changed {
+                    self.store.save_left_out();
+                }
+                self.store.books.retain(|b| !del_set.contains(&b.id));
+                self.lib_selected_ids.retain(|id| !del_set.contains(id));
+                if self
+                    .full_analysis
+                    .as_ref()
+                    .is_some_and(|a| del_set.contains(&a.id))
+                {
+                    self.full_analysis = None;
+                }
+                if self
+                    .store
+                    .open_book
+                    .as_ref()
+                    .is_some_and(|b| del_set.contains(&b.id))
+                {
+                    self.store.open_book = None;
+                    if self.route == Route::Book {
+                        self.route = Route::Library;
+                    } else if self.route == Route::Reader {
+                        self.route = Route::Home;
+                    }
+                }
+                self.store.refresh_reading_summary();
+                let n = taken.len();
+                let msg = if n == 1 {
+                    format!("Removed “{}” (deleted on another device)", taken[0].1.title)
+                } else {
+                    format!("Removed {n} books deleted on another device")
+                };
+                self.push_toast(msg, cx);
+            }
+        }
+    }
+
     pub fn confirm_reset_book(&mut self, cx: &mut Context<Self>) {
         let Some(info) = self.reset_book_confirm.take() else {
             return;
@@ -3857,6 +4079,16 @@ impl YeduApp {
         self.active_modal = None;
         rs::reset_book(&info.id);
         let _ = rs::save();
+        let mut revs = hanstat::android_lan_core::revisions::Revisions::load();
+        if revs.forget(&info.id) {
+            let _ = revs.save();
+        }
+        let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+        ts.record_book_reset(
+            &info.id,
+            hanstat::android_lan_core::tombstones::now_unix_ms(),
+        );
+        let _ = ts.save();
         // Clear any legacy position saved in `reader.json`.
         if let Some(pos_map) = self
             .reader_prefs
@@ -3876,26 +4108,49 @@ impl YeduApp {
         }
         self.store.refresh_reading_summary();
         self.trigger_library_recompute(cx);
+        self.trigger_dropbox_sync_soon(cx);
         self.push_toast(format!("Reset reading data for “{}”", info.title), cx);
     }
 
-    fn finalize_pending_book_undo(&mut self) {
-        let Some((taken, _)) = self.pending_book_undo.take() else {
+    fn finalize_pending_book_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(PendingBookUndo {
+            taken,
+            delete_all_devices,
+            ..
+        }) = self.pending_book_undo.take()
+        else {
             return;
         };
+        let sync_active = self.is_sync_active();
+        let mut tombstones = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+        let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+        let mut tombstones_dirty = false;
         let mut cols_changed = false;
         let mut left_out_changed = false;
         for (_, entry) in taken {
+            if delete_all_devices {
+                tombstones.record_book_deleted_all(&entry.id, now_ms);
+                tombstones_dirty = true;
+            } else if sync_active {
+                tombstones.record_book_deleted_local(&entry.id);
+                tombstones_dirty = true;
+            }
             self.store.history.forget(&entry.id);
             self.store.covers.remove(&entry.id);
             cols_changed |= self.store.columns.forget(&entry.id);
             left_out_changed |= self.store.left_out.remove(&entry.id);
+        }
+        if tombstones_dirty {
+            let _ = tombstones.save();
         }
         if cols_changed {
             let _ = self.store.columns.save();
         }
         if left_out_changed {
             self.store.save_left_out();
+        }
+        if delete_all_devices {
+            self.trigger_dropbox_sync_soon(cx);
         }
     }
 
@@ -3934,6 +4189,7 @@ impl YeduApp {
                 targets.push((id.clone(), title));
             }
         }
+        self.pending_delete_all_devices = self.is_sync_active();
         self.pending_delete_books = Some(targets);
         cx.notify();
     }
@@ -3942,13 +4198,15 @@ impl YeduApp {
         let Some(targets) = self.pending_delete_books.take() else {
             return;
         };
+        let delete_all = self.is_sync_active() && self.pending_delete_all_devices;
         let ids: HashSet<String> = targets.into_iter().map(|(id, _)| id).collect();
-        self.remove_books_from_library(&ids, cx);
+        self.remove_books_from_library(&ids, delete_all, cx);
     }
 
     pub fn remove_books_from_library(
         &mut self,
         book_ids: &HashSet<String>,
+        delete_all_devices: bool,
         cx: &mut Context<Self>,
     ) {
         if book_ids.is_empty() {
@@ -3957,7 +4215,7 @@ impl YeduApp {
         self.home_cover_menu = None;
         self.book_export_open = false;
         // Finalize any prior pending undo first.
-        self.finalize_pending_book_undo();
+        self.finalize_pending_book_undo(cx);
         match self
             .store
             .history
@@ -3967,9 +4225,18 @@ impl YeduApp {
                 let removed_ids: HashSet<String> =
                     taken.iter().map(|(_, e)| e.id.clone()).collect();
                 let toast = if taken.len() == 1 {
-                    format!("Removed “{}” from Library", taken[0].1.title)
+                    if delete_all_devices {
+                        format!(
+                            "Removed “{}” (will delete on all devices)",
+                            taken[0].1.title
+                        )
+                    } else {
+                        format!("Removed “{}” from this device", taken[0].1.title)
+                    }
+                } else if delete_all_devices {
+                    format!("Removed {} books (will delete on all devices)", taken.len())
                 } else {
-                    format!("Removed {} books from Library", taken.len())
+                    format!("Removed {} books from this device", taken.len())
                 };
                 self.store.books.retain(|b| !removed_ids.contains(&b.id));
                 self.lib_selected_ids.retain(|id| !removed_ids.contains(id));
@@ -3993,7 +4260,11 @@ impl YeduApp {
                         self.route = Route::Home;
                     }
                 }
-                self.pending_book_undo = Some((taken, Instant::now() + Duration::from_secs(8)));
+                self.pending_book_undo = Some(PendingBookUndo {
+                    taken,
+                    delete_all_devices,
+                    until: Instant::now() + Duration::from_secs(8),
+                });
                 self.store.refresh_reading_summary();
                 self.trigger_library_recompute(cx);
                 self.push_toast(toast, cx);
@@ -4004,7 +4275,7 @@ impl YeduApp {
     }
 
     pub fn undo_remove_book(&mut self, cx: &mut Context<Self>) {
-        let Some((taken, _)) = self.pending_book_undo.take() else {
+        let Some(PendingBookUndo { taken, .. }) = self.pending_book_undo.take() else {
             return;
         };
         let toast = if taken.len() == 1 {
@@ -6191,9 +6462,10 @@ impl YeduApp {
     }
 
     fn check_for_updates_inner(&mut self, silent: bool, cx: &mut Context<Self>) {
-        if self.update_installing {
+        if self.update_installing || self.update_checking {
             return;
         }
+        self.update_checking = true;
         if !silent {
             self.update_status = Some("Checking GitHub Releases…".to_owned());
             self.pending_update = None;
@@ -6205,6 +6477,7 @@ impl YeduApp {
                 .spawn(async move { hanstat::update::check() })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                app.update_checking = false;
                 match res {
                     Ok(Some(rel)) => {
                         if let Some((installed_ver, installed_tag)) = &app.installed_update
@@ -6212,12 +6485,13 @@ impl YeduApp {
                         {
                             app.pending_update = None;
                             app.update_status = Some(format!(
-                                "Installed {installed_tag}! Restart 夜读 to launch the new version."
+                                "Installed {}! Restart 夜读 to launch the new version.",
+                                format_update_tag(installed_tag)
                             ));
                         } else {
                             app.update_status = Some(format!(
-                                "Update available: {} (current {}) — {:.1} MB",
-                                rel.tag,
+                                "Update available: {} (current v{}) — {:.1} MB",
+                                format_update_tag(&rel.tag),
                                 hanstat::update::version_string(),
                                 rel.size as f64 / (1024.0 * 1024.0)
                             ));
@@ -6229,11 +6503,12 @@ impl YeduApp {
                         if !silent {
                             if let Some((_, installed_tag)) = &app.installed_update {
                                 app.update_status = Some(format!(
-                                    "Installed {installed_tag}! Restart 夜读 to launch the new version."
+                                    "Installed {}! Restart 夜读 to launch the new version.",
+                                    format_update_tag(installed_tag)
                                 ));
                             } else {
                                 app.update_status = Some(format!(
-                                    "Up to date ({})",
+                                    "Up to date (v{})",
                                     hanstat::update::version_string()
                                 ));
                             }
@@ -6251,8 +6526,12 @@ impl YeduApp {
         .detach();
     }
 
-    pub fn install_pending_update_bg(&mut self, cx: &mut Context<Self>) {
+    pub fn install_pending_update_bg(&mut self, restart_after: bool, cx: &mut Context<Self>) {
         if self.update_installing {
+            if restart_after && !self.update_restart_after {
+                self.update_restart_after = true;
+                cx.notify();
+            }
             return;
         }
         let Some(rel) = self.pending_update.clone() else {
@@ -6263,42 +6542,184 @@ impl YeduApp {
             cx.notify();
             return;
         }
+        let tag = rel.tag.clone();
+        let vtag = format_update_tag(&tag);
+        let total_size = rel.size;
         self.update_installing = true;
-        self.update_status = Some(format!("Downloading & verifying {}…", rel.tag));
+        self.update_restart_after = restart_after;
+        self.update_install_stage = Some(UpdateInstallStage::Downloading {
+            done: 0,
+            total: total_size,
+        });
+        self.update_status = Some(format!("Downloading {vtag}…"));
         cx.notify();
+
+        let prog_done = Arc::new(AtomicU64::new(0));
+        let prog_total = Arc::new(AtomicU64::new(total_size));
+        let prog_phase = Arc::new(AtomicU8::new(0)); // 0 = downloading, 1 = installing
+
+        // Poll atomic download/install progress at <=10 Hz while the background job runs.
+        {
+            let prog_done = prog_done.clone();
+            let prog_total = prog_total.clone();
+            let prog_phase = prog_phase.clone();
+            let vtag = vtag.clone();
+            cx.spawn(async move |this, cx| {
+                let mut last_stage: Option<UpdateInstallStage> = None;
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let stage = if prog_phase.load(Ordering::Relaxed) == 0 {
+                        UpdateInstallStage::Downloading {
+                            done: prog_done.load(Ordering::Relaxed),
+                            total: prog_total.load(Ordering::Relaxed),
+                        }
+                    } else {
+                        UpdateInstallStage::Installing
+                    };
+                    let keep_going = this
+                        .update(cx, |app, cx| {
+                            if !app.update_installing {
+                                return false;
+                            }
+                            if last_stage != Some(stage) {
+                                last_stage = Some(stage);
+                                app.update_install_stage = Some(stage);
+                                app.update_status = Some(match stage {
+                                    UpdateInstallStage::Downloading { done, total }
+                                        if total > 0 =>
+                                    {
+                                        let pct =
+                                            ((done as f64 / total as f64) * 100.0).round() as u32;
+                                        format!(
+                                            "Downloading {vtag}… {:.1} / {:.1} MB ({pct}%)",
+                                            done as f64 / (1024.0 * 1024.0),
+                                            total as f64 / (1024.0 * 1024.0),
+                                        )
+                                    }
+                                    UpdateInstallStage::Downloading { .. } => {
+                                        format!("Downloading {vtag}…")
+                                    }
+                                    UpdateInstallStage::Installing => {
+                                        format!("Installing {vtag}…")
+                                    }
+                                });
+                                cx.notify();
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
         cx.spawn(async move |this, cx| {
             let rel_version = rel.version;
-            let tag = rel.tag.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let zip = hanstat::update::download(&rel, &|_, _| {})?;
+                    let zip = hanstat::update::download(&rel, &|done, total| {
+                        prog_done.store(done, Ordering::Relaxed);
+                        prog_total.store(total, Ordering::Relaxed);
+                    })?;
+                    prog_phase.store(1, Ordering::Relaxed);
                     hanstat::update::install_here(&zip)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| {
-                app.update_installing = false;
-                match res {
-                    Ok(()) => {
-                        app.pending_update = None;
-                        app.installed_update = Some((rel_version, tag.clone()));
-                        app.update_status = Some(format!(
-                            "Installed {tag}! Restart 夜读 to launch the new version."
-                        ));
-                        app.push_toast(
-                            format!("Update {tag} installed — restart 夜读 to apply"),
-                            cx,
-                        );
+
+            let restart_args: Option<&'static [&'static str]> = this
+                .update(cx, |app, cx| {
+                    app.update_installing = false;
+                    app.update_install_stage = None;
+                    let should_restart = std::mem::take(&mut app.update_restart_after);
+                    match res {
+                        Ok(()) => {
+                            app.pending_update = None;
+                            app.installed_update = Some((rel_version, tag.clone()));
+                            app.update_status = Some(format!(
+                                "Installed {vtag}! Restart 夜读 to launch the new version."
+                            ));
+                            if should_restart {
+                                app.open_menu = None;
+                                Some(app.restart_launch_args())
+                            } else {
+                                app.push_toast(
+                                    format!(
+                                        "Update {vtag} installed — click the version bar to restart"
+                                    ),
+                                    cx,
+                                );
+                                cx.notify();
+                                None
+                            }
+                        }
+                        Err(e) => {
+                            app.update_status = Some(format!("Install failed: {e}"));
+                            app.push_toast(format!("Update install failed: {e}"), cx);
+                            cx.notify();
+                            None
+                        }
                     }
-                    Err(e) => {
-                        app.update_status = Some(format!("Install failed: {e}"));
-                        app.push_toast(format!("Update install failed: {e}"), cx);
+                })
+                .unwrap_or(None);
+
+            if let Some(args) = restart_args {
+                // Persist window bounds outside the `YeduApp` entity borrow to avoid re-entrancy.
+                let _ = cx.update(|cx| {
+                    for handle in cx.windows() {
+                        let _ = handle.update(cx, |_, win, _| {
+                            crate::store::persist_window_bounds(win);
+                        });
                     }
-                }
-                cx.notify();
-            });
+                });
+                let _ = this.update(cx, |app, cx| {
+                    app.finish_restart(args, cx);
+                });
+            }
         })
         .detach();
+    }
+
+    fn restart_launch_args(&self) -> &'static [&'static str] {
+        if self.route == Route::Library {
+            &["--tab", "library"]
+        } else {
+            &[]
+        }
+    }
+
+    pub fn restart_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        crate::store::persist_window_bounds(window);
+        let args = self.restart_launch_args();
+        self.finish_restart(args, cx);
+    }
+
+    fn finish_restart(&mut self, args: &[&str], cx: &mut Context<Self>) {
+        self.tts.stop();
+        self.save_reading_position();
+        self.flush_reading_session();
+        hanstat::reading_stats::flush();
+        hanstat::saver::flush();
+        hanstat::tts_core::local::shutdown();
+        hanstat::llm::shutdown();
+        self.lan_server = None;
+
+        match hanstat::update::relaunch(args) {
+            Ok(()) => {
+                cx.quit();
+            }
+            Err(e) => {
+                self.update_status = Some(format!("Restart failed: {e}"));
+                self.push_toast(format!("Restart failed: {e}"), cx);
+                cx.notify();
+            }
+        }
     }
 
     pub fn start_style_rating_bg(&mut self, cx: &mut Context<Self>) {
@@ -7207,11 +7628,18 @@ impl YeduApp {
         match crate::tts_engine::save_designed_voice_blocking(&final_name, &desc, &text, seed, &wav)
         {
             Ok(id) => {
+                let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+                ts.record_voice_added_manual(
+                    &id,
+                    hanstat::android_lan_core::tombstones::now_unix_ms(),
+                );
+                let _ = ts.save();
                 self.tts.config.saved_local_voices = crate::tts_engine::load_saved_local_voices();
                 self.tts.config.source = crate::tts_engine::TtsSource::Local;
                 self.tts.config.local_designed = Some(id);
                 self.tts.config.save();
                 self.active_modal = Some(ActiveModal::Settings);
+                self.trigger_dropbox_sync_soon(cx);
                 self.push_toast(format!("Saved & selected voice “{final_name}”"), cx);
             }
             Err(e) => self.push_toast(e, cx),
@@ -7221,15 +7649,88 @@ impl YeduApp {
     pub fn delete_saved_local_voice(&mut self, id: String, cx: &mut Context<Self>) {
         match crate::tts_engine::delete_designed_voice_blocking(&id) {
             Ok(()) => {
+                let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+                ts.record_voice_deleted(&id, hanstat::android_lan_core::tombstones::now_unix_ms());
+                let _ = ts.save();
                 if self.tts.config.local_designed.as_deref() == Some(id.as_str()) {
                     self.tts.config.local_designed = None;
                     self.tts.config.save();
                 }
                 self.tts.config.saved_local_voices = crate::tts_engine::load_saved_local_voices();
+                self.trigger_dropbox_sync_soon(cx);
                 self.push_toast("Deleted custom voice", cx);
             }
             Err(e) => self.push_toast(e, cx),
         }
+    }
+
+    pub fn import_local_voices_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Import voices")
+                .add_filter("夜读 voice", &["voice"])
+                .pick_files()
+                .await;
+            let Some(handles) = picked else {
+                return;
+            };
+            let paths: Vec<std::path::PathBuf> = handles
+                .into_iter()
+                .map(|h| h.path().to_path_buf())
+                .collect();
+            if paths.is_empty() {
+                return;
+            }
+            let summary = cx
+                .background_executor()
+                .spawn(async move { crate::tts_engine::import_designed_voices_blocking(&paths) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.tts.config.saved_local_voices = crate::tts_engine::load_saved_local_voices();
+                if !summary.imported.is_empty() {
+                    app.trigger_dropbox_sync_soon(cx);
+                }
+                if let Some(msg) = crate::tts_engine::format_voice_import_toast(&summary) {
+                    app.push_toast(msg, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_local_voice_dialog(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        let default_name = crate::tts_engine::voice_export_filename(&name);
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Export voice")
+                .set_file_name(&default_name)
+                .add_filter("夜读 voice", &["voice"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let (path, replace) =
+                crate::tts_engine::normalize_voice_export_path(handle.path().to_path_buf());
+            let file_label = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("voice.voice")
+                .to_owned();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::tts_engine::export_designed_voice_blocking(&id, &path, replace)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Exported “{file_label}”"), cx),
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn pregenerate_tts_chapter(&mut self, cx: &mut Context<Self>) {
@@ -9349,12 +9850,26 @@ impl YeduApp {
                     "btn-settings",
                     Icon::Gear,
                     self.active_modal == Some(ActiveModal::Settings),
-                    self.pending_update.is_some().then_some(th.blue),
+                    if self.installed_update.is_some() {
+                        Some(th.green)
+                    } else if self.pending_update.is_some() {
+                        Some(th.blue)
+                    } else {
+                        None
+                    },
                     &th,
                 )
                 .tooltip(tip(
-                    if let Some(rel) = &self.pending_update {
-                        format!("Settings — Update available ({}) (Ctrl+,)", rel.tag)
+                    if let Some((_, tag)) = &self.installed_update {
+                        format!(
+                            "Settings — Update {} ready to restart (Ctrl+,)",
+                            format_update_tag(tag)
+                        )
+                    } else if let Some(rel) = &self.pending_update {
+                        format!(
+                            "Settings — Update available ({}) (Ctrl+,)",
+                            format_update_tag(&rel.tag)
+                        )
                     } else {
                         "Settings — Appearance, Reader, Dictionary, Read aloud & AI (Ctrl+,)"
                             .to_owned()
@@ -9488,7 +10003,12 @@ impl YeduApp {
         let th = self.theme();
         let reduce = self.reduce_motion;
 
+        if menu == OpenMenu::Update {
+            return Some(self.render_update_popover(&th, reduce, cx));
+        }
+
         let (left_px, pop) = match menu {
+            OpenMenu::Update => unreachable!(),
             OpenMenu::AddBooks => (
                 12.0 + 304.0 * th.ui_scale,
                 popover_surface(&th)
@@ -9674,6 +10194,462 @@ impl YeduApp {
                         ),
                 ),
         )
+    }
+
+    fn render_update_popover(
+        &self,
+        th: &YeduTheme,
+        reduce: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ver = hanstat::update::version_string();
+        let disabled_reason = hanstat::update::disabled_reason();
+        let can_install = disabled_reason.is_none();
+
+        let (title, title_color, subtitle) = if let Some((_, tag)) = &self.installed_update {
+            (
+                "Update ready".to_owned(),
+                th.green_ink,
+                format!("v{ver} → {} installed", format_update_tag(tag)),
+            )
+        } else if self.update_installing {
+            let sub = if let Some(rel) = &self.pending_update {
+                format!("v{ver} → {}", format_update_tag(&rel.tag))
+            } else {
+                format!("v{ver}")
+            };
+            ("Installing update…".to_owned(), th.blue_ink, sub)
+        } else if let Some(rel) = &self.pending_update {
+            (
+                "Update available".to_owned(),
+                th.blue_ink,
+                format!(
+                    "v{ver} → {} · {:.1} MB",
+                    format_update_tag(&rel.tag),
+                    rel.size as f64 / (1024.0 * 1024.0)
+                ),
+            )
+        } else {
+            (
+                format!("夜读 v{ver}"),
+                th.text,
+                if self.update_checking {
+                    "Checking GitHub Releases…".to_owned()
+                } else {
+                    "Current desktop version".to_owned()
+                },
+            )
+        };
+
+        let mut pop = popover_surface(th)
+            .w(th.sz(316.0))
+            .p(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(th.sz(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(title_color)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(th.sz(11.5))
+                            .text_color(th.muted)
+                            .child(subtitle),
+                    ),
+            );
+
+        // Release notes preview when a pending update has notes.
+        if self.installed_update.is_none()
+            && let Some(rel) = &self.pending_update
+        {
+            let notes = update_notes_preview(&rel.notes);
+            if !notes.is_empty() {
+                pop = pop.child(
+                    div()
+                        .id("update-pop-notes")
+                        .w_full()
+                        .max_h(th.sz(132.0))
+                        .overflow_y_scroll()
+                        .p(px(9.0))
+                        .rounded(px(8.0))
+                        .bg(th.mantle)
+                        .border_1()
+                        .border_color(th.hairline)
+                        .text_size(th.sz(11.5))
+                        .line_height(th.sz(16.5))
+                        .text_color(th.subtext1)
+                        .child(notes),
+                );
+            }
+        }
+
+        // Live progress bar while downloading / installing.
+        if self.update_installing {
+            let frac = match self.update_install_stage {
+                Some(UpdateInstallStage::Downloading { done, total }) if total > 0 => {
+                    (done as f32 / total as f32).clamp(0.0, 1.0)
+                }
+                Some(UpdateInstallStage::Installing) => 1.0,
+                _ => 0.0,
+            };
+            let status_line = self
+                .update_status
+                .clone()
+                .unwrap_or_else(|| "Downloading update…".to_owned());
+            pop = pop.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(5.0))
+                            .rounded_full()
+                            .bg(th.surface0)
+                            .overflow_hidden()
+                            .child(div().h_full().w(gpui::relative(frac)).bg(th.blue)),
+                    )
+                    .child(
+                        div()
+                            .text_size(th.sz(11.5))
+                            .text_color(th.subtext1)
+                            .child(status_line),
+                    )
+                    .when(self.update_restart_after, |d| {
+                        d.child(
+                            div()
+                                .text_size(th.sz(11.0))
+                                .text_color(th.muted)
+                                .child("夜读 will restart automatically when ready."),
+                        )
+                    }),
+            );
+        } else if let Some(st) = &self.update_status {
+            let redundant = (self.pending_update.is_some() && st.starts_with("Update available:"))
+                || (self.installed_update.is_some() && st.starts_with("Installed "))
+                || (self.update_checking && st.starts_with("Checking "));
+            if !redundant {
+                let is_err = st.contains("failed:") || st.contains("Cannot ");
+                pop = pop.child(
+                    div()
+                        .w_full()
+                        .p(px(9.0))
+                        .rounded(px(8.0))
+                        .bg(if is_err {
+                            with_alpha(th.red, 0.12)
+                        } else {
+                            th.mantle
+                        })
+                        .border_1()
+                        .border_color(if is_err {
+                            with_alpha(th.red, 0.35)
+                        } else {
+                            th.hairline
+                        })
+                        .text_size(th.sz(11.5))
+                        .line_height(th.sz(16.0))
+                        .text_color(if is_err { th.red_ink } else { th.subtext1 })
+                        .child(st.clone()),
+                );
+            }
+        }
+
+        // Primary action(s).
+        if self.installed_update.is_some() {
+            pop = pop.child(
+                button(
+                    "upd-pop-restart",
+                    "Restart 夜读",
+                    Some(Icon::ArrowClockwise),
+                    ButtonVariant::Primary,
+                    false,
+                    th,
+                )
+                .w_full()
+                .h(th.sz(32.0))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.restart_app(window, cx);
+                })),
+            );
+        } else if self.pending_update.is_some() {
+            if can_install {
+                let primary_label = if self.update_installing {
+                    if self.update_restart_after {
+                        "Installing & restarting…"
+                    } else {
+                        "Restart when ready"
+                    }
+                } else {
+                    "Install & restart"
+                };
+                let primary_disabled = self.update_installing && self.update_restart_after;
+                pop = pop.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            button(
+                                "upd-pop-install-restart",
+                                primary_label,
+                                Some(if self.update_installing {
+                                    Icon::ArrowClockwise
+                                } else {
+                                    Icon::Download
+                                }),
+                                ButtonVariant::Primary,
+                                primary_disabled,
+                                th,
+                            )
+                            .w_full()
+                            .h(th.sz(32.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.install_pending_update_bg(true, cx);
+                            })),
+                        )
+                        .when(!self.update_installing, |col| {
+                            col.child(
+                                button(
+                                    "upd-pop-install-only",
+                                    "Install without restarting",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .w_full()
+                                .h(th.sz(30.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.install_pending_update_bg(false, cx);
+                                    },
+                                )),
+                            )
+                        }),
+                );
+            } else {
+                if let Some(reason) = disabled_reason {
+                    pop = pop.child(
+                        div()
+                            .w_full()
+                            .p(px(9.0))
+                            .rounded(px(8.0))
+                            .bg(th.mantle)
+                            .text_size(th.sz(11.5))
+                            .line_height(th.sz(16.0))
+                            .text_color(th.subtext1)
+                            .child(reason),
+                    );
+                }
+                pop = pop.child(
+                    button(
+                        "upd-pop-releases",
+                        "Open Releases page",
+                        Some(Icon::Export),
+                        ButtonVariant::Primary,
+                        false,
+                        th,
+                    )
+                    .w_full()
+                    .h(th.sz(32.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_menu = None;
+                        cx.open_url(hanstat::update::RELEASES_PAGE);
+                        cx.notify();
+                    })),
+                );
+            }
+        } else {
+            pop = pop.child(
+                button(
+                    "upd-pop-check",
+                    if self.update_checking {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    },
+                    Some(Icon::ArrowClockwise),
+                    ButtonVariant::Secondary,
+                    self.update_checking,
+                    th,
+                )
+                .w_full()
+                .h(th.sz(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.check_for_updates_bg(cx);
+                })),
+            );
+        }
+
+        // Secondary links.
+        pop = pop.child(divider_h(th)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    menu_row("upd-pop-whatsnew", "What’s new", Some(Icon::Star), None, th)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_whats_new(cx);
+                        })),
+                )
+                .child(
+                    menu_row(
+                        "upd-pop-about",
+                        "About & updates…",
+                        Some(Icon::Info),
+                        None,
+                        th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings(SettingsPage::About, cx);
+                    })),
+                ),
+        );
+
+        div()
+            .id("dropdown-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom(th.sz(28.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_menu = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(6.0))
+                    .right(px(14.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        pop.with_animation("drop-anim", motion::snappy(reduce), |el, t| {
+                            el.opacity(t)
+                        }),
+                    ),
+            )
+    }
+
+    fn render_status_version_pill(&self, th: &YeduTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ver = hanstat::update::version_string();
+        let menu_open = self.open_menu == Some(OpenMenu::Update);
+
+        let base = div()
+            .id("status-version")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .whitespace_nowrap()
+            .cursor(CursorStyle::PointingHand)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_menu = if this.open_menu == Some(OpenMenu::Update) {
+                    None
+                } else {
+                    Some(OpenMenu::Update)
+                };
+                cx.notify();
+            }));
+
+        if self.update_installing {
+            let label = match self.update_install_stage {
+                Some(UpdateInstallStage::Downloading { done, total }) if total > 0 => {
+                    let pct = ((done as f64 / total as f64) * 100.0).round() as u32;
+                    format!("v{ver} · Updating {pct}%")
+                }
+                Some(UpdateInstallStage::Installing) => format!("v{ver} · Installing…"),
+                _ => format!("v{ver} · Updating…"),
+            };
+            let tip_text = self
+                .update_status
+                .clone()
+                .unwrap_or_else(|| "Installing update… Click for details".to_owned());
+            let bg_hover = with_alpha(th.blue, 0.24);
+            base.px(px(8.0))
+                .py(px(1.5))
+                .rounded_full()
+                .bg(with_alpha(th.blue, if menu_open { 0.24 } else { 0.16 }))
+                .border_1()
+                .border_color(with_alpha(th.blue, 0.42))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(th.blue_ink)
+                .hover(move |s| s.bg(bg_hover))
+                .tooltip(tip(tip_text, th.dark))
+                .child(icon(Icon::Download, 11.5, false, th.blue_ink))
+                .child(label)
+        } else if let Some((_, tag)) = &self.installed_update {
+            let vtag = format_update_tag(tag);
+            let bg_hover = with_alpha(th.green, 0.28);
+            base.px(px(8.0))
+                .py(px(1.5))
+                .rounded_full()
+                .bg(with_alpha(th.green, if menu_open { 0.28 } else { 0.18 }))
+                .border_1()
+                .border_color(with_alpha(th.green, 0.46))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(th.green_ink)
+                .hover(move |s| s.bg(bg_hover))
+                .tooltip(tip(
+                    format!("{vtag} installed — Click to restart 夜读"),
+                    th.dark,
+                ))
+                .child(icon(Icon::ArrowClockwise, 11.5, false, th.green_ink))
+                .child(format!("v{ver} · Restart to {vtag}"))
+        } else if let Some(rel) = &self.pending_update {
+            let vtag = format_update_tag(&rel.tag);
+            let bg_hover = with_alpha(th.blue, 0.26);
+            base.px(px(8.0))
+                .py(px(1.5))
+                .rounded_full()
+                .bg(with_alpha(th.blue, if menu_open { 0.26 } else { 0.16 }))
+                .border_1()
+                .border_color(with_alpha(th.blue, 0.42))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(th.blue_ink)
+                .hover(move |s| s.bg(bg_hover))
+                .tooltip(tip(
+                    format!(
+                        "Update available: {vtag} ({:.1} MB) — Click to install & restart",
+                        rel.size as f64 / (1024.0 * 1024.0)
+                    ),
+                    th.dark,
+                ))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(th.blue)
+                        .flex_none(),
+                )
+                .child(format!("v{ver} → {vtag}"))
+        } else {
+            let hover_fill = th.hover_fill;
+            let text_col = th.text;
+            base.px(px(6.0))
+                .py(px(1.5))
+                .rounded(px(6.0))
+                .text_color(if menu_open { th.text } else { th.muted })
+                .when(menu_open, |d| d.bg(hover_fill))
+                .hover(move |s| s.bg(hover_fill).text_color(text_col))
+                .tooltip(tip(
+                    format!("夜读 v{ver} — Click to check for updates"),
+                    th.dark,
+                ))
+                .child(format!("v{ver}"))
+        }
     }
 
     fn render_home_cover_menu(
@@ -9882,12 +10858,31 @@ impl YeduApp {
         let targets = self.pending_delete_books.as_ref()?;
         let th = self.theme();
         let n = targets.len();
+        let sync_active = self.is_sync_active();
+        let delete_all = sync_active && self.pending_delete_all_devices;
         let heading = if n == 1 {
             "Delete book?".to_owned()
         } else {
             format!("Delete {n} books?")
         };
         let body = if n == 1 {
+            format!(
+                "Choose how to remove “{}” from your library. Reading stats stay intact.",
+                targets[0].1
+            )
+        } else {
+            let preview: Vec<&str> = targets.iter().take(3).map(|(_, t)| t.as_str()).collect();
+            let extra = n.saturating_sub(3);
+            let list = if extra > 0 {
+                format!("{} and {extra} more", preview.join(", "))
+            } else {
+                preview.join(", ")
+            };
+            format!(
+                "Choose how to remove {n} books ({list}) from your library. Reading stats stay intact."
+            )
+        };
+        let simple_body = if n == 1 {
             format!(
                 "Are you sure you want to delete “{}” from your library? Reading stats stay intact.",
                 targets[0].1
@@ -9903,6 +10898,17 @@ impl YeduApp {
             format!(
                 "Are you sure you want to delete {n} books ({list}) from your library? Reading stats stay intact."
             )
+        };
+        let confirm_label = if sync_active {
+            if delete_all {
+                "Delete on all devices"
+            } else {
+                "Remove from this device"
+            }
+        } else if n == 1 {
+            "Delete book"
+        } else {
+            "Delete books"
         };
         Some(
             div()
@@ -9924,7 +10930,7 @@ impl YeduApp {
                 .child(
                     div()
                         .id("delete-books-confirm-card")
-                        .w(th.sz(420.0))
+                        .w(th.sz(450.0))
                         .max_w_full()
                         .p(px(22.0))
                         .rounded(px(14.0))
@@ -9949,8 +10955,98 @@ impl YeduApp {
                                 .text_size(gpui::rems(13.0 / 16.0))
                                 .line_height(gpui::rems(19.0 / 16.0))
                                 .text_color(th.subtext1)
-                                .child(body),
+                                .child(if sync_active { body } else { simple_body }),
                         )
+                        .when(sync_active, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("del-scope-all")
+                                            .px(px(12.0))
+                                            .py(px(10.0))
+                                            .rounded(px(10.0))
+                                            .border_1()
+                                            .border_color(if delete_all {
+                                                th.red
+                                            } else {
+                                                th.hairline
+                                            })
+                                            .bg(if delete_all {
+                                                with_alpha(th.red, 0.08)
+                                            } else {
+                                                th.surface0
+                                            })
+                                            .cursor(CursorStyle::PointingHand)
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.pending_delete_all_devices = true;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(gpui::rems(13.0 / 16.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if delete_all {
+                                                        th.red
+                                                    } else {
+                                                        th.text
+                                                    })
+                                                    .child("Delete on all devices"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(gpui::rems(11.5 / 16.0))
+                                                    .text_color(th.muted)
+                                                    .child("Removes from this PC, Dropbox, and synced devices."),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("del-scope-local")
+                                            .px(px(12.0))
+                                            .py(px(10.0))
+                                            .rounded(px(10.0))
+                                            .border_1()
+                                            .border_color(if !delete_all {
+                                                th.mauve
+                                            } else {
+                                                th.hairline
+                                            })
+                                            .bg(if !delete_all {
+                                                with_alpha(th.mauve, 0.08)
+                                            } else {
+                                                th.surface0
+                                            })
+                                            .cursor(CursorStyle::PointingHand)
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.pending_delete_all_devices = false;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(gpui::rems(13.0 / 16.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(th.text)
+                                                    .child("Remove from this device only"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(gpui::rems(11.5 / 16.0))
+                                                    .text_color(th.muted)
+                                                    .child("Keeps copies on other devices and Dropbox; won’t auto-download here again."),
+                                            ),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .pt(px(4.0))
@@ -9977,11 +11073,7 @@ impl YeduApp {
                                 .child(
                                     crate::components::button(
                                         "del-confirm-ok",
-                                        if n == 1 {
-                                            "Delete book"
-                                        } else {
-                                            "Delete books"
-                                        },
+                                        confirm_label,
                                         Some(Icon::Trash),
                                         crate::components::ButtonVariant::Danger,
                                         false,
@@ -10039,9 +11131,10 @@ impl YeduApp {
             .justify_between()
             .text_size(gpui::rems(11.5 / 16.0))
             .text_color(th.muted)
-            .child(div().truncate().child(left_text))
+            .child(div().min_w_0().truncate().child(left_text))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
@@ -10113,8 +11206,9 @@ impl YeduApp {
                     .when_some(
                         self.pending_book_undo
                             .as_ref()
-                            .filter(|(_, u)| Instant::now() < *u)
-                            .and_then(|(taken, _)| {
+                            .filter(|u| Instant::now() < u.until)
+                            .and_then(|u| {
+                                let taken = &u.taken;
                                 if taken.len() == 1 {
                                     Some(format!("Undo remove “{}”", taken[0].1.title))
                                 } else if !taken.is_empty() {
@@ -10157,11 +11251,7 @@ impl YeduApp {
                                 .child(msg),
                         )
                     })
-                    .child(
-                        div()
-                            .text_color(th.muted)
-                            .child(format!("v{}", hanstat::update::version_string())),
-                    ),
+                    .child(self.render_status_version_pill(&th, cx)),
             )
     }
 
@@ -10500,5 +11590,29 @@ impl Render for YeduApp {
         }
 
         shell
+    }
+}
+
+#[cfg(test)]
+mod update_ui_tests {
+    use super::*;
+
+    #[test]
+    fn format_update_tag_normalises_v_prefix() {
+        assert_eq!(format_update_tag("2026.12.11.03"), "v2026.12.11.03");
+        assert_eq!(format_update_tag("v0.8.0"), "v0.8.0");
+        assert_eq!(format_update_tag("v2026.12.11.03"), "v2026.12.11.03");
+    }
+
+    #[test]
+    fn update_notes_preview_truncates_on_char_boundary() {
+        assert_eq!(
+            update_notes_preview("  ### Fixed\n- Bug  "),
+            "### Fixed\n- Bug"
+        );
+        let long_cjk = "更新说明。".repeat(200);
+        let preview = update_notes_preview(&long_cjk);
+        assert!(preview.ends_with('…'));
+        assert_eq!(preview.chars().count(), 601);
     }
 }

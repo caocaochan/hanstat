@@ -54,6 +54,8 @@ pub struct SavedItem {
     pub excerpt: String,
     pub note: String,
     pub created: u64,
+    #[serde(default)]
+    pub updated_at: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -94,7 +96,8 @@ impl BookmarksStore {
                         chapter_label: format!("Chapter {}", it.spine + 1),
                         excerpt: it.passage.unwrap_or_default(),
                         note: it.note,
-                        created: 0,
+                        created: it.updated_at / 1000,
+                        updated_at: it.updated_at,
                     };
                     if is_passage {
                         store
@@ -160,6 +163,11 @@ impl BookmarksStore {
                     } else {
                         b.note.clone()
                     },
+                    updated_at: if b.updated_at > 0 {
+                        b.updated_at
+                    } else {
+                        b.created.saturating_mul(1000)
+                    },
                 });
             }
         }
@@ -176,6 +184,11 @@ impl BookmarksStore {
                     end: 0,
                     passage: Some(p.excerpt.clone()),
                     note: p.note.clone(),
+                    updated_at: if p.updated_at > 0 {
+                        p.updated_at
+                    } else {
+                        p.created.saturating_mul(1000)
+                    },
                 });
             }
         }
@@ -203,18 +216,32 @@ impl BookmarksStore {
     ) -> bool {
         let list = self.bookmarks.entry(book_id.to_owned()).or_default();
         if let Some(pos) = list.iter().position(|b| b.chapter == chapter) {
-            list.remove(pos);
+            let removed = list.remove(pos);
+            let del_id = if removed.id.is_empty() {
+                format!("bm-{}-{}", removed.chapter, removed.created)
+            } else {
+                removed.id
+            };
+            let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+            ts.record_saved_item_deleted(
+                book_id,
+                &del_id,
+                hanstat::android_lan_core::tombstones::now_unix_ms(),
+            );
+            let _ = ts.save();
             self.save_book(book_id);
             false
         } else {
-            let now = crate::store::now_unix();
+            let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+            let now = now_ms / 1000;
             list.push(SavedItem {
-                id: format!("bm-{chapter}-{now}"),
+                id: format!("bm-{chapter}-{now_ms}"),
                 chapter,
                 chapter_label: label,
                 excerpt,
                 note: String::new(),
                 created: now,
+                updated_at: now_ms,
             });
             self.save_book(book_id);
             true
@@ -222,17 +249,19 @@ impl BookmarksStore {
     }
 
     pub fn add_passage(&mut self, book_id: &str, chapter: usize, label: String, excerpt: String) {
-        let now = crate::store::now_unix();
+        let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+        let now = now_ms / 1000;
         let list = self.passages.entry(book_id.to_owned()).or_default();
         list.insert(
             0,
             SavedItem {
-                id: format!("ps-{chapter}-{now}"),
+                id: format!("ps-{chapter}-{now_ms}"),
                 chapter,
                 chapter_label: label,
                 excerpt,
                 note: String::new(),
                 created: now,
+                updated_at: now_ms,
             },
         );
         self.save_book(book_id);
@@ -242,7 +271,19 @@ impl BookmarksStore {
         if let Some(list) = self.passages.get_mut(book_id)
             && idx < list.len()
         {
-            list.remove(idx);
+            let removed = list.remove(idx);
+            let del_id = if removed.id.is_empty() {
+                format!("ps-{}-{}", removed.chapter, removed.created)
+            } else {
+                removed.id
+            };
+            let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+            ts.record_saved_item_deleted(
+                book_id,
+                &del_id,
+                hanstat::android_lan_core::tombstones::now_unix_ms(),
+            );
+            let _ = ts.save();
             self.save_book(book_id);
         }
     }

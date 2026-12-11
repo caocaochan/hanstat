@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026.12.11.03] - 2026-12-11
+
+### Added
+
+- **Adaptive book deletion & cross-device sync tombstones (Desktop & Android, LAN & Dropbox).** When LAN or Dropbox sync is active, deleting a book now opens an adaptive confirmation dialog offering **Delete on all devices** (default, propagates a delete tombstone and removes the book and its synced audio from Dropbox) or **Remove from this device only** (keeps the book on other devices and ignores it locally so it does not auto-re-download until manually re-imported or downloaded from cloud), while keeping the 8-second Undo window on both platforms.
+- **Custom `.voice` export, import, and automatic Dropbox sync/backup (Desktop).** Added **Import voices…** and per-voice **Export** buttons in **Settings → Audio** and the **Voice Designer** modal for portable `.voice` bundles, plus automatic Dropbox backup and cross-PC sync under `/voices/<id>.voice` (included under the **Audio** sync category) with deletion tombstones and clean restore on a new PC.
+- **One-click desktop update popover & automatic restart.** Added a status-bar version/update pill and popover showing release notes, live download/install progress, **Install & restart**, **Install without restarting**, and **Restart 夜读** actions alongside matching controls in **Settings → About**, backed by cross-platform relaunch support (`open -n` for macOS `.app` bundles and Windows verbatim-path handling).
+
+### Fixed
+
+- **Deleted books, reset stats, deleted bookmarks/notes, and removed custom columns reappearing after sync (Desktop & Android).** Added last-write-wins sync tombstones and reset watermarks across both LAN and Dropbox sync for deleted books (with clean re-import resurrection), per-book reading resets, global reading-stats resets, deleted or edited bookmarks/highlights/notes, and deleted custom library columns or cleared cell values.
+
 ## [2026.12.11.02] - 2026-12-11
 
 ### Added

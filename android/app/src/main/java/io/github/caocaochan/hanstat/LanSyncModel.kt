@@ -42,6 +42,7 @@ internal sealed interface LanState {
         val localAudioFiles: Map<String, Map<String, Long>> = emptyMap(),
         val host: String = "",
         val grant: LanPairingGrant? = null,
+        val tombstones: LanSyncTombstones = LanSyncTombstones(),
     ) : LanState
     data class Transferring(val message: String) : LanState
     data class Finished(
@@ -207,6 +208,7 @@ internal class LanSyncModel(
                         localAudioFiles = localAudioSizes,
                         host = code.host,
                         grant = manifest.persistent,
+                        tombstones = manifest.tombstones,
                     )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -288,6 +290,7 @@ internal class LanSyncModel(
                     localAudioFiles = localAudioSizes,
                     host = host,
                     grant = manifest.persistent,
+                    tombstones = manifest.tombstones,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -317,6 +320,7 @@ internal class LanSyncModel(
         operation = scope.launch {
             try {
                 val (phone, desktop) = withContext(Dispatchers.IO) {
+                    library.applyRemoteTombstones(review.tombstones)
                     executeExchange(
                         session = session,
                         offered = offered,
@@ -522,6 +526,8 @@ internal class LanSyncModel(
                         if (manifest.revoked) {
                             return@use AutoSyncOutcome.Revoked
                         }
+                        val tombOutcome = library.applyRemoteTombstones(manifest.tombstones)
+                        val mergedTombstones = tombOutcome.tombstones
                         val (local, places) = withContext(Dispatchers.Main) {
                             library.books.associateBy { it.id } to library.places
                         }
@@ -537,10 +543,19 @@ internal class LanSyncModel(
 
                         for (offer in manifest.offers) {
                             val hasBook = offer.id in local
+                            if (!hasBook && mergedTombstones.isAutoDownloadSuppressed(offer.id, offer.addedAt)) {
+                                continue
+                            }
+                            if (mergedTombstones.synced.isBookDeleted(offer.id, offer.addedAt)) {
+                                continue
+                            }
                             val file = prefs.bookFiles && offer.bytes != null && !hasBook
                             val localPlace = places[offer.id]?.portable
                             var takePlace = false
-                            if (prefs.places && (file || hasBook) && offer.place != null) {
+                            val resetTs = mergedTombstones.synced.bookResets[offer.id] ?: 0L
+                            if (prefs.places && (file || hasBook) && offer.place != null &&
+                                (resetTs == 0L || offer.place.updatedAt > resetTs)
+                            ) {
                                 when (comparePlaces(localPlace, offer.place)) {
                                     LanPlaceChange.Apply -> takePlace = true
                                     LanPlaceChange.Conflict -> {
@@ -744,6 +759,7 @@ internal class LanSyncModel(
         appDark: Boolean,
         onProgress: suspend (String) -> Unit,
     ): Pair<LanReceipt, LanReceipt> {
+        val localTombstones = library.tombstonesStore.load()
         val uploadAudioFiles = hashMapOf<String, Map<String, java.io.File>>()
         val submissions = upload.mapNotNull { choice ->
             val book = local[choice.id] ?: return@mapNotNull null
@@ -792,6 +808,7 @@ internal class LanSyncModel(
             LanOffer(
                 book.id, book.title.take(250), filename, book.format, bytes, place,
                 book.options.takeIf { choice.options }, shelf, savedItems, audioOffers,
+                addedAt = localTombstones.addedAt(book.id),
             )
         }
         val offeredSettings = library.exportPortableSettings(uploadSettings, appDark)
@@ -803,6 +820,7 @@ internal class LanSyncModel(
             offeredSettings,
             downloadSessions && remoteSessions.isNotEmpty(),
             outgoingSessions,
+            localTombstones.synced,
         )
         val plan = session.confirm(proposal)
         val stored = mutableListOf<String>()

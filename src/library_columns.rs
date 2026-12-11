@@ -187,6 +187,22 @@ impl FieldType {
     }
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+impl FieldType {
+    pub fn wire_kind(self) -> &'static str {
+        match self {
+            FieldType::Text => "text",
+            FieldType::Number => "number",
+            FieldType::YesNo => "bool",
+            FieldType::Rating => "rating",
+            FieldType::Date => "date",
+        }
+    }
+}
+
 /// A user column.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Field {
@@ -194,6 +210,15 @@ pub struct Field {
     pub id: u32,
     pub name: String,
     pub ty: FieldType,
+    /// Unix milliseconds when this column was created (0 = legacy).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub created_at: u64,
+}
+
+impl Field {
+    pub fn canonical_key(&self) -> String {
+        hanstat_reading_core::lan::canonical_column_key(self.ty.wire_kind(), &self.name)
+    }
 }
 
 /// A value in a user column.
@@ -409,9 +434,12 @@ pub struct ColumnsFile {
     pub next_id: u32,
     /// By book id, then field id.
     pub values: BTreeMap<String, BTreeMap<u32, Value>>,
-    /// Unix milliseconds when each `(book_id, field_id)` value was last set.
+    /// Unix milliseconds when each `(book_id, field_id)` value was last set or cleared.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub value_updated: BTreeMap<String, BTreeMap<u32, u64>>,
+    /// Canonical column key (`"<kind>|<lowercase_name>"`) -> Unix ms when deleted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_fields: BTreeMap<String, u64>,
     /// Active filters, by [`HistCol::key`].
     pub filters: Vec<(String, Filter)>,
     /// User-resized column widths in base pixels, by [`HistCol::key`].
@@ -428,6 +456,7 @@ pub struct Columns {
     pub next_id: u32,
     pub values: BTreeMap<String, BTreeMap<u32, Value>>,
     pub value_updated: BTreeMap<String, BTreeMap<u32, u64>>,
+    pub deleted_fields: BTreeMap<String, u64>,
     pub filters: Vec<(HistCol, Filter)>,
     pub widths: BTreeMap<HistCol, f32>,
 }
@@ -508,6 +537,7 @@ impl Columns {
             next_id,
             values: f.values,
             value_updated: f.value_updated,
+            deleted_fields: f.deleted_fields,
             filters,
             widths,
         }
@@ -520,6 +550,7 @@ impl Columns {
             next_id: self.next_id,
             values: self.values.clone(),
             value_updated: self.value_updated.clone(),
+            deleted_fields: self.deleted_fields.clone(),
             filters: self
                 .filters
                 .iter()
@@ -597,10 +628,15 @@ impl Columns {
     pub fn add_field(&mut self, name: &str, ty: FieldType) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
+        let trimmed = name.trim().to_owned();
+        let key = hanstat_reading_core::lan::canonical_column_key(ty.wire_kind(), &trimmed);
+        let prev_del = self.deleted_fields.remove(&key).unwrap_or(0);
+        let created_at = now_millis().max(prev_del.saturating_add(1));
         self.fields.push(Field {
             id,
-            name: name.trim().to_owned(),
+            name: trimmed,
             ty,
+            created_at,
         });
         self.order.push((HistCol::Field(id), true));
         id
@@ -630,6 +666,10 @@ impl Columns {
         let (_, shown) = self.order.remove(at);
         let fi = self.fields.iter().position(|f| f.id == id)?;
         let field = self.fields.remove(fi);
+        let del_key = field.canonical_key();
+        let del_ts = now_millis().max(field.created_at.saturating_add(1));
+        let entry = self.deleted_fields.entry(del_key).or_insert(0);
+        *entry = (*entry).max(del_ts);
         let mut values = Vec::new();
         for (book, vals) in &mut self.values {
             if let Some(v) = vals.remove(&id) {
@@ -640,6 +680,9 @@ impl Columns {
                     .unwrap_or(0);
                 values.push((book.clone(), v, ts));
             }
+        }
+        for ts_map in self.value_updated.values_mut() {
+            ts_map.remove(&id);
         }
         self.values.retain(|_, v| !v.is_empty());
         self.value_updated.retain(|_, v| !v.is_empty());
@@ -662,6 +705,7 @@ impl Columns {
     /// Put back a deleted column, with its values.
     pub fn restore(&mut self, d: Deleted) {
         let id = d.field.id;
+        self.deleted_fields.remove(&d.field.canonical_key());
         self.fields
             .insert(d.field_at.min(self.fields.len()), d.field);
         self.order
@@ -721,7 +765,14 @@ impl Columns {
                         self.values.remove(book);
                     }
                 }
-                if let Some(ts) = self.value_updated.get_mut(book) {
+                if updated_ms > 0 {
+                    // Retain the clear timestamp so sync propagates the cleared cell instead of
+                    // resurrecting the peer's old value.
+                    self.value_updated
+                        .entry(book.to_owned())
+                        .or_default()
+                        .insert(field, updated_ms);
+                } else if let Some(ts) = self.value_updated.get_mut(book) {
                     ts.remove(&field);
                     if ts.is_empty() {
                         self.value_updated.remove(book);
@@ -962,10 +1013,12 @@ mod tests {
                 id: 7,
                 name: "Author".into(),
                 ty: FieldType::Text,
+                created_at: 0,
             }],
             next_id: 0,
             values: BTreeMap::new(),
             value_updated: BTreeMap::new(),
+            deleted_fields: BTreeMap::new(),
             filters: vec![
                 (
                     "Field:9".into(),

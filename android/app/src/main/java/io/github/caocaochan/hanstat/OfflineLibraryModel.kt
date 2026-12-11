@@ -68,8 +68,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     val ltpStore = LtpModelStore(application)
     val kiwiStore = KiwiModelStore(application)
     private val einkStore = EInkSettingsStore(application)
+    internal val tombstonesStore = SyncTombstonesStore(application)
     var einkSettings by mutableStateOf(einkStore.load())
         private set
+
+    val isSyncActive: Boolean
+        get() = dropbox.config.connected || lan.pairedDesktops.isNotEmpty()
 
     fun updateEInkSettings(transform: (EInkSettings) -> EInkSettings) {
         val next = transform(einkSettings)
@@ -618,6 +622,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun deleteCustomColumn(columnId: String) {
         viewModelScope.launch {
             customColumns = withContext(Dispatchers.IO) { libraryMetaStore.deleteColumn(columnId) }
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -1132,7 +1138,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         afterBookImported: ((ImportedBook) -> Unit)? = null,
     ): ImportedBook {
         val book = try {
-            storage.addFile(epubFile, filename, expectedId)
+            storage.addFile(epubFile, filename, expectedId).also {
+                tombstonesStore.recordBookAddedManual(it.id)
+            }
         } finally {
             epubFile.delete()
         }
@@ -1194,7 +1202,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         remapSpine: (Int) -> Int?,
     ): ImportedBook = withContext(Dispatchers.IO) {
         val book = try {
-            storage.addFile(epubFile, filename)
+            storage.addFile(epubFile, filename).also {
+                tombstonesStore.recordBookAddedManual(it.id)
+            }
         } finally {
             epubFile.delete()
         }
@@ -1202,6 +1212,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         var shelved = book
         var carriedPlace: ImportedPlace? = null
         if (previous != null && previous.id != book.id) {
+            if (isSyncActive) {
+                tombstonesStore.recordBookDeletedAll(previous.id)
+            }
             storage.place(previous)?.let { place ->
                 val oldSpine = place.position.spine.toInt()
                 val mapped = remapSpine(oldSpine)
@@ -1297,7 +1310,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             var importedBook = existing
             if (importedBook == null && result.extractedBookPath != null) {
                 val extractedFile = File(result.extractedBookPath)
-                importedBook = storage.addFile(extractedFile, result.filename, result.bookId)
+                importedBook = storage.addFile(extractedFile, result.filename, result.bookId).also {
+                    tombstonesStore.recordBookAddedManual(it.id)
+                }
                 extractedFile.parentFile?.deleteRecursively()
                 val finalBook = importedBook
                 withContext(Dispatchers.Main) {
@@ -2703,11 +2718,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (targets.isEmpty()) return
         val ts = trackerSettings
         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        val nowMs = System.currentTimeMillis()
         viewModelScope.launch {
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 for (book in targets) {
                     stats.resetBookStats(book.id)
                     storage.clearPlace(book, commit = true)
+                    tombstonesStore.recordBookReset(book.id, nowMs)
                 }
                 Triple(
                     stats.todaySummary(todayEpoch, ts.goalListening),
@@ -2721,15 +2738,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             allTimeTotals = allTime
             bookSeconds = secs
             statsVersion++
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
     fun resetAllReadingStats() {
         val ts = trackerSettings
         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        val nowMs = System.currentTimeMillis()
         viewModelScope.launch {
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 stats.resetAllStats()
+                tombstonesStore.recordStatsReset(nowMs)
                 Triple(
                     stats.todaySummary(todayEpoch, ts.goalListening),
                     stats.allTimeTotals(),
@@ -2740,6 +2761,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             allTimeTotals = allTime
             bookSeconds = secs
             statsVersion++
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -2791,7 +2814,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         val pick = resolver.describeBook(uri)
-                        storage.add(pick, ImportOptions())
+                        val b = storage.add(pick, ImportOptions())
+                        tombstonesStore.recordBookAddedManual(b.id)
+                        b
                     }
                 }
                 result.fold(
@@ -2833,7 +2858,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val pick = pendingImport ?: return
         pendingImport = null
         runLibraryTask("Importing book…") {
-            val book = withContext(Dispatchers.IO) { storage.add(pick, options) }
+            val book = withContext(Dispatchers.IO) {
+                val b = storage.add(pick, options)
+                tombstonesStore.recordBookAddedManual(b.id)
+                b
+            }
             val existingSameId = books.firstOrNull { it.id == book.id }
             if (existingSameId != null) {
                 addedBook = existingSameId.id
@@ -2957,12 +2986,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun deleteBook(book: ImportedBook) {
-        deleteBooksWithUndo(listOf(book))
+    fun deleteBook(book: ImportedBook, deleteAllDevices: Boolean = isSyncActive) {
+        deleteBooksWithUndo(listOf(book), deleteAllDevices)
     }
 
     /** Soft-removes books immediately and commits disk deletion after 8 s unless undone (desktop parity). */
-    fun deleteBooksWithUndo(targets: List<ImportedBook>) {
+    fun deleteBooksWithUndo(targets: List<ImportedBook>, deleteAllDevices: Boolean = isSyncActive) {
         val unique = targets.distinctBy { it.id }
         if (unique.isEmpty()) return
         // Commit any previous pending delete first.
@@ -2975,7 +3004,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         books = books.filterNot { it.id in ids }
         places = places - ids
         shelfSummaries = shelfSummaries - ids
-        pendingDeleteUndo = PendingBookDelete(removedBooks, removedPlaces, removedSummaries)
+        pendingDeleteUndo = PendingBookDelete(
+            books = removedBooks,
+            places = removedPlaces,
+            summaries = removedSummaries,
+            deleteAllDevices = deleteAllDevices && isSyncActive,
+        )
         pendingDeleteJob?.cancel()
         pendingDeleteJob = viewModelScope.launch {
             kotlinx.coroutines.delay(8_000L)
@@ -3003,11 +3037,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         pendingDeleteJob = null
         pendingDeleteUndo = null
         viewModelScope.launch {
-            commitDeleteBooksOnDisk(pending.books)
+            commitDeleteBooksOnDisk(pending.books, pending.deleteAllDevices)
         }
     }
 
-    private suspend fun commitDeleteBooksOnDisk(targets: List<ImportedBook>) {
+    private suspend fun commitDeleteBooksOnDisk(targets: List<ImportedBook>, deleteAllDevices: Boolean) {
+        val syncActiveNow = isSyncActive
+        val nowMs = System.currentTimeMillis()
         withContext(Dispatchers.IO) {
             for (book in targets) {
                 synchronized(sessionLock) {
@@ -3017,6 +3053,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         cachedSessionKey = null
                     }
                 }
+                if (deleteAllDevices) {
+                    tombstonesStore.recordBookDeletedAll(book.id, nowMs)
+                } else if (syncActiveNow) {
+                    tombstonesStore.recordBookDeletedLocal(book.id)
+                }
                 storage.delete(book)
                 audioStore.clearBookAudio(book.id)
                 analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
@@ -3024,6 +3065,112 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
         }
         customColumns = withContext(Dispatchers.IO) { libraryMetaStore.loadCustomColumns() }
+        if (deleteAllDevices) {
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
+        }
+    }
+
+    /**
+     * Merge incoming cross-device tombstones and apply book deletions, book/global reading-stats
+     * resets, and saved-item deletions locally.
+     */
+    suspend fun applyRemoteTombstones(incoming: LanSyncTombstones): RemoteTombstoneOutcome {
+        val mergeRes = withContext(Dispatchers.IO) { tombstonesStore.mergeRemote(incoming) }
+        val prev = mergeRes.previous
+        val merged = mergeRes.merged
+        val currentBooks = withContext(Dispatchers.Main) { books }
+        val currentPlaces = withContext(Dispatchers.Main) { places }
+        val booksById = currentBooks.associateBy { it.id }
+
+        var statsChanged = false
+        val clearedPlaceIds = linkedSetOf<String>()
+        var savedPruned = 0
+        val deletedBooks = mutableListOf<ImportedBook>()
+
+        withContext(Dispatchers.IO) {
+            // 1. Apply global reading-stats reset watermark.
+            if (merged.synced.statsResetAt > prev.synced.statsResetAt) {
+                statsChanged = stats.pruneAllSessionsBefore(merged.synced.statsResetAt) || statsChanged
+            }
+            // 2. Apply per-book reading data resets (prune sessions + clear older reading place).
+            for ((bookId, resetTs) in merged.synced.bookResets) {
+                val prevTs = prev.synced.bookResets[bookId] ?: 0L
+                if (resetTs > prevTs) {
+                    statsChanged = stats.pruneBookSessionsBefore(bookId, resetTs) || statsChanged
+                    val book = booksById[bookId]
+                    val localPlace = currentPlaces[bookId]
+                    if (book != null && localPlace != null && localPlace.openedAt <= resetTs) {
+                        storage.clearPlace(book, commit = true)
+                        clearedPlaceIds.add(bookId)
+                    }
+                }
+            }
+            // 3. Apply saved-item deletion tombstones.
+            for ((bookId, delMap) in merged.synced.deletedSavedItems) {
+                if (delMap.isEmpty()) continue
+                val key = booksById[bookId]?.positionKey ?: bookId
+                if (ReaderSavedItems.pruneDeletedBookSavedItems(appContext, key, delMap)) {
+                    savedPruned++
+                }
+            }
+            // 4. Delete local books superseded by a global deletion tombstone.
+            for (book in currentBooks) {
+                if (merged.shouldDeleteLocalBook(book.id)) {
+                    synchronized(sessionLock) {
+                        if (cachedSessionKey == book.positionKey) {
+                            runCatching { cachedSession?.reader?.close() }
+                            cachedSession = null
+                            cachedSessionKey = null
+                        }
+                    }
+                    storage.delete(book)
+                    audioStore.clearBookAudio(book.id)
+                    analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
+                    libraryMetaStore.removeBookValues(book.id)
+                    deletedBooks.add(book)
+                }
+            }
+        }
+
+        if (statsChanged || clearedPlaceIds.isNotEmpty() || deletedBooks.isNotEmpty()) {
+            val ts = trackerSettings
+            val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+            val (updatedToday, updatedAllTime, updatedSecs, updatedCols) = withContext(Dispatchers.IO) {
+                Quad(
+                    stats.todaySummary(todayEpoch, ts.goalListening),
+                    stats.allTimeTotals(),
+                    stats.allBookSeconds(),
+                    libraryMetaStore.loadCustomColumns(),
+                )
+            }
+            val delIds = deletedBooks.mapTo(hashSetOf()) { it.id }
+            withContext(Dispatchers.Main) {
+                if (delIds.isNotEmpty()) {
+                    books = books.filterNot { it.id in delIds }
+                    shelfSummaries = shelfSummaries - delIds
+                }
+                val removePlaceIds = delIds + clearedPlaceIds
+                if (removePlaceIds.isNotEmpty()) {
+                    places = places - removePlaceIds
+                }
+                if (statsChanged) {
+                    todayStats = updatedToday
+                    allTimeTotals = updatedAllTime
+                    bookSeconds = updatedSecs
+                    statsVersion++
+                }
+                if (delIds.isNotEmpty()) {
+                    customColumns = updatedCols
+                }
+            }
+        }
+        return RemoteTombstoneOutcome(
+            tombstones = merged,
+            booksDeleted = deletedBooks.size,
+            placesReset = clearedPlaceIds.size,
+            savedPruned = savedPruned,
+        )
     }
 
     fun updateSeries(book: ImportedBook, series: String, indexTenths: Int? = book.seriesIndexTenths) {
@@ -3364,12 +3511,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     end = it.endOffset,
                     passage = it.passage,
                     note = it.note,
+                    updatedAt = it.updatedAt,
                 )
             }
 
     suspend fun mergeSavedItems(bookId: String, incoming: List<LanSavedItem>): Boolean {
         val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == bookId } }
         val key = book?.positionKey ?: bookId
+        val deleted = withContext(Dispatchers.IO) {
+            tombstonesStore.load().synced.deletedSavedItems[bookId].orEmpty()
+        }
         val mapped = incoming.map {
             ReaderSavedItem(
                 position = ReaderPosition(it.spine, it.start),
@@ -3377,10 +3528,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 passage = it.passage,
                 note = it.note,
                 id = it.id,
+                updatedAt = it.updatedAt,
             )
         }
-        ReaderSavedItems.mergeBookSavedItems(appContext, key, mapped)
-        return true
+        return ReaderSavedItems.mergeBookSavedItems(appContext, key, mapped, deleted)
     }
 
     suspend fun exportSyncSessions(): List<LanSyncSession> = withContext(Dispatchers.IO) {
@@ -3436,7 +3587,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     suspend fun mergeSyncSessions(incoming: List<LanSyncSession>): Int = withContext(Dispatchers.IO) {
-        val records = incoming.map {
+        val syncedTombstones = tombstonesStore.load().synced
+        val records = incoming.mapNotNull {
+            val cutoff = syncedTombstones.sessionCutoffMs(it.bookId)
+            val endMs = maxOf(it.endedSecs, it.startedSecs) * 1000L
+            if (cutoff > 0L && endMs <= cutoff) return@mapNotNull null
             ReadingSessionRecord(
                 id = it.id,
                 bookId = it.bookId,
@@ -3537,8 +3692,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         input: IncomingBook,
         options: ImportOptions?,
         analyzeNow: Boolean = true,
+        manualDownload: Boolean = false,
     ): ImportedBook {
         val book = storage.receive(offer, input, options)
+        if (manualDownload) {
+            tombstonesStore.recordBookAddedManual(book.id)
+        } else {
+            tombstonesStore.recordBookSyncedImport(book.id, offer.addedAt)
+        }
         withContext(Dispatchers.Main) {
             if (books.none { it.id == book.id }) books = books + book
         }
@@ -3585,8 +3746,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 appendPlaceHistory(incoming.history, incoming.base),
                 incoming.revision,
             )
+            val effectiveOpenedAt = if (incoming.updatedAt > 0L) {
+                incoming.updatedAt
+            } else {
+                current?.openedAt ?: System.currentTimeMillis()
+            }
             val place = ImportedPlace(
-                incoming.position, progress, current?.openedAt ?: System.currentTimeMillis(),
+                incoming.position, progress, effectiveOpenedAt,
                 incoming.revision, incoming.revision, mergedHistory,
             )
             rememberPlace(book, place, triggerLanSync = false)
@@ -3649,8 +3815,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         pendingDeleteJob?.cancel()
         pendingDeleteUndo?.let { pending ->
             pendingDeleteUndo = null
+            val nowMs = System.currentTimeMillis()
             for (book in pending.books) {
                 runCatching {
+                    if (pending.deleteAllDevices) {
+                        tombstonesStore.recordBookDeletedAll(book.id, nowMs)
+                    } else if (isSyncActive) {
+                        tombstonesStore.recordBookDeletedLocal(book.id)
+                    }
                     storage.delete(book)
                     audioStore.clearBookAudio(book.id)
                     analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
@@ -3691,13 +3863,23 @@ internal data class PendingBookDelete(
     val books: List<ImportedBook>,
     val places: Map<String, ImportedPlace>,
     val summaries: Map<String, ShelfBookSummary>,
+    val deleteAllDevices: Boolean = false,
 ) {
     val message: String get() = if (books.size == 1) {
-        "Removed “${books.first().title}”"
+        if (deleteAllDevices) "Removed “${books.first().title}” (all devices)"
+        else "Removed “${books.first().title}”"
     } else {
-        "Removed ${books.size} books"
+        if (deleteAllDevices) "Removed ${books.size} books (all devices)"
+        else "Removed ${books.size} books"
     }
 }
+
+internal data class RemoteTombstoneOutcome(
+    val tombstones: LocalSyncTombstones,
+    val booksDeleted: Int = 0,
+    val placesReset: Int = 0,
+    val savedPruned: Int = 0,
+)
 
 internal data class PendingImportConflict(
     val incomingBook: ImportedBook,

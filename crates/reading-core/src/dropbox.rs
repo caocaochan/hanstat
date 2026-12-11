@@ -7,6 +7,7 @@
 
 use crate::lan::{
     self, BookFormat, BookOptions, Place, PortableSettings, SavedItem, ShelfMeta, SyncSession,
+    SyncTombstones,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
@@ -31,8 +32,22 @@ pub const STATE_VERSION: u32 = 1;
 pub const DEVICES_FOLDER: &str = "/devices";
 pub const BOOKS_FOLDER: &str = "/books";
 pub const AUDIO_FOLDER: &str = "/audio";
+pub const VOICES_FOLDER: &str = "/voices";
 pub const MAX_CLOUD_AUDIO_PACK_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_AUDIO_PACKS_PER_BOOK: usize = 64;
+pub const MAX_CLOUD_VOICE_BYTES: u64 = 20 * 1024 * 1024;
+pub const MAX_CLOUD_VOICES: usize = 500;
+
+/// Metadata for one portable `.voice` archive stored at `/voices/<id>.voice` in Dropbox.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct CloudVoiceState {
+    pub id: String,
+    pub name: String,
+    /// Unix milliseconds when this voice was saved or manually imported (0 = legacy).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub added_at: u64,
+}
 
 /// One immutable, content-addressed ZIP archive of audio assets for a book stored
 /// at `/audio/<book_id>/<hash>.zip` in Dropbox.
@@ -44,6 +59,10 @@ pub struct CloudAudioPack {
     /// Canonical relative audio paths inside this pack (`native/0.mp3`, `<16hex>.opus`, etc.).
     #[serde(default)]
     pub files: Vec<String>,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 /// One book's synced state in a device's `/devices/<device_id>.json`.
@@ -69,6 +88,9 @@ pub struct CloudBookState {
     /// Immutable audio packs uploaded to `/audio/<id>/<hash>.zip`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_packs: Vec<CloudAudioPack>,
+    /// Unix milliseconds when this book was imported/re-imported by the user (0 = legacy/unknown).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub added_at: u64,
 }
 
 /// Complete cloud sync state authored by one device.
@@ -85,6 +107,16 @@ pub struct DeviceCloudState {
     pub books: BTreeMap<String, CloudBookState>,
     pub settings: PortableSettings,
     pub sessions: Vec<SyncSession>,
+    /// Custom Qwen3-TTS `.voice` backups stored at `/voices/<id>.voice`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voices: BTreeMap<String, CloudVoiceState>,
+    #[serde(default, skip_serializing_if = "SyncTombstones::is_empty")]
+    pub tombstones: SyncTombstones,
+}
+
+/// Remote Dropbox path for a custom `.voice` archive.
+pub fn cloud_voice_path(voice_id: &str) -> String {
+    format!("{VOICES_FOLDER}/{voice_id}.voice")
 }
 
 /// Remote Dropbox path for a device's state file.
@@ -191,8 +223,21 @@ pub fn validate_device_state(state: &DeviceCloudState) -> Result<(), &'static st
             return Err("Invalid book record in Dropbox state file.");
         }
     }
+    if state.voices.len() > MAX_CLOUD_VOICES {
+        return Err("Too many custom voices in Dropbox state file.");
+    }
+    for (id, voice) in &state.voices {
+        if id != &voice.id
+            || !lan::is_voice_id(&voice.id)
+            || voice.name.len() > 256
+            || voice.name.chars().any(char::is_control)
+        {
+            return Err("Invalid custom voice record in Dropbox state file.");
+        }
+    }
     lan::validate_settings(&state.settings)?;
     lan::validate_sessions(&state.sessions)?;
+    lan::validate_tombstones(&state.tombstones)?;
     Ok(())
 }
 
@@ -243,6 +288,7 @@ mod tests {
                     bytes: 4096,
                     files: vec!["native/0.mp3".into(), "native/0.json".into()],
                 }],
+                added_at: 1_700_000_000_000,
             },
         );
         let good = DeviceCloudState {
@@ -254,6 +300,8 @@ mod tests {
             books,
             settings: PortableSettings::default(),
             sessions: Vec::new(),
+            voices: BTreeMap::new(),
+            tombstones: SyncTombstones::default(),
         };
         assert!(validate_device_state(&good).is_ok());
 

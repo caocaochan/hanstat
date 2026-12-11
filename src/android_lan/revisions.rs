@@ -50,7 +50,11 @@ impl Revisions {
         if let Some(record) =
             previous.filter(|r| r.saved == local.saved && r.place.locator == locator)
         {
-            return Some(record.place.clone());
+            let mut place = record.place.clone();
+            if place.updated_at == 0 {
+                place.updated_at = local.saved.saturating_mul(1000);
+            }
+            return Some(place);
         }
         let mut random = [0; 32];
         getrandom::fill(&mut random).ok()?;
@@ -67,9 +71,14 @@ impl Revisions {
             base,
             passage: None,
             history,
+            updated_at: local.saved.saturating_mul(1000),
         };
         self.record(id, local, place.clone());
         Some(place)
+    }
+
+    pub fn forget(&mut self, id: &str) -> bool {
+        self.records.remove(id).is_some()
     }
 
     pub fn accept(&mut self, id: &str, incoming: Place, offset: usize) -> Result<(), String> {
@@ -86,6 +95,9 @@ impl Revisions {
         }
         push_history(&mut incoming.history, &incoming.revision.clone());
         incoming.base = Some(incoming.revision.clone());
+        if incoming.updated_at == 0 {
+            incoming.updated_at = saved.saved.saturating_mul(1000);
+        }
         self.record(id, saved, incoming);
         self.save()
     }
@@ -150,6 +162,7 @@ mod tests {
             base: None,
             passage: None,
             history: Vec::new(),
+            updated_at: 0,
         };
         let phone_place = Place {
             locator: BookPosition {
@@ -160,6 +173,7 @@ mod tests {
             base: None,
             passage: None,
             history: Vec::new(),
+            updated_at: 0,
         };
         // Initially both devices conflict.
         assert_eq!(

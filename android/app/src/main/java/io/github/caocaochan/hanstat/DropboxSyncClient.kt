@@ -85,6 +85,7 @@ internal data class CloudBookState(
     val shelf: LanShelfMeta? = null,
     val savedItems: List<LanSavedItem> = emptyList(),
     val audioPacks: List<CloudAudioPack> = emptyList(),
+    val addedAt: Long = 0L,
 ) {
     fun toOffer(): LanOffer = LanOffer(
         id = id,
@@ -96,6 +97,7 @@ internal data class CloudBookState(
         options = options,
         shelf = shelf,
         savedItems = savedItems.takeIf { it.isNotEmpty() },
+        addedAt = addedAt,
     )
 
     fun json(): JSONObject = JSONObject()
@@ -112,6 +114,9 @@ internal data class CloudBookState(
         .apply {
             if (audioPacks.isNotEmpty()) {
                 put("audio_packs", JSONArray(audioPacks.map(CloudAudioPack::json)))
+            }
+            if (addedAt > 0L) {
+                put("added_at", addedAt)
             }
         }
 
@@ -161,6 +166,7 @@ internal data class CloudBookState(
                 shelf = shelf,
                 savedItems = savedItems,
                 audioPacks = audioPacks,
+                addedAt = obj.optLong("added_at", 0L).coerceAtLeast(0L),
             )
         }
     }
@@ -175,6 +181,7 @@ internal data class DeviceCloudState(
     val books: Map<String, CloudBookState>,
     val settings: LanPortableSettings,
     val sessions: List<LanSyncSession>,
+    val tombstones: LanSyncTombstones = LanSyncTombstones(),
 ) {
     fun json(): JSONObject {
         val booksObj = JSONObject()
@@ -190,6 +197,9 @@ internal data class DeviceCloudState(
             .put("books", booksObj)
             .put("settings", settings.json())
             .put("sessions", JSONArray(sessions.map(LanSyncSession::json)))
+            .apply {
+                if (!tombstones.isEmpty) put("tombstones", tombstones.json())
+            }
     }
 
     companion object {
@@ -220,6 +230,7 @@ internal data class DeviceCloudState(
             }
             val settings = root.optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings()
             val sessions = root.optJSONArray("sessions")?.readSyncSessions().orEmpty()
+            val tombstones = root.optJSONObject("tombstones")?.readSyncTombstones() ?: LanSyncTombstones()
             return DeviceCloudState(
                 version = version,
                 deviceId = deviceId,
@@ -229,6 +240,7 @@ internal data class DeviceCloudState(
                 books = books,
                 settings = settings,
                 sessions = sessions,
+                tombstones = tombstones,
             )
         }
     }
@@ -565,6 +577,24 @@ internal object DropboxSyncClient {
                 conn.disconnect()
             }
         }
+    }
+
+    /** Best-effort `/2/files/delete_v2` call. Treats `409 not_found` as idempotent success. */
+    fun deletePath(accessToken: String, path: String) {
+        val body = JSONObject().put("path", path).toString().toByteArray(Charsets.UTF_8)
+        val (code, resp) = postBytesWithRetry(
+            url = "https://api.dropboxapi.com/2/files/delete_v2",
+            headers = mapOf(
+                "Authorization" to "Bearer $accessToken",
+                "Content-Type" to "application/json",
+            ),
+            body = body,
+        )
+        if (code == 401) throw DropboxAuthExpiredException("Dropbox authorization expired. Tap Reconnect.")
+        if (code in 200..299) return
+        val text = String(resp, Charsets.UTF_8)
+        if (code == 409 && text.contains("not_found")) return
+        throw IOException("Dropbox delete failed for $path (HTTP $code).")
     }
 
     private fun postBytesWithRetry(

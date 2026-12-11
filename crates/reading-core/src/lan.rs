@@ -28,6 +28,11 @@ pub const MAX_PLACE_HISTORY: usize = 32;
 pub const MAX_AUDIO_FILES_PER_BOOK: usize = 10_000;
 pub const MAX_AUDIO_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_LASTINGTALES_LINKS: usize = 5_000;
+pub const MAX_TOMBSTONES: usize = 5_000;
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
 
 /// Canonical payload signed with HMAC-SHA256(pairing_secret) for persistent LAN auth.
 pub fn persistent_auth_message(
@@ -75,6 +80,9 @@ pub struct Place {
     pub passage: Option<Passage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<String>,
+    /// Unix milliseconds when this reading place was last updated (0 = legacy/unknown).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -347,6 +355,9 @@ pub struct SavedItem {
     pub passage: Option<String>,
     #[serde(default)]
     pub note: String,
+    /// Unix milliseconds when this saved item was created or last edited (0 = legacy).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -394,6 +405,21 @@ pub struct CustomColumnDefSync {
     pub name: String,
     /// One of: "text", "number", "bool", "rating", "date".
     pub kind: String,
+    /// Unix milliseconds when this column was created (0 = legacy).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub created_at: u64,
+}
+
+/// Canonical cross-device identifier for a custom column (`"<kind>|<lowercase_name>"`).
+pub fn canonical_column_key(kind: &str, name: &str) -> String {
+    let norm_kind = match kind.trim().to_ascii_lowercase().as_str() {
+        "yesno" | "bool" => "bool",
+        "number" => "number",
+        "rating" => "rating",
+        "date" => "date",
+        _ => "text",
+    };
+    format!("{norm_kind}|{}", name.trim().to_lowercase())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -402,9 +428,182 @@ pub struct CustomColumnsSync {
     pub columns: Vec<CustomColumnDefSync>,
     /// Book SHA-256 id -> (column id -> serialized string value).
     pub values: BTreeMap<String, BTreeMap<String, String>>,
-    /// Book SHA-256 id -> (column id -> Unix milliseconds when that cell was last edited).
+    /// Book SHA-256 id -> (column id -> Unix milliseconds when that cell was last edited or cleared).
+    /// A timestamp present here with no matching entry in `values` represents a cleared cell.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub updated: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Canonical column key (`canonical_column_key`) -> Unix milliseconds when deleted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_columns: BTreeMap<String, u64>,
+}
+
+impl CustomColumnsSync {
+    pub fn any(&self) -> bool {
+        !self.columns.is_empty()
+            || !self.values.is_empty()
+            || !self.updated.is_empty()
+            || !self.deleted_columns.is_empty()
+    }
+}
+
+/// Cross-device deletion and reset tombstones (LWW Unix millisecond timestamps).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct SyncTombstones {
+    /// Book SHA-256 id -> Unix ms when deleted across all devices.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_books: BTreeMap<String, u64>,
+    /// Book SHA-256 id -> Unix ms when reading stats & saved page were reset.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_resets: BTreeMap<String, u64>,
+    /// Unix ms when "Reset all reading stats" was last invoked (0 = never).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stats_reset_at: u64,
+    /// Book SHA-256 id -> (saved item id -> Unix ms when deleted).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_saved_items: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Custom designed voice 32-hex id -> Unix ms when deleted across synced devices.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_voices: BTreeMap<String, u64>,
+}
+
+pub fn is_voice_id(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl SyncTombstones {
+    pub fn is_empty(&self) -> bool {
+        self.deleted_books.is_empty()
+            && self.book_resets.is_empty()
+            && self.stats_reset_at == 0
+            && self.deleted_saved_items.is_empty()
+            && self.deleted_voices.is_empty()
+    }
+
+    /// Merge another device's tombstones using LWW maximum timestamps.
+    /// Returns `true` if any timestamp advanced.
+    pub fn merge(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (book_id, &ts) in &other.deleted_books {
+            if !is_book_id(book_id) || ts == 0 {
+                continue;
+            }
+            let entry = self.deleted_books.entry(book_id.clone()).or_insert(0);
+            if ts > *entry {
+                *entry = ts;
+                changed = true;
+            }
+        }
+        for (book_id, &ts) in &other.book_resets {
+            if !is_book_id(book_id) || ts == 0 {
+                continue;
+            }
+            let entry = self.book_resets.entry(book_id.clone()).or_insert(0);
+            if ts > *entry {
+                *entry = ts;
+                changed = true;
+            }
+        }
+        if other.stats_reset_at > self.stats_reset_at {
+            self.stats_reset_at = other.stats_reset_at;
+            changed = true;
+        }
+        for (book_id, items) in &other.deleted_saved_items {
+            if !is_book_id(book_id) {
+                continue;
+            }
+            let target = self.deleted_saved_items.entry(book_id.clone()).or_default();
+            for (item_id, &ts) in items {
+                if item_id.trim().is_empty()
+                    || item_id.len() > 64
+                    || item_id.chars().any(char::is_control)
+                    || ts == 0
+                {
+                    continue;
+                }
+                let entry = target.entry(item_id.clone()).or_insert(0);
+                if ts > *entry {
+                    *entry = ts;
+                    changed = true;
+                }
+            }
+            if target.is_empty() {
+                self.deleted_saved_items.remove(book_id);
+            }
+        }
+        for (voice_id, &ts) in &other.deleted_voices {
+            if !is_voice_id(voice_id) || ts == 0 {
+                continue;
+            }
+            let entry = self.deleted_voices.entry(voice_id.clone()).or_insert(0);
+            if ts > *entry {
+                *entry = ts;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Cutoff timestamp (Unix ms) at or before which sessions for `book_id` were reset.
+    pub fn session_cutoff_ms(&self, book_id: &str) -> u64 {
+        self.stats_reset_at
+            .max(self.book_resets.get(book_id).copied().unwrap_or(0))
+    }
+
+    /// Whether a book with `added_at` (Unix ms, 0 = legacy) is superseded by a deletion tombstone.
+    pub fn is_book_deleted(&self, book_id: &str, added_at: u64) -> bool {
+        self.deleted_books
+            .get(book_id)
+            .copied()
+            .is_some_and(|del_ts| del_ts > added_at)
+    }
+
+    /// Whether a saved item for `book_id` with `updated_at` (Unix ms) is superseded by a tombstone.
+    pub fn is_saved_item_deleted(&self, book_id: &str, item_id: &str, updated_at: u64) -> bool {
+        self.deleted_saved_items
+            .get(book_id)
+            .and_then(|m| m.get(item_id))
+            .copied()
+            .is_some_and(|del_ts| del_ts > 0 && del_ts >= updated_at)
+    }
+
+    /// Whether a custom voice with `added_at` (Unix ms, 0 = legacy) is superseded by a deletion tombstone.
+    pub fn is_voice_deleted(&self, voice_id: &str, added_at: u64) -> bool {
+        self.deleted_voices
+            .get(voice_id)
+            .copied()
+            .is_some_and(|del_ts| del_ts > added_at)
+    }
+}
+
+pub fn validate_tombstones(t: &SyncTombstones) -> Result<(), &'static str> {
+    if t.deleted_books.len() > MAX_TOMBSTONES
+        || t.book_resets.len() > MAX_TOMBSTONES
+        || t.deleted_saved_items.len() > MAX_TOMBSTONES
+        || t.deleted_voices.len() > MAX_TOMBSTONES
+    {
+        return Err("Too many sync tombstones in this transfer.");
+    }
+    if t.deleted_books.keys().any(|id| !is_book_id(id))
+        || t.book_resets.keys().any(|id| !is_book_id(id))
+        || t.deleted_voices.keys().any(|id| !is_voice_id(id))
+    {
+        return Err("The peer sent an invalid book tombstone.");
+    }
+    for (book_id, items) in &t.deleted_saved_items {
+        if !is_book_id(book_id)
+            || items.len() > MAX_SAVED_ITEMS_PER_BOOK
+            || items
+                .keys()
+                .any(|k| k.trim().is_empty() || k.len() > 64 || k.chars().any(char::is_control))
+        {
+            return Err("The peer sent an invalid saved-item tombstone.");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -707,6 +906,9 @@ pub struct Offer {
     pub saved_items: Option<Vec<SavedItem>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_files: Vec<AudioFileOffer>,
+    /// Unix milliseconds when this book was imported/re-imported by the user (0 = legacy/unknown).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub added_at: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -830,6 +1032,7 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
         if cols.columns.len() > MAX_CUSTOM_COLUMNS
             || cols.values.len() > MAX_CUSTOM_COLUMN_BOOKS
             || cols.updated.len() > MAX_CUSTOM_COLUMN_BOOKS
+            || cols.deleted_columns.len() > MAX_CUSTOM_COLUMNS * 4
         {
             return Err("Too many custom library columns in this transfer.");
         }
@@ -862,7 +1065,11 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
                     .keys()
                     .any(|k| k.len() > 64 || k.chars().any(char::is_control))
         });
-        if bad_col || bad_vals || bad_updated {
+        let bad_deleted_cols = cols
+            .deleted_columns
+            .keys()
+            .any(|k| k.trim().is_empty() || k.len() > 160 || k.chars().any(char::is_control));
+        if bad_col || bad_vals || bad_updated || bad_deleted_cols {
             return Err("The peer sent invalid custom column data.");
         }
     }
@@ -1270,6 +1477,8 @@ pub struct Manifest {
     pub persistent: Option<PairingGrant>,
     /// True if desktop forgot this peer; Android should remove the stored pairing.
     pub revoked: bool,
+    #[serde(default, skip_serializing_if = "SyncTombstones::is_empty")]
+    pub tombstones: SyncTombstones,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1286,6 +1495,8 @@ pub struct Proposal {
     pub download_sessions: bool,
     #[serde(default)]
     pub upload_sessions: Vec<SyncSession>,
+    #[serde(default, skip_serializing_if = "SyncTombstones::is_empty")]
+    pub tombstones: SyncTombstones,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1446,6 +1657,7 @@ mod tests {
             }),
             saved_items: None,
             audio_files: Vec::new(),
+            added_at: 0,
         };
         assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
         let pick = Choice {
@@ -1480,6 +1692,7 @@ mod tests {
             base: Some(base_rev.clone()),
             passage: None,
             history: Vec::new(),
+            updated_at: 0,
         };
         // Peer intentionally moved backward from our synced revision: must apply, not conflict.
         let backward = Place {
@@ -1491,6 +1704,7 @@ mod tests {
             base: Some(base_rev.clone()),
             passage: None,
             history: vec![base_rev.clone()],
+            updated_at: 0,
         };
         assert_eq!(compare_places(Some(&local), &backward), PlaceChange::Apply);
 
@@ -1505,6 +1719,7 @@ mod tests {
             base: Some(next_rev.clone()),
             passage: None,
             history: vec![base_rev.clone(), next_rev],
+            updated_at: 0,
         };
         assert_eq!(
             compare_places(Some(&local), &multi_step),
@@ -1525,6 +1740,7 @@ mod tests {
             base: None,
             passage: None,
             history: Vec::new(),
+            updated_at: 0,
         };
         assert_eq!(
             compare_places(Some(&local), &divergent),
@@ -1550,6 +1766,7 @@ mod tests {
                 end: 18,
                 passage: Some("渡口就只剩下".into()),
                 note: "opening scene".into(),
+                updated_at: 1_700_000_000_000,
             }]),
             audio_files: vec![
                 AudioFileOffer {
@@ -1573,6 +1790,7 @@ mod tests {
                     bytes: 256,
                 },
             ],
+            added_at: 1_700_000_000_000,
         };
         assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
         assert!(!is_valid_audio_rel_path("../escape.mp3"));
@@ -1640,11 +1858,16 @@ mod tests {
                     id: "col1".into(),
                     name: "Rating".into(),
                     kind: "rating".into(),
+                    created_at: 1_700_000_000_000,
                 }],
                 values,
                 updated: BTreeMap::from([(
                     id('a'),
                     BTreeMap::from([("col1".to_owned(), 1_700_000_000_000)]),
+                )]),
+                deleted_columns: BTreeMap::from([(
+                    canonical_column_key("text", "OldCol"),
+                    1_700_000_000_500,
                 )]),
             }),
             skip_hapax: Some(true),

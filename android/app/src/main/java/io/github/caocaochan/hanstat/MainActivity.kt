@@ -679,12 +679,13 @@ private fun YeduApp(
                                             { offlineLibrary.resetBookReadingData(book) }
                                         },
                                         onDelete = imported?.let { book ->
-                                            {
-                                                offlineLibrary.deleteBook(book)
+                                            { deleteAllDevices ->
+                                                offlineLibrary.deleteBook(book, deleteAllDevices)
                                                 bookId = null
                                                 detail = bookParent
                                             }
                                         },
+                                        syncActive = offlineLibrary.isSyncActive,
                                         lastingTalesSummary = imported?.let { offlineLibrary.lastingTales.bookSummary(it.id) },
                                         lastingTalesActive = imported?.let { offlineLibrary.lastingTales.bookHasActiveJourney(it.id) } ?: false,
                                         onLastingTales = imported?.let { book ->
@@ -779,6 +780,7 @@ private fun YeduApp(
                                         onUpdateTrackerSettings = offlineLibrary::updateTrackerSettings,
                                         loadLanguageTotals = offlineLibrary::loadLanguageTotals,
                                         onResetAllStats = offlineLibrary::resetAllReadingStats,
+                                        syncActive = offlineLibrary.isSyncActive,
                                         shortcuts, onShortcuts,
                                         dictionaries = offlineLibrary.dictionaries,
                                         onImportDictionary = pickDictionary,
@@ -861,6 +863,7 @@ private fun YeduApp(
                                             onHideRecent = offlineLibrary::hideFromRecent,
                                             onResetBookData = offlineLibrary::resetBookReadingData,
                                             onDeleteBook = offlineLibrary::deleteBook,
+                                            syncActive = offlineLibrary.isSyncActive,
                                             lastingTalesSummary = offlineLibrary.lastingTales::bookSummary,
                                             onOpenLastingTales = { book ->
                                                 val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
@@ -903,6 +906,7 @@ private fun YeduApp(
                                             },
                                             onBulkResetStats = offlineLibrary::resetBooksReadingData,
                                             onBulkDelete = offlineLibrary::deleteBooksWithUndo,
+                                            syncActive = offlineLibrary.isSyncActive,
                                         )
                                     }
                                     Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {

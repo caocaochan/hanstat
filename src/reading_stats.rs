@@ -723,6 +723,95 @@ pub fn reset_book(id: &str) {
     s.revision += 1;
 }
 
+/// Remove reading sessions for `book_id` that ended at or before `cutoff_ms` (Unix ms),
+/// rebuilding per-day totals from remaining sessions. Returns whether anything changed.
+pub fn prune_book_sessions_before(book_id: &str, cutoff_ms: u64) -> bool {
+    if cutoff_ms == 0 {
+        return false;
+    }
+    let mut s = store();
+    let day_start_hour = s.stats.settings.day_start_hour;
+    let Some(book) = s.stats.books.get_mut(book_id) else {
+        return false;
+    };
+    let had_sessions = !book.sessions.is_empty();
+    let before = book.sessions.len();
+    book.sessions
+        .retain(|sess| sess.end.max(sess.start).saturating_mul(1000) > cutoff_ms);
+    let legacy_empty =
+        !had_sessions && book.first_read.unwrap_or(0).saturating_mul(1000) <= cutoff_ms;
+    let finished_cleared = book
+        .finished
+        .is_some_and(|f| f.saturating_mul(1000) <= cutoff_ms);
+    if book.sessions.len() == before && !legacy_empty && !finished_cleared {
+        return false;
+    }
+    if book.sessions.is_empty() {
+        s.stats.books.remove(book_id);
+        s.dirty.remove(book_id);
+        s.removed.insert(book_id.to_owned());
+    } else {
+        let mut days: BTreeMap<i32, Day> = BTreeMap::new();
+        let mut first_read: Option<u64> = None;
+        for sess in &book.sessions {
+            let ts = if sess.start > 0 { sess.start } else { sess.end };
+            if ts > 0 {
+                first_read = Some(first_read.map_or(ts, |prev| prev.min(ts)));
+            }
+            let d = local_day(ts as f64, day_start_hour);
+            days.entry(d).or_default().add(&sess.totals);
+        }
+        book.days = days;
+        book.first_read = first_read;
+        if finished_cleared {
+            book.finished = None;
+        }
+        s.removed.remove(book_id);
+        s.dirty.insert(book_id.to_owned());
+    }
+    s.revision += 1;
+    true
+}
+
+/// Remove reading sessions across every book that ended at or before `cutoff_ms` (Unix ms).
+/// Keeps reading places and goals intact (matching `reset_all`). Returns whether anything changed.
+pub fn prune_all_sessions_before(cutoff_ms: u64) -> bool {
+    if cutoff_ms == 0 {
+        return false;
+    }
+    let book_ids: Vec<String> = store().stats.books.keys().cloned().collect();
+    let mut changed = false;
+    for bid in book_ids {
+        changed |= prune_book_sessions_before(&bid, cutoff_ms);
+    }
+    changed
+}
+
+/// Clear the saved reading place for `book_id` if it was last saved at or before `cutoff_ms`
+/// (Unix ms). Returns whether the place was cleared.
+pub fn clear_place_if_older(book_id: &str, cutoff_ms: u64) -> bool {
+    if cutoff_ms == 0 {
+        return false;
+    }
+    let mut s = store();
+    let is_older = s
+        .stats
+        .places
+        .get(book_id)
+        .is_some_and(|p| p.saved.saturating_mul(1000) <= cutoff_ms);
+    if !is_older {
+        return false;
+    }
+    s.stats.places.remove(book_id);
+    s.places_dirty.remove(book_id);
+    s.places_removed.insert(book_id.to_owned());
+    if s.stats.hidden_recent.remove(book_id) {
+        s.meta_dirty = true;
+    }
+    s.revision += 1;
+    true
+}
+
 /// Hide book `id` from Home's recently read list without deleting its saved
 /// place or reading stats. Opening it in the reader brings it back.
 pub fn hide_recent(id: &str) {
@@ -993,15 +1082,42 @@ pub fn merge_sessions_into(
 pub fn merge_sync_sessions(
     incoming: &[hanstat_reading_core::lan::SyncSession],
 ) -> Result<usize, String> {
+    merge_sync_sessions_with_tombstones(
+        incoming,
+        &hanstat_reading_core::lan::SyncTombstones::default(),
+    )
+}
+
+/// Idempotently merge incoming cross-device sessions while skipping any session that ended
+/// at or before a book/global reading-stats reset watermark in `tombstones`.
+pub fn merge_sync_sessions_with_tombstones(
+    incoming: &[hanstat_reading_core::lan::SyncSession],
+    tombstones: &hanstat_reading_core::lan::SyncTombstones,
+) -> Result<usize, String> {
     if incoming.is_empty() {
         return Ok(0);
     }
     if let Some(error) = problem() {
         return Err(error);
     }
+    let filtered: Vec<hanstat_reading_core::lan::SyncSession> = incoming
+        .iter()
+        .filter(|s| {
+            let cutoff = tombstones.session_cutoff_ms(&s.book_id);
+            if cutoff == 0 {
+                true
+            } else {
+                s.ended_secs.max(s.started_secs).saturating_mul(1000) > cutoff
+            }
+        })
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        return Ok(0);
+    }
     let (changed, applied) = {
         let mut s = store();
-        let (changed, applied) = merge_sessions_into_counted(&mut s.stats, incoming);
+        let (changed, applied) = merge_sessions_into_counted(&mut s.stats, &filtered);
         for id in &changed {
             s.removed.remove(id);
             s.dirty.insert(id.clone());
@@ -3173,5 +3289,102 @@ mod tests {
         assert!(!update_place_source(id, 9, 100, 200));
 
         reset_book(id);
+    }
+
+    #[test]
+    fn reset_watermarks_prune_and_block_stale_sessions_and_places() {
+        let book_a = "a".repeat(64);
+        let book_b = "b".repeat(64);
+        reset_book(&book_a);
+        reset_book(&book_b);
+
+        let old_a = hanstat_reading_core::lan::SyncSession {
+            id: "sess-old-a".into(),
+            book_id: book_a.clone(),
+            book_title: "Book A".into(),
+            korean: false,
+            day_epoch: 20_500,
+            started_secs: 1_700_000_000,
+            ended_secs: 1_700_000_120,
+            read_secs: 120,
+            read_chars: 400,
+            listen_secs: 0,
+            listen_chars: 0,
+            page_turns: 4,
+            audio_secs_ms: 0,
+            audio_chars: 0,
+        };
+        let new_a = hanstat_reading_core::lan::SyncSession {
+            id: "sess-new-a".into(),
+            book_id: book_a.clone(),
+            book_title: "Book A".into(),
+            korean: false,
+            day_epoch: 20_501,
+            started_secs: 1_700_005_000,
+            ended_secs: 1_700_005_180,
+            read_secs: 180,
+            read_chars: 600,
+            listen_secs: 0,
+            listen_chars: 0,
+            page_turns: 6,
+            audio_secs_ms: 0,
+            audio_chars: 0,
+        };
+        let old_b = hanstat_reading_core::lan::SyncSession {
+            id: "sess-old-b".into(),
+            book_id: book_b.clone(),
+            book_title: "Book B".into(),
+            korean: false,
+            day_epoch: 20_500,
+            started_secs: 1_700_000_000,
+            ended_secs: 1_700_000_100,
+            read_secs: 100,
+            read_chars: 300,
+            listen_secs: 0,
+            listen_chars: 0,
+            page_turns: 3,
+            audio_secs_ms: 0,
+            audio_chars: 0,
+        };
+
+        let reset_ts_ms = 1_700_001_000_000u64;
+        let mut tombstones = hanstat_reading_core::lan::SyncTombstones::default();
+        tombstones.book_resets.insert(book_a.clone(), reset_ts_ms);
+
+        // Merging with tombstone must skip `old_a` (ended before reset) and keep `new_a` + `old_b`.
+        assert_eq!(
+            merge_sync_sessions_with_tombstones(
+                &[old_a.clone(), new_a.clone(), old_b.clone()],
+                &tombstones
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            with(|s| s.books.get(&book_a).map_or(0, |b| b.totals().read_chars)),
+            600
+        );
+        assert_eq!(
+            with(|s| s.books.get(&book_b).map_or(0, |b| b.totals().read_chars)),
+            300
+        );
+
+        // Pruning book_b before reset_ts_ms removes old_b.
+        assert!(prune_book_sessions_before(&book_b, reset_ts_ms));
+        assert_eq!(
+            with(|s| s.books.get(&book_b).map_or(0, |b| b.totals().read_chars)),
+            0
+        );
+
+        // Place clearing obeys cutoff timestamp.
+        set_left_at(&book_a, 3, 50, Some(100));
+        let saved_ms = left_at(&book_a).unwrap().saved * 1000;
+        assert!(!clear_place_if_older(&book_a, saved_ms - 1_000));
+        assert!(left_at(&book_a).is_some());
+        assert!(clear_place_if_older(&book_a, saved_ms));
+        assert!(left_at(&book_a).is_none());
+
+        reset_book(&book_a);
+        reset_book(&book_b);
     }
 }

@@ -83,6 +83,7 @@ internal fun SettingsDetail(
     onUpdateTrackerSettings: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit = {},
     loadLanguageTotals: suspend (Boolean) -> LanguageReadingTotals = { LanguageReadingTotals() },
     onResetAllStats: () -> Unit = {},
+    syncActive: Boolean = false,
     shortcuts: ReaderKeymap,
     onShortcuts: (ReaderKeymap) -> Unit,
     dictionaries: List<InstalledDictionary>,
@@ -188,6 +189,7 @@ internal fun SettingsDetail(
                     onUpdate = onUpdateTrackerSettings,
                     loadLanguageTotals = loadLanguageTotals,
                     onResetAllStats = onResetAllStats,
+                    syncActive = syncActive,
                 )
             }
             SettingsGroup.Analysis -> AnalysisSettings(
@@ -319,6 +321,7 @@ private fun ReadingGoalAndSpeedSettings(
     onUpdate: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit,
     loadLanguageTotals: suspend (Boolean) -> LanguageReadingTotals,
     onResetAllStats: () -> Unit,
+    syncActive: Boolean = false,
 ) {
     val p = LocalYedu.current
     val nf = remember { java.text.NumberFormat.getIntegerInstance() }
@@ -478,7 +481,15 @@ private fun ReadingGoalAndSpeedSettings(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("Reset all reading stats?") },
-            text = { Text("Clears all recorded reading sessions, streaks, listening time, and speed history on this device. Books and vocabulary are kept.") },
+            text = {
+                Text(
+                    buildString {
+                        append("Clears all recorded reading sessions, streaks, listening time, and speed history")
+                        if (syncActive) append(" across synced devices") else append(" on this device")
+                        append(". Books and vocabulary are kept.")
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmReset = false

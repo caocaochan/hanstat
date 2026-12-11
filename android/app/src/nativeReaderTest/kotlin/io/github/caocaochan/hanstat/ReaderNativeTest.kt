@@ -4607,6 +4607,130 @@ class ReaderNativeTest {
         assertTrue(dupEx?.message?.contains("duplicate", ignoreCase = true) == true)
     }
 
+    @Test
+    fun syncTombstonesPreventResurrectionForBooksResetsSavedItemsAndColumns() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val bookA = "a".repeat(64)
+        val bookB = "b".repeat(64)
+
+        // 1. LanSyncTombstones JSON round-trip in DeviceCloudState and LanManifest/LanProposal.
+        val tomb = LanSyncTombstones(
+            deletedBooks = mapOf(bookA to 10_000L),
+            bookResets = mapOf(bookB to 20_000L),
+            statsResetAt = 15_000L,
+            deletedSavedItems = mapOf(bookB to mapOf("bm-1" to 25_000L)),
+        )
+        val state = DeviceCloudState(
+            deviceId = "android-test",
+            deviceName = "Pixel",
+            updatedAt = 1_770_000_000L,
+            books = mapOf(
+                bookB to CloudBookState(
+                    id = bookB,
+                    title = "雾渡",
+                    filename = "wudu.epub",
+                    format = ImportFormat.EPUB,
+                    bytes = 1024L,
+                    hasCloudFile = true,
+                    place = LanPlace(SourcePosition(2u, 10u), "1".repeat(64), null, updatedAt = 30_000L),
+                    savedItems = listOf(LanSavedItem("bm-2", 1, 0, 0, null, "note", updatedAt = 30_000L)),
+                    addedAt = 5_000L,
+                ),
+            ),
+            settings = LanPortableSettings(),
+            sessions = emptyList(),
+            tombstones = tomb,
+        )
+        val parsedState = DeviceCloudState.fromJson(state.json())
+        assertEquals(tomb, parsedState.tombstones)
+        assertEquals(5_000L, parsedState.books[bookB]?.addedAt)
+        assertEquals(30_000L, parsedState.books[bookB]?.place?.updatedAt)
+        assertEquals(30_000L, parsedState.books[bookB]?.savedItems?.single()?.updatedAt)
+
+        // 2. Book deletion & local ignore suppression vs re-import resurrection.
+        val localTomb = LocalSyncTombstones(
+            synced = tomb,
+            ignoredBooks = setOf("c".repeat(64)),
+            bookAddedAt = mapOf(bookA to 5_000L),
+        )
+        assertTrue(localTomb.shouldDeleteLocalBook(bookA))
+        assertTrue(localTomb.isAutoDownloadSuppressed(bookA, 9_999L))
+        assertFalse(localTomb.isAutoDownloadSuppressed(bookA, 10_001L))
+        assertTrue(localTomb.isAutoDownloadSuppressed("c".repeat(64), 999_999L))
+
+        // 3. ReadingStatsStore session pruning by book reset & global stats reset.
+        val dbName = "tombstone_prune_${UUID.randomUUID()}.db"
+        val statsStore = ReadingStatsStore(target, dbName)
+        try {
+            statsStore.mergeSessions(
+                listOf(
+                    ReadingSessionRecord("s1", bookA, "A", false, 20_500L, 1_000L, 5_000L, 60, 200, 2),
+                    ReadingSessionRecord("s2", bookA, "A", false, 20_501L, 25_000L, 30_000L, 90, 300, 3),
+                    ReadingSessionRecord("s3", bookB, "B", false, 20_500L, 2_000L, 6_000L, 45, 150, 1),
+                ),
+            )
+            assertTrue(statsStore.pruneBookSessionsBefore(bookA, 10_000L))
+            assertEquals(listOf("s3", "s2"), statsStore.allSessions().map { it.id })
+            assertTrue(statsStore.pruneAllSessionsBefore(15_000L))
+            assertEquals(listOf("s2"), statsStore.allSessions().map { it.id })
+        } finally {
+            statsStore.close()
+            target.deleteDatabase(dbName)
+        }
+
+        // 4. ReaderSavedItems tombstone deletion + LWW note edit merge.
+        val savedKey = "tomb_test_${UUID.randomUUID()}"
+        val savedFile = File(target.filesDir, "reader-saved/$savedKey.json")
+        try {
+            runBlocking {
+                assertTrue(
+                    ReaderSavedItems.mergeBookSavedItems(
+                        target,
+                        savedKey,
+                        listOf(
+                            ReaderSavedItem(ReaderPosition(0, 0), 0, null, "old note", "bm-1", updatedAt = 10_000L),
+                            ReaderSavedItem(ReaderPosition(1, 0), 0, null, "first note", "bm-2", updatedAt = 10_000L),
+                        ),
+                    ),
+                )
+                // Delete bm-1 at 20_000 and edit bm-2 at 25_000.
+                assertTrue(
+                    ReaderSavedItems.mergeBookSavedItems(
+                        target,
+                        savedKey,
+                        listOf(
+                            ReaderSavedItem(ReaderPosition(0, 0), 0, null, "stale bm-1", "bm-1", updatedAt = 15_000L),
+                            ReaderSavedItem(ReaderPosition(1, 0), 0, null, "edited note", "bm-2", updatedAt = 25_000L),
+                        ),
+                        deleted = mapOf("bm-1" to 20_000L),
+                    ),
+                )
+                val items = ReaderSavedItems.readBookSavedItems(target, savedKey)
+                assertEquals(1, items.size)
+                assertEquals("bm-2", items.single().id)
+                assertEquals("edited note", items.single().note)
+            }
+        } finally {
+            savedFile.delete()
+        }
+
+        // 5. Custom columns sync: deleted columns & cleared cells do not resurrect.
+        val canonicalKey = canonicalColumnKey("yesno", "My Flag")
+        assertEquals("bool|my flag", canonicalKey)
+        val syncCols = LanCustomColumnsSync(
+            columns = listOf(LanCustomColumnDef("c1", "Status", "text", createdAt = 1_000L)),
+            values = emptyMap(),
+            updated = mapOf(bookB to mapOf("c1" to 5_000L)),
+            deletedColumns = mapOf(canonicalKey to 6_000L),
+        )
+        assertTrue(syncCols.any)
+        val roundTrippedSettings = JSONObject()
+            .put("custom_columns", syncCols.json())
+            .readPortableSettings()
+        assertEquals(6_000L, roundTrippedSettings.customColumns?.deletedColumns?.get(canonicalKey))
+        assertEquals(5_000L, roundTrippedSettings.customColumns?.updated?.get(bookB)?.get("c1"))
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

@@ -29,7 +29,9 @@ internal const val MaxLanPlaceHistory = 32
 internal const val MaxLanAudioFilesPerBook = 10_000
 internal const val MaxLanAudioFileBytes = 64L * 1024 * 1024
 internal const val MaxLanLastingTalesLinks = 5_000
+internal const val MaxLanTombstones = 5_000
 private val Digest = Regex("[0-9a-f]{64}")
+private val VoiceDigest = Regex("[0-9a-f]{32}")
 private val Hex16 = Regex("[0-9a-f]{16}")
 private val HexColor = Regex("#[0-9a-fA-F]{6}")
 
@@ -83,6 +85,7 @@ internal data class LanPlace(
     val base: String?,
     val passage: LanPassage? = null,
     val history: List<String> = emptyList(),
+    val updatedAt: Long = 0L,
 ) {
     fun hasAncestor(rev: String): Boolean = base == rev || history.contains(rev)
 
@@ -93,6 +96,7 @@ internal data class LanPlace(
         .put("passage", passage?.json() ?: JSONObject.NULL)
         .apply {
             if (history.isNotEmpty()) put("history", JSONArray(history))
+            if (updatedAt > 0L) put("updated_at", updatedAt)
         }
 }
 
@@ -278,6 +282,7 @@ internal data class LanSavedItem(
     val end: Int,
     val passage: String? = null,
     val note: String = "",
+    val updatedAt: Long = 0L,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id)
@@ -286,6 +291,9 @@ internal data class LanSavedItem(
         .put("end", end)
         .put("passage", passage ?: JSONObject.NULL)
         .put("note", note)
+        .apply {
+            if (updatedAt > 0L) put("updated_at", updatedAt)
+        }
 }
 
 internal data class LanSyncSession(
@@ -345,19 +353,37 @@ internal data class LanCustomColumnDef(
     val name: String,
     /** One of: "text", "number", "bool", "rating", "date". */
     val kind: String,
+    val createdAt: Long = 0L,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id)
         .put("name", name)
         .put("kind", kind)
+        .apply {
+            if (createdAt > 0L) put("created_at", createdAt)
+        }
+}
+
+/** Canonical cross-device identifier for a custom column (`"<kind>|<lowercase_name>"`). */
+internal fun canonicalColumnKey(kind: String, name: String): String {
+    val normKind = when (kind.trim().lowercase()) {
+        "yesno", "bool" -> "bool"
+        "number" -> "number"
+        "rating" -> "rating"
+        "date" -> "date"
+        else -> "text"
+    }
+    return "$normKind|${name.trim().lowercase()}"
 }
 
 internal data class LanCustomColumnsSync(
     val columns: List<LanCustomColumnDef> = emptyList(),
     val values: Map<String, Map<String, String>> = emptyMap(),
     val updated: Map<String, Map<String, Long>> = emptyMap(),
+    val deletedColumns: Map<String, Long> = emptyMap(),
 ) {
-    val any: Boolean get() = columns.isNotEmpty() || values.isNotEmpty()
+    val any: Boolean
+        get() = columns.isNotEmpty() || values.isNotEmpty() || updated.isNotEmpty() || deletedColumns.isNotEmpty()
 
     fun json(): JSONObject = JSONObject()
         .put("columns", JSONArray(columns.map(LanCustomColumnDef::json)))
@@ -377,7 +403,110 @@ internal data class LanCustomColumnsSync(
                     }
                 })
             }
+            if (deletedColumns.isNotEmpty()) {
+                put("deleted_columns", JSONObject().apply {
+                    deletedColumns.forEach { (key, ts) -> if (ts > 0L) put(key, ts) }
+                })
+            }
         }
+}
+
+/** Cross-device deletion and reset tombstones (LWW Unix millisecond timestamps). */
+internal data class LanSyncTombstones(
+    val deletedBooks: Map<String, Long> = emptyMap(),
+    val bookResets: Map<String, Long> = emptyMap(),
+    val statsResetAt: Long = 0L,
+    val deletedSavedItems: Map<String, Map<String, Long>> = emptyMap(),
+    val deletedVoices: Map<String, Long> = emptyMap(),
+) {
+    val isEmpty: Boolean
+        get() = deletedBooks.isEmpty() && bookResets.isEmpty() && statsResetAt == 0L &&
+            deletedSavedItems.isEmpty() && deletedVoices.isEmpty()
+
+    fun mergedWith(other: LanSyncTombstones): LanSyncTombstones {
+        if (other.isEmpty) return this
+        val nextDelBooks = deletedBooks.toMutableMap()
+        for ((id, ts) in other.deletedBooks) {
+            if (Digest.matches(id) && ts > 0L) {
+                nextDelBooks[id] = maxOf(nextDelBooks[id] ?: 0L, ts)
+            }
+        }
+        val nextResets = bookResets.toMutableMap()
+        for ((id, ts) in other.bookResets) {
+            if (Digest.matches(id) && ts > 0L) {
+                nextResets[id] = maxOf(nextResets[id] ?: 0L, ts)
+            }
+        }
+        val nextStatsReset = maxOf(statsResetAt, other.statsResetAt)
+        val nextSaved = deletedSavedItems.mapValues { it.value.toMutableMap() }.toMutableMap()
+        for ((bookId, items) in other.deletedSavedItems) {
+            if (!Digest.matches(bookId)) continue
+            val target = nextSaved.getOrPut(bookId) { LinkedHashMap() }
+            for ((itemId, ts) in items) {
+                if (itemId.isNotBlank() && itemId.length <= 64 && !itemId.any(Char::isISOControl) && ts > 0L) {
+                    target[itemId] = maxOf(target[itemId] ?: 0L, ts)
+                }
+            }
+            if (target.isEmpty()) nextSaved.remove(bookId)
+        }
+        val nextVoices = deletedVoices.toMutableMap()
+        for ((id, ts) in other.deletedVoices) {
+            if (VoiceDigest.matches(id) && ts > 0L) {
+                nextVoices[id] = maxOf(nextVoices[id] ?: 0L, ts)
+            }
+        }
+        return LanSyncTombstones(
+            deletedBooks = nextDelBooks,
+            bookResets = nextResets,
+            statsResetAt = nextStatsReset,
+            deletedSavedItems = nextSaved.mapValues { it.value.toMap() },
+            deletedVoices = nextVoices,
+        )
+    }
+
+    fun sessionCutoffMs(bookId: String): Long = maxOf(statsResetAt, bookResets[bookId] ?: 0L)
+
+    fun isBookDeleted(bookId: String, addedAt: Long): Boolean {
+        val delTs = deletedBooks[bookId] ?: return false
+        return delTs > addedAt
+    }
+
+    fun isSavedItemDeleted(bookId: String, itemId: String, updatedAt: Long): Boolean {
+        val delTs = deletedSavedItems[bookId]?.get(itemId) ?: return false
+        return delTs > 0L && delTs >= updatedAt
+    }
+
+    fun json(): JSONObject = JSONObject().apply {
+        if (deletedBooks.isNotEmpty()) {
+            put("deleted_books", JSONObject().apply {
+                deletedBooks.forEach { (id, ts) -> if (ts > 0L) put(id, ts) }
+            })
+        }
+        if (bookResets.isNotEmpty()) {
+            put("book_resets", JSONObject().apply {
+                bookResets.forEach { (id, ts) -> if (ts > 0L) put(id, ts) }
+            })
+        }
+        if (statsResetAt > 0L) {
+            put("stats_reset_at", statsResetAt)
+        }
+        if (deletedSavedItems.isNotEmpty()) {
+            put("deleted_saved_items", JSONObject().apply {
+                deletedSavedItems.forEach { (bookId, map) ->
+                    if (map.isNotEmpty()) {
+                        put(bookId, JSONObject().apply {
+                            map.forEach { (itemId, ts) -> if (ts > 0L) put(itemId, ts) }
+                        })
+                    }
+                }
+            })
+        }
+        if (deletedVoices.isNotEmpty()) {
+            put("deleted_voices", JSONObject().apply {
+                deletedVoices.forEach { (id, ts) -> if (ts > 0L) put(id, ts) }
+            })
+        }
+    }
 }
 
 internal data class LanLastingTalesLinkSync(
@@ -630,6 +759,7 @@ internal data class LanManifest(
     val sessions: List<LanSyncSession> = emptyList(),
     val persistent: LanPairingGrant? = null,
     val revoked: Boolean = false,
+    val tombstones: LanSyncTombstones = LanSyncTombstones(),
 )
 
 internal data class LanOffer(
@@ -643,6 +773,7 @@ internal data class LanOffer(
     val shelf: LanShelfMeta? = null,
     val savedItems: List<LanSavedItem>? = null,
     val audioFiles: List<LanAudioFileOffer> = emptyList(),
+    val addedAt: Long = 0L,
 ) {
     fun json() = JSONObject().put("id", id).put("title", title).put("filename", filename)
         .put("format", format.extension).put("bytes", bytes ?: JSONObject.NULL).put("place", place?.json() ?: JSONObject.NULL)
@@ -651,6 +782,7 @@ internal data class LanOffer(
         .put("saved_items", savedItems?.let { JSONArray(it.map(LanSavedItem::json)) } ?: JSONObject.NULL)
         .apply {
             if (audioFiles.isNotEmpty()) put("audio_files", JSONArray(audioFiles.map(LanAudioFileOffer::json)))
+            if (addedAt > 0L) put("added_at", addedAt)
         }
 }
 
@@ -678,6 +810,7 @@ internal data class LanProposal(
     val uploadSettings: LanPortableSettings = LanPortableSettings(),
     val downloadSessions: Boolean = false,
     val uploadSessions: List<LanSyncSession> = emptyList(),
+    val tombstones: LanSyncTombstones = LanSyncTombstones(),
 ) {
     fun json() = JSONObject().put("download", JSONArray(download.map(LanChoice::json)))
         .put("upload", JSONArray(upload.map(LanOffer::json)))
@@ -685,6 +818,9 @@ internal data class LanProposal(
         .put("upload_settings", uploadSettings.json())
         .put("download_sessions", downloadSessions)
         .put("upload_sessions", JSONArray(uploadSessions.map(LanSyncSession::json)))
+        .apply {
+            if (!tombstones.isEmpty) put("tombstones", tombstones.json())
+        }
 }
 
 internal data class LanPlan(
@@ -734,7 +870,68 @@ internal fun JSONObject.manifest(): LanManifest {
         sessions = optJSONArray("sessions")?.readSyncSessions().orEmpty(),
         persistent = persistent,
         revoked = revoked,
+        tombstones = optJSONObject("tombstones")?.readSyncTombstones() ?: LanSyncTombstones(),
     )
+}
+
+internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
+    val deletedBooks = LinkedHashMap<String, Long>()
+    optJSONObject("deleted_books")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            if (deletedBooks.size >= MaxLanTombstones) throw IOException("Too many book deletion tombstones.")
+            val id = keys.next()
+            if (!Digest.matches(id)) throw IOException("Invalid book deletion tombstone.")
+            val ts = obj.optLong(id, 0L)
+            if (ts > 0L) deletedBooks[id] = ts
+        }
+    }
+    val bookResets = LinkedHashMap<String, Long>()
+    optJSONObject("book_resets")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            if (bookResets.size >= MaxLanTombstones) throw IOException("Too many book reset tombstones.")
+            val id = keys.next()
+            if (!Digest.matches(id)) throw IOException("Invalid book reset tombstone.")
+            val ts = obj.optLong(id, 0L)
+            if (ts > 0L) bookResets[id] = ts
+        }
+    }
+    val statsResetAt = optLong("stats_reset_at", 0L).coerceAtLeast(0L)
+    val deletedSaved = LinkedHashMap<String, Map<String, Long>>()
+    optJSONObject("deleted_saved_items")?.let { outer ->
+        val bookKeys = outer.keys()
+        while (bookKeys.hasNext()) {
+            if (deletedSaved.size >= MaxLanTombstones) throw IOException("Too many saved-item tombstones.")
+            val bookId = bookKeys.next()
+            if (!Digest.matches(bookId)) throw IOException("Invalid saved-item tombstone book ID.")
+            val innerObj = outer.optJSONObject(bookId) ?: continue
+            val inner = LinkedHashMap<String, Long>()
+            val itemKeys = innerObj.keys()
+            while (itemKeys.hasNext()) {
+                if (inner.size >= MaxLanSavedItemsPerBook) throw IOException("Too many saved-item tombstones for one book.")
+                val itemId = itemKeys.next()
+                if (itemId.isBlank() || itemId.encodeToByteArray().size > 64 || itemId.any(Char::isISOControl)) {
+                    throw IOException("Invalid saved-item tombstone ID.")
+                }
+                val ts = innerObj.optLong(itemId, 0L)
+                if (ts > 0L) inner[itemId] = ts
+            }
+            if (inner.isNotEmpty()) deletedSaved[bookId] = inner
+        }
+    }
+    val deletedVoices = LinkedHashMap<String, Long>()
+    optJSONObject("deleted_voices")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            if (deletedVoices.size >= MaxLanTombstones) throw IOException("Too many voice deletion tombstones.")
+            val id = keys.next()
+            if (!VoiceDigest.matches(id)) throw IOException("Invalid voice deletion tombstone.")
+            val ts = obj.optLong(id, 0L)
+            if (ts > 0L) deletedVoices[id] = ts
+        }
+    }
+    return LanSyncTombstones(deletedBooks, bookResets, statsResetAt, deletedSaved, deletedVoices)
 }
 
 internal fun JSONObject.offers(): List<LanOffer> {
@@ -770,7 +967,8 @@ internal fun JSONObject.offers(): List<LanOffer> {
             (bytes == null && place == null && options == null && shelf == null && savedItems == null && audioFiles.isEmpty())) {
             throw IOException("The desktop sent an invalid book offer.")
         }
-        LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles)
+        val addedAt = row.optLong("added_at", 0L).coerceAtLeast(0L)
+        LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles, addedAt)
     }
 }
 
@@ -899,6 +1097,7 @@ internal fun JSONObject.readLanPlace(): LanPlace {
             LanPassage(encoding, chapter, excerpt)
         },
         history,
+        optLong("updated_at", 0L).coerceAtLeast(0L),
     )
 }
 
@@ -1079,6 +1278,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                     id = o.optString("id").trim().take(64),
                     name = o.optString("name").trim().take(128),
                     kind = o.optString("kind", "text").trim().lowercase(),
+                    createdAt = o.optLong("created_at", 0L).coerceAtLeast(0L),
                 )
             }.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }
         } else emptyList()
@@ -1120,7 +1320,20 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                 if (row.isNotEmpty()) updated[bookId] = row
             }
         }
-        LanCustomColumnsSync(cols, values, updated).takeIf { it.any }
+        val deletedObj = cc.optJSONObject("deleted_columns")
+        val deletedColumns = LinkedHashMap<String, Long>()
+        if (deletedObj != null) {
+            val keys = deletedObj.keys()
+            while (keys.hasNext()) {
+                if (deletedColumns.size >= MaxLanCustomColumns * 4) break
+                val key = keys.next()
+                val ts = deletedObj.optLong(key, 0L)
+                if (key.isNotBlank() && key.length <= 160 && !key.any(Char::isISOControl) && ts > 0L) {
+                    deletedColumns[key] = ts
+                }
+            }
+        }
+        LanCustomColumnsSync(cols, values, updated, deletedColumns).takeIf { it.any }
     }
     val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else getBoolean("skip_hapax")
     val lastingtales = optJSONObject("lastingtales")?.let { lt ->
@@ -1198,7 +1411,8 @@ internal fun JSONArray.readSavedItems(): List<LanSavedItem> {
             (passage?.encodeToByteArray()?.size ?: 0) > 4096 || note.encodeToByteArray().size > 4096) {
             throw IOException("The desktop sent an invalid saved item.")
         }
-        LanSavedItem(id, spine, start, end, passage, note)
+        val updatedAt = row.optLong("updated_at", 0L).coerceAtLeast(0L)
+        LanSavedItem(id, spine, start, end, passage, note, updatedAt)
     }
 }
 

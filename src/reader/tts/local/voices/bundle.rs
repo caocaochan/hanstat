@@ -90,6 +90,12 @@ fn read_entry<R: Read + std::io::Seek>(
 impl VoiceStore {
     /// Returns the imported display name, or None when the reference is already kept.
     pub fn import_voice(&self, path: &Path) -> Result<Option<String>, String> {
+        self.import_voice_with_id(path)
+            .map(|opt| opt.map(|(_, name)| name))
+    }
+
+    /// Returns `(voice_id, display_name)` when newly imported, or `None` when already kept.
+    pub fn import_voice_with_id(&self, path: &Path) -> Result<Option<(String, String)>, String> {
         let metadata =
             fs::metadata(path).map_err(|e| format!("Cannot open the voice file: {e}"))?;
         if !metadata.is_file() {
@@ -100,6 +106,20 @@ impl VoiceStore {
         }
         let file = File::open(path).map_err(|e| format!("Cannot open the voice file: {e}"))?;
         let bytes = read_bounded(file, MAX_ARCHIVE, "The voice file")?;
+        self.import_voice_bytes(&bytes, None)
+    }
+
+    /// Validate and atomically import a portable `.voice` archive from memory.
+    /// If `expected_id` is `Some`, verifies the embedded WAV's content ID matches before publishing.
+    /// Returns `Ok(Some((id, name)))` when newly added, or `Ok(None)` when already kept.
+    pub fn import_voice_bytes(
+        &self,
+        bytes: &[u8],
+        expected_id: Option<&str>,
+    ) -> Result<Option<(String, String)>, String> {
+        if bytes.len() > MAX_ARCHIVE {
+            return Err("The voice file exceeds the 20 MiB limit.".into());
+        }
         let mut archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| format!("Cannot read the voice archive: {e}"))?;
         if archive.len() != 2 || archive.has_duplicate_names() {
@@ -122,10 +142,54 @@ impl VoiceStore {
         }
         let wav = read_entry(&mut archive, WAV, MAX_WAV)?;
         validate_reference(&manifest.info, &wav)?;
-        match self.publish(&voice_id(&wav), &manifest.info, &wav)? {
-            Publication::Added => Ok(Some(manifest.info.name)),
+        let id = voice_id(&wav);
+        if let Some(exp) = expected_id
+            && id != exp
+        {
+            return Err("Downloaded voice sample did not match its expected voice ID.".into());
+        }
+        match self.publish(&id, &manifest.info, &wav)? {
+            Publication::Added => Ok(Some((id, manifest.info.name))),
             Publication::AlreadyKept => Ok(None),
         }
+    }
+
+    /// Export a kept voice as portable `.voice` archive bytes (suitable for Dropbox sync backup).
+    pub fn export_voice_bytes(&self, id: &str) -> Result<Vec<u8>, String> {
+        let dir = self.dir(id)?;
+        let info = read_info(&dir)?;
+        let wav = self.wav(&dir, id)?;
+        validate_reference(&info, &wav)?;
+        let manifest = Manifest {
+            format: FORMAT.into(),
+            version: VERSION,
+            info,
+        };
+        let json = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| format!("Cannot write voice metadata: {e}"))?;
+        if json.len() > MAX_INFO || wav.len() > MAX_WAV {
+            return Err(
+                "This voice exceeds the export size limits (1 MiB metadata, 16 MiB WAV).".into(),
+            );
+        }
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, data) in [(INFO, json.as_slice()), (WAV, wav.as_slice())] {
+            archive
+                .start_file(name, options)
+                .map_err(|e| format!("Cannot write the voice archive: {e}"))?;
+            archive
+                .write_all(data)
+                .map_err(|e| format!("Cannot write the voice archive: {e}"))?;
+        }
+        let cursor = archive
+            .finish()
+            .map_err(|e| format!("Cannot finish the voice archive: {e}"))?;
+        let bytes = cursor.into_inner();
+        if bytes.len() > MAX_ARCHIVE {
+            return Err("The voice archive exceeds the 20 MiB limit.".into());
+        }
+        Ok(bytes)
     }
 
     pub fn export_voice(&self, id: &str, path: &Path, replace: bool) -> Result<(), String> {
@@ -381,5 +445,33 @@ mod tests {
             .unwrap();
         assert!(dest.import_voice(&path).unwrap_err().contains("20 MiB"));
         assert!(!dest.0.exists());
+    }
+
+    #[test]
+    fn export_and_import_voice_bytes_verifies_expected_id() {
+        let work = tempfile::tempdir().unwrap();
+        let source = VoiceStore(work.path().join("source"));
+        let dest = VoiceStore(work.path().join("dest"));
+        let wav = test_wav();
+        let id = source
+            .save_voice("Cloud Voice", "warm", "雾渡。", 42, &wav)
+            .unwrap();
+        let bytes = source.export_voice_bytes(&id).unwrap();
+
+        // Wrong expected ID must be rejected before publishing.
+        let wrong_id = "0".repeat(32);
+        assert!(
+            dest.import_voice_bytes(&bytes, Some(&wrong_id))
+                .unwrap_err()
+                .contains("expected voice ID")
+        );
+        assert!(dest.list_voices().unwrap().is_empty());
+
+        // Matching expected ID imports cleanly and replays idempotently.
+        assert_eq!(
+            dest.import_voice_bytes(&bytes, Some(&id)).unwrap(),
+            Some((id.clone(), "Cloud Voice".to_owned()))
+        );
+        assert_eq!(dest.import_voice_bytes(&bytes, Some(&id)).unwrap(), None);
     }
 }

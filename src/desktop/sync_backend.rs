@@ -13,6 +13,7 @@ use hanstat::android_lan_core::peers::{DesktopIdentity, PairedPeer, PeerStore};
 use hanstat::android_lan_core::revisions::Revisions;
 use hanstat::android_lan_core::saved as lan_saved;
 use hanstat::android_lan_core::server::{PersistentServer, ServerEvent};
+use hanstat::android_lan_core::tombstones::LocalSyncTombstones;
 use hanstat::android_lan_core::transport::{
     AppliedTransfer, Event as PairingEvent, LocalOffer, Pairing, PendingPeer, SessionInput,
 };
@@ -20,9 +21,10 @@ use hanstat::library_columns::{Columns, Field, FieldType, HistCol, Value as ColV
 use hanstat::reading_stats::{self, LeftAt};
 use hanstat::secret::Slot;
 use hanstat_reading_core::dropbox::{
-    self, APP_KEY, AUDIO_FOLDER, BOOKS_FOLDER, CloudAudioPack, CloudBookState,
+    self, APP_KEY, AUDIO_FOLDER, BOOKS_FOLDER, CloudAudioPack, CloudBookState, CloudVoiceState,
     DESKTOP_REDIRECT_PORT, DESKTOP_REDIRECT_URI, DEVICES_FOLDER, DeviceCloudState,
-    MAX_CLOUD_AUDIO_PACK_BYTES, OAUTH_TOKEN_URL, STATE_VERSION,
+    MAX_CLOUD_AUDIO_PACK_BYTES, MAX_CLOUD_VOICE_BYTES, MAX_CLOUD_VOICES, OAUTH_TOKEN_URL,
+    STATE_VERSION, VOICES_FOLDER,
 };
 use hanstat_reading_core::lan::{
     self, AudioFileOffer, BookFormat, BookOptions, Choice, CustomColumnDefSync, CustomColumnsSync,
@@ -73,7 +75,10 @@ pub struct LanPollOutcome {
     pub need_recompute: bool,
     pub need_dict_reload: bool,
     pub need_lt_reload: bool,
+    pub need_bookmarks_reload: bool,
     pub import_paths: Vec<PathBuf>,
+    pub deleted_book_ids: Vec<String>,
+    pub reset_book_ids: Vec<String>,
     pub new_conflicts: Vec<SyncConflict>,
     pub resolved_conflict_ids: Vec<String>,
     pub toast: Option<String>,
@@ -273,6 +278,7 @@ impl LanSyncServer {
             input.offers,
             input.settings,
             input.sessions,
+            input.tombstones,
             input.shelf,
             input.books_dir,
             input.audio_dir,
@@ -350,6 +356,7 @@ impl LanSyncServer {
                             upload_settings: PortableSettings::default(),
                             download_sessions: false,
                             upload_sessions: Vec::new(),
+                            tombstones: lan::SyncTombstones::default(),
                         },
                         expected: BTreeMap::new(),
                     });
@@ -681,6 +688,7 @@ fn build_lan_snapshot(
     grant: Option<lan::PairingGrant>,
 ) -> SessionInput {
     let shelf = collect_shelf(store);
+    let tombstones = LocalSyncTombstones::load();
     let mut local = Vec::new();
     for book in &shelf {
         let bytes = if prefs.book_files {
@@ -774,6 +782,7 @@ fn build_lan_snapshot(
                 shelf: shelf_meta,
                 saved_items,
                 audio_files,
+                added_at: tombstones.added_at(&book.id),
             },
             path: book.path.clone(),
             audio_paths,
@@ -820,6 +829,7 @@ fn build_lan_snapshot(
         offers: local,
         settings: offered_settings,
         sessions: offered_sessions,
+        tombstones: tombstones.synced,
         shelf: shelf_map,
         books_dir: hanstat::books::dir_in(&hanstat::history::History::path()),
         audio_dir: hanstat::models::cache_dir().join("tts"),
@@ -840,6 +850,8 @@ fn build_transfer_plan(
     Vec<String>,
 ) {
     let shelf = collect_shelf(store);
+    let mut tombstones = LocalSyncTombstones::load();
+    tombstones.merge_remote(&proposal.tombstones);
     let mut expected = BTreeMap::new();
     let mut upload = Vec::new();
     let mut conflicts = Vec::new();
@@ -847,6 +859,12 @@ fn build_transfer_plan(
 
     for offer in &proposal.upload {
         let local = shelf.iter().find(|b| b.id == offer.id);
+        let suppressed_new =
+            local.is_none() && tombstones.is_auto_download_suppressed(&offer.id, offer.added_at);
+        let deleted_local = local.is_some() && tombstones.should_delete_local_book(&offer.id);
+        if suppressed_new || deleted_local {
+            continue;
+        }
         let place = match local {
             Some(book) => resolve_desktop_place(revisions, &offer.id, &book.path),
             None => revisions.get(&offer.id),
@@ -856,8 +874,15 @@ fn build_transfer_plan(
         let file =
             prefs.book_files && offer.bytes.is_some() && local.is_none_or(|b| !b.path.is_file());
         let mut accept_place = false;
+        let reset_ts = tombstones
+            .synced
+            .book_resets
+            .get(&offer.id)
+            .copied()
+            .unwrap_or(0);
         if prefs.places
             && let Some(incoming) = &offer.place
+            && (reset_ts == 0 || incoming.updated_at > reset_ts)
         {
             let mut change = lan::compare_places(place.as_ref(), incoming);
             if place.is_none() && left.is_some() {
@@ -1019,6 +1044,7 @@ fn apply_lan_transfer(
         saved_items,
         settings,
         sessions,
+        tombstones: incoming_tombstones,
         audio_files_stored,
     } = applied;
     let mut desktop = Receipt {
@@ -1027,7 +1053,59 @@ fn apply_lan_transfer(
         ..Receipt::default()
     };
 
+    let mut tombstones = LocalSyncTombstones::load();
+    let prev_stats_reset = tombstones.synced.stats_reset_at;
+    let prev_book_resets = tombstones.synced.book_resets.clone();
+    let mut tombstones_dirty = tombstones.merge_remote(&incoming_tombstones);
+
+    // Apply incoming book resets & global stats reset before merging new sessions/places.
+    let mut stats_pruned = false;
+    if tombstones.synced.stats_reset_at > prev_stats_reset {
+        stats_pruned |= reading_stats::prune_all_sessions_before(tombstones.synced.stats_reset_at);
+    }
+    for (bid, &reset_ts) in &tombstones.synced.book_resets {
+        let prev = prev_book_resets.get(bid).copied().unwrap_or(0);
+        if reset_ts > prev {
+            stats_pruned |= reading_stats::prune_book_sessions_before(bid, reset_ts);
+            if reading_stats::clear_place_if_older(bid, reset_ts) {
+                revisions.forget(bid);
+                stats_pruned = true;
+                out.reset_book_ids.push(bid.clone());
+            }
+        }
+    }
+    if stats_pruned {
+        let _ = reading_stats::save();
+        out.need_recompute = true;
+    }
+
+    // Apply incoming global book deletion tombstones to existing local books.
+    for entry in &store.history.entries {
+        if tombstones.should_delete_local_book(&entry.id) {
+            out.deleted_book_ids.push(entry.id.clone());
+        }
+    }
+    let deleted_set: HashSet<&str> = out.deleted_book_ids.iter().map(String::as_str).collect();
+
+    // Apply incoming saved-item deletion tombstones.
+    for (bid, del_map) in &tombstones.synced.deleted_saved_items {
+        if lan_saved::prune_deleted(bid, del_map).unwrap_or(false) {
+            out.need_bookmarks_reload = true;
+        }
+    }
+
+    let offer_added_at: HashMap<&str, u64> = proposal_upload
+        .iter()
+        .map(|o| (o.id.as_str(), o.added_at))
+        .collect();
+
     for book in files {
+        let peer_added = offer_added_at.get(book.id.as_str()).copied().unwrap_or(0);
+        if tombstones.is_auto_download_suppressed(&book.id, peer_added) {
+            continue;
+        }
+        tombstones.record_book_synced_import(&book.id, peer_added);
+        tombstones_dirty = true;
         if let Some(existing) = store.history.find(&book.id).cloned() {
             if existing.path.is_file() {
                 desktop.stored.push(book.id);
@@ -1132,8 +1210,17 @@ fn apply_lan_transfer(
     }
 
     for (id, items) in saved_items {
-        match lan_saved::merge_book(&id, &items) {
-            Ok(_) => desktop.saved_items.push(id),
+        if deleted_set.contains(id.as_str()) {
+            continue;
+        }
+        let del_map = tombstones.synced.deleted_saved_items.get(&id);
+        match lan_saved::merge_book_with_tombstones(&id, &items, del_map) {
+            Ok(changed) => {
+                if changed {
+                    out.need_bookmarks_reload = true;
+                }
+                desktop.saved_items.push(id);
+            }
             Err(e) => desktop.errors.push(e),
         }
     }
@@ -1273,16 +1360,17 @@ fn apply_lan_transfer(
     }
 
     if plan.upload_sessions && !sessions.is_empty() {
-        match reading_stats::merge_sync_sessions(&sessions) {
+        match reading_stats::merge_sync_sessions_with_tombstones(&sessions, &tombstones.synced) {
             Ok(count) => desktop.sessions = count as u32,
             Err(e) => desktop.errors.push(e),
         }
     }
 
     for (id, offset) in positions {
-        if options_failed.contains(&id) {
+        if options_failed.contains(&id) || deleted_set.contains(id.as_str()) {
             continue;
         }
+        let reset_ts = tombstones.synced.book_resets.get(&id).copied().unwrap_or(0);
         let same_as_expected = match (
             expected.get(&id).copied().flatten(),
             reading_stats::left_at(&id),
@@ -1302,11 +1390,18 @@ fn apply_lan_transfer(
             .find(|book| book.id == id)
             .and_then(|book| book.place.clone());
         if let Some(place) = incoming {
+            if reset_ts > 0 && place.updated_at <= reset_ts {
+                continue;
+            }
             match revisions.accept(&id, place, offset) {
                 Ok(()) => desktop.places.push(id),
                 Err(e) => desktop.errors.push(e),
             }
         }
+    }
+
+    if tombstones_dirty {
+        let _ = tombstones.save();
     }
 
     for id in &phone.places {
@@ -1406,9 +1501,15 @@ fn apply_dictionary_config(
 }
 
 fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
-    if cols.fields.is_empty() {
+    if cols.fields.is_empty() && cols.deleted_fields.is_empty() && cols.value_updated.is_empty() {
         return None;
     }
+    let valid_fids: HashSet<u32> = cols
+        .fields
+        .iter()
+        .take(lan::MAX_CUSTOM_COLUMNS)
+        .map(|f| f.id)
+        .collect();
     let columns: Vec<CustomColumnDefSync> = cols
         .fields
         .iter()
@@ -1416,25 +1517,21 @@ fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
         .map(|f| CustomColumnDefSync {
             id: f.id.to_string(),
             name: f.name.clone(),
-            kind: match f.ty {
-                FieldType::Text => "text",
-                FieldType::Number => "number",
-                FieldType::YesNo => "bool",
-                FieldType::Rating => "rating",
-                FieldType::Date => "date",
-            }
-            .to_owned(),
+            kind: f.ty.wire_kind().to_owned(),
+            created_at: f.created_at,
         })
         .collect();
     let mut values = BTreeMap::new();
-    let mut updated = BTreeMap::new();
+    let mut updated: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
     for (book_id, map) in &cols.values {
         if !lan::is_book_id(book_id) || values.len() >= lan::MAX_CUSTOM_COLUMN_BOOKS {
             continue;
         }
         let mut book_vals = BTreeMap::new();
-        let mut book_updated = BTreeMap::new();
         for (&fid, val) in map {
+            if !valid_fids.contains(&fid) {
+                continue;
+            }
             let s = match val {
                 ColValue::Text(t) => t.clone(),
                 ColValue::Number(n) => format!("{n}"),
@@ -1446,26 +1543,41 @@ fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
                 }
             };
             if !s.is_empty() {
-                let key = fid.to_string();
-                let ts = cols.value_updated_at(book_id, fid);
-                if ts > 0 {
-                    book_updated.insert(key.clone(), ts);
-                }
-                book_vals.insert(key, s);
+                book_vals.insert(fid.to_string(), s);
             }
         }
         if !book_vals.is_empty() {
             values.insert(book_id.clone(), book_vals);
-            if !book_updated.is_empty() {
-                updated.insert(book_id.clone(), book_updated);
-            }
         }
     }
-    Some(CustomColumnsSync {
+    for (book_id, ts_map) in &cols.value_updated {
+        if !lan::is_book_id(book_id) || updated.len() >= lan::MAX_CUSTOM_COLUMN_BOOKS {
+            continue;
+        }
+        let mut book_updated = BTreeMap::new();
+        for (&fid, &ts) in ts_map {
+            if ts > 0 && valid_fids.contains(&fid) {
+                book_updated.insert(fid.to_string(), ts);
+            }
+        }
+        if !book_updated.is_empty() {
+            updated.insert(book_id.clone(), book_updated);
+        }
+    }
+    let deleted_columns: BTreeMap<String, u64> = cols
+        .deleted_fields
+        .iter()
+        .take(lan::MAX_CUSTOM_COLUMNS * 4)
+        .filter(|(k, v)| !k.trim().is_empty() && **v > 0)
+        .map(|(k, &v)| (k.clone(), v))
+        .collect();
+    let sync = CustomColumnsSync {
         columns,
         values,
         updated,
-    })
+        deleted_columns,
+    };
+    sync.any().then_some(sync)
 }
 
 fn parse_iso_date_days(s: &str) -> Option<i32> {
@@ -1483,21 +1595,74 @@ fn parse_iso_date_days(s: &str) -> Option<i32> {
 
 pub fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSync) -> bool {
     let mut changed = false;
+
+    // 1. Merge deleted-column tombstones (LWW max timestamp) and prune locally deleted columns.
+    for (key, &del_ts) in &incoming.deleted_columns {
+        if key.trim().is_empty() || del_ts == 0 {
+            continue;
+        }
+        let entry = cols.deleted_fields.entry(key.clone()).or_insert(0);
+        if del_ts > *entry {
+            *entry = del_ts;
+            changed = true;
+        }
+    }
+    let to_remove: Vec<u32> = cols
+        .fields
+        .iter()
+        .filter(|f| {
+            cols.deleted_fields
+                .get(&f.canonical_key())
+                .copied()
+                .is_some_and(|del_ts| del_ts > f.created_at)
+        })
+        .map(|f| f.id)
+        .collect();
+    for fid in to_remove {
+        cols.fields.retain(|f| f.id != fid);
+        cols.order.retain(|(c, _)| *c != HistCol::Field(fid));
+        for vals in cols.values.values_mut() {
+            vals.remove(&fid);
+        }
+        for ts_map in cols.value_updated.values_mut() {
+            ts_map.remove(&fid);
+        }
+        cols.values.retain(|_, v| !v.is_empty());
+        cols.value_updated.retain(|_, v| !v.is_empty());
+        cols.filters.retain(|(c, _)| *c != HistCol::Field(fid));
+        cols.widths.remove(&HistCol::Field(fid));
+        changed = true;
+    }
+
+    // 2. Map or create incoming columns (skipping columns superseded by a deletion tombstone).
     let mut id_map: HashMap<String, (u32, FieldType)> = HashMap::new();
     for def in &incoming.columns {
         let ty = match def.kind.as_str() {
             "text" => FieldType::Text,
             "number" => FieldType::Number,
-            "bool" => FieldType::YesNo,
+            "bool" | "yesno" => FieldType::YesNo,
             "rating" => FieldType::Rating,
             "date" => FieldType::Date,
             _ => continue,
         };
+        let key = lan::canonical_column_key(ty.wire_kind(), &def.name);
+        if cols
+            .deleted_fields
+            .get(&key)
+            .copied()
+            .is_some_and(|del_ts| del_ts > def.created_at)
+        {
+            continue;
+        }
         if let Some(existing) = cols
             .fields
-            .iter()
+            .iter_mut()
             .find(|f| f.name.eq_ignore_ascii_case(&def.name) && f.ty == ty)
         {
+            if def.created_at > existing.created_at {
+                existing.created_at = def.created_at;
+                changed = true;
+            }
             id_map.insert(def.id.clone(), (existing.id, ty));
         } else {
             let new_id = cols.next_id;
@@ -1506,47 +1671,77 @@ pub fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSyn
                 id: new_id,
                 name: def.name.clone(),
                 ty,
+                created_at: def.created_at,
             });
             cols.order.push((HistCol::Field(new_id), true));
             id_map.insert(def.id.clone(), (new_id, ty));
             changed = true;
         }
     }
-    for (book_id, map) in &incoming.values {
+
+    // 3. Merge cell values AND cell-clear timestamps (an `updated` entry with no `values` entry).
+    let mut all_books: BTreeSet<&str> = BTreeSet::new();
+    for bid in incoming.values.keys() {
+        all_books.insert(bid.as_str());
+    }
+    for bid in incoming.updated.keys() {
+        all_books.insert(bid.as_str());
+    }
+    for book_id in all_books {
         if !lan::is_book_id(book_id) {
             continue;
         }
+        let inc_val_map = incoming.values.get(book_id);
         let inc_ts_map = incoming.updated.get(book_id);
-        for (raw_col_id, raw_val) in map {
+        let mut raw_col_ids: BTreeSet<&str> = BTreeSet::new();
+        if let Some(m) = inc_val_map {
+            for k in m.keys() {
+                raw_col_ids.insert(k.as_str());
+            }
+        }
+        if let Some(m) = inc_ts_map {
+            for k in m.keys() {
+                raw_col_ids.insert(k.as_str());
+            }
+        }
+        for raw_col_id in raw_col_ids {
             let Some(&(fid, ty)) = id_map.get(raw_col_id) else {
                 continue;
             };
-            let parsed = match ty {
-                FieldType::Text => Some(ColValue::Text(raw_val.clone())),
-                FieldType::Number => raw_val.trim().parse::<f64>().ok().map(ColValue::Number),
-                FieldType::YesNo => match raw_val.trim().to_ascii_lowercase().as_str() {
-                    "true" | "1" | "yes" => Some(ColValue::Yes(true)),
-                    "false" | "0" | "no" => Some(ColValue::Yes(false)),
-                    _ => None,
-                },
-                FieldType::Rating => raw_val
-                    .trim()
-                    .parse::<u8>()
-                    .ok()
-                    .filter(|&n| (1..=5).contains(&n))
-                    .map(ColValue::Stars),
-                FieldType::Date => parse_iso_date_days(raw_val.trim()).map(ColValue::Date),
-            };
-            if let Some(val) = parsed {
-                let inc_ts = inc_ts_map
-                    .and_then(|m| m.get(raw_col_id))
-                    .copied()
-                    .unwrap_or(0);
-                let local_ts = cols.value_updated_at(book_id, fid);
-                match cols.value(book_id, fid) {
+            let inc_ts = inc_ts_map
+                .and_then(|m| m.get(raw_col_id))
+                .copied()
+                .unwrap_or(0);
+            let local_ts = cols.value_updated_at(book_id, fid);
+            let inc_val = inc_val_map
+                .and_then(|m| m.get(raw_col_id))
+                .and_then(|raw| match ty {
+                    FieldType::Text => {
+                        let t = raw.trim();
+                        (!t.is_empty()).then(|| ColValue::Text(raw.clone()))
+                    }
+                    FieldType::Number => raw.trim().parse::<f64>().ok().map(ColValue::Number),
+                    FieldType::YesNo => match raw.trim().to_ascii_lowercase().as_str() {
+                        "true" | "1" | "yes" => Some(ColValue::Yes(true)),
+                        "false" | "0" | "no" => Some(ColValue::Yes(false)),
+                        _ => None,
+                    },
+                    FieldType::Rating => raw
+                        .trim()
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|&n| (1..=5).contains(&n))
+                        .map(ColValue::Stars),
+                    FieldType::Date => parse_iso_date_days(raw.trim()).map(ColValue::Date),
+                });
+            match inc_val {
+                Some(val) => match cols.value(book_id, fid) {
                     None => {
-                        cols.set_value_at(book_id, fid, Some(val), inc_ts);
-                        changed = true;
+                        // Only apply if this cell wasn't cleared locally at a newer timestamp.
+                        if local_ts == 0 || inc_ts > local_ts {
+                            cols.set_value_at(book_id, fid, Some(val), inc_ts);
+                            changed = true;
+                        }
                     }
                     Some(existing) if existing == &val => {
                         if inc_ts > local_ts {
@@ -1559,7 +1754,13 @@ pub fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSyn
                         changed = true;
                     }
                     Some(_) => {}
+                },
+                None if inc_ts > local_ts => {
+                    // Explicit clear tombstone from peer.
+                    cols.set_value_at(book_id, fid, None, inc_ts);
+                    changed = true;
                 }
+                None => {}
             }
         }
     }
@@ -1976,6 +2177,8 @@ pub struct DropboxSyncOutcome {
     pub summary: String,
     pub conflicts: Vec<SyncConflict>,
     pub import_paths: Vec<PathBuf>,
+    pub deleted_book_ids: Vec<String>,
+    pub reset_book_ids: Vec<String>,
     pub applied_book_options: BTreeMap<String, BookOptions>,
     pub applied_shelf: BTreeMap<String, ShelfMeta>,
     pub applied_reader_settings: Option<(PortableSettings, SettingsChoice)>,
@@ -1985,6 +2188,8 @@ pub struct DropboxSyncOutcome {
     pub applied_lt_settings: Option<(Option<String>, Option<bool>)>,
     pub need_dict_reload: bool,
     pub need_lt_reload: bool,
+    pub need_bookmarks_reload: bool,
+    pub need_voices_reload: bool,
     pub need_recompute: bool,
 }
 
@@ -2184,6 +2389,33 @@ fn dropbox_upload_bytes(
         ));
     }
     Ok(())
+}
+
+/// Best-effort Dropbox `/2/files/delete_v2` call. Treats `409 path_lookup/not_found` as success.
+fn dropbox_delete_path(agent: &ureq::Agent, auth: &str, remote_path: &str) -> Result<(), String> {
+    let body = serde_json::json!({ "path": remote_path }).to_string();
+    let mut resp = dropbox_post_with_retry(|| {
+        agent
+            .post("https://api.dropboxapi.com/2/files/delete_v2")
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .send(body.as_str())
+    })
+    .map_err(|e| format!("Dropbox delete {remote_path} failed: {e}"))?;
+    let status = resp.status().as_u16();
+    if status == 401 {
+        return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
+    }
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let resp_body = resp.body_mut().read_to_string().unwrap_or_default();
+    if status == 409 && resp_body.contains("not_found") {
+        return Ok(());
+    }
+    Err(format!(
+        "Dropbox delete HTTP {status} for {remote_path}: {resp_body}"
+    ))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -2411,6 +2643,21 @@ pub fn sync_dropbox_now_blocking(
     let mut cloud_audio_paths: HashSet<String> =
         audio_entries.into_iter().map(|(lower, _)| lower).collect();
 
+    let voice_entries = if prefs.audio {
+        dropbox_list_folder_all(&rpc_agent, &auth_header, VOICES_FOLDER, false).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut cloud_voices_map: BTreeMap<String, String> = BTreeMap::new();
+    for (p_lower, p_disp) in voice_entries {
+        let fname = p_lower.rsplit('/').next().unwrap_or("");
+        if let Some(stem) = fname.strip_suffix(".voice")
+            && lan::is_voice_id(stem)
+        {
+            cloud_voices_map.insert(stem.to_owned(), p_disp);
+        }
+    }
+
     let books_dir = hanstat::books::dir_in(&hanstat::history::History::path());
     let mut local_books: BTreeMap<String, (String, PathBuf)> = input
         .books
@@ -2422,16 +2669,24 @@ pub fn sync_dropbox_now_blocking(
     let mut outcome = DropboxSyncOutcome::default();
     let mut revisions = Revisions::load();
     let mut ts = SettingsSyncTimestamps::load();
+    let mut tombstones = LocalSyncTombstones::load();
+    let prev_stats_reset = tombstones.synced.stats_reset_at;
+    let prev_book_resets = tombstones.synced.book_resets.clone();
     let mut books_downloaded = 0usize;
     let mut books_uploaded = 0usize;
+    let mut books_deleted = 0usize;
     let mut audio_downloaded = 0usize;
     let mut audio_uploaded = 0usize;
+    let mut voices_downloaded = 0usize;
+    let mut voices_uploaded = 0usize;
+    let mut voices_deleted = 0usize;
     let mut places_applied = 0usize;
     let mut sessions_added = 0usize;
     let mut saved_merged = 0usize;
     let mut settings_applied = false;
     let mut known_cloud_packs: BTreeMap<String, Vec<CloudAudioPack>> = BTreeMap::new();
     if let Some(prev) = own_previous_state {
+        tombstones.merge_remote(&prev.tombstones);
         for (bid, bstate) in prev.books {
             let valid: Vec<CloudAudioPack> = bstate
                 .audio_packs
@@ -2447,35 +2702,129 @@ pub fn sync_dropbox_now_blocking(
             }
         }
     }
+    for remote in &remotes {
+        tombstones.merge_remote(&remote.tombstones);
+    }
+
+    // Apply incoming book resets & global reading-stats reset before merging remote sessions/places.
+    let mut stats_pruned = false;
+    if tombstones.synced.stats_reset_at > prev_stats_reset {
+        stats_pruned |= reading_stats::prune_all_sessions_before(tombstones.synced.stats_reset_at);
+    }
+    for (bid, &reset_ts) in &tombstones.synced.book_resets {
+        let prev = prev_book_resets.get(bid).copied().unwrap_or(0);
+        if reset_ts > prev {
+            stats_pruned |= reading_stats::prune_book_sessions_before(bid, reset_ts);
+            if reading_stats::clear_place_if_older(bid, reset_ts) {
+                revisions.forget(bid);
+                stats_pruned = true;
+                outcome.reset_book_ids.push(bid.clone());
+            }
+        }
+    }
+    if stats_pruned {
+        let _ = reading_stats::save();
+        outcome.need_recompute = true;
+    }
+
+    // Apply incoming saved-item deletion tombstones locally.
+    for (bid, del_map) in &tombstones.synced.deleted_saved_items {
+        if lan_saved::prune_deleted(bid, del_map).unwrap_or(false) {
+            outcome.need_bookmarks_reload = true;
+            saved_merged += 1;
+        }
+    }
+
+    // Remove local books superseded by a global deletion tombstone.
+    let locally_deleted: Vec<String> = local_books
+        .keys()
+        .filter(|bid| tombstones.should_delete_local_book(bid))
+        .cloned()
+        .collect();
+    for bid in locally_deleted {
+        local_books.remove(&bid);
+        outcome.deleted_book_ids.push(bid);
+        outcome.need_recompute = true;
+        books_deleted += 1;
+    }
+
+    // Clean up cloud book binaries & audio folders in Dropbox for globally deleted books
+    // (unless some device re-imported that SHA-256 more recently than the tombstone).
+    let mut max_live_added_at: BTreeMap<String, u64> = BTreeMap::new();
+    for bid in local_books.keys() {
+        let a = tombstones.added_at(bid);
+        let e = max_live_added_at.entry(bid.clone()).or_insert(0);
+        *e = (*e).max(a);
+    }
+    for remote in &remotes {
+        for (bid, bstate) in &remote.books {
+            let e = max_live_added_at.entry(bid.clone()).or_insert(0);
+            *e = (*e).max(bstate.added_at);
+        }
+    }
+    let cloud_to_delete: Vec<(String, String)> = cloud_books_map
+        .iter()
+        .filter(|(bid, _)| {
+            let live_added = max_live_added_at.get(*bid).copied().unwrap_or(0);
+            tombstones.synced.is_book_deleted(bid, live_added)
+        })
+        .map(|(bid, (path, _))| (bid.clone(), path.clone()))
+        .collect();
+    for (bid, remote_path) in cloud_to_delete {
+        if dropbox_delete_path(&rpc_agent, &auth_header, &remote_path).is_ok() {
+            cloud_books_map.remove(&bid);
+        }
+        let audio_folder = format!("{AUDIO_FOLDER}/{bid}");
+        let audio_prefix = format!("{}/", audio_folder.to_ascii_lowercase());
+        if cloud_audio_paths
+            .iter()
+            .any(|p| p.starts_with(&audio_prefix))
+            && dropbox_delete_path(&rpc_agent, &auth_header, &audio_folder).is_ok()
+        {
+            cloud_audio_paths.retain(|p| !p.starts_with(&audio_prefix));
+            known_cloud_packs.remove(&bid);
+        }
+    }
+
     let mut reader_settings_merged = PortableSettings::default();
     let mut reader_settings_choice = SettingsChoice::default();
     let mut conflicts_by_book: BTreeMap<String, SyncConflict> = BTreeMap::new();
 
     // 3. Step A: Auto-download missing book files from Dropbox when `prefs.book_files` is enabled
     if prefs.book_files {
-        let mut candidates: BTreeMap<String, (String, String, BookFormat)> = BTreeMap::new();
+        let mut candidates: BTreeMap<String, (String, String, BookFormat, u64)> = BTreeMap::new();
         for remote in &remotes {
             for (bid, bstate) in &remote.books {
                 if !local_books.contains_key(bid)
+                    && !tombstones.is_auto_download_suppressed(bid, bstate.added_at)
                     && (bstate.has_cloud_file || cloud_books_map.contains_key(bid))
                     && let Some((_, fmt)) = cloud_books_map.get(bid)
                 {
+                    let prev_added = candidates.get(bid).map_or(0, |c| c.3);
                     candidates.insert(
                         bid.clone(),
-                        (bstate.title.clone(), bstate.filename.clone(), *fmt),
+                        (
+                            bstate.title.clone(),
+                            bstate.filename.clone(),
+                            *fmt,
+                            prev_added.max(bstate.added_at),
+                        ),
                     );
                 }
             }
         }
         // Also pick up any book binary in `/books/` that wasn't referenced by a peer state yet.
         for (bid, (_, fmt)) in &cloud_books_map {
-            if !local_books.contains_key(bid) && !candidates.contains_key(bid) {
+            if !local_books.contains_key(bid)
+                && !candidates.contains_key(bid)
+                && !tombstones.is_auto_download_suppressed(bid, 0)
+            {
                 let fname = format!("{}.{}", &bid[..12], fmt.extension());
-                candidates.insert(bid.clone(), (fname.clone(), fname, *fmt));
+                candidates.insert(bid.clone(), (fname.clone(), fname, *fmt, 0));
             }
         }
         let staging = tempfile::tempdir().ok();
-        for (bid, (title, filename, fmt)) in candidates {
+        for (bid, (title, filename, fmt, remote_added_at)) in candidates {
             let Some((remote_path, _)) = cloud_books_map.get(&bid) else {
                 continue;
             };
@@ -2514,6 +2863,7 @@ pub fn sync_dropbox_now_blocking(
                 continue;
             }
             if let Ok(imported) = hanstat::books::import(&books_dir, &tmp_file, Some(&bid)) {
+                tombstones.record_book_synced_import(&bid, remote_added_at);
                 local_books.insert(bid.clone(), (title, imported.path.clone()));
                 outcome.import_paths.push(imported.path);
                 outcome.need_recompute = true;
@@ -2528,16 +2878,28 @@ pub fn sync_dropbox_now_blocking(
 
         if prefs.sessions
             && !remote.sessions.is_empty()
-            && let Ok(n) = hanstat::reading_stats::merge_sync_sessions(&remote.sessions)
+            && let Ok(n) = hanstat::reading_stats::merge_sync_sessions_with_tombstones(
+                &remote.sessions,
+                &tombstones.synced,
+            )
         {
             sessions_added += n;
         }
 
         for (bid, bstate) in &remote.books {
+            if tombstones.synced.is_book_deleted(bid, bstate.added_at) {
+                continue;
+            }
             if prefs.saved_items
                 && !bstate.saved_items.is_empty()
-                && lan_saved::merge_book(bid, &bstate.saved_items).unwrap_or(false)
+                && lan_saved::merge_book_with_tombstones(
+                    bid,
+                    &bstate.saved_items,
+                    tombstones.synced.deleted_saved_items.get(bid),
+                )
+                .unwrap_or(false)
             {
+                outcome.need_bookmarks_reload = true;
                 saved_merged += 1;
             }
 
@@ -2580,8 +2942,10 @@ pub fn sync_dropbox_now_blocking(
                 }
             }
 
+            let reset_ts = tombstones.synced.book_resets.get(bid).copied().unwrap_or(0);
             if prefs.places
                 && let Some(ref incoming) = bstate.place
+                && (reset_ts == 0 || incoming.updated_at > reset_ts)
             {
                 let local_place = resolve_desktop_place(&mut revisions, bid, local_path)
                     .or_else(|| revisions.get(bid));
@@ -3029,6 +3393,7 @@ pub fn sync_dropbox_now_blocking(
                 shelf,
                 saved_items,
                 audio_packs,
+                added_at: tombstones.added_at(id),
             },
         );
     }
@@ -3069,6 +3434,133 @@ pub fn sync_dropbox_now_blocking(
         Vec::new()
     };
 
+    let mut exported_voices: BTreeMap<String, CloudVoiceState> = BTreeMap::new();
+    if prefs.audio {
+        let voice_store = hanstat::tts_core::local::VoiceStore::default();
+        let mut local_voices: BTreeMap<String, String> = voice_store
+            .list_voices()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|v| lan::is_voice_id(&v.id))
+            .map(|v| (v.id, v.info.name))
+            .collect();
+
+        // 1. Delete local custom voices superseded by a newer deletion tombstone.
+        let local_voices_to_delete: Vec<String> = local_voices
+            .keys()
+            .filter(|vid| tombstones.should_delete_local_voice(vid))
+            .cloned()
+            .collect();
+        for vid in local_voices_to_delete {
+            if voice_store.delete_voice(&vid).is_ok() {
+                local_voices.remove(&vid);
+                outcome.need_voices_reload = true;
+                voices_deleted += 1;
+            }
+        }
+
+        // 2. Compute highest live `added_at` per voice across local & remote devices so cloud
+        //    cleanup never deletes a voice that another device re-imported after deletion.
+        let mut max_live_voice_added: BTreeMap<String, u64> = BTreeMap::new();
+        for vid in local_voices.keys() {
+            let a = tombstones.voice_added_at(vid);
+            let e = max_live_voice_added.entry(vid.clone()).or_insert(0);
+            *e = (*e).max(a);
+        }
+        for remote in &remotes {
+            for (vid, vstate) in &remote.voices {
+                let e = max_live_voice_added.entry(vid.clone()).or_insert(0);
+                *e = (*e).max(vstate.added_at);
+            }
+        }
+
+        // 3. Remove deleted `.voice` archives from Dropbox `/voices/`.
+        let cloud_voices_to_delete: Vec<(String, String)> = cloud_voices_map
+            .iter()
+            .filter(|(vid, _)| {
+                let live_added = max_live_voice_added.get(*vid).copied().unwrap_or(0);
+                tombstones.synced.is_voice_deleted(vid, live_added)
+            })
+            .map(|(vid, p)| (vid.clone(), p.clone()))
+            .collect();
+        for (vid, remote_path) in cloud_voices_to_delete {
+            if dropbox_delete_path(&rpc_agent, &auth_header, &remote_path).is_ok() {
+                cloud_voices_map.remove(&vid);
+            }
+        }
+
+        // 4. Download missing `.voice` backups from Dropbox (including unreferenced `/voices/*.voice`
+        //    files so signing in on a fresh PC restores all backed-up voices automatically).
+        let mut voice_candidates: BTreeMap<String, u64> = BTreeMap::new();
+        for remote in &remotes {
+            for (vid, vstate) in &remote.voices {
+                if !local_voices.contains_key(vid)
+                    && cloud_voices_map.contains_key(vid)
+                    && !tombstones.is_voice_download_suppressed(vid, vstate.added_at)
+                {
+                    let e = voice_candidates.entry(vid.clone()).or_insert(0);
+                    *e = (*e).max(vstate.added_at);
+                }
+            }
+        }
+        for vid in cloud_voices_map.keys() {
+            if !local_voices.contains_key(vid)
+                && !voice_candidates.contains_key(vid)
+                && !tombstones.is_voice_download_suppressed(vid, 0)
+            {
+                voice_candidates.insert(vid.clone(), 0);
+            }
+        }
+        for (vid, remote_added_at) in voice_candidates.into_iter().take(MAX_CLOUD_VOICES) {
+            let Some(remote_path) = cloud_voices_map.get(&vid) else {
+                continue;
+            };
+            let Ok(bytes) = dropbox_download_bytes(
+                &content_agent,
+                &auth_header,
+                remote_path,
+                MAX_CLOUD_VOICE_BYTES,
+            ) else {
+                continue;
+            };
+            if let Ok(Some((imported_id, name))) =
+                voice_store.import_voice_bytes(&bytes, Some(&vid))
+            {
+                tombstones.record_voice_synced_import(&imported_id, remote_added_at);
+                local_voices.insert(imported_id, name);
+                outcome.need_voices_reload = true;
+                voices_downloaded += 1;
+            }
+        }
+
+        // 5. Upload any local `.voice` missing from Dropbox `/voices/`.
+        for (vid, _) in local_voices.iter().take(MAX_CLOUD_VOICES) {
+            if cloud_voices_map.contains_key(vid) {
+                continue;
+            }
+            let Ok(bytes) = voice_store.export_voice_bytes(vid) else {
+                continue;
+            };
+            let remote_path = dropbox::cloud_voice_path(vid);
+            if dropbox_upload_bytes(&content_agent, &auth_header, &remote_path, &bytes).is_ok() {
+                cloud_voices_map.insert(vid.clone(), remote_path);
+                voices_uploaded += 1;
+            }
+        }
+
+        for (vid, name) in local_voices.into_iter().take(MAX_CLOUD_VOICES) {
+            let clean_name: String = name.chars().filter(|c| !c.is_control()).take(120).collect();
+            exported_voices.insert(
+                vid.clone(),
+                CloudVoiceState {
+                    id: vid.clone(),
+                    name: clean_name,
+                    added_at: tombstones.voice_added_at(&vid),
+                },
+            );
+        }
+    }
+
     let local_state = DeviceCloudState {
         version: STATE_VERSION,
         device_id,
@@ -3078,9 +3570,12 @@ pub fn sync_dropbox_now_blocking(
         books: cloud_books,
         settings: exported_settings,
         sessions: exported_sessions,
+        voices: exported_voices,
+        tombstones: tombstones.synced.clone(),
     };
     let payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
     dropbox_upload_bytes(&content_agent, &auth_header, &my_path, &payload)?;
+    let _ = tombstones.save();
 
     // Acknowledge every exported place revision now that Dropbox stores it,
     // advancing the revision chain so future moves fast-forward cleanly on all devices.
@@ -3098,9 +3593,19 @@ pub fn sync_dropbox_now_blocking(
     if total_books > 0 {
         parts.push(format!("{total_books} book(s)"));
     }
+    if books_deleted > 0 {
+        parts.push(format!("-{books_deleted} deleted"));
+    }
     let total_audio = audio_downloaded + audio_uploaded;
     if total_audio > 0 {
         parts.push(format!("{total_audio} audio file(s)"));
+    }
+    let total_voices = voices_downloaded + voices_uploaded;
+    if total_voices > 0 {
+        parts.push(format!("{total_voices} voice(s)"));
+    }
+    if voices_deleted > 0 {
+        parts.push(format!("-{voices_deleted} voice(s)"));
     }
     if places_applied > 0 {
         parts.push(format!("{places_applied} position(s)"));
@@ -3405,4 +3910,48 @@ pub fn first_lan_ipv4_addr() -> Option<Ipv4Addr> {
 
 pub fn first_lan_ipv4() -> Option<String> {
     first_lan_ipv4_addr().map(|ip| ip.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_columns_sync_propagates_deleted_columns_and_cleared_cells() {
+        let book_id = "c".repeat(64);
+        let mut desk_a = Columns::default();
+        let fid_rating = desk_a.add_field("Rating", FieldType::Rating);
+        let fid_notes = desk_a.add_field("Notes", FieldType::Text);
+        desk_a.set_value_at(&book_id, fid_rating, Some(ColValue::Stars(5)), 1_000);
+        desk_a.set_value_at(
+            &book_id,
+            fid_notes,
+            Some(ColValue::Text("great".into())),
+            1_000,
+        );
+
+        // Clone state to Device B via sync export/merge.
+        let mut desk_b = Columns::default();
+        let initial_sync = export_custom_columns_sync(&desk_a).unwrap();
+        assert!(merge_custom_columns_sync(&mut desk_b, &initial_sync));
+        assert_eq!(desk_b.fields.len(), 2);
+
+        // Device A deletes "Notes" column and clears Rating cell at t = 2_000.
+        let _ = desk_a.delete_field(fid_notes);
+        desk_a.set_value_at(&book_id, fid_rating, None, 2_000);
+        let delete_sync = export_custom_columns_sync(&desk_a).unwrap();
+
+        // Device B merges Device A's update: "Notes" column is removed and Rating cell is cleared!
+        assert!(merge_custom_columns_sync(&mut desk_b, &delete_sync));
+        assert_eq!(desk_b.fields.len(), 1);
+        assert_eq!(desk_b.fields[0].name, "Rating");
+        let b_rating_id = desk_b.fields[0].id;
+        assert_eq!(desk_b.value(&book_id, b_rating_id), None);
+        assert_eq!(desk_b.value_updated_at(&book_id, b_rating_id), 2_000);
+
+        // Stale snapshot from Device A before the clear/delete must NOT resurrect either one!
+        assert!(!merge_custom_columns_sync(&mut desk_b, &initial_sync));
+        assert_eq!(desk_b.fields.len(), 1);
+        assert_eq!(desk_b.value(&book_id, b_rating_id), None);
+    }
 }

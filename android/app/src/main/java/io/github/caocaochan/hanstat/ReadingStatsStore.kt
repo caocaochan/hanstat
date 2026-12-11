@@ -377,6 +377,31 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         writableDatabase.delete("sessions", null, null)
     }
 
+    /** Delete sessions for [bookId] whose end (or start) timestamp is at or before [cutoffMs]. */
+    fun pruneBookSessionsBefore(bookId: String, cutoffMs: Long): Boolean {
+        if (cutoffMs <= 0L) return false
+        val stmt = writableDatabase.compileStatement(
+            "DELETE FROM sessions WHERE book_id = ? AND MAX(ended_ms, started_ms) <= ?",
+        )
+        return stmt.use {
+            it.bindString(1, bookId)
+            it.bindLong(2, cutoffMs)
+            it.executeUpdateDelete() > 0
+        }
+    }
+
+    /** Delete all sessions across every book whose end (or start) timestamp is at or before [cutoffMs]. */
+    fun pruneAllSessionsBefore(cutoffMs: Long): Boolean {
+        if (cutoffMs <= 0L) return false
+        val stmt = writableDatabase.compileStatement(
+            "DELETE FROM sessions WHERE MAX(ended_ms, started_ms) <= ?",
+        )
+        return stmt.use {
+            it.bindLong(1, cutoffMs)
+            it.executeUpdateDelete() > 0
+        }
+    }
+
     fun allTimeTotals(): AllTimeReadingTotals {
         readableDatabase.rawQuery(
             """

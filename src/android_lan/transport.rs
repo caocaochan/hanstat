@@ -4,7 +4,7 @@ use super::peers::{self, DesktopIdentity};
 use hanstat_reading_core::lan::{
     self, BookOptions, Hello, Manifest, Offer, PairingGrant, PakeConfirm, PakeServerHello,
     PakeVerify, Passage, Place, PortableSettings, Proposal, Receipt, SavedItem, SettingsChoice,
-    ShelfMeta, SyncSession, TransferPlan,
+    ShelfMeta, SyncSession, SyncTombstones, TransferPlan,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Serialize, de::DeserializeOwned};
@@ -42,6 +42,7 @@ pub struct AppliedTransfer {
     pub saved_items: BTreeMap<String, Vec<SavedItem>>,
     pub settings: PortableSettings,
     pub sessions: Vec<SyncSession>,
+    pub tombstones: SyncTombstones,
     pub audio_files_stored: u32,
 }
 
@@ -68,6 +69,7 @@ pub struct SessionInput {
     pub offers: Vec<LocalOffer>,
     pub settings: PortableSettings,
     pub sessions: Vec<SyncSession>,
+    pub tombstones: SyncTombstones,
     pub shelf: BTreeMap<String, PathBuf>,
     pub books_dir: PathBuf,
     pub audio_dir: PathBuf,
@@ -129,6 +131,7 @@ impl Pairing {
         offers: Vec<LocalOffer>,
         settings: PortableSettings,
         sessions: Vec<SyncSession>,
+        tombstones: SyncTombstones,
         shelf: BTreeMap<String, PathBuf>,
         books_dir: PathBuf,
         audio_dir: PathBuf,
@@ -223,6 +226,7 @@ impl Pairing {
                             offers,
                             settings,
                             sessions,
+                            tombstones,
                             shelf,
                             books_dir,
                             audio_dir,
@@ -417,6 +421,7 @@ pub fn exchange(
         offers: local,
         settings: offered_settings,
         sessions: offered_sessions,
+        tombstones: offered_tombstones,
         mut shelf,
         books_dir,
         audio_dir,
@@ -439,6 +444,8 @@ pub fn exchange(
         .map_err(|e| io::Error::other(format!("Local settings validation failed: {e}")))?;
     lan::validate_sessions(&offered_sessions)
         .map_err(|e| io::Error::other(format!("Local reading session validation failed: {e}")))?;
+    lan::validate_tombstones(&offered_tombstones)
+        .map_err(|e| io::Error::other(format!("Local sync tombstone validation failed: {e}")))?;
     write_frame(
         stream,
         &Manifest {
@@ -447,6 +454,7 @@ pub fn exchange(
             sessions: offered_sessions.clone(),
             persistent: grant,
             revoked: false,
+            tombstones: offered_tombstones,
         },
     )?;
     let proposal: Proposal = read_frame(stream)?;
@@ -456,6 +464,7 @@ pub fn exchange(
     lan::select_settings(&offered_settings, proposal.download_settings)
         .map_err(io::Error::other)?;
     lan::validate_sessions(&proposal.upload_sessions).map_err(io::Error::other)?;
+    lan::validate_tombstones(&proposal.tombstones).map_err(io::Error::other)?;
     if proposal.download_sessions && offered_sessions.is_empty() {
         return Err(io::Error::other(
             "The peer requested reading sessions outside the offer.",
@@ -673,6 +682,7 @@ pub fn exchange(
         saved_items,
         settings: incoming_settings,
         sessions: incoming_sessions,
+        tombstones: proposal.tombstones,
         audio_files_stored,
     })));
     let desktop = applied
@@ -1091,6 +1101,7 @@ mod tests {
                 base: None,
                 passage: None,
                 history: Vec::new(),
+                updated_at: 0,
             }),
             options: None,
             shelf: Some(ShelfMeta {
@@ -1106,11 +1117,13 @@ mod tests {
                 end: 12,
                 passage: Some("江面起雾时".into()),
                 note: "desktop highlight".into(),
+                updated_at: 0,
             }]),
             audio_files: vec![lan::AudioFileOffer {
                 path: "native/0.mp3".into(),
                 bytes: desktop_audio_bytes.len() as u64,
             }],
+            added_at: 0,
         };
 
         let identity = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
@@ -1129,6 +1142,7 @@ mod tests {
             }],
             desktop_settings.clone(),
             desktop_sessions.clone(),
+            SyncTombstones::default(),
             BTreeMap::from([(desktop_id.clone(), desktop_book)]),
             books_dir.clone(),
             audio_dir.clone(),
@@ -1211,6 +1225,7 @@ mod tests {
                         base: None,
                         passage: None,
                         history: Vec::new(),
+                        updated_at: 0,
                     }),
                     options: None,
                     shelf: Some(ShelfMeta {
@@ -1226,11 +1241,13 @@ mod tests {
                         end: 8,
                         passage: Some("夜色渐深".into()),
                         note: "phone note".into(),
+                        updated_at: 0,
                     }]),
                     audio_files: vec![lan::AudioFileOffer {
                         path: "native/0.mp3".into(),
                         bytes: phone_audio_bytes.len() as u64,
                     }],
+                    added_at: 0,
                 }],
                 download_settings: SettingsChoice {
                     direction: true,
@@ -1271,6 +1288,7 @@ mod tests {
                     audio_secs_ms: 0,
                     audio_chars: 0,
                 }],
+                tombstones: SyncTombstones::default(),
             };
             write_frame(&mut stream, &proposal).unwrap();
 
@@ -1478,6 +1496,7 @@ mod tests {
             Vec::new(),
             PortableSettings::default(),
             Vec::new(),
+            SyncTombstones::default(),
             BTreeMap::new(),
             books_dir.clone(),
             dir.path().join("audio"),
@@ -1578,6 +1597,7 @@ mod tests {
                     upload_settings: PortableSettings::default(),
                     download_sessions: false,
                     upload_sessions: Vec::new(),
+                    tombstones: SyncTombstones::default(),
                 },
             )
             .unwrap();

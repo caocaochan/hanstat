@@ -362,7 +362,12 @@ internal class DropboxSyncModel(
                         }
                         val offer = entry.offer.copy(bytes = size)
                         tmpFile.inputStream().use { ins ->
-                            library.receive(offer, IncomingBook(ins, size), entry.offer.options)
+                            library.receive(
+                                offer,
+                                IncomingBook(ins, size),
+                                entry.offer.options,
+                                manualDownload = true,
+                            )
                         }
                         if (entry.offer.shelf != null) {
                             runCatching { library.applyShelf(entry.id, entry.offer.shelf) }
@@ -495,10 +500,27 @@ internal class DropboxSyncModel(
             }
         }
 
+        // Merge incoming tombstones from our own previous cloud state & all remote devices FIRST.
+        var combinedRemoteTombstones = ownPreviousState?.tombstones ?: LanSyncTombstones()
+        for (remote in remotes) {
+            combinedRemoteTombstones = combinedRemoteTombstones.mergedWith(remote.tombstones)
+        }
+        val tombOutcome = library.applyRemoteTombstones(combinedRemoteTombstones)
+        val mergedTombstones = tombOutcome.tombstones
+        val booksDeleted = tombOutcome.booksDeleted
+        savedMerged += tombOutcome.savedPruned
+
         // Collect all remote books and audio pack metadata across remote devices.
+        val maxLiveAddedAt = linkedMapOf<String, Long>()
+        withContext(Dispatchers.Main) { library.books }.forEach { b ->
+            maxLiveAddedAt[b.id] = maxOf(maxLiveAddedAt[b.id] ?: 0L, mergedTombstones.addedAt(b.id))
+        }
         for (remote in remotes) {
             for ((bookId, book) in remote.books) {
+                maxLiveAddedAt[bookId] = maxOf(maxLiveAddedAt[bookId] ?: 0L, book.addedAt)
+                if (mergedTombstones.synced.isBookDeleted(bookId, book.addedAt)) continue
                 if (book.hasCloudFile || bookId in cloudFiles) {
+                    val prevAdded = discoveredBooks[bookId]?.offer?.addedAt ?: 0L
                     discoveredBooks[bookId] = RemoteCloudBook(
                         id = book.id,
                         title = book.title,
@@ -506,7 +528,7 @@ internal class DropboxSyncModel(
                         format = book.format,
                         bytes = book.bytes,
                         deviceName = remote.deviceName,
-                        offer = book.toOffer(),
+                        offer = book.toOffer().copy(addedAt = maxOf(prevAdded, book.addedAt)),
                     )
                 }
                 for (pack in book.audioPacks) {
@@ -518,11 +540,36 @@ internal class DropboxSyncModel(
             }
         }
 
+        // Clean up cloud book binaries & audio folders in Dropbox for globally deleted books.
+        val cloudToDelete = cloudBookPaths.entries
+            .filter { (bookId, _) ->
+                val liveAdded = maxLiveAddedAt[bookId] ?: 0L
+                mergedTombstones.synced.isBookDeleted(bookId, liveAdded)
+            }
+            .map { it.key to it.value }
+        for ((bookId, remotePath) in cloudToDelete) {
+            runCatching { DropboxSyncClient.deletePath(access, remotePath) }
+                .onSuccess {
+                    cloudBookPaths.remove(bookId)
+                    cloudFiles.remove(bookId)
+                }
+            val audioFolder = "$DropboxAudioFolder/$bookId"
+            val audioPrefix = "${audioFolder.lowercase()}/"
+            if (cloudAudioPaths.any { it.startsWith(audioPrefix) }) {
+                runCatching { DropboxSyncClient.deletePath(access, audioFolder) }
+                    .onSuccess {
+                        cloudAudioPaths.removeAll { it.startsWith(audioPrefix) }
+                        mergedAudioPacks.remove(bookId)
+                    }
+            }
+        }
+
         // 1. Auto-download missing cloud books BEFORE merging reading state & audio so they arrive in one pass.
         var localBooks = withContext(Dispatchers.Main) { library.books.associateBy { it.id } }
         if (prefs.bookFiles) {
             for ((bookId, entry) in discoveredBooks) {
                 if (bookId in localBooks) continue
+                if (mergedTombstones.isAutoDownloadSuppressed(bookId, entry.offer.addedAt)) continue
                 val remotePath = cloudBookPaths[bookId] ?: DropboxSyncClient.cloudBookPath(bookId, entry.format)
                 val tmpFile = File(appContext.cacheDir, "dropbox_sync_${bookId}_${System.nanoTime()}.tmp")
                 try {
@@ -556,8 +603,10 @@ internal class DropboxSyncModel(
         for (remote in remotes) {
             for ((bookId, book) in remote.books) {
                 if (bookId !in localBooks) continue
+                if (mergedTombstones.synced.isBookDeleted(bookId, book.addedAt)) continue
 
-                if (prefs.places && book.place != null) {
+                val resetTs = mergedTombstones.synced.bookResets[bookId] ?: 0L
+                if (prefs.places && book.place != null && (resetTs == 0L || book.place.updatedAt > resetTs)) {
                     val localPlace = withContext(Dispatchers.Main) { library.places[bookId]?.portable }
                     when (comparePlaces(localPlace, book.place)) {
                         LanPlaceChange.Apply -> {
@@ -767,6 +816,7 @@ internal class DropboxSyncModel(
         }
 
         // 5. Export refreshed local state (after applying non-conflicting remote updates) and upload our own device file.
+        val latestTombstones = library.tombstonesStore.load()
         val exportedBooks = linkedMapOf<String, CloudBookState>()
         val exportedPlaceRevisions = linkedMapOf<String, String>()
         for (book in cappedBooks) {
@@ -813,6 +863,7 @@ internal class DropboxSyncModel(
                 shelf = shelf,
                 savedItems = savedItems,
                 audioPacks = audioPacks,
+                addedAt = latestTombstones.addedAt(book.id),
             )
         }
         val exportedSettings = library.exportPortableSettings(prefs.settingsChoice(), appDark)
@@ -826,6 +877,7 @@ internal class DropboxSyncModel(
             books = exportedBooks,
             settings = exportedSettings,
             sessions = exportedSessions,
+            tombstones = latestTombstones.synced,
         )
         DropboxSyncClient.uploadBytes(
             access,
@@ -843,6 +895,7 @@ internal class DropboxSyncModel(
         val parts = buildList {
             if (booksDownloaded > 0) add("$booksDownloaded book(s) downloaded")
             if (booksUploaded > 0) add("$booksUploaded book(s) uploaded")
+            if (booksDeleted > 0) add("-$booksDeleted deleted")
             if (audioDownloaded > 0) add("$audioDownloaded audio file(s) downloaded")
             if (audioUploaded > 0) add("$audioUploaded audio file(s) uploaded")
             if (placesUpdated > 0) add("$placesUpdated position(s)")

@@ -224,7 +224,7 @@ internal data class ImportedPlace(
     val base: String?,
     val history: List<String> = emptyList(),
 ) {
-    val portable get() = LanPlace(position, revision, base, history = history)
+    val portable get() = LanPlace(position, revision, base, history = history, updatedAt = openedAt)
 }
 
 internal fun newPlaceRevision(): String = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "")

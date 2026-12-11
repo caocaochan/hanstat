@@ -1110,9 +1110,9 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                 "dbx-p-au",
                                                 "Audio",
                                                 if app.store.settings.duchinese.enabled {
-                                                    "Sync DuChinese native narration and cached TTS audio"
+                                                    "Sync DuChinese native narration, cached TTS audio, and custom .voice files"
                                                 } else {
-                                                    "Sync native chapter narration and cached TTS audio"
+                                                    "Sync native chapter narration, cached TTS audio, and custom .voice files"
                                                 },
                                                 dprefs.audio,
                                             )
@@ -3084,6 +3084,8 @@ pub fn render_voice_designer_modal(
 
     let mut saved_col = div().flex().flex_col().gap(px(6.0));
     for (i, sv) in saved_voices.iter().enumerate() {
+        let id_exp = sv.id.clone();
+        let name_exp = sv.name.clone();
         let id_del = sv.id.clone();
         saved_col = saved_col.child(
             div()
@@ -3118,20 +3120,53 @@ pub fn render_voice_designer_modal(
                         ),
                 )
                 .child(
-                    button(
-                        ("vd-del", i),
-                        "Delete",
-                        None,
-                        ButtonVariant::Danger,
-                        false,
-                        th,
-                    )
-                    .h(th.sz(24.0))
-                    .px(px(8.0))
-                    .text_size(gpui::rems(11.0 / 16.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.delete_saved_local_voice(id_del.clone(), cx);
-                    })),
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            button(
+                                ("vd-export", i),
+                                "Export",
+                                Some(Icon::Export),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .gap(px(4.0))
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .tooltip(tip("Export as .voice file", th.dark))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.export_local_voice_dialog(
+                                        id_exp.clone(),
+                                        name_exp.clone(),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                ("vd-del", i),
+                                "Delete",
+                                None,
+                                ButtonVariant::Danger,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.delete_saved_local_voice(id_del.clone(), cx);
+                                },
+                            )),
+                        ),
                 ),
         );
     }

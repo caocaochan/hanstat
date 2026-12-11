@@ -34,6 +34,7 @@ internal data class ReaderSavedItem(
     val passage: String? = null,
     val note: String = "",
     val id: String = UUID.randomUUID().toString(),
+    val updatedAt: Long = 0L,
 ) {
     val label: String get() = if (passage == null) "Bookmark" else "Saved passage"
 
@@ -44,7 +45,12 @@ internal data class ReaderSavedItem(
         id == other.id || position == other.position && endOffset == other.endOffset && passage == other.passage
 }
 
-internal class ReaderSavedItems(private val file: AtomicFile, private val scope: CoroutineScope) {
+internal class ReaderSavedItems(
+    private val file: AtomicFile,
+    private val scope: CoroutineScope,
+    private val tombstones: SyncTombstonesStore? = null,
+    private val bookDigest: String = "",
+) {
     var items by mutableStateOf<List<ReaderSavedItem>?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -59,19 +65,28 @@ internal class ReaderSavedItems(private val file: AtomicFile, private val scope:
     }
 
     fun add(item: ReaderSavedItem, onSuccess: () -> Unit = {}) {
-        edit({ entries -> if (entries.any(item::matchesItem)) entries else entries + item }, onSuccess)
+        val nowMs = System.currentTimeMillis()
+        val stamped = if (item.updatedAt > 0L) item else item.copy(updatedAt = nowMs)
+        edit({ entries -> if (entries.any(stamped::matchesItem)) entries else entries + stamped }, onSuccess)
     }
 
     fun saveNote(item: ReaderSavedItem, note: String, onSuccess: () -> Unit) {
+        val nowMs = System.currentTimeMillis()
         edit({ entries ->
             val existing = entries.firstOrNull(item::matchesItem)
-            if (existing == null) entries + item.copy(note = note)
-            else entries.map { if (it.id == existing.id) it.copy(note = note) else it }
+            if (existing == null) entries + item.copy(note = note, updatedAt = nowMs)
+            else entries.map { if (it.id == existing.id) it.copy(note = note, updatedAt = nowMs) else it }
         }, onSuccess)
     }
 
     fun remove(id: String, onSuccess: () -> Unit) {
-        edit({ entries -> entries.filterNot { it.id == id } }, onSuccess)
+        edit({ entries ->
+            val next = entries.filterNot { it.id == id }
+            if (next.size != entries.size && bookDigest.isNotEmpty()) {
+                tombstones?.recordSavedItemDeleted(bookDigest, id)
+            }
+            next
+        }, onSuccess)
     }
 
     private fun edit(transform: (List<ReaderSavedItem>) -> List<ReaderSavedItem>, onSuccess: () -> Unit) {
@@ -124,6 +139,7 @@ internal class ReaderSavedItems(private val file: AtomicFile, private val scope:
                 passage = if (entry.isNull("passage")) null else entry.getString("passage"),
                 note = entry.getString("note"),
                 id = entry.getString("id"),
+                updatedAt = entry.optLong("updated_at", 0L).coerceAtLeast(0L),
             )
         }
     }
@@ -137,7 +153,10 @@ internal class ReaderSavedItems(private val file: AtomicFile, private val scope:
                 .put("offset", item.position.offset)
                 .put("end", item.endOffset)
                 .put("passage", item.passage ?: JSONObject.NULL)
-                .put("note", item.note))
+                .put("note", item.note)
+                .apply {
+                    if (item.updatedAt > 0L) put("updated_at", item.updatedAt)
+                })
         }
         val bytes = JSONObject().put("version", 1).put("items", entries).toString().toByteArray(Charsets.UTF_8)
         val output = file.startWrite()
@@ -178,6 +197,7 @@ internal class ReaderSavedItems(private val file: AtomicFile, private val scope:
                     passage = if (entry.isNull("passage")) null else entry.getString("passage"),
                     note = entry.getString("note"),
                     id = entry.getString("id"),
+                    updatedAt = entry.optLong("updated_at", 0L).coerceAtLeast(0L),
                 )
             }
         }
@@ -192,7 +212,10 @@ internal class ReaderSavedItems(private val file: AtomicFile, private val scope:
                     .put("offset", item.position.offset)
                     .put("end", item.endOffset)
                     .put("passage", item.passage ?: JSONObject.NULL)
-                    .put("note", item.note))
+                    .put("note", item.note)
+                    .apply {
+                        if (item.updatedAt > 0L) put("updated_at", item.updatedAt)
+                    })
             }
             val bytes = JSONObject().put("version", 1).put("items", entries).toString().toByteArray(Charsets.UTF_8)
             val output = file.startWrite()
@@ -216,26 +239,53 @@ internal class ReaderSavedItems(private val file: AtomicFile, private val scope:
             context: android.content.Context,
             bookKey: String,
             incoming: List<ReaderSavedItem>,
+            deleted: Map<String, Long> = emptyMap(),
         ): Boolean = withContext(Dispatchers.IO) {
-            if (incoming.isEmpty()) return@withContext false
+            if (incoming.isEmpty() && deleted.isEmpty()) return@withContext false
             fileLock.withLock {
                 val file = savedFile(context, bookKey)
                 val existing = runCatching { readFrom(file) }.getOrDefault(emptyList()).toMutableList()
                 var changed = false
+                if (deleted.isNotEmpty()) {
+                    val before = existing.size
+                    existing.removeAll { cur ->
+                        val delTs = deleted[cur.id] ?: 0L
+                        delTs > 0L && delTs >= cur.updatedAt
+                    }
+                    if (existing.size != before) changed = true
+                }
                 for (item in incoming) {
+                    val delTs = deleted[item.id] ?: 0L
+                    if (delTs > 0L && delTs >= item.updatedAt) continue
                     val idx = existing.indexOfFirst(item::matchesItem)
                     if (idx < 0) {
                         existing.add(item)
                         changed = true
-                    } else if (existing[idx].note.isBlank() && item.note.isNotBlank()) {
-                        existing[idx] = existing[idx].copy(note = item.note)
-                        changed = true
+                    } else {
+                        val cur = existing[idx]
+                        if (item.updatedAt > cur.updatedAt) {
+                            if (cur.note != item.note || cur.updatedAt != item.updatedAt) {
+                                existing[idx] = cur.copy(note = item.note, updatedAt = item.updatedAt)
+                                changed = true
+                            }
+                        } else if (item.updatedAt == 0L && cur.updatedAt == 0L &&
+                            cur.note.isBlank() && item.note.isNotBlank()
+                        ) {
+                            existing[idx] = cur.copy(note = item.note)
+                            changed = true
+                        }
                     }
                 }
                 if (changed) writeTo(file, existing)
                 changed
             }
         }
+
+        suspend fun pruneDeletedBookSavedItems(
+            context: android.content.Context,
+            bookKey: String,
+            deleted: Map<String, Long>,
+        ): Boolean = mergeBookSavedItems(context, bookKey, emptyList(), deleted)
     }
 }
 
@@ -244,7 +294,12 @@ internal fun rememberReaderSavedItems(bookId: String): ReaderSavedItems {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val saved = remember(context, bookId, scope) {
-        ReaderSavedItems(AtomicFile(File(context.filesDir, "reader-saved/$bookId.json")), scope)
+        ReaderSavedItems(
+            file = AtomicFile(File(context.filesDir, "reader-saved/$bookId.json")),
+            scope = scope,
+            tombstones = SyncTombstonesStore(context),
+            bookDigest = bookId.substringBefore('/'),
+        )
     }
     LaunchedEffect(saved) { saved.reload() }
     return saved

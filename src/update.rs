@@ -359,6 +359,53 @@ pub fn clean_up_here() {
     }
 }
 
+/// Strip Windows's `\\?\` verbatim prefix from normal drive paths before
+/// passing an exe path to `Command::new`, keeping UNC and long paths intact.
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\")
+        && !rest.starts_with(r"UNC\")
+        && rest.len() >= 2
+        && rest.len() < 250
+        && rest.as_bytes()[1] == b':'
+    {
+        return PathBuf::from(rest);
+    }
+    p.to_path_buf()
+}
+
+/// Spawn a fresh instance of the (possibly just-updated) application at its
+/// original install path so the caller can quit cleanly into the new version.
+///
+/// On macOS, launches the `.app` bundle via `open -n <bundle>` so LaunchServices
+/// activates the updated bundle cleanly (falling back to running the binary
+/// directly if `open` fails). On Windows and Linux, spawns the exe directly.
+pub fn relaunch(args: &[&str]) -> Result<(), String> {
+    let exe = exe_path()?;
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = bundle_of(exe) {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg("-n").arg(bundle);
+        if !args.is_empty() {
+            cmd.arg("--args").args(args);
+        }
+        if matches!(cmd.status(), Ok(status) if status.success()) {
+            return Ok(());
+        }
+    }
+    #[cfg(windows)]
+    let target = strip_windows_verbatim(exe);
+    #[cfg(not(windows))]
+    let target = exe.to_path_buf();
+
+    std::process::Command::new(&target)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Cannot start {}: {e}", target.display()))
+}
+
 /// The `.app` bundle an exe is in: `<name>.app/Contents/MacOS/<exe>`.
 fn bundle_of(exe: &Path) -> Option<&Path> {
     let macos = exe
@@ -1167,5 +1214,23 @@ mod tests {
         assert!(!is_translocated(Path::new(
             "/Applications/hanstat.app/Contents/MacOS/hanstat"
         )));
+    }
+
+    #[test]
+    fn strip_windows_verbatim_preserves_unc_and_long_paths() {
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\C:\Apps\hanstat\hanstat.exe")),
+            Path::new(r"C:\Apps\hanstat\hanstat.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\UNC\server\share\hanstat.exe")),
+            Path::new(r"\\?\UNC\server\share\hanstat.exe")
+        );
+        let long = format!(r"\\?\C:\{}\hanstat.exe", "a".repeat(260));
+        assert_eq!(strip_windows_verbatim(Path::new(&long)), Path::new(&long));
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"C:\Apps\hanstat\hanstat.exe")),
+            Path::new(r"C:\Apps\hanstat\hanstat.exe")
+        );
     }
 }

@@ -167,7 +167,11 @@ fn render_reset_book_confirm_modal(
             div()
                 .text_size(th.sz(12.0))
                 .text_color(th.muted)
-                .child("The book stays in your Library."),
+                .child(if app.is_sync_active() {
+                    "The book stays in your Library. This will also reset it on synced devices."
+                } else {
+                    "The book stays in your Library."
+                }),
         )
         .child(
             div()
@@ -1754,7 +1758,11 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         .child(
             card(th).flex().flex_col().child(setting_row(
                 "Reset all reading statistics",
-                "Creates a backup copy first, then clears all reading sessions, daily totals, and streaks",
+                if app.is_sync_active() {
+                    "Creates a backup copy first, then clears all reading sessions, daily totals, and streaks across synced devices"
+                } else {
+                    "Creates a backup copy first, then clears all reading sessions, daily totals, and streaks"
+                },
                 button(
                     "reset-stats-btn",
                     if app.reset_stats_armed {
@@ -1781,7 +1789,13 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         this.reset_stats_armed = false;
                         match rs::reset_all() {
                             Ok(_) => {
+                                let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+                                ts.record_stats_reset(
+                                    hanstat::android_lan_core::tombstones::now_unix_ms(),
+                                );
+                                let _ = ts.save();
                                 this.store.refresh_reading_summary();
+                                this.trigger_dropbox_sync_soon(cx);
                                 this.push_toast("Reading statistics reset (backup saved)", cx);
                             }
                             Err(e) => this.push_toast(format!("Reset failed: {e}"), cx),
@@ -4033,6 +4047,8 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
     for (i, sv) in saved_voices.iter().enumerate() {
         let is_sel = active_des.as_deref() == Some(sv.id.as_str());
         let id_c = sv.id.clone();
+        let id_exp = sv.id.clone();
+        let name_exp = sv.name.clone();
         let bg = if is_sel {
             with_alpha(th.mauve, if th.dark { 0.20 } else { 0.14 })
         } else {
@@ -4081,14 +4097,52 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 )
                 .child(
                     div()
-                        .text_size(th.sz(11.0))
-                        .text_color(th.muted)
-                        .truncate()
-                        .child(if sv.description.is_empty() {
-                            "Saved VoiceDesign sample".to_owned()
-                        } else {
-                            sv.description.clone()
-                        }),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(th.sz(11.0))
+                                .text_color(th.muted)
+                                .truncate()
+                                .child(if sv.description.is_empty() {
+                                    "Saved VoiceDesign sample".to_owned()
+                                } else {
+                                    sv.description.clone()
+                                }),
+                        )
+                        .child(
+                            button(
+                                ("loc-saved-v-export", i),
+                                "Export",
+                                Some(Icon::Export),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .flex_none()
+                            .h(th.sz(22.0))
+                            .px(px(6.0))
+                            .gap(px(4.0))
+                            .text_size(th.sz(10.5))
+                            .tooltip(tip("Export as .voice file", th.dark))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.export_local_voice_dialog(
+                                        id_exp.clone(),
+                                        name_exp.clone(),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        ),
                 ),
         );
     }
@@ -4307,6 +4361,23 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     .text_size(th.sz(11.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_voice_designer(cx);
+                                    })),
+                                )
+                                .child(
+                                    button(
+                                        "loc-import-voices",
+                                        "Import voices…",
+                                        Some(Icon::FolderOpen),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(9.0))
+                                    .text_size(th.sz(11.0))
+                                    .tooltip(tip("Import .voice files", th.dark))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.import_local_voices_dialog(cx);
                                     })),
                                 )
                                 .child(pill_badge(
@@ -5608,7 +5679,45 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
                                 .child(format!("夜读 (Yedu) · v{ver}")),
-                        ),
+                        )
+                        .when_some(app.installed_update.clone(), |row, (_, tag)| {
+                            row.child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(with_alpha(th.green, 0.18))
+                                    .border_1()
+                                    .border_color(with_alpha(th.green, 0.42))
+                                    .text_size(th.sz(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.green_ink)
+                                    .child(format!(
+                                        "{} ready — restart to apply",
+                                        crate::app::format_update_tag(&tag)
+                                    )),
+                            )
+                        })
+                        .when(app.installed_update.is_none(), |row| {
+                            row.when_some(app.pending_update.clone(), |row, rel| {
+                                row.child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded_full()
+                                        .bg(with_alpha(th.blue, 0.16))
+                                        .border_1()
+                                        .border_color(with_alpha(th.blue, 0.40))
+                                        .text_size(th.sz(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(th.blue_ink)
+                                        .child(format!(
+                                            "{} available",
+                                            crate::app::format_update_tag(&rel.tag)
+                                        )),
+                                )
+                            })
+                        }),
                 )
                 .child(
                     div()
@@ -5628,10 +5737,18 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .child(
                             button(
                                 "about-check-upd",
-                                "Check for updates",
+                                if app.update_checking {
+                                    "Checking…"
+                                } else {
+                                    "Check for updates"
+                                },
                                 Some(Icon::ArrowClockwise),
-                                ButtonVariant::Primary,
-                                false,
+                                if app.pending_update.is_some() || app.installed_update.is_some() {
+                                    ButtonVariant::Secondary
+                                } else {
+                                    ButtonVariant::Primary
+                                },
+                                app.update_checking || app.update_installing,
                                 th,
                             )
                             .h(th.sz(30.0))
@@ -5640,28 +5757,75 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 this.check_for_updates_bg(cx);
                             })),
                         )
+                        .when_some(app.installed_update.clone(), |row, (_, tag)| {
+                            row.child(
+                                button(
+                                    "about-restart-upd",
+                                    format!(
+                                        "Restart to {}",
+                                        crate::app::format_update_tag(&tag)
+                                    ),
+                                    Some(Icon::ArrowClockwise),
+                                    ButtonVariant::Primary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(30.0))
+                                .px(px(12.0))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restart_app(window, cx);
+                                })),
+                            )
+                        })
                         .when_some(app.pending_update.clone(), |row, rel| {
                             let can_install = hanstat::update::disabled_reason().is_none();
+                            let vtag = crate::app::format_update_tag(&rel.tag);
                             if can_install {
+                                let primary_label = if app.update_installing {
+                                    if app.update_restart_after {
+                                        format!("Installing {vtag}…")
+                                    } else {
+                                        "Restart when ready".to_owned()
+                                    }
+                                } else {
+                                    format!("Install & restart ({vtag})")
+                                };
                                 row.child(
                                     button(
-                                        "about-install-upd",
-                                        if app.update_installing {
-                                            format!("Installing {}…", rel.tag)
+                                        "about-install-restart-upd",
+                                        primary_label,
+                                        Some(if app.update_installing {
+                                            Icon::ArrowClockwise
                                         } else {
-                                            format!("Download & Install {}", rel.tag)
-                                        },
-                                        Some(Icon::Download),
+                                            Icon::Download
+                                        }),
                                         ButtonVariant::Primary,
-                                        app.update_installing,
+                                        app.update_installing && app.update_restart_after,
                                         th,
                                     )
                                     .h(th.sz(30.0))
                                     .px(px(12.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.install_pending_update_bg(cx);
+                                        this.install_pending_update_bg(true, cx);
                                     })),
                                 )
+                                .when(!app.update_installing, |row| {
+                                    row.child(
+                                        button(
+                                            "about-install-upd",
+                                            "Install without restarting",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(30.0))
+                                        .px(px(12.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.install_pending_update_bg(false, cx);
+                                        })),
+                                    )
+                                })
                             } else {
                                 row.child(
                                     button(
