@@ -567,7 +567,7 @@ fn render_today_card(
                                 .text_size(gpui::rems(14.5 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
-                                .child(format!("{} chars", fmt_int(today.read_chars))),
+                                .child(format!("{} chars", fmt_int(goal_today.read_chars))),
                         )
                         .child(
                             div()

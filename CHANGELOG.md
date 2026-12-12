@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026.12.12.00] - 2026-12-12
+
+### Added
+
+- **Cross-device DuChinese downloaded-book detection (Desktop & Android, LAN & Dropbox sync).** Parsed `urn:hanstat:duchinese:{course_id}:{sc|tc|simp|trad}` directly from imported EPUB metadata so both Desktop and Android recognize DuChinese stories and articles regardless of which device downloaded them. Desktop's **Catalogues → DuChinese** tab now displays an **In Library** badge, an **Open** button, and a **Hide imported** toggle; Android automatically backfills its catalogue editions (and upgrades audio availability) when synced or imported DuChinese EPUBs arrive.
+
+### Fixed
+
+- **DuChinese native audio missing the first character & sentence split offset (Desktop & Android).** Aligned `.crd` timing with DuChinese's live end-timestamp convention (syllable 0 starts at `0.0`, syllable `k > 0` starts at `syllable_times[k - 1]`) and parsed numeric `pinyin` fields on numbers, percentages, and acronyms as spoken syllable counts instead of single syllables, eliminating both the cut-off first character and the one-character split shift across sentences.
+- **Desktop native Read Aloud stutter between sentences (Desktop).** Replaced per-sentence `cpal` stream teardown/recreation with a single continuous audio stream over the chapter PCM for DuChinese and SMIL narration, with atomic Prev/Next sentence seeking, smooth pause/resume fades, live speed changes, Bluetooth reconnect recovery, and clean final-buffer tail draining.
+- **Desktop Home `TODAY` card showing `0 chars` for listening-only progress (Desktop).** Updated the headline character count (and startup goal-met check) to use `goal_today.read_chars` when **Count listening toward daily goal** is enabled, matching the minutes ring and daily goal percentage.
+
 ## [2026.12.11.09] - 2026-12-11
 
 ### Added

@@ -246,8 +246,9 @@ pub struct Crd {
     #[serde(deserialize_with = "string_or_number")]
     pub version: String,
     pub words: Vec<Word>,
-    /// Start time (in seconds) of each spoken syllable (counting whitespace-separated
-    /// tokens in each word's `pinyin`), with an optional final end timestamp.
+    /// End time (in seconds) of each spoken syllable (equivalently the start
+    /// time of the following syllable; syllable 0 starts at `0.0`), with an
+    /// optional duplicate final duration entry.
     #[serde(deserialize_with = "times")]
     pub syllable_times: Vec<f64>,
     /// Where each sentence after the first begins, as an index into `words`.
@@ -390,22 +391,41 @@ pub struct ChapterTiming {
     pub end_time: Option<f64>,
 }
 
+/// Number of spoken syllables a `.crd` word's `pinyin` field represents.
+///
+/// Regular Chinese words list space-separated syllables (`"liú bèi"` → 2),
+/// whereas numbers, acronyms, and foreign tokens encode a positive integer
+/// syllable count (`"6"` for `"1680"`, `"2"` for `"JC"`, `"8"` for `"75.9%"`).
+pub fn pinyin_syllables(pinyin: &str) -> usize {
+    let trimmed = pinyin.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(n) = trimmed.parse::<usize>()
+        && n > 0
+    {
+        return n;
+    }
+    trimmed.split_whitespace().count()
+}
+
 /// Extract per-character syllable start times from `crd`, matching the exact
 /// text transformation of [`text`]. Returns `None` if `crd.syllable_times` is
 /// missing or inconsistent with the words' pinyin syllable count.
+///
+/// In DuChinese `.crd` v2 files, `syllable_times[k]` is the end timestamp of
+/// syllable `k` (equivalently the start of syllable `k + 1`), so syllable `0`
+/// begins at `0.0` and syllable `k > 0` begins at `syllable_times[k - 1]`.
 pub fn timing(crd: &Crd, traditional: bool) -> Option<ChapterTiming> {
-    let total_syllables: usize = crd
-        .words
-        .iter()
-        .map(|w| w.pinyin.split_whitespace().count())
-        .sum();
+    let total_syllables: usize = crd.words.iter().map(|w| pinyin_syllables(&w.pinyin)).sum();
     if total_syllables == 0 || crd.syllable_times.is_empty() {
         return None;
     }
     let n_times = crd.syllable_times.len();
-    // DuChinese serves `total_syllables + 1` (start of each syllable plus end
-    // of the last), or occasionally `total_syllables`. Reject mismatched arrays
-    // (more than 5% off) rather than producing drifting highlights.
+    // DuChinese serves `total_syllables` end timestamps (one per spoken
+    // syllable), or `total_syllables + 1` with the final duration duplicated.
+    // Reject mismatched arrays (more than 5% off) rather than drifting.
     let excess = if n_times < total_syllables {
         total_syllables - n_times
     } else {
@@ -414,11 +434,15 @@ pub fn timing(crd: &Crd, traditional: bool) -> Option<ChapterTiming> {
     if excess * 20 > total_syllables {
         return None;
     }
-    let time_at = |syl: usize| -> Option<f64> {
+    let start_time_at = |syl: usize| -> Option<f64> {
+        if syl == 0 {
+            return Some(0.0);
+        }
+        let prev = syl - 1;
         let idx = if n_times >= total_syllables {
-            syl.min(n_times - 1)
+            prev.min(n_times - 1)
         } else {
-            (syl * (n_times - 1)) / total_syllables.max(1)
+            ((prev * n_times) / total_syllables.max(1)).min(n_times - 1)
         };
         crd.syllable_times
             .get(idx)
@@ -437,7 +461,7 @@ pub fn timing(crd: &Crd, traditional: bool) -> Option<ChapterTiming> {
         } else {
             &w.hanzi
         };
-        let k = w.pinyin.split_whitespace().count();
+        let k = pinyin_syllables(&w.pinyin);
         if s.contains('\n') {
             for (part_idx, part) in s.split('\n').enumerate() {
                 if part_idx > 0 {
@@ -464,7 +488,7 @@ pub fn timing(crd: &Crd, traditional: bool) -> Option<ChapterTiming> {
                 } else {
                     (j * k) / m.max(1)
                 };
-                time_at(syl + offset)
+                start_time_at(syl + offset)
             };
             p.0.push(c);
             p.1.push(t);
@@ -499,9 +523,11 @@ pub fn timing(crd: &Crd, traditional: bool) -> Option<ChapterTiming> {
         && !blocks[0]
             .0
             .contains(['。', '！', '？', '!', '?', '…', '；']);
-    let end_time = (n_times > total_syllables)
-        .then(|| crd.syllable_times.get(total_syllables).copied())
-        .flatten()
+    let end_time = crd
+        .syllable_times
+        .get(total_syllables.saturating_sub(1))
+        .or_else(|| crd.syllable_times.last())
+        .copied()
         .filter(|t| t.is_finite() && *t >= 0.0);
     Some(ChapterTiming {
         has_heading,
@@ -692,6 +718,9 @@ mod tests {
 
     #[test]
     fn timing_maps_syllables_including_numbers_and_erhua() {
+        // Real DuChinese .crd format: `pinyin` for numbers/acronyms is the integer
+        // syllable count ("2000" -> 2 syllables), and `syllable_times[k]` is the
+        // END time of syllable k (= start time of syllable k + 1).
         let raw = r#"{
             "version": "2",
             "words": [
@@ -704,7 +733,7 @@ mod tests {
                 {"hanzi": "冷", "pinyin": "lěng"},
                 {"hanzi": "。"}
             ],
-            "syllable_times": [0.5, 1.0, 2.0, 2.5, 3.0, 3.4, 3.8, 4.2, 5.0]
+            "syllable_times": [0.5, 2.0, 2.5, 2.8, 3.1, 3.4, 3.8, 4.2, 5.0]
         }"#;
         let crd = Crd::parse(raw.as_bytes()).unwrap();
         let t = timing(&crd, false).unwrap();
@@ -712,24 +741,28 @@ mod tests {
         assert_eq!(t.end_time, Some(5.0));
         assert_eq!(t.blocks.len(), 2);
         assert_eq!(t.blocks[0].0, "刘备");
-        assert_eq!(t.blocks[0].1, vec![Some(0.5), Some(1.0)]);
+        assert_eq!(t.blocks[0].1, vec![Some(0.0), Some(0.5)]);
         assert_eq!(t.blocks[1].0, "这2000年有点儿冷。");
         assert_eq!(
             t.blocks[1].1,
             vec![
-                Some(2.0), // 这
-                Some(2.5), // 2
-                Some(2.5), // 0
-                Some(2.5), // 0
-                Some(2.5), // 0
-                Some(3.0), // 年
-                Some(3.4), // 有
-                Some(3.8), // 点
+                Some(2.0), // 这 (syl 2 starts at times[1])
+                Some(2.5), // 2 (syl 3 starts at times[2])
+                Some(2.8), // 0 (syl 4 starts at times[3])
+                Some(2.8), // 0
+                Some(2.8), // 0
+                Some(3.1), // 年 (syl 5 starts at times[4])
+                Some(3.4), // 有 (syl 6 starts at times[5])
+                Some(3.8), // 点 (syl 7 starts at times[6])
                 Some(3.8), // 儿
-                Some(4.2), // 冷
+                Some(4.2), // 冷 (syl 8 starts at times[7])
                 None,      // 。
             ]
         );
+        // Duplicate final duration entry (n_times == total_syllables + 1) yields identical timing.
+        let dup_raw = raw.replace("4.2, 5.0]", "4.2, 5.0, 5.0]");
+        let dup_crd = Crd::parse(dup_raw.as_bytes()).unwrap();
+        assert_eq!(timing(&dup_crd, false), Some(t.clone()));
         // Traditional text has the same timestamps.
         let tc = timing(&crd, true).unwrap();
         assert_eq!(tc.blocks[0].0, "劉備");

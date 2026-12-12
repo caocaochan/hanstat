@@ -7,7 +7,8 @@ use crate::catalogues_backend::{
     check_jjwxc_session, download_duru_edition, download_jjwxc_chapters,
     download_slow_chinese_episode_opts, duchinese_sign_in, duchinese_sign_in_cookie,
     duchinese_sign_out, fetch_duchinese_catalogue, fetch_jjwxc_novel, fetch_slow_chinese_catalogue,
-    import_duchinese_course, open_jjwxc_signin_webview, parse_jjwxc_novel_id, sign_out_jjwxc,
+    import_duchinese_course, open_jjwxc_signin_webview, parse_jjwxc_novel_id,
+    scan_imported_duchinese_books, sign_out_jjwxc,
 };
 use crate::components::{
     ButtonVariant, button, compact_button, divider_h, divider_v, icon_button, menu_row,
@@ -789,6 +790,8 @@ pub struct YeduApp {
     pub sync_conflicts: Vec<SyncConflict>,
     pub catalogue_tab: CatalogueTab,
     pub du_entries: Vec<DuEntry>,
+    pub du_imported_books: std::collections::HashMap<(u64, bool), String>,
+    pub du_hide_imported: bool,
     pub du_loading: bool,
     pub du_show_signin: bool,
     pub du_email_input: Entity<TextInput>,
@@ -1147,8 +1150,10 @@ impl YeduApp {
                 .get(&store.summary.today)
                 .copied()
                 .unwrap_or_default();
-            let mins_ok = goal.minutes == 0 || today.read_secs >= f64::from(goal.minutes) * 60.0;
-            let chars_ok = goal.chars == 0 || today.read_chars >= goal.chars;
+            let goal_today = store.summary.goal_day(&today);
+            let mins_ok =
+                goal.minutes == 0 || goal_today.read_secs >= f64::from(goal.minutes) * 60.0;
+            let chars_ok = goal.chars == 0 || goal_today.read_chars >= goal.chars;
             (goal.minutes > 0 || goal.chars > 0) && mins_ok && chars_ok
         });
         let custom_themes = crate::theme::load_custom_themes();
@@ -1788,6 +1793,8 @@ impl YeduApp {
                 CatalogueTab::Jjwxc
             },
             du_entries: Vec::new(),
+            du_imported_books: std::collections::HashMap::new(),
+            du_hide_imported: false,
             du_loading: false,
             du_show_signin: false,
             du_email_input,
@@ -3214,10 +3221,31 @@ impl YeduApp {
         cx.notify();
     }
 
+    pub fn refresh_duchinese_imported(&mut self, cx: &mut Context<Self>) {
+        let books: Vec<(String, std::path::PathBuf)> = self
+            .store
+            .books
+            .iter()
+            .map(|b| (b.id.clone(), b.path.clone()))
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let map = cx
+                .background_executor()
+                .spawn(async move { scan_imported_duchinese_books(&books) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.du_imported_books = map;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn load_duchinese_catalogue(&mut self, cx: &mut Context<Self>) {
         if !self.store.settings.duchinese.enabled || self.du_loading {
             return;
         }
+        self.refresh_duchinese_imported(cx);
         self.du_loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -3403,6 +3431,7 @@ impl YeduApp {
                     app.active_modal = None;
                     match app.store.open_book_from_path(&path, None, Some(&title)) {
                         Ok(()) => {
+                            app.refresh_duchinese_imported(cx);
                             app.trigger_book_analysis(cx);
                             app.navigate(Route::Reader, cx);
                             app.push_toast(format!("Imported DuChinese “{title}”"), cx);
@@ -4222,8 +4251,11 @@ impl YeduApp {
         self.catalogue_tab = tab;
         self.active_modal = Some(ActiveModal::Catalogues);
         self.modal_epoch += 1;
-        if tab == CatalogueTab::DuChinese && self.du_entries.is_empty() {
-            self.load_duchinese_catalogue(cx);
+        if tab == CatalogueTab::DuChinese {
+            self.refresh_duchinese_imported(cx);
+            if self.du_entries.is_empty() {
+                self.load_duchinese_catalogue(cx);
+            }
         } else if tab == CatalogueTab::Jjwxc && !self.jj_session_checked {
             self.check_jjwxc_session_status(cx);
         } else if tab == CatalogueTab::SlowChinese && self.slow_episodes.is_empty() {

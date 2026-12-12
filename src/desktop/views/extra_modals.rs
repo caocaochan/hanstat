@@ -1628,6 +1628,19 @@ pub fn render_catalogues_modal(
                                                 cx.notify();
                                             }),
                                         )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child("Hide imported")
+                                        .child(toggle_switch("du-opt-hide", app.du_hide_imported, th).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.du_hide_imported = !this.du_hide_imported;
+                                                cx.notify();
+                                            }),
+                                        )),
                                 ),
                         ),
                 )
@@ -1644,7 +1657,11 @@ pub fn render_catalogues_modal(
                     let q_ok = search_q.is_empty()
                         || item.title.to_lowercase().contains(&search_q)
                         || item.level.to_lowercase().contains(&search_q);
-                    lv_ok && q_ok
+                    let imp_ok = !app.du_hide_imported
+                        || !app
+                            .du_imported_books
+                            .contains_key(&(item.course.id, app.du_traditional));
+                    lv_ok && q_ok && imp_ok
                 })
                 .collect();
 
@@ -1665,6 +1682,15 @@ pub fn render_catalogues_modal(
                 let total_f = filtered.len();
                 for (i, item) in filtered.into_iter().take(app.du_limit).enumerate() {
                     let entry_c = item.clone();
+                    let in_lib_id = app
+                        .du_imported_books
+                        .get(&(item.course.id, app.du_traditional))
+                        .cloned();
+                    let other_script_in_lib = in_lib_id.is_none()
+                        && app
+                            .du_imported_books
+                            .contains_key(&(item.course.id, !app.du_traditional));
+                    let open_id = in_lib_id.clone();
                     list = list.child(
                         div()
                             .id(("du-row", i))
@@ -1705,25 +1731,61 @@ pub fn render_catalogues_modal(
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .when(item.free, |d| {
+                                    .when(in_lib_id.is_some(), |d| {
+                                        d.child(pill_badge("In Library", th.green, th.green_ink, th.dark))
+                                    })
+                                    .when(other_script_in_lib, |d| {
+                                        d.child(pill_badge(
+                                            if app.du_traditional {
+                                                "In Library (简)"
+                                            } else {
+                                                "In Library (繁)"
+                                            },
+                                            th.surface2,
+                                            th.subtext1,
+                                            th.dark,
+                                        ))
+                                    })
+                                    .when(item.free && in_lib_id.is_none(), |d| {
                                         d.child(pill_badge("Free", th.green, th.green_ink, th.dark))
                                     })
-                                    .child(
-                                        button(
-                                            ("du-imp", i),
-                                            "Import & Read",
-                                            Some(Icon::Download),
-                                            ButtonVariant::Secondary,
-                                            false,
-                                            th,
+                                    .when_some(open_id, |d, bid| {
+                                        d.child(
+                                            button(
+                                                ("du-open", i),
+                                                "Open",
+                                                Some(Icon::BookOpen),
+                                                ButtonVariant::Secondary,
+                                                false,
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(9.0))
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.active_modal = None;
+                                                this.open_book_in_reader(&bid, cx);
+                                            })),
                                         )
-                                        .h(th.sz(24.0))
-                                        .px(px(9.0))
-                                        .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.import_duchinese_entry(entry_c.clone(), cx);
-                                        })),
-                                    ),
+                                    })
+                                    .when(in_lib_id.is_none(), |d| {
+                                        d.child(
+                                            button(
+                                                ("du-imp", i),
+                                                "Import & Read",
+                                                Some(Icon::Download),
+                                                ButtonVariant::Secondary,
+                                                false,
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(9.0))
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.import_duchinese_entry(entry_c.clone(), cx);
+                                            })),
+                                        )
+                                    }),
                             ),
                     );
                 }
@@ -2792,6 +2854,7 @@ pub fn render_catalogues_modal(
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.catalogue_tab = CatalogueTab::DuChinese;
+                                        this.refresh_duchinese_imported(cx);
                                         if this.du_entries.is_empty() {
                                             this.load_duchinese_catalogue(cx);
                                         }

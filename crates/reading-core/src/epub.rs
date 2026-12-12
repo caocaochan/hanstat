@@ -12,6 +12,70 @@ use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::Mutex;
 
 pub const SLOW_CHINESE_ID_PREFIX: &str = "urn:hanstat:slow-chinese:";
+pub const DUCHINESE_ID_PREFIX: &str = "urn:hanstat:duchinese:";
+
+/// Parse a DuChinese EPUB `<dc:identifier>` URN into `(course_id, traditional)`.
+/// Accepts both desktop (`:sc` / `:tc`) and Android (`:simp` / `:trad`) tags.
+pub fn parse_duchinese_urn(identifier: &str) -> Option<(u64, bool)> {
+    let rest = identifier.trim().strip_prefix(DUCHINESE_ID_PREFIX)?;
+    let mut parts = rest.split(':');
+    let course_id: u64 = parts.next()?.parse().ok()?;
+    let traditional = match parts.next() {
+        Some("tc") | Some("trad") => true,
+        Some("sc") | Some("simp") | None => false,
+        Some(_) => return None,
+    };
+    Some((course_id, traditional))
+}
+
+/// Fast metadata-only inspection of an `.epub` file to detect a DuChinese
+/// `<dc:identifier>` URN without reading spine chapters or CSS.
+pub fn duchinese_urn_of_epub(path: &std::path::Path) -> Option<(u64, bool)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file)).ok()?;
+
+    fn read_zip_text(
+        zip: &mut zip::ZipArchive<BufReader<std::fs::File>>,
+        want: &str,
+    ) -> Option<String> {
+        let mut buf = Vec::new();
+        if let Ok(f) = zip.by_name(want) {
+            f.take(2 * 1024 * 1024).read_to_end(&mut buf).ok()?;
+            return Some(extract::epub::decode_markup(&buf).0);
+        }
+        for i in 0..zip.len() {
+            let f = zip.by_index(i).ok()?;
+            if f.name().is_ok_and(|n| n.eq_ignore_ascii_case(want)) {
+                f.take(2 * 1024 * 1024).read_to_end(&mut buf).ok()?;
+                return Some(extract::epub::decode_markup(&buf).0);
+            }
+        }
+        None
+    }
+
+    let container = read_zip_text(&mut zip, "META-INF/container.xml")?;
+    let cdoc = roxmltree::Document::parse_with_options(&container, xml_opts()).ok()?;
+    let opf_path = cdoc
+        .descendants()
+        .find(|n| n.tag_name().name() == "rootfile")
+        .and_then(|n| n.attribute("full-path"))?
+        .to_owned();
+    let opf = read_zip_text(&mut zip, &opf_path)?;
+    let doc = roxmltree::Document::parse_with_options(&opf, xml_opts()).ok()?;
+    for identifier in doc
+        .descendants()
+        .filter(|n| {
+            n.tag_name().name() == "identifier"
+                && n.ancestors().any(|a| a.tag_name().name() == "metadata")
+        })
+        .filter_map(|n| n.text().map(str::trim))
+    {
+        if let Some(parsed) = parse_duchinese_urn(identifier) {
+            return Some(parsed);
+        }
+    }
+    None
+}
 
 /// One entry of the table of contents.
 #[derive(Clone, Debug)]
@@ -68,6 +132,8 @@ pub struct Epub {
     pub toc: Vec<TocEntry>,
     /// Imported from DuChinese (`urn:hanstat:duchinese:…`).
     pub duchinese: bool,
+    /// Parsed `(course_id, traditional)` from `urn:hanstat:duchinese:…`, if present.
+    pub duchinese_course: Option<(u64, bool)>,
     pub slow_chinese: bool,
     /// Imported from 두루책방 (Duru Korean picture books).
     pub duru: bool,
@@ -168,6 +234,7 @@ impl Epub {
             spine: Vec::new(),
             toc: Vec::new(),
             duchinese: false,
+            duchinese_course: None,
             slow_chinese: false,
             duru: false,
             korean: false,
@@ -315,6 +382,7 @@ impl Epub {
             spine,
             toc,
             duchinese: false,
+            duchinese_course: None,
             slow_chinese: false,
             duru: false,
             korean,
@@ -370,7 +438,12 @@ impl Epub {
             })
             .filter_map(|n| n.text().map(str::trim))
         {
-            self.duchinese |= identifier.starts_with("urn:hanstat:duchinese:");
+            if let Some(parsed) = parse_duchinese_urn(identifier) {
+                self.duchinese = true;
+                self.duchinese_course = Some(parsed);
+            } else {
+                self.duchinese |= identifier.starts_with(DUCHINESE_ID_PREFIX);
+            }
             self.slow_chinese |= identifier.starts_with(SLOW_CHINESE_ID_PREFIX);
             self.duru |= identifier.contains("두루책방") || identifier.contains("see-art.org");
         }
@@ -887,6 +960,31 @@ mod tests {
 </package>"#;
         let doc = roxmltree::Document::parse_with_options(latin, xml_opts()).unwrap();
         assert_eq!(extract_author(&doc), "Jane Austen, Someone Else");
+    }
+
+    #[test]
+    fn parses_desktop_and_android_duchinese_urns() {
+        assert_eq!(
+            parse_duchinese_urn("urn:hanstat:duchinese:124:sc"),
+            Some((124, false))
+        );
+        assert_eq!(
+            parse_duchinese_urn("urn:hanstat:duchinese:124:tc"),
+            Some((124, true))
+        );
+        assert_eq!(
+            parse_duchinese_urn("urn:hanstat:duchinese:999:simp"),
+            Some((999, false))
+        );
+        assert_eq!(
+            parse_duchinese_urn("urn:hanstat:duchinese:999:trad"),
+            Some((999, true))
+        );
+        assert_eq!(
+            parse_duchinese_urn("urn:hanstat:duchinese:10000000000000000001:simp"),
+            Some((10000000000000000001, false))
+        );
+        assert_eq!(parse_duchinese_urn("urn:hanstat:slow-chinese:foo"), None);
     }
 
     /// A real TXT from `HANSTAT_TEST_TXT`: chapters and their text agree

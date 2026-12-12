@@ -1148,7 +1148,7 @@ impl TtsController {
             .name("yedu-tts-worker".into())
             .spawn(move || {
                 if use_native {
-                    match resolve_native_clips(
+                    match resolve_native_track(
                         &book_id,
                         chapter_idx,
                         native.as_ref(),
@@ -1156,73 +1156,27 @@ impl TtsController {
                         &flat_sents,
                         start_para,
                     ) {
-                        Ok(clips) if !clips.is_empty() => {
-                            let mut ci = clips
+                        Ok(Some(track)) if !track.cues.is_empty() => {
+                            let start_ci = track
+                                .cues
                                 .iter()
                                 .position(|c| c.para_idx >= start_para)
                                 .unwrap_or(0);
-                            while ci < clips.len() {
-                                if stop_flag.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let clip = &clips[ci];
-                                active_para.store(clip.para_idx, Ordering::Relaxed);
-                                if let Ok(mut g) = active_sentence.lock() {
-                                    *g = (!clip.range.is_empty())
-                                        .then(|| (clip.para_idx, clip.range.clone()));
-                                }
-                                if let Err(e) = play_samples_blocking(
-                                    &clip.samples,
-                                    clip.rate,
-                                    &stop_flag,
-                                    &paused,
-                                    &skip_req,
-                                    &speed_bits,
-                                ) {
-                                    if let Ok(mut g) = err_slot.lock() {
-                                        *g = Some(e);
-                                    }
-                                    break;
-                                }
-                                let delta = skip_req.swap(0, Ordering::SeqCst);
-                                if delta == 0 && !stop_flag.load(Ordering::Relaxed) {
-                                    let clip_text = paragraphs
-                                        .get(clip.para_idx)
-                                        .map(|p| {
-                                            if !clip.range.is_empty()
-                                                && clip.range.end <= p.len()
-                                                && p.is_char_boundary(clip.range.start)
-                                                && p.is_char_boundary(clip.range.end)
-                                            {
-                                                &p[clip.range.clone()]
-                                            } else {
-                                                p.as_str()
-                                            }
-                                        })
-                                        .unwrap_or("");
-                                    let chars =
-                                        crate::reader_state::count_counted_chars(clip_text, korean);
-                                    let spd = f64::from(
-                                        f32::from_bits(speed_bits.load(Ordering::Relaxed))
-                                            .clamp(0.6, 2.0),
-                                    );
-                                    let audio_secs = (clip.samples.len() as f64
-                                        / f64::from(clip.rate.max(1)))
-                                        / spd;
-                                    if chars > 0
-                                        && audio_secs > 0.05
-                                        && let Ok(mut g) = completed_sentences.lock()
-                                    {
-                                        g.push((chars, audio_secs));
-                                    }
-                                }
-                                if delta < 0 {
-                                    ci = ci.saturating_sub((-delta) as usize);
-                                } else if delta > 0 {
-                                    ci = ci.saturating_add(delta as usize);
-                                } else {
-                                    ci += 1;
-                                }
+                            if let Err(e) = play_native_track_blocking(
+                                &track,
+                                start_ci,
+                                &paragraphs,
+                                korean,
+                                &stop_flag,
+                                &paused,
+                                &skip_req,
+                                &speed_bits,
+                                &active_para,
+                                &active_sentence,
+                                &completed_sentences,
+                            ) && let Ok(mut g) = err_slot.lock()
+                            {
+                                *g = Some(e);
                             }
                             playing.store(false, Ordering::SeqCst);
                             active_para.store(usize::MAX, Ordering::SeqCst);
@@ -2554,11 +2508,358 @@ fn play_samples_blocking_with_start(
     Ok(())
 }
 
-struct NativeClip {
+struct NativeCue {
     para_idx: usize,
     range: std::ops::Range<usize>,
-    samples: Vec<f32>,
+    start_sample: usize,
+    end_sample: usize,
+}
+
+struct NativeTrack {
+    pcm: Vec<f32>,
     rate: u32,
+    cues: Vec<NativeCue>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_continuous_output_stream(
+    device: &cpal::Device,
+    supported: cpal::SupportedStreamConfig,
+    data: Arc<Vec<f32>>,
+    pos: Arc<AtomicUsize>,
+    finished: Arc<AtomicBool>,
+    stream_lost: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+) -> Result<cpal::Stream, String> {
+    let format = supported.sample_format();
+    let config: cpal::StreamConfig = supported.into();
+    let channels = config.channels.max(1) as usize;
+    let out_rate = config.sample_rate.max(1) as f32;
+    let err_cb = {
+        let stream_lost = stream_lost.clone();
+        move |_e: cpal::Error| {
+            stream_lost.store(true, Ordering::SeqCst);
+        }
+    };
+
+    macro_rules! build {
+        ($t:ty) => {{
+            let data_c = data.clone();
+            let pos_c = pos.clone();
+            let fin_c = finished.clone();
+            let stop_c = stop.clone();
+            let paused_c = paused.clone();
+            let mut gain = 0.0f32;
+            let fade_step = 1.0f32 / (0.015 * out_rate).max(1.0);
+            device.build_output_stream::<$t, _, _>(
+                config,
+                move |out: &mut [$t], _| {
+                    let silence = <$t as cpal::Sample>::from_sample(0.0f32);
+                    if stop_c.load(Ordering::Relaxed) {
+                        out.fill(silence);
+                        fin_c.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    let is_paused = paused_c.load(Ordering::Relaxed);
+                    let start_p = pos_c.load(Ordering::Acquire);
+                    let mut p = start_p;
+                    for frame in out.chunks_mut(channels) {
+                        if is_paused {
+                            gain = (gain - fade_step).max(0.0);
+                            if gain <= 0.0 || p >= data_c.len() {
+                                frame.fill(silence);
+                                continue;
+                            }
+                        } else {
+                            gain = (gain + fade_step).min(1.0);
+                        }
+                        if p >= data_c.len() {
+                            frame.fill(silence);
+                            fin_c.store(true, Ordering::Relaxed);
+                        } else {
+                            let sample = <$t as cpal::Sample>::from_sample(data_c[p] * gain);
+                            frame.fill(sample);
+                            p += 1;
+                        }
+                    }
+                    if p != start_p {
+                        // Only commit advanced cursor if the worker didn't seek elsewhere mid-buffer.
+                        let _ = pos_c.compare_exchange(
+                            start_p,
+                            p,
+                            Ordering::AcqRel,
+                            Ordering::Relaxed,
+                        );
+                    }
+                },
+                err_cb,
+                None,
+            )
+        }};
+    }
+
+    use cpal::SampleFormat as F;
+    match format {
+        F::F32 => build!(f32),
+        F::F64 => build!(f64),
+        F::I16 => build!(i16),
+        F::U16 => build!(u16),
+        F::I32 => build!(i32),
+        F::U32 => build!(u32),
+        F::I8 => build!(i8),
+        F::U8 => build!(u8),
+        other => return Err(format!("Unsupported audio output format: {other}")),
+    }
+    .map_err(|e| format!("Audio stream failed: {e}"))
+}
+
+fn push_completed_native_cue(
+    cue: &NativeCue,
+    rate: u32,
+    speed: f32,
+    paragraphs: &[String],
+    korean: bool,
+    completed_sentences: &Arc<Mutex<Vec<(u64, f64)>>>,
+) {
+    let clip_text = paragraphs
+        .get(cue.para_idx)
+        .map(|p| {
+            if !cue.range.is_empty()
+                && cue.range.end <= p.len()
+                && p.is_char_boundary(cue.range.start)
+                && p.is_char_boundary(cue.range.end)
+            {
+                &p[cue.range.clone()]
+            } else {
+                p.as_str()
+            }
+        })
+        .unwrap_or("");
+    let chars = crate::reader_state::count_counted_chars(clip_text, korean);
+    let samples = cue.end_sample.saturating_sub(cue.start_sample);
+    let audio_secs = (samples as f64 / f64::from(rate.max(1))) / f64::from(speed.clamp(0.6, 2.0));
+    if chars > 0
+        && audio_secs > 0.05
+        && let Ok(mut g) = completed_sentences.lock()
+    {
+        g.push((chars, audio_secs));
+    }
+}
+
+/// Play a continuous native chapter track through a single persistent `cpal`
+/// stream, advancing sentence highlights and Prev/Next seeks via the sample
+/// cursor with zero per-sentence stream teardown or boundary stutters.
+#[allow(clippy::too_many_arguments)]
+fn play_native_track_blocking(
+    track: &NativeTrack,
+    start_cue_idx: usize,
+    paragraphs: &[String],
+    korean: bool,
+    stop: &Arc<AtomicBool>,
+    paused: &Arc<AtomicBool>,
+    skip_req: &Arc<AtomicIsize>,
+    speed_bits: &Arc<AtomicU32>,
+    active_para: &Arc<AtomicUsize>,
+    active_sentence: &ActiveSentence,
+    completed_sentences: &Arc<Mutex<Vec<(u64, f64)>>>,
+) -> Result<(), String> {
+    if track.pcm.is_empty() || track.cues.is_empty() || track.rate == 0 {
+        return Ok(());
+    }
+
+    let mut cur_cue = start_cue_idx.min(track.cues.len() - 1);
+    let mut resume_src = track.cues[cur_cue].start_sample.min(track.pcm.len());
+    let mut last_reported_cue: Option<usize> = None;
+
+    let set_active = |ci: usize| {
+        let cue = &track.cues[ci];
+        active_para.store(cue.para_idx, Ordering::Relaxed);
+        if let Ok(mut g) = active_sentence.lock() {
+            *g = (!cue.range.is_empty()).then(|| (cue.para_idx, cue.range.clone()));
+        }
+    };
+    set_active(cur_cue);
+
+    let mut device_retries = 0u32;
+    while !stop.load(Ordering::Relaxed) && resume_src < track.pcm.len() {
+        let applied_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.6, 2.0);
+        let stretched =
+            hanstat::tts_core::audio::stretch_owned(track.pcm.clone(), track.rate, applied_speed);
+        if stretched.is_empty() {
+            return Ok(());
+        }
+
+        let (device, supported) = match select_output_device() {
+            Ok(pair) => {
+                device_retries = 0;
+                pair
+            }
+            Err(_) if device_retries < 2 => {
+                device_retries += 1;
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let out_rate = supported.sample_rate();
+        let ready = hanstat::tts_core::audio::resample_owned(stretched, track.rate, out_rate);
+        if ready.is_empty() {
+            return Ok(());
+        }
+        let ready_len = ready.len();
+        let src_len = track.pcm.len().max(1);
+        let src_to_out = |s: usize| -> usize {
+            ((s as f64 * ready_len as f64) / src_len as f64)
+                .round()
+                .clamp(0.0, ready_len as f64) as usize
+        };
+        let out_to_src = |o: usize| -> usize {
+            ((o as f64 * src_len as f64) / ready_len.max(1) as f64)
+                .round()
+                .clamp(0.0, src_len as f64) as usize
+        };
+
+        let start_out = src_to_out(resume_src).min(ready_len);
+        let data = Arc::new(ready);
+        let pos = Arc::new(AtomicUsize::new(start_out));
+        let finished = Arc::new(AtomicBool::new(start_out >= ready_len));
+        let stream_lost = Arc::new(AtomicBool::new(false));
+
+        let stream = match build_continuous_output_stream(
+            &device,
+            supported,
+            data,
+            pos.clone(),
+            finished.clone(),
+            stream_lost.clone(),
+            stop.clone(),
+            paused.clone(),
+        ) {
+            Ok(s) => s,
+            Err(_) if device_retries < 2 => {
+                device_retries += 1;
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = stream.play() {
+            if device_retries < 2 {
+                device_retries += 1;
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            return Err(format!("Audio play failed: {e}"));
+        }
+
+        let mut need_rebuild = false;
+        while !stop.load(Ordering::Relaxed)
+            && !finished.load(Ordering::Relaxed)
+            && !stream_lost.load(Ordering::Relaxed)
+        {
+            let delta = skip_req.swap(0, Ordering::SeqCst);
+            if delta != 0 {
+                let target = if delta < 0 {
+                    cur_cue.saturating_sub((-delta) as usize)
+                } else {
+                    cur_cue.saturating_add(delta as usize)
+                };
+                if target >= track.cues.len() {
+                    return Ok(());
+                }
+                cur_cue = target;
+                let target_out = src_to_out(track.cues[cur_cue].start_sample);
+                pos.store(target_out, Ordering::SeqCst);
+                finished.store(target_out >= ready_len, Ordering::SeqCst);
+                set_active(cur_cue);
+                continue;
+            }
+
+            let cur_out = pos.load(Ordering::Acquire).min(ready_len);
+            let cur_src = out_to_src(cur_out);
+
+            // Live playback speed adjustment: rebuild stretched buffer at current position.
+            let live_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.6, 2.0);
+            if (live_speed - applied_speed).abs() > 0.005 {
+                resume_src = cur_src;
+                need_rebuild = true;
+                break;
+            }
+
+            // Update active sentence highlight & report sequentially completed sentences.
+            let matched = track
+                .cues
+                .iter()
+                .rposition(|c| cur_src >= c.start_sample)
+                .unwrap_or(0);
+            if matched != cur_cue {
+                if matched > cur_cue {
+                    for done_ci in cur_cue..matched {
+                        if last_reported_cue != Some(done_ci) {
+                            push_completed_native_cue(
+                                &track.cues[done_ci],
+                                track.rate,
+                                applied_speed,
+                                paragraphs,
+                                korean,
+                                completed_sentences,
+                            );
+                            last_reported_cue = Some(done_ci);
+                        }
+                    }
+                }
+                cur_cue = matched;
+                set_active(cur_cue);
+            }
+
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+
+        if finished.load(Ordering::Relaxed) && !stream_lost.load(Ordering::Relaxed) {
+            if last_reported_cue != Some(cur_cue) {
+                push_completed_native_cue(
+                    &track.cues[cur_cue],
+                    track.rate,
+                    applied_speed,
+                    paragraphs,
+                    korean,
+                    completed_sentences,
+                );
+            }
+            // Let the OS audio buffer finish draining the final syllable cleanly.
+            let drain_deadline = std::time::Instant::now() + Duration::from_millis(90);
+            while std::time::Instant::now() < drain_deadline
+                && !stop.load(Ordering::Relaxed)
+                && !stream_lost.load(Ordering::Relaxed)
+            {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            return Ok(());
+        }
+
+        if need_rebuild {
+            drop(stream);
+            continue;
+        }
+
+        // Device disappeared mid-chapter (e.g. Bluetooth headphones disconnected):
+        // resume seamlessly on the new default output device at the exact source sample.
+        let played_out = pos.load(Ordering::Acquire).min(ready_len);
+        resume_src = out_to_src(played_out);
+        drop(stream);
+        device_retries += 1;
+        if device_retries > 3 {
+            return Err("Audio output device was disconnected".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    Ok(())
 }
 
 /// Extract DuChinese lesson id from an EPUB spine entry (`OEBPS/l1442.xhtml` -> `"1442"`).
@@ -2684,42 +2985,45 @@ fn parse_smil_time(value: &str) -> Option<f64> {
     (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
 }
 
-/// Find the quietest sample index within ±60 ms of `approx` to prevent clicks between clips.
-fn quiet_cut(pcm: &[f32], approx: usize, rate: u32) -> usize {
-    let win = ((rate as usize) * 60 / 1000).max(1);
-    let half = ((rate as usize) * 4 / 1000).max(16);
-    let lo = approx.saturating_sub(win);
-    let hi = (approx + win).min(pcm.len());
-    if lo + half * 2 >= hi {
-        return approx.min(pcm.len());
+/// Find the quietest sample index in `[approx - 50ms, approx]` so random-access
+/// jumps land in the pause just before a sentence's first syllable rather than
+/// cutting into the syllable itself.
+fn quiet_cut_before(pcm: &[f32], approx: usize, rate: u32) -> usize {
+    let hi = approx.min(pcm.len());
+    let lookback = ((rate as usize) * 50 / 1000).max(1);
+    let win = ((rate as usize) * 4 / 1000).max(16);
+    let lo = hi.saturating_sub(lookback);
+    if hi.saturating_sub(lo) <= win {
+        return hi;
     }
-    let mut best_i = approx.min(pcm.len());
+    let mut best_i = hi;
     let mut best_e = f32::INFINITY;
-    let step = (half / 2).max(1);
-    let mut i = lo + half;
-    while i + half <= hi {
-        let e: f32 = pcm[i - half..i + half].iter().map(|s| s * s).sum();
-        if e < best_e {
+    let step = (win / 2).max(1);
+    let mut p = lo;
+    while p + win <= hi {
+        let e: f32 = pcm[p..p + win].iter().map(|s| s * s).sum();
+        // Prefer the latest quiet point (closest to speech onset) on near-ties.
+        if e <= best_e {
             best_e = e;
-            best_i = i;
+            best_i = p + win / 2;
         }
-        i += step;
+        p += step;
     }
-    best_i
+    best_i.min(hi)
 }
 
 fn strip_ws(s: &str) -> Vec<char> {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// Resolve EPUB 3 Media Overlays (SMIL — e.g. Slow Chinese) into per-clip PCM buffers
-/// mapped onto `flat_sents` for live sentence highlighting and Prev/Next skipping.
-fn resolve_smil_clips(
+/// Resolve EPUB 3 Media Overlays (SMIL — e.g. Slow Chinese / 두루책방) into a
+/// single continuous PCM track with per-sentence cues for gapless playback.
+fn resolve_smil_track(
     epub: &hanstat_reading_core::epub::Epub,
     spine_href: &str,
     flat_sents: &[(usize, std::ops::Range<usize>, String)],
     start_para: usize,
-) -> Option<Vec<NativeClip>> {
+) -> Option<NativeTrack> {
     use hanstat_reading_core::epub as epub_mod;
     use std::collections::HashMap;
 
@@ -2744,7 +3048,9 @@ fn resolve_smil_clips(
 
     let sent_chars: Vec<Vec<char>> = flat_sents.iter().map(|(_, _, s)| strip_ws(s)).collect();
     let mut decoded_files: HashMap<String, (Vec<f32>, u32)> = HashMap::new();
-    let mut clips = Vec::new();
+    let mut combined_pcm: Vec<f32> = Vec::new();
+    let mut track_rate: u32 = 0;
+    let mut cues: Vec<NativeCue> = Vec::new();
     let mut sent_cursor = 0usize;
     let mut last_para = start_para;
 
@@ -2833,25 +3139,143 @@ fn resolve_smil_clips(
             (last_para, 0..0)
         };
 
-        clips.push(NativeClip {
-            para_idx,
-            range,
-            samples: pcm[start_s..end_s].to_vec(),
-            rate: *rate,
-        });
+        if track_rate == 0 {
+            track_rate = *rate;
+        }
+        let cue_start = combined_pcm.len();
+        if *rate == track_rate {
+            combined_pcm.extend_from_slice(&pcm[start_s..end_s]);
+        } else {
+            let resampled =
+                hanstat::tts_core::audio::resample(&pcm[start_s..end_s], *rate, track_rate);
+            combined_pcm.extend_from_slice(&resampled);
+        }
+        let cue_end = combined_pcm.len();
+        if cue_start < cue_end {
+            cues.push(NativeCue {
+                para_idx,
+                range,
+                start_sample: cue_start,
+                end_sample: cue_end,
+            });
+        }
     }
 
-    (!clips.is_empty()).then_some(clips)
+    (!cues.is_empty() && !combined_pcm.is_empty() && track_rate > 0).then_some(NativeTrack {
+        pcm: combined_pcm,
+        rate: track_rate,
+        cues,
+    })
 }
 
-/// Resolve DuChinese `.mp3` + `.crd` syllable timing into sentence-synced native clips.
-fn resolve_duchinese_clips(
+/// Build sentence cues directly over a decoded DuChinese chapter PCM buffer
+/// (keeping the original waveform intact for gapless single-stream playback).
+fn build_duchinese_cues(
+    pcm: &[f32],
+    rate: u32,
+    crd: &hanstat::duchinese_core::data::Crd,
+    traditional: bool,
+    flat_sents: &[(usize, std::ops::Range<usize>, String)],
+) -> Option<Vec<NativeCue>> {
+    if flat_sents.is_empty() || pcm.is_empty() || rate == 0 {
+        return None;
+    }
+    for try_trad in [traditional, !traditional] {
+        let Some(timing) = hanstat::duchinese_core::data::timing(crd, try_trad) else {
+            continue;
+        };
+        let mut crd_chars: Vec<char> = Vec::new();
+        let mut crd_times: Vec<Option<f64>> = Vec::new();
+        for (blk_text, blk_times) in &timing.blocks {
+            for (c, t) in blk_text.chars().zip(blk_times.iter().copied()) {
+                if !c.is_whitespace() {
+                    crd_chars.push(c);
+                    crd_times.push(t);
+                }
+            }
+        }
+        if crd_chars.is_empty() {
+            continue;
+        }
+
+        let mut matched: Vec<(usize, std::ops::Range<usize>, f64)> = Vec::new();
+        let mut cursor = 0usize;
+        for (p_idx, range, text) in flat_sents {
+            let want = strip_ws(text);
+            if want.is_empty() {
+                continue;
+            }
+            let find_from = |from: usize, needle: &[char]| -> Option<(usize, usize)> {
+                if needle.is_empty() || from >= crd_chars.len() {
+                    return None;
+                }
+                crd_chars[from..]
+                    .windows(needle.len())
+                    .position(|w| w == needle)
+                    .map(|rel| (from + rel, from + rel + needle.len()))
+            };
+            let hit = find_from(cursor, &want)
+                .or_else(|| {
+                    let n = want.len().min(6);
+                    find_from(cursor, &want[..n])
+                        .map(|(s, _)| (s, (s + want.len()).min(crd_chars.len())))
+                })
+                .or_else(|| {
+                    // Also try from 0 if the user jumped or VN mode passed a single slide
+                    find_from(0, &want)
+                });
+            let Some((m_start, m_end)) = hit else {
+                continue;
+            };
+            if let Some(start_s) = crd_times[m_start..m_end].iter().flatten().copied().next() {
+                matched.push((*p_idx, range.clone(), start_s));
+                cursor = m_end;
+            }
+        }
+
+        if !matched.is_empty() {
+            let total_samples = pcm.len();
+            let mut starts = Vec::with_capacity(matched.len());
+            for (i, &(_, _, start_secs)) in matched.iter().enumerate() {
+                let raw_start = (start_secs * f64::from(rate)).round() as usize;
+                let s = if i == 0 && start_secs <= 0.1 {
+                    0
+                } else {
+                    quiet_cut_before(pcm, raw_start, rate)
+                };
+                let prev = starts.last().copied().unwrap_or(0);
+                starts.push(s.max(prev).min(total_samples));
+            }
+            let mut cues = Vec::with_capacity(matched.len());
+            for i in 0..matched.len() {
+                let (p_idx, ref range, _) = matched[i];
+                let start_sample = starts[i];
+                let end_sample = starts.get(i + 1).copied().unwrap_or(total_samples);
+                if start_sample < end_sample {
+                    cues.push(NativeCue {
+                        para_idx: p_idx,
+                        range: range.clone(),
+                        start_sample,
+                        end_sample,
+                    });
+                }
+            }
+            if !cues.is_empty() {
+                return Some(cues);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve DuChinese `.mp3` + `.crd` syllable timing into a continuous native track.
+fn resolve_duchinese_track(
     mp3_path: &std::path::Path,
     crd_path: Option<&std::path::Path>,
     traditional: bool,
     flat_sents: &[(usize, std::ops::Range<usize>, String)],
     start_para: usize,
-) -> Result<Vec<NativeClip>, String> {
+) -> Result<NativeTrack, String> {
     let mp3_bytes =
         std::fs::read(mp3_path).map_err(|e| format!("Cannot read native audio: {e}"))?;
     let (pcm, rate) = decode_mp3_mono(mp3_bytes)?;
@@ -2859,133 +3283,47 @@ fn resolve_duchinese_clips(
         return Err("Native audio file is empty".to_owned());
     }
 
-    // Try `.crd` sentence-level alignment (both Simplified & Traditional as needed).
     if let Some(crd_file) = crd_path
         && let Ok(crd_bytes) = std::fs::read(crd_file)
         && let Ok(crd) = hanstat::duchinese_core::data::Crd::parse(&crd_bytes)
-        && !flat_sents.is_empty()
+        && let Some(cues) = build_duchinese_cues(&pcm, rate, &crd, traditional, flat_sents)
     {
-        for try_trad in [traditional, !traditional] {
-            let Some(timing) = hanstat::duchinese_core::data::timing(&crd, try_trad) else {
-                continue;
-            };
-            let mut crd_chars: Vec<char> = Vec::new();
-            let mut crd_times: Vec<Option<f64>> = Vec::new();
-            for (blk_text, blk_times) in &timing.blocks {
-                for (c, t) in blk_text.chars().zip(blk_times.iter().copied()) {
-                    if !c.is_whitespace() {
-                        crd_chars.push(c);
-                        crd_times.push(t);
-                    }
-                }
-            }
-            if crd_chars.is_empty() {
-                continue;
-            }
-
-            let mut matched: Vec<(usize, std::ops::Range<usize>, f64, Option<f64>)> = Vec::new();
-            let mut cursor = 0usize;
-            for (p_idx, range, text) in flat_sents {
-                let want = strip_ws(text);
-                if want.is_empty() {
-                    continue;
-                }
-                let find_from = |from: usize, needle: &[char]| -> Option<(usize, usize)> {
-                    if needle.is_empty() || from >= crd_chars.len() {
-                        return None;
-                    }
-                    crd_chars[from..]
-                        .windows(needle.len())
-                        .position(|w| w == needle)
-                        .map(|rel| (from + rel, from + rel + needle.len()))
-                };
-                let hit = find_from(cursor, &want)
-                    .or_else(|| {
-                        let n = want.len().min(6);
-                        find_from(cursor, &want[..n])
-                            .map(|(s, _)| (s, (s + want.len()).min(crd_chars.len())))
-                    })
-                    .or_else(|| {
-                        // Also try from 0 if the user jumped or VN mode passed a single slide
-                        find_from(0, &want)
-                    });
-                let Some((m_start, m_end)) = hit else {
-                    continue;
-                };
-                if let Some(start_s) = crd_times[m_start..m_end].iter().flatten().copied().next() {
-                    let next_s = crd_times[m_end..]
-                        .iter()
-                        .flatten()
-                        .copied()
-                        .next()
-                        .or(timing.end_time);
-                    matched.push((*p_idx, range.clone(), start_s, next_s));
-                    cursor = m_end;
-                }
-            }
-
-            if !matched.is_empty() {
-                let total_samples = pcm.len();
-                let mut clips = Vec::with_capacity(matched.len());
-                for i in 0..matched.len() {
-                    let (p_idx, ref range, start_secs, next_secs) = matched[i];
-                    let raw_start = (start_secs * f64::from(rate)).round() as usize;
-                    let start_s = if i == 0 && raw_start < (rate as usize) / 2 {
-                        0
-                    } else {
-                        quiet_cut(&pcm, raw_start, rate)
-                    };
-                    let end_secs_opt = matched.get(i + 1).map(|m| m.2).or(next_secs);
-                    let end_s = match end_secs_opt {
-                        Some(es) if es > start_secs => {
-                            let raw_end = (es * f64::from(rate)).round() as usize;
-                            quiet_cut(&pcm, raw_end, rate).min(total_samples)
-                        }
-                        _ => total_samples,
-                    };
-                    if start_s < end_s {
-                        clips.push(NativeClip {
-                            para_idx: p_idx,
-                            range: range.clone(),
-                            samples: pcm[start_s..end_s].to_vec(),
-                            rate,
-                        });
-                    }
-                }
-                if !clips.is_empty() {
-                    return Ok(clips);
-                }
-            }
-        }
+        return Ok(NativeTrack { pcm, rate, cues });
     }
 
-    Ok(vec![NativeClip {
-        para_idx: start_para,
-        range: 0..0,
-        samples: pcm,
+    let total = pcm.len();
+    Ok(NativeTrack {
+        pcm,
         rate,
-    }])
+        cues: vec![NativeCue {
+            para_idx: start_para,
+            range: 0..0,
+            start_sample: 0,
+            end_sample: total,
+        }],
+    })
 }
 
-fn resolve_native_clips(
+fn resolve_native_track(
     book_id: &str,
     chapter_idx: usize,
     native: Option<&NativeAudioCtx>,
     traditional: bool,
     flat_sents: &[(usize, std::ops::Range<usize>, String)],
     start_para: usize,
-) -> Result<Vec<NativeClip>, String> {
+) -> Result<Option<NativeTrack>, String> {
     if let Some(ctx) = native
         && let (Some(epub), Some(href)) = (&ctx.epub, &ctx.spine_href)
         && epub.overlays.contains_key(href)
-        && let Some(clips) = resolve_smil_clips(epub, href, flat_sents, start_para)
+        && let Some(track) = resolve_smil_track(epub, href, flat_sents, start_para)
     {
-        return Ok(clips);
+        return Ok(Some(track));
     }
     if let Some((mp3, crd)) = find_duchinese_audio_files(book_id, chapter_idx, native) {
-        return resolve_duchinese_clips(&mp3, crd.as_deref(), traditional, flat_sents, start_para);
+        return resolve_duchinese_track(&mp3, crd.as_deref(), traditional, flat_sents, start_para)
+            .map(Some);
     }
-    Ok(Vec::new())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -3009,6 +3347,61 @@ mod tests {
             Some("1442")
         );
         assert_eq!(lesson_from_spine("OEBPS/ch1.xhtml"), None);
+    }
+
+    #[test]
+    fn duchinese_cues_start_at_zero_and_split_at_sentence_boundaries() {
+        // Real DuChinese .crd end-timestamp format (syllable_times[k] = end of syllable k).
+        let raw = r#"{
+            "version": "2",
+            "words": [
+                {"hanzi": "中国", "pinyin": "zhōng guó"},
+                {"hanzi": "吃", "pinyin": "chī"},
+                {"hanzi": "辣", "pinyin": "là"},
+                {"hanzi": "\n\n"},
+                {"hanzi": "说起", "pinyin": "shuō qǐ"},
+                {"hanzi": "2026", "pinyin": "4"},
+                {"hanzi": "年", "pinyin": "nián"},
+                {"hanzi": "。", "pinyin": ""},
+                {"hanzi": "很", "pinyin": "hěn"},
+                {"hanzi": "辣", "pinyin": "là"},
+                {"hanzi": "。", "pinyin": ""}
+            ],
+            "syllable_times": [0.4, 0.8, 1.2, 2.5, 2.9, 3.3, 3.6, 3.9, 4.2, 4.5, 5.2, 5.6, 6.2]
+        }"#;
+        let crd = hanstat::duchinese_core::data::Crd::parse(raw.as_bytes()).unwrap();
+        let rate = 1000u32;
+        let mut pcm = vec![0.4f32; 6500];
+        // Quiet pauses right before 2.5 s (heading -> sent 1) and 5.2 s (sent 1 -> sent 2).
+        for s in &mut pcm[2470..2495] {
+            *s = 0.0;
+        }
+        for s in &mut pcm[5170..5195] {
+            *s = 0.0;
+        }
+        let paras = ["中国吃辣".to_owned(), "说起2026年。很辣。".to_owned()];
+        let mut flat = Vec::new();
+        for (pi, p) in paras.iter().enumerate() {
+            for (r, s) in split_spoken_sentences(p, false) {
+                flat.push((pi, r, s));
+            }
+        }
+        let cues = build_duchinese_cues(&pcm, rate, &crd, false, &flat).unwrap();
+        assert_eq!(cues.len(), 3);
+        assert_eq!(cues[0].start_sample, 0, "first sentence must start at 0");
+        assert!(
+            (2470..=2500).contains(&cues[1].start_sample),
+            "second sentence starts right after heading pause: {}",
+            cues[1].start_sample
+        );
+        assert_eq!(cues[0].end_sample, cues[1].start_sample);
+        assert!(
+            (5170..=5200).contains(&cues[2].start_sample),
+            "third sentence starts right after sentence 1 pause (accounting for 4-syllable '2026'): {}",
+            cues[2].start_sample
+        );
+        assert_eq!(cues[1].end_sample, cues[2].start_sample);
+        assert_eq!(cues[2].end_sample, pcm.len());
     }
 
     #[test]

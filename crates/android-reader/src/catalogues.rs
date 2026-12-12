@@ -695,6 +695,14 @@ fn image_mime_ext(b: &[u8]) -> Option<(&'static str, &'static str)> {
 }
 
 #[uniffi::export]
+pub fn epub_duchinese_key(path: String) -> Option<String> {
+    let (course_id, traditional) =
+        hanstat_reading_core::epub::duchinese_urn_of_epub(std::path::Path::new(&path))?;
+    let script = if traditional { "trad" } else { "simp" };
+    Some(format!("duchinese:{course_id}:{script}"))
+}
+
+#[uniffi::export]
 #[allow(clippy::too_many_arguments)]
 pub fn build_duchinese_epub(
     course_id: u64,
@@ -947,6 +955,10 @@ mod tests {
         let ch = book.chapter(0).unwrap();
         assert!(ch.text.contains("起霧"));
         assert!(ch.text.contains("Fog rose at the ferry."));
+        assert_eq!(
+            epub_duchinese_key(dest.to_string_lossy().into_owned()).as_deref(),
+            Some("duchinese:42:trad")
+        );
         let _ = std::fs::remove_file(&dest);
     }
 

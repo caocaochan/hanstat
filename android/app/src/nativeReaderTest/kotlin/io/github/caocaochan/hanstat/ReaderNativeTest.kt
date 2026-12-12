@@ -2053,7 +2053,7 @@ class ReaderNativeTest {
                     {"hanzi": "回来", "tc_hanzi": "回來", "pinyin": "hui2 lai2"},
                     {"hanzi": "了。", "tc_hanzi": "了。", "pinyin": "le5"}
                   ],
-                  "syllable_times": [0.2, 0.6, 1.0, 1.4, 1.8, 2.5, 2.9, 3.3, 3.7, 4.1, 4.6],
+                  "syllable_times": [0.4, 0.8, 1.2, 1.6, 2.5, 2.9, 3.3, 3.7, 4.1, 4.6],
                   "sentence_indices": [3],
                   "sentence_translations": ["Fog rose at the ferry.", "The boat returned."]
                 }
@@ -2084,7 +2084,7 @@ class ReaderNativeTest {
                 assertEquals("DuChinese audio", duNative!!.label)
                 val first = duNative.clips.first { it.text.contains("渡口起雾") }
                 val second = duNative.clips.first { it.text.contains("小船回来") }
-                assertEquals(200uL, first.beginMs)
+                assertEquals(0uL, first.beginMs)
                 assertEquals(2500uL, second.beginMs)
             }
 

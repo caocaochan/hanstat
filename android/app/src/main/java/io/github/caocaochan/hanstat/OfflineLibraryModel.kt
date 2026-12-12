@@ -36,6 +36,7 @@ import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
 import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
 import io.github.caocaochan.hanstat.readerbridge.computeCollectionReport
 import io.github.caocaochan.hanstat.readerbridge.computeReadingPathV2
+import io.github.caocaochan.hanstat.readerbridge.epubDuchineseKey
 import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
 import io.github.caocaochan.hanstat.readerbridge.previewMarkRead
 import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsvV2
@@ -302,6 +303,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     val plan = libraryMetaStore.loadReadingPathPlan(prefs.readMinCount, prefs.readPercent)
                     val matcher = VocabMatcher(vocab.toSnapshotInput(ankiState.snapshot, skipHapax = hapax))
                     val summaries = loadCachedSummariesInternal(books, matcher)
+                    val syncedEditions = syncDuChineseEditionsFromBooks(books, editionsDeferred.await())
                     warmLookupsDeferred.await()
                     InitPayload(
                         books = books,
@@ -316,7 +318,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         cols = colsDeferred.await(),
                         secs = secsDeferred.await(),
                         summaries = summaries,
-                        editions = editionsDeferred.await(),
+                        editions = syncedEditions,
                         skipHapax = hapax,
                         plan = plan,
                         overrides = overridesDeferred.await(),
@@ -1362,6 +1364,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
                 extractedFile.parentFile?.deleteRecursively()
                 val finalBook = importedBook
+                registerDuChineseBookIfNeeded(finalBook)
                 withContext(Dispatchers.Main) {
                     if (books.none { it.id == finalBook.id }) books = books + finalBook
                 }
@@ -3032,6 +3035,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             imported.lastOrNull()?.let { addedBook = it.id }
             if (imported.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    imported.forEach { registerDuChineseBookIfNeeded(it) }
+                }
                 viewModelScope.launch {
                     imported.forEach { ensureBookProfile(it) }
                 }
@@ -3076,6 +3082,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             books = books + book
             addedBook = book.id
+            viewModelScope.launch(Dispatchers.IO) { registerDuChineseBookIfNeeded(book) }
             viewModelScope.launch { ensureBookProfile(book) }
         }
     }
@@ -3907,6 +3914,64 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    private fun syncDuChineseEditionsFromBooks(
+        bookList: List<ImportedBook>,
+        currentEditions: Map<String, CatalogueEditionRecord>,
+    ): Map<String, CatalogueEditionRecord> {
+        val validBookIds = bookList.mapTo(HashSet()) { it.id }
+        var updated = currentEditions
+        val knownBookIds = currentEditions.values
+            .filter { it.bookId in validBookIds }
+            .mapTo(HashSet()) { it.bookId }
+        for (book in bookList) {
+            if (book.format != ImportFormat.EPUB || !book.document.isFile) continue
+            val hasAudioNow = audioStore.hasNativeChapterAudio(book.id)
+            if (book.id in knownBookIds) {
+                // If native audio arrived later via sync, upgrade the edition's hasAudio flag.
+                val existingEntry = updated.entries.firstOrNull { it.value.bookId == book.id }
+                if (existingEntry != null && hasAudioNow && !existingEntry.value.hasAudio) {
+                    updated = cataloguesStore.recordEdition(
+                        existingEntry.key,
+                        existingEntry.value.copy(hasAudio = true),
+                    )
+                }
+                continue
+            }
+            val key = runCatching { epubDuchineseKey(book.document.absolutePath) }.getOrNull() ?: continue
+            val existing = updated[key]
+            if (existing == null || existing.bookId !in validBookIds) {
+                updated = cataloguesStore.recordEdition(
+                    key,
+                    CatalogueEditionRecord(
+                        bookId = book.id,
+                        updatedAt = System.currentTimeMillis(),
+                        chapterCount = book.chapterCount.coerceAtLeast(1),
+                        hasAudio = hasAudioNow,
+                    ),
+                )
+            }
+        }
+        return updated
+    }
+
+    private suspend fun registerDuChineseBookIfNeeded(book: ImportedBook) {
+        if (book.format != ImportFormat.EPUB || !book.document.isFile) return
+        val key = runCatching { epubDuchineseKey(book.document.absolutePath) }.getOrNull() ?: return
+        val hasAudio = audioStore.hasNativeChapterAudio(book.id)
+        val updated = cataloguesStore.recordEdition(
+            key,
+            CatalogueEditionRecord(
+                bookId = book.id,
+                updatedAt = System.currentTimeMillis(),
+                chapterCount = book.chapterCount.coerceAtLeast(1),
+                hasAudio = hasAudio,
+            ),
+        )
+        withContext(Dispatchers.Main) {
+            catalogueEditions = updated
+        }
+    }
+
     suspend fun receive(
         offer: LanOffer,
         input: IncomingBook,
@@ -3920,6 +3985,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else {
             tombstonesStore.recordBookSyncedImport(book.id, offer.addedAt)
         }
+        registerDuChineseBookIfNeeded(book)
         withContext(Dispatchers.Main) {
             if (books.none { it.id == book.id }) books = books + book
         }

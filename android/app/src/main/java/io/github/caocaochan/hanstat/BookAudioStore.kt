@@ -430,6 +430,13 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         return chapterNativeNarration(reader, spine.toUInt(), audioDirPath, extractDir.absolutePath)
     }
 
+    fun hasNativeChapterAudio(bookId: String): Boolean {
+        val nativeDir = File(bookAudioDir(bookId), "native")
+        return nativeDir.isDirectory && nativeDir.listFiles().orEmpty().any {
+            it.isFile && it.name.endsWith(".mp3", ignoreCase = true) && it.length() > 0L
+        }
+    }
+
     fun saveNativeChapterAudio(
         bookId: String,
         spine: Int,

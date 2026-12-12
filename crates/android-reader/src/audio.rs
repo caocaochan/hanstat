@@ -960,6 +960,20 @@ fn value_as_str(v: &serde_json::Value) -> String {
     }
 }
 
+fn pinyin_syllables(pinyin: &str) -> usize {
+    let trimmed = pinyin.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(n) = trimmed.parse::<usize>()
+        && n > 0
+    {
+        return n;
+    }
+    trimmed.split_whitespace().count()
+}
+
 fn build_duchinese_native_audio(
     cached: &crate::CachedChapter,
     traditional: bool,
@@ -980,12 +994,40 @@ fn build_duchinese_native_audio(
         return None;
     }
 
+    let total_syls: usize = crd
+        .words
+        .iter()
+        .map(|w| pinyin_syllables(&value_as_str(&w.pinyin)))
+        .sum();
+    if total_syls == 0 {
+        return None;
+    }
+    let n_times = times.len();
+    // In DuChinese `.crd` v2 files, `syllable_times[k]` is the END timestamp of
+    // syllable `k` (= start of syllable `k + 1`). Syllable 0 starts at 0 ms.
+    let start_ms_at = |syl: usize| -> Option<u64> {
+        if syl == 0 {
+            return Some(0);
+        }
+        let prev = syl - 1;
+        let idx = if n_times >= total_syls {
+            prev.min(n_times - 1)
+        } else {
+            ((prev * n_times) / total_syls.max(1)).min(n_times - 1)
+        };
+        times
+            .get(idx)
+            .copied()
+            .filter(|t| t.is_finite() && *t >= 0.0)
+            .map(|t| (t * 1000.0).round() as u64)
+    };
+
     // Build non-whitespace char -> start timestamp (ms) timeline from .crd words & syllable_times.
-    let mut char_times: Vec<(char, u64)> = Vec::new();
+    let mut char_times: Vec<(char, Option<u64>)> = Vec::new();
     let mut syl_cursor = 0usize;
     for w in &crd.words {
         let py = value_as_str(&w.pinyin);
-        let syls = py.split_whitespace().count();
+        let k = pinyin_syllables(&py);
         let text = if traditional {
             w.tc_hanzi
                 .as_deref()
@@ -996,18 +1038,21 @@ fn build_duchinese_native_audio(
             value_as_str(&w.hanzi)
         };
         let non_ws: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
-        let t_ms = times
-            .get(syl_cursor)
-            .or_else(|| times.last())
-            .copied()
-            .unwrap_or(0.0)
-            .max(0.0)
-            * 1000.0;
-        let t_ms = t_ms.round() as u64;
-        for c in non_ws {
+        let m = non_ws.len();
+        for (j, c) in non_ws.into_iter().enumerate() {
+            let t_ms = if k == 0 {
+                None
+            } else {
+                let offset = if k <= m {
+                    j.min(k - 1)
+                } else {
+                    (j * k) / m.max(1)
+                };
+                start_ms_at(syl_cursor + offset)
+            };
             char_times.push((c, t_ms));
         }
-        syl_cursor = syl_cursor.saturating_add(syls);
+        syl_cursor = syl_cursor.saturating_add(k);
     }
     if char_times.is_empty() {
         return None;
@@ -1020,7 +1065,14 @@ fn build_duchinese_native_audio(
     let mp3_str = mp3_path.to_string_lossy().into_owned();
     let mut starts_ms: Vec<u64> = Vec::with_capacity(ranges.len());
     let mut cursor = 0usize;
-    let total_dur_ms = (times.last().copied().unwrap_or(0.0).max(0.0) * 1000.0).round() as u64;
+    let total_dur_ms = (times
+        .get(total_syls.saturating_sub(1))
+        .or_else(|| times.last())
+        .copied()
+        .unwrap_or(0.0)
+        .max(0.0)
+        * 1000.0)
+        .round() as u64;
 
     for range in &ranges {
         let sent_non_ws: Vec<char> = cached.tree.chars[range.start as usize..range.end as usize]
@@ -1038,8 +1090,13 @@ fn build_duchinese_native_audio(
             None
         };
         let t_ms = if let Some(idx) = found {
-            cursor = (idx + sent_non_ws.len()).min(char_times.len());
-            char_times[idx].1
+            let end_idx = (idx + sent_non_ws.len()).min(char_times.len());
+            cursor = end_idx;
+            char_times[idx..end_idx]
+                .iter()
+                .filter_map(|(_, t)| *t)
+                .next()
+                .unwrap_or_else(|| starts_ms.last().copied().unwrap_or(0))
         } else {
             starts_ms.last().copied().unwrap_or(0)
         };
@@ -1902,6 +1959,7 @@ mod tests {
         assert!(Path::new(&smil_native.clips[0].audio_path).is_file());
 
         // 2. DuChinese EPUB + native/{spine}.{mp3,json} timing alignment (Simplified).
+        // `syllable_times[k]` is the END time of syllable k (= start of syllable k + 1).
         let crd = r#"{
             "version": "2",
             "words": [
@@ -1912,7 +1970,7 @@ mod tests {
                 {"hanzi": "回来", "tc_hanzi": "回來", "pinyin": "hui2 lai2"},
                 {"hanzi": "了。", "tc_hanzi": "了。", "pinyin": "le5"}
             ],
-            "syllable_times": [0.2, 0.6, 1.0, 1.4, 1.8, 2.5, 2.9, 3.3, 3.7, 4.1, 4.6],
+            "syllable_times": [0.4, 0.8, 1.2, 1.6, 2.5, 2.9, 3.3, 3.7, 4.1, 4.6],
             "sentence_indices": [3],
             "sentence_translations": ["Fog rose at the ferry.", "The boat came back."]
         }"#
@@ -1965,7 +2023,7 @@ mod tests {
             .iter()
             .find(|c| c.text.contains("小船回来"))
             .unwrap();
-        assert_eq!(first_spoken.begin_ms, 200);
+        assert_eq!(first_spoken.begin_ms, 0);
         assert_eq!(second_spoken.begin_ms, 2500);
 
         let _ = fs::remove_dir_all(&dir);

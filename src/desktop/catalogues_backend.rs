@@ -176,6 +176,40 @@ pub fn fetch_duchinese_catalogue() -> Result<Vec<DuEntry>, String> {
     Ok(courses.into_iter().map(course_to_entry).collect())
 }
 
+/// Scan the desktop library (`(book_id, path)` pairs) and `duchinese.json` to find
+/// every DuChinese course/article already imported, including EPUBs synced over
+/// Dropbox or LAN from Android. Maps `(course_id, traditional) -> book_id`.
+pub fn scan_imported_duchinese_books(
+    books: &[(String, PathBuf)],
+) -> std::collections::HashMap<(u64, bool), String> {
+    let mut out = std::collections::HashMap::new();
+    let records = du_store::Records::load();
+    for rec in &records.books {
+        if let Some((bid, _)) = books
+            .iter()
+            .find(|(_, p)| du_store::same_file(p, &rec.path))
+        {
+            out.insert((rec.course.id, rec.traditional), bid.clone());
+        }
+    }
+    for (bid, path) in books {
+        let is_epub = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("epub"));
+        if !is_epub {
+            continue;
+        }
+        if let Some((course_id, traditional)) =
+            hanstat_reading_core::epub::duchinese_urn_of_epub(path)
+        {
+            out.entry((course_id, traditional))
+                .or_insert_with(|| bid.clone());
+        }
+    }
+    out
+}
+
 /// Import a DuChinese story/course/article as a real EPUB (plus native `.crd`
 /// and chapter audio when requested) using `hanstat::duchinese_core::epub::build`.
 #[allow(dead_code)]
