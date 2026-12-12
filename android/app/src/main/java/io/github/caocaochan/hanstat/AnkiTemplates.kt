@@ -15,6 +15,7 @@ internal val ANKI_STANDARD_MARKERS: List<AnkiMarkerInfo> = listOf(
     AnkiMarkerInfo("{main-definition}", "The first dictionary's definitions"),
     AnkiMarkerInfo("{glossary}", "Every dictionary's definitions"),
     AnkiMarkerInfo("{glossary-first}", "The first dictionary's definitions"),
+    AnkiMarkerInfo("{glossary-brief}", "Brief first gloss from the first dictionary"),
     AnkiMarkerInfo("{sentence}", "The book's sentence, with the word in bold"),
     AnkiMarkerInfo("{cloze-prefix}", "The sentence before the word"),
     AnkiMarkerInfo("{cloze-body}", "The word as the book writes it"),
@@ -51,6 +52,7 @@ internal fun defaultAnkiTemplate(field: String, first: Boolean): String {
         "traditional" -> "{expression-traditional}"
         "word", "term", "vocab", "vocabulary", "hanzi", "front", "key", "targetword" -> "{expression}"
         "reading", "pinyin", "wordreading" -> "{reading}"
+        "ipa", "pronunciation" -> "{ipa}"
         "definition", "meaning", "meanings", "english", "back", "gloss" -> "{main-definition}"
         "definitions", "glossaries" -> "{glossary}"
         "example", "examplesentence", "context" -> "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}"
@@ -226,6 +228,20 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
         "ipa", "pronunciation" -> escapeHtml(group?.pronunciations.orEmpty().joinToString(" · "))
         "glossary" -> if (unlisted) plainToHtml(ctx.typedDefinition) else formatGlossaryHtml(group, false, ctx.plainMeaningFallback)
         "glossary-first", "main-definition" -> if (unlisted) plainToHtml(ctx.typedDefinition) else formatGlossaryHtml(group, true, ctx.plainMeaningFallback)
+        "glossary-brief" -> {
+            val brief = if (unlisted || group == null || group.senses.isEmpty()) {
+                (if (unlisted) ctx.typedDefinition else ctx.plainMeaningFallback)
+                    .lineSequence().firstOrNull().orEmpty().substringBefore(';').trim()
+            } else {
+                val firstSense = group.senses.first()
+                val firstLine = firstSense.glosses.firstOrNull { it.isNotBlank() }
+                    ?: (firstSense.lines.ifEmpty { firstSense.loadLines?.invoke().orEmpty() })
+                        .firstNotNullOfOrNull { line -> line.spans.joinToString("") { it.text }.trim().ifBlank { null } }
+                    ?: ctx.plainMeaningFallback
+                firstLine.substringBefore(';').trim()
+            }
+            escapeHtml(brief)
+        }
         "sentence" -> {
             val c = ctx.cloze
             when {
@@ -237,7 +253,7 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
         "cloze-prefix" -> escapeHtml(ctx.cloze.prefix)
         "cloze-body" -> escapeHtml(ctx.cloze.body)
         "cloze-suffix" -> escapeHtml(ctx.cloze.suffix)
-        "document-title" -> escapeHtml(ctx.bookTitle)
+        "document-title", "book" -> escapeHtml(ctx.bookTitle)
         "audio" -> ctx.wordAudioTag
         "sentence-audio" -> ctx.sentenceAudioTag
         "screenshot", "popup-selection-text" -> ""
@@ -324,6 +340,37 @@ internal fun buildAnkiFields(
     return model.fields.mapIndexed { idx, fieldName ->
         val template = templateByName[fieldName] ?: if (profile.fields.isEmpty()) defaultAnkiTemplate(fieldName, idx == 0) else ""
         fillAnkiTemplate(template, ctx)
+    }
+}
+
+/**
+ * Inject resolved `[sound:...]` tags into fields whose template uses `{audio}` or
+ * `{sentence-audio}`, supporting both dedicated audio fields and mixed templates
+ * (e.g. `{sentence} {sentence-audio}`) while preserving manual edits.
+ */
+internal fun applyAnkiAudioTags(
+    profile: AnkiCardProfile,
+    model: AnkiModelInfo,
+    fields: List<String>,
+    ctx: AnkiCardContext,
+    wordTag: String,
+    sentenceTag: String,
+): List<String> {
+    if (wordTag.isEmpty() && sentenceTag.isEmpty()) return fields
+    val templateByName = profile.fields.toMap()
+    val ctxWithAudio = ctx.copy(wordAudioTag = wordTag, sentenceAudioTag = sentenceTag)
+    return model.fields.mapIndexed { idx, fieldName ->
+        val current = fields.getOrElse(idx) { "" }
+        val tmpl = templateByName[fieldName] ?: if (profile.fields.isEmpty()) defaultAnkiTemplate(fieldName, idx == 0) else ""
+        val wantsWord = "{audio}" in tmpl && wordTag.isNotEmpty()
+        val wantsSentence = "{sentence-audio}" in tmpl && sentenceTag.isNotEmpty()
+        if (!wantsWord && !wantsSentence) {
+            current
+        } else if (current.isBlank() || current == fillAnkiTemplate(tmpl, ctx)) {
+            fillAnkiTemplate(tmpl, ctxWithAudio)
+        } else {
+            current
+        }
     }
 }
 

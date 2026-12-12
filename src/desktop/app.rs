@@ -15,7 +15,7 @@ use crate::components::{
     popover_surface, tip,
 };
 use crate::dict_popup::{
-    ActiveLookup, DictPopupEngine, PopupGroup, add_to_anki_blocking,
+    ActiveLookup, AnkiCardData, DictPopupEngine, PopupGroup, add_to_anki_blocking,
     check_anki_duplicates_blocking, fetch_anki_connect_schema, fetch_anki_model_fields,
     gui_browse_word_blocking, import_yomitan_zip_blocking, test_anki_connect_blocking,
 };
@@ -5690,7 +5690,8 @@ impl YeduApp {
 
     /// Resolve the popup Add-to-Anki button state for `word` (`g.book_word` / `g.headword`).
     pub fn popup_anki_state(&self, word: &str, headword: &str, korean: bool) -> PopupAnkiState {
-        let key = (korean, word.to_owned());
+        let key_word = if !headword.is_empty() { headword } else { word };
+        let key = (korean, key_word.to_owned());
         if self.popup_anki_adding.contains(&key) {
             return PopupAnkiState::Adding;
         }
@@ -5732,41 +5733,59 @@ impl YeduApp {
         PopupAnkiState::CanAdd
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn anki_connect_add_lookup(
         &mut self,
-        word: String,
-        reading: String,
-        gloss: String,
-        first_gloss: String,
-        freqs: Vec<(String, String)>,
-        sentence: String,
-        book_title: String,
-        korean: bool,
+        data: AnkiCardData,
+        chapter_idx: Option<usize>,
+        para_idx: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        let key = (korean, word.clone());
+        let key_word = if !data.headword.is_empty() {
+            data.headword.clone()
+        } else {
+            data.book_word.clone()
+        };
+        let korean = data.korean;
+        let key = (korean, key_word.clone());
         if self.popup_anki_adding.contains(&key) {
             return;
         }
+        let audio_ctx = self.store.open_book.as_ref().map(|open| {
+            let ch_idx = chapter_idx
+                .unwrap_or(open.current_chapter)
+                .min(open.chapters.len().saturating_sub(1));
+            let ch = open.chapters.get(ch_idx);
+            let chapter_paragraphs = ch
+                .map(|c| c.speakable_paragraphs(open.korean))
+                .unwrap_or_default();
+            let native = ch.map(|c| crate::tts_engine::NativeAudioCtx {
+                book_path: open.path.clone(),
+                epub: open.epub.clone(),
+                spine_idx: c.spine_idx,
+                spine_href: c.spine_href.clone(),
+            });
+            let traditional = !open.korean
+                && self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
+            crate::tts_engine::CardAudioContext {
+                book_id: open.id.clone(),
+                chapter_idx: ch_idx,
+                para_idx: para_idx.unwrap_or(0),
+                sentence_byte_range: data.cloze.sentence_byte_range.clone(),
+                chapter_paragraphs,
+                traditional,
+                korean,
+                native,
+                tts_config: self.tts.config.clone(),
+            }
+        });
+
         self.popup_anki_adding.insert(key.clone());
         self.notify_dict_popup(cx);
-        self.push_toast(format!("Sending “{word}” to Anki…"), cx);
+        self.push_toast(format!("Sending “{key_word}” to Anki…"), cx);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move {
-                    add_to_anki_blocking(
-                        &word,
-                        &reading,
-                        &gloss,
-                        &first_gloss,
-                        &freqs,
-                        &sentence,
-                        &book_title,
-                        korean,
-                    )
-                })
+                .spawn(async move { add_to_anki_blocking(&data, audio_ctx.as_ref()) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.popup_anki_adding.remove(&key);
@@ -5794,7 +5813,7 @@ impl YeduApp {
 
     pub fn check_lookup_duplicates(
         &mut self,
-        items: Vec<(String, String)>,
+        items: Vec<AnkiCardData>,
         korean: bool,
         cx: &mut Context<Self>,
     ) {
@@ -5802,9 +5821,16 @@ impl YeduApp {
         if !anki.enabled || !anki.profile(korean).configured() || items.is_empty() {
             return;
         }
-        let unchecked: Vec<(String, String)> = items
+        let unchecked: Vec<AnkiCardData> = items
             .into_iter()
-            .filter(|(w, _)| !self.popup_anki_checked.contains(&(korean, w.clone())))
+            .filter(|item| {
+                let w = if !item.headword.is_empty() {
+                    &item.headword
+                } else {
+                    &item.book_word
+                };
+                !self.popup_anki_checked.contains(&(korean, w.clone()))
+            })
             .collect();
         if unchecked.is_empty() {
             return;
@@ -5835,7 +5861,12 @@ impl YeduApp {
                 // Only cache checked words when AnkiConnect actually answered; if Anki
                 // isn't running yet, leave unchecked so we retry once Anki opens.
                 if let Ok(dups) = res {
-                    for (w, _) in unchecked {
+                    for item in unchecked {
+                        let w = if !item.headword.is_empty() {
+                            item.headword
+                        } else {
+                            item.book_word
+                        };
                         app.popup_anki_checked.insert((korean, w));
                     }
                     for d in dups {
@@ -6483,18 +6514,10 @@ impl YeduApp {
             }
         }
         lookup.meta = self.build_lookup_meta(&lookup.groups, korean);
-        let dup_items: Vec<(String, String)> = lookup
+        let dup_items: Vec<AnkiCardData> = lookup
             .groups
             .iter()
-            .map(|g| {
-                let reading = g
-                    .reading_tones
-                    .iter()
-                    .map(|(s, _)| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                (g.book_word.clone(), reading)
-            })
+            .map(|g| AnkiCardData::for_duplicate_check(g, korean))
             .collect();
         let dwell_word = lookup.groups.first().map(|g| g.book_word.clone());
         let dwell_book = self.store.open_book.as_ref().map(|b| b.id.clone());
@@ -6669,17 +6692,9 @@ impl YeduApp {
         }
         let child_idx = parent_level;
         let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
-        let dup_items: Vec<(String, String)> = groups
+        let dup_items: Vec<AnkiCardData> = groups
             .iter()
-            .map(|g| {
-                let reading = g
-                    .reading_tones
-                    .iter()
-                    .map(|(s, _)| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                (g.book_word.clone(), reading)
-            })
+            .map(|g| AnkiCardData::for_duplicate_check(g, is_ko))
             .collect();
         let meta = self.build_lookup_meta(&groups, is_ko);
         let child = ActiveLookup {

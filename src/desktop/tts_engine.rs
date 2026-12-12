@@ -3369,6 +3369,351 @@ fn resolve_native_track(
     Ok(None)
 }
 
+/// Context needed to resolve native chapter narration (DuChinese / SMIL / `.hbook`)
+/// and/or Read Aloud TTS clips when creating an Anki card.
+#[derive(Clone)]
+pub struct CardAudioContext {
+    pub book_id: String,
+    pub chapter_idx: usize,
+    pub para_idx: usize,
+    /// Byte range of the extracted sentence inside `chapter_paragraphs[para_idx]`.
+    pub sentence_byte_range: Option<std::ops::Range<usize>>,
+    /// Speakable chapter paragraphs aligned by `para_idx` (English translations blanked).
+    pub chapter_paragraphs: Vec<String>,
+    pub traditional: bool,
+    pub korean: bool,
+    pub native: Option<NativeAudioCtx>,
+    pub tts_config: TtsConfig,
+}
+
+/// Encoded audio clip ready to upload to AnkiConnect via `storeMediaFile`.
+#[derive(Clone, Debug)]
+pub struct CardAudioClip {
+    pub media_name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Trim leading and trailing silence from a sentence PCM clip, keeping a natural
+/// 80 ms leading / 100 ms trailing margin so speech onsets and tails aren't clipped.
+fn trim_silence(pcm: &[f32], rate: u32) -> &[f32] {
+    if pcm.is_empty() || rate == 0 {
+        return pcm;
+    }
+    const THRESH: f32 = 0.012;
+    let Some(first) = pcm.iter().position(|s| s.abs() >= THRESH) else {
+        return pcm;
+    };
+    let last = pcm.iter().rposition(|s| s.abs() >= THRESH).unwrap_or(first);
+    let pad_lead = (rate as usize * 80) / 1000;
+    let pad_trail = (rate as usize * 100) / 1000;
+    let start = first.saturating_sub(pad_lead);
+    let end = (last + 1 + pad_trail).min(pcm.len());
+    &pcm[start..end]
+}
+
+fn encode_card_clip_opus(pcm: &[f32], rate: u32) -> Result<Vec<u8>, String> {
+    let trimmed = trim_silence(pcm, rate);
+    if trimmed.is_empty() {
+        return Err("Extracted audio clip is empty".to_owned());
+    }
+    let resampled;
+    let at_opus_rate: &[f32] = if rate == hanstat::tts_core::opus::RATE {
+        trimmed
+    } else {
+        resampled =
+            hanstat::tts_core::audio::resample(trimmed, rate, hanstat::tts_core::opus::RATE);
+        &resampled
+    };
+    let i16s: Vec<i16> = at_opus_rate
+        .iter()
+        .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+        .collect();
+    hanstat::tts_core::opus::encode(&i16s)
+}
+
+/// Find the `[start_sample, end_sample)` span in `cues` corresponding to the target sentence.
+fn find_native_sentence_sample_range(
+    cues: &[NativeCue],
+    paragraphs: &[String],
+    para_idx: usize,
+    sentence_byte_range: Option<&std::ops::Range<usize>>,
+    sentence: &str,
+) -> Option<(usize, usize)> {
+    // 1. Exact paragraph + byte-range overlap match (also merges split clauses of a long sentence).
+    if let Some(sr) = sentence_byte_range
+        && sr.start < sr.end
+    {
+        let mut first_s: Option<usize> = None;
+        let mut last_e: usize = 0;
+        for cue in cues {
+            if cue.para_idx == para_idx
+                && !cue.range.is_empty()
+                && cue.range.start < sr.end
+                && cue.range.end > sr.start
+            {
+                if first_s.is_none() {
+                    first_s = Some(cue.start_sample);
+                }
+                last_e = last_e.max(cue.end_sample);
+            }
+        }
+        if let Some(s) = first_s
+            && last_e > s
+        {
+            return Some((s, last_e));
+        }
+    }
+
+    // 2. Whitespace-stripped text match (same paragraph first, then whole chapter).
+    let want = strip_ws(sentence);
+    if want.is_empty() {
+        return None;
+    }
+    let match_in = |only_para: Option<usize>| -> Option<(usize, usize)> {
+        let mut first_sub: Option<usize> = None;
+        let mut last_sub_e: usize = 0;
+        for cue in cues {
+            if let Some(p) = only_para
+                && cue.para_idx != p
+            {
+                continue;
+            }
+            if cue.range.is_empty() {
+                continue;
+            }
+            let Some(para) = paragraphs.get(cue.para_idx) else {
+                continue;
+            };
+            let Some(slice) = para.get(cue.range.clone()) else {
+                continue;
+            };
+            let cue_chars = strip_ws(slice);
+            if cue_chars.is_empty() {
+                continue;
+            }
+            if cue_chars == want
+                || (cue_chars.len() >= want.len()
+                    && cue_chars.windows(want.len()).any(|w| w == want.as_slice()))
+            {
+                return Some((cue.start_sample, cue.end_sample));
+            }
+            if want.len() > cue_chars.len()
+                && want
+                    .windows(cue_chars.len())
+                    .any(|w| w == cue_chars.as_slice())
+            {
+                if first_sub.is_none() {
+                    first_sub = Some(cue.start_sample);
+                }
+                last_sub_e = last_sub_e.max(cue.end_sample);
+            }
+        }
+        first_sub
+            .filter(|&s| last_sub_e > s)
+            .map(|s| (s, last_sub_e))
+    };
+
+    match_in(Some(para_idx)).or_else(|| match_in(None))
+}
+
+/// Extract an Anki `{sentence-audio}` clip from native chapter narration
+/// (DuChinese `.mp3` + `.crd`, imported `.hbook` native audio, or EPUB 3 SMIL overlays).
+/// Returns `Ok(None)` when native narration is disabled, unavailable for this chapter,
+/// or doesn't cover the sentence (e.g. non-spoken heading or English translation),
+/// allowing the caller to fall back to TTS.
+pub fn resolve_card_native_sentence_audio(
+    ctx: &CardAudioContext,
+    sentence: &str,
+) -> Result<Option<CardAudioClip>, String> {
+    let clean = sentence.trim();
+    if !ctx.tts_config.prefer_duchinese_audio || clean.is_empty() {
+        return Ok(None);
+    }
+    let mut flat_sents = Vec::new();
+    for (pi, p) in ctx.chapter_paragraphs.iter().enumerate() {
+        for (range, text) in split_spoken_sentences(p, ctx.korean) {
+            flat_sents.push((pi, range, text));
+        }
+    }
+    if flat_sents.is_empty() {
+        return Ok(None);
+    }
+    let Some(track) = resolve_native_track(
+        &ctx.book_id,
+        ctx.chapter_idx,
+        ctx.native.as_ref(),
+        ctx.traditional,
+        &flat_sents,
+        0,
+    )?
+    else {
+        return Ok(None);
+    };
+    let Some((start_sample, end_sample)) = find_native_sentence_sample_range(
+        &track.cues,
+        &ctx.chapter_paragraphs,
+        ctx.para_idx,
+        ctx.sentence_byte_range.as_ref(),
+        clean,
+    ) else {
+        return Ok(None);
+    };
+    let end = end_sample.min(track.pcm.len());
+    if start_sample >= end {
+        return Ok(None);
+    }
+    let ogg = encode_card_clip_opus(&track.pcm[start_sample..end], track.rate)?;
+    let key = format!(
+        "{}\u{1}{}\u{1}{start_sample}\u{1}{end}\u{1}{clean}",
+        ctx.book_id, ctx.chapter_idx
+    );
+    let h = hanstat_reading_core::xxh64::xxh64(key.as_bytes(), 0);
+    Ok(Some(CardAudioClip {
+        media_name: format!("hanstat_du_{h:016x}.opus"),
+        bytes: ogg,
+    }))
+}
+
+/// Resolve an Anki `{audio}` (word) or `{sentence-audio}` (sentence fallback) clip
+/// using the active language slot's Read Aloud voice (reusing cached clips when available).
+/// Returns `Ok(None)` if no voice is configured (no Azure key / no local Qwen3-TTS model).
+pub fn resolve_card_tts_audio(
+    ctx: &CardAudioContext,
+    text: &str,
+    is_sentence: bool,
+) -> Result<Option<CardAudioClip>, String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let want_slot = if ctx.korean {
+        VoiceLangSlot::Korean
+    } else if ctx.traditional {
+        VoiceLangSlot::Traditional
+    } else {
+        VoiceLangSlot::Simplified
+    };
+    let tts_cfg = if ctx.tts_config.active_slot == want_slot {
+        ctx.tts_config.clone()
+    } else {
+        TtsConfig::load_for_slot(want_slot)
+    };
+    let cache_dir = if is_sentence && !ctx.book_id.is_empty() {
+        book_audio_cache_dir(&ctx.book_id)
+    } else {
+        hanstat::models::cache_dir().join("tts").join("anki-words")
+    };
+
+    match tts_cfg.source {
+        TtsSource::Azure => {
+            let voice = tts_cfg.active_azure_voice();
+            let rate = tts_cfg.azure_rate;
+            let h = azure_clip_hash(voice, rate, clean);
+            let file = cache_dir.join(format!("{h:016x}.mp3"));
+            if let Ok(bytes) = std::fs::read(&file)
+                && !bytes.is_empty()
+            {
+                return Ok(Some(CardAudioClip {
+                    media_name: format!("hanstat_{h:016x}.mp3"),
+                    bytes,
+                }));
+            }
+            if is_sentence {
+                let legacy_input = if rate == 0 {
+                    format!("{voice}|{clean}")
+                } else {
+                    format!("{voice}|{rate}|{clean}")
+                };
+                let legacy_h = hanstat_reading_core::xxh64::xxh64(legacy_input.as_bytes(), 0);
+                let legacy_file = cache_dir.join(format!("{legacy_h:016x}.mp3"));
+                if let Ok(bytes) = std::fs::read(&legacy_file)
+                    && !bytes.is_empty()
+                {
+                    return Ok(Some(CardAudioClip {
+                        media_name: format!("hanstat_{h:016x}.mp3"),
+                        bytes,
+                    }));
+                }
+            }
+            let Some(key) = AZURE_SLOT.load()? else {
+                return Ok(None);
+            };
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(20)))
+                .http_status_as_error(false)
+                .build()
+                .into();
+            let bytes = fetch_or_cache_mp3(
+                &agent,
+                &cache_dir,
+                &tts_cfg.region,
+                &key,
+                voice,
+                rate,
+                clean,
+            )?;
+            Ok(Some(CardAudioClip {
+                media_name: format!("hanstat_{h:016x}.mp3"),
+                bytes,
+            }))
+        }
+        TtsSource::Local => {
+            let ls = hanstat::tts_core::local::LocalSettings {
+                speaker: tts_cfg.local_speaker.clone(),
+                designed: tts_cfg.local_designed.clone(),
+                instruct: tts_cfg.local_instruct.clone(),
+                temperature: tts_cfg.local_temperature,
+                top_k: tts_cfg.local_top_k,
+                top_p: tts_cfg.local_top_p,
+                repetition_penalty: tts_cfg.local_repetition_penalty,
+                chunk_chars: tts_cfg.local_chunk_chars,
+                parallel: tts_cfg.local_parallel,
+                seed: tts_cfg.local_seed,
+                korean: want_slot == VoiceLangSlot::Korean,
+                ..Default::default()
+            };
+            let key_prefix = ls.key_text();
+            let h = local_clip_hash(&key_prefix, clean);
+            let file = local_clip_path(&cache_dir, &key_prefix, clean);
+            if let Ok(bytes) = std::fs::read(&file)
+                && !bytes.is_empty()
+            {
+                return Ok(Some(CardAudioClip {
+                    media_name: format!("hanstat_{h:016x}.opus"),
+                    bytes,
+                }));
+            }
+            if is_sentence
+                && let Some(legacy) = legacy_local_clip_path(&cache_dir, &key_prefix, clean)
+                && let Ok(bytes) = std::fs::read(&legacy)
+                && !bytes.is_empty()
+            {
+                return Ok(Some(CardAudioClip {
+                    media_name: format!("hanstat_{h:016x}.opus"),
+                    bytes,
+                }));
+            }
+            if !hanstat::tts_core::local::downloaded() {
+                return Ok(None);
+            }
+            let pcm = hanstat::tts_core::local::preview(clean, &ls)?;
+            if pcm.is_empty() {
+                return Err("Local TTS returned empty audio".to_owned());
+            }
+            let encoded = hanstat::tts_core::opus::encode(&pcm)?;
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let _ = std::fs::write(&file, &encoded);
+            if is_sentence {
+                save_local_speech_profile(&cache_dir, &ls);
+            }
+            Ok(Some(CardAudioClip {
+                media_name: format!("hanstat_{h:016x}.opus"),
+                bytes: encoded,
+            }))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3597,5 +3942,89 @@ mod tests {
         let req_az = voice_preview_request_for_config(&cfg_az);
         let p_az = voice_preview_cache_path_in(dir.path(), &req_az);
         assert_eq!(p_az.extension().and_then(|e| e.to_str()), Some("mp3"));
+    }
+
+    #[test]
+    fn card_clip_trim_silence_and_opus_encoding() {
+        let rate = 24_000u32;
+        let mut pcm = vec![0.0f32; rate as usize * 3];
+        let tone_start = rate as usize;
+        let tone_end = rate as usize * 3 / 2;
+        for (i, sample) in pcm[tone_start..tone_end].iter_mut().enumerate() {
+            let t = (tone_start + i) as f32 / rate as f32;
+            *sample = (t * 440.0 * std::f32::consts::TAU).sin() * 0.4;
+        }
+        let trimmed = trim_silence(&pcm, rate);
+        let want = (rate as usize * 680) / 1000;
+        assert!(
+            trimmed.len().abs_diff(want) <= 2,
+            "trimmed len {} vs expected {}",
+            trimmed.len(),
+            want
+        );
+        let ogg = encode_card_clip_opus(&pcm, rate).unwrap();
+        assert_eq!(&ogg[..4], b"OggS");
+        let (decoded, out_rate) = hanstat::tts_core::opus::decode(ogg).unwrap();
+        assert_eq!(out_rate, hanstat::tts_core::opus::RATE);
+        assert_eq!(decoded.len(), trimmed.len());
+    }
+
+    #[test]
+    fn find_native_sentence_sample_range_matches_exact_and_split_clauses() {
+        let paras = vec![
+            "标题".to_owned(),
+            "第一句。第二句前半，第二句后半。".to_owned(),
+        ];
+        let p1 = &paras[1];
+        let r0 = 0.."第一句。".len();
+        let r1 = r0.end..r0.end + "第二句前半，".len();
+        let r2 = r1.end..p1.len();
+        let cues = vec![
+            NativeCue {
+                para_idx: 1,
+                range: r0.clone(),
+                start_sample: 100,
+                end_sample: 500,
+            },
+            NativeCue {
+                para_idx: 1,
+                range: r1.clone(),
+                start_sample: 500,
+                end_sample: 900,
+            },
+            NativeCue {
+                para_idx: 1,
+                range: r2.clone(),
+                start_sample: 900,
+                end_sample: 1400,
+            },
+        ];
+        // Non-spoken heading has no cue.
+        assert_eq!(
+            find_native_sentence_sample_range(&cues, &paras, 0, Some(&(0..paras[0].len())), "标题"),
+            None
+        );
+        // Single sentence exact range.
+        assert_eq!(
+            find_native_sentence_sample_range(&cues, &paras, 1, Some(&r0), "第一句。"),
+            Some((100, 500))
+        );
+        // Full second sentence spans both split clauses.
+        let full_second = r1.start..r2.end;
+        assert_eq!(
+            find_native_sentence_sample_range(
+                &cues,
+                &paras,
+                1,
+                Some(&full_second),
+                "第二句前半，第二句后半。"
+            ),
+            Some((500, 1400))
+        );
+        // Text-only fallback (no byte range) also spans both clauses.
+        assert_eq!(
+            find_native_sentence_sample_range(&cues, &paras, 1, None, "第二句前半，第二句后半。"),
+            Some((500, 1400))
+        );
     }
 }

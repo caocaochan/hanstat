@@ -2415,18 +2415,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             dest.delete()
         }
-        if (wordTag.isEmpty() && sentenceTag.isEmpty()) return fields
-        val templateByName = profile.fields.toMap()
-        return model.fields.mapIndexed { idx, fieldName ->
-            val current = fields.getOrElse(idx) { "" }
-            val tmpl = templateByName[fieldName] ?: if (profile.fields.isEmpty()) defaultAnkiTemplate(fieldName, idx == 0) else ""
-            when {
-                current.isNotBlank() -> current
-                "{audio}" in tmpl && wordTag.isNotEmpty() -> wordTag
-                "{sentence-audio}" in tmpl && sentenceTag.isNotEmpty() -> sentenceTag
-                else -> current
-            }
-        }
+        return applyAnkiAudioTags(profile, model, fields, ctx, wordTag, sentenceTag)
     }
 
     suspend fun addAnkiNote(frontWord: String, meaning: String, sentence: String): AnkiAddResult {

@@ -8275,6 +8275,10 @@ struct PopupRenderCtx {
     korean: bool,
     book_title: String,
     para_excerpt: String,
+    source_chapter_idx: Option<usize>,
+    source_para_idx: Option<usize>,
+    source_byte_start: Option<usize>,
+    installed_freq_titles: Vec<String>,
     pop_fs: f32,
     head_fs: f32,
     read_fs: f32,
@@ -8557,38 +8561,25 @@ fn render_popup_row(
                             )
                         })
                         .when(pop_cfg.anki.enabled && configured, |d| {
-                            let word_for_anki = g.book_word.clone();
-                            let is_unlisted = g.unlisted;
-                            let reading_for_anki: String = g
-                                .reading_tones
-                                .iter()
-                                .map(|(s, _)| s.as_str())
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            let per_dict_defs: Vec<String> = g
-                                .entries
-                                .iter()
-                                .map(|e| {
-                                    e.plain_definitions(&g.headword)
-                                        .into_iter()
-                                        .take(2)
-                                        .collect::<Vec<_>>()
-                                        .join("; ")
-                                })
-                                .filter(|s| !s.is_empty())
-                                .collect();
-                            let first_gloss_for_anki =
-                                per_dict_defs.first().cloned().unwrap_or_default();
-                            let gloss_for_anki = per_dict_defs.join("; ");
-                            let freqs_for_anki = g.freq_badges.clone();
-                            let sent_for_anki = crate::dict_popup::extract_surrounding_sentence(
+                            let group_for_anki = g.clone();
+                            let unlisted_key = g.book_word.clone();
+                            let cloze_for_anki = crate::dict_popup::extract_surrounding_cloze(
                                 &pctx.para_excerpt,
+                                pctx.source_byte_start,
                                 &g.book_word,
+                                korean_for_word,
                             );
                             let title_for_anki = pctx.book_title.clone();
+                            let freq_titles_for_anki = pctx.installed_freq_titles.clone();
+                            let chapter_for_anki = pctx.source_chapter_idx;
+                            let para_for_anki = pctx.source_para_idx;
                             let anki_state =
-                                app.popup_anki_state(&word_for_anki, &g.headword, korean_for_word);
-                            let w_browse = word_for_anki.clone();
+                                app.popup_anki_state(&g.book_word, &g.headword, korean_for_word);
+                            let w_browse = if !g.headword.is_empty() {
+                                g.headword.clone()
+                            } else {
+                                g.book_word.clone()
+                            };
                             let app_c = pctx.app_ent.clone();
                             d.child(match anki_state {
                                 PopupAnkiState::CanAdd => div()
@@ -8606,30 +8597,27 @@ fn render_popup_row(
                                     .tooltip(tip("Add word to Anki via AnkiConnect", app_th.dark))
                                     .on_click(move |_, _, cx| {
                                         app_c.update(cx, |this, cx| {
-                                            let (final_reading, final_gloss, final_first) =
-                                                if is_unlisted {
-                                                    let (r, d) = this
-                                                        .popup_unlisted_typed
-                                                        .get(&word_for_anki)
-                                                        .cloned()
-                                                        .unwrap_or_default();
-                                                    (r, d.clone(), d)
-                                                } else {
-                                                    (
-                                                        reading_for_anki.clone(),
-                                                        gloss_for_anki.clone(),
-                                                        first_gloss_for_anki.clone(),
-                                                    )
-                                                };
-                                            this.anki_connect_add_lookup(
-                                                word_for_anki.clone(),
-                                                final_reading,
-                                                final_gloss,
-                                                final_first,
-                                                freqs_for_anki.clone(),
-                                                sent_for_anki.clone(),
-                                                title_for_anki.clone(),
+                                            let (typed_r, typed_d) = if group_for_anki.unlisted {
+                                                this.popup_unlisted_typed
+                                                    .get(&unlisted_key)
+                                                    .cloned()
+                                                    .unwrap_or_default()
+                                            } else {
+                                                (String::new(), String::new())
+                                            };
+                                            let data = crate::dict_popup::AnkiCardData::from_group(
+                                                &group_for_anki,
                                                 korean_for_word,
+                                                typed_r,
+                                                typed_d,
+                                                freq_titles_for_anki.clone(),
+                                                cloze_for_anki.clone(),
+                                                title_for_anki.clone(),
+                                            );
+                                            this.anki_connect_add_lookup(
+                                                data,
+                                                chapter_for_anki,
+                                                para_for_anki,
                                                 cx,
                                             );
                                         });
@@ -9271,6 +9259,23 @@ fn render_lookup_popup(
             .unwrap_or_default()
     };
 
+    let (source_chapter_idx, source_para_idx, source_byte_start) = if level == 0 {
+        (
+            Some(lookup.chapter_idx),
+            Some(lookup.para_idx),
+            Some(lookup.byte_start),
+        )
+    } else if let Some(root) = app.active_lookup.as_ref() {
+        (Some(root.chapter_idx), Some(root.para_idx), None)
+    } else {
+        (None, None, None)
+    };
+    let installed_freq_titles: Vec<String> = app
+        .dict_engine
+        .freq_dicts()
+        .iter()
+        .map(|(_, t)| t.clone())
+        .collect();
     let popup_font = SharedString::from(crate::icons::popup_body_font(open.korean));
     let pctx = PopupRenderCtx {
         app_ent: app_ent.clone(),
@@ -9278,6 +9283,10 @@ fn render_lookup_popup(
         korean: open.korean,
         book_title: open.title.clone(),
         para_excerpt,
+        source_chapter_idx,
+        source_para_idx,
+        source_byte_start,
+        installed_freq_titles,
         pop_fs,
         head_fs,
         read_fs,

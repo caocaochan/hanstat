@@ -274,9 +274,17 @@ mod tests {
         assert!(!settings.profile(true).configured());
         settings.url = "invalid".into();
         assert!(
-            check_anki_duplicates_blocking(&settings, &[("책".into(), String::new())], true)
-                .unwrap()
-                .is_empty()
+            check_anki_duplicates_blocking(
+                &settings,
+                &[crate::dict_popup::AnkiCardData {
+                    headword: "책".into(),
+                    korean: true,
+                    ..Default::default()
+                }],
+                true
+            )
+            .unwrap()
+            .is_empty()
         );
         settings.enabled = false;
         assert!(settings.profile(false).configured());
@@ -339,18 +347,26 @@ mod tests {
                 .iter()
                 .map(|g| serde_json::to_string(&[g]).unwrap())
                 .collect(),
+            gloss_tags: vec![String::new(); glosses.len()],
             lines_loaded: false,
             lines: Vec::new(),
         };
         let group = PopupGroup {
             book_word: "书".into(),
             headword: "书".into(),
+            raw_reading: "shū".into(),
+            scripts_simp: None,
+            scripts_trad: None,
             unlisted: false,
             forms: Vec::new(),
             pron: Vec::new(),
             trace: Vec::new(),
             reading_tones: vec![("shū".into(), 1)],
             freq_badges: vec![("Rank".into(), "1,002".into())],
+            freqs_full: vec![crate::dict_popup::AnkiFreqEntry {
+                dict_title: "Rank".into(),
+                values: vec![("1,002".into(), 1002)],
+            }],
             entries: vec![
                 entry("A, B", &["book", "letter", "to write"]),
                 entry("C", &["書"]),

@@ -2579,6 +2579,39 @@ class ReaderNativeTest {
             )
             assertEquals("[sound:yedu_word.mp3]", filled[1])
             assertEquals("[sound:yedu_sent.mp3]", filled[2])
+            // Mixed template `{sentence} {sentence-audio}` + `{book}` + `{glossary-brief}`
+            val mixedModel = AnkiModelInfo(2L, "Mixed", listOf("Expression", "Sentence", "Source", "Brief"))
+            val mixedProfile = AnkiCardProfile(
+                deckId = 10L,
+                deckName = "Chinese",
+                modelId = 2L,
+                modelName = "Mixed",
+                fields = listOf(
+                    "Expression" to "{expression}",
+                    "Sentence" to "{sentence} {sentence-audio}",
+                    "Source" to "{book}",
+                    "Brief" to "{glossary-brief}",
+                ),
+            )
+            val mixedCtx = AnkiCardContext(
+                word = "渡口",
+                korean = false,
+                bookTitle = "雾渡",
+                cloze = AnkiSentenceCloze(prefix = "在", body = "渡口", suffix = "等船。"),
+                plainMeaningFallback = "ferry crossing; ford",
+            )
+            val initialMixed = buildAnkiFields(mixedProfile, mixedModel, mixedCtx)
+            assertEquals("雾渡", initialMixed[2])
+            assertEquals("ferry crossing", initialMixed[3])
+            val withAudio = applyAnkiAudioTags(
+                mixedProfile,
+                mixedModel,
+                initialMixed,
+                mixedCtx,
+                wordTag = "",
+                sentenceTag = "[sound:yedu_du.mp3]",
+            )
+            assertEquals("在<b>渡口</b>等船。 [sound:yedu_du.mp3]", withAudio[1])
             val ankiStore = AnkiDroidStore(isolated)
             ankiStore.saveConfig(AnkiDroidConfig(chinese = profile))
             assertTrue(ankiStore.loadConfig().chinese.quickAdd)

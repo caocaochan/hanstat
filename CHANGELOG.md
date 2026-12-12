@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.12.05] - 2026-12-12
+
+### Fixed
+
+- **Anki `{sentence-audio}`, `{audio}`, and Yomitan handlebars (Desktop & Android).** Restored desktop `{sentence-audio}` extraction from DuChinese, `.hbook`, and EPUB 3 SMIL native chapter narration (with silence trimming, split-clause merging, and Ogg Opus encoding) plus cached/synthesized Read Aloud TTS fallback and `{audio}` word clips via AnkiConnect `storeMediaFile`. Restored full Yomitan HTML `{glossary}` / `{main-definition}` / `{glossary-first}` rendering (including collapsed dictionaries), `{expression}` vs `{cloze-body}` separation for inflected/variant forms, Korean IPA `{reading}` / `{ipa}`, HTML-escaped single-pass template expansion, exact hovered-occurrence sentence/cloze extraction, `{frequencies}` HTML lists, `floor()` `{frequency-harmonic-rank}`, case-insensitive `{single-frequency-NAME}`, and `SentenceAudio` / `Audio` default field mappings. On Android, prioritized native DuChinese/SMIL narration over cached Azure TTS when `preferNativeAudio` is enabled, supported mixed `{sentence} {sentence-audio}` field templates, and added `{glossary-brief}` and `{book}` parity.
+
 ## [2026.12.12.04] - 2026-12-12
 
 ### Fixed

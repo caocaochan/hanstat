@@ -276,16 +276,16 @@ impl PopupConfig {
 }
 
 /// One parsed dictionary section inside a lookup group.
-/// One parsed dictionary section inside a lookup group.
 #[derive(Clone, Debug)]
 pub struct DictEntry {
     pub dict_idx: usize,
     pub dict_title: String,
     pub collapsed: bool,
     pub definitions: Vec<String>,
-    /// Raw glossary JSON strings kept for collapsed dictionaries so we skip
-    /// structured-content parsing until the user actually expands the entry.
+    /// Raw glossary JSON strings (kept for lazy popup parsing, CSV export, and Anki HTML glossaries).
     pub raw_glossaries: Vec<String>,
+    /// Space-separated `def_tags` + `term_tags` parallel to `raw_glossaries` for Yomitan Anki glossaries.
+    pub gloss_tags: Vec<String>,
     pub lines_loaded: bool,
     /// Structured, CSS-styled lines parsed by `crate::gloss` (lists, pills, colors, `<details>`).
     pub lines: Vec<crate::gloss::GlossLine>,
@@ -338,11 +338,24 @@ pub struct PopupGroupMeta {
     pub lookup_stats: Option<(u32, u64, u64)>,
 }
 
+/// Full frequency-list data for a headword group (all values + numeric ranks for Anki).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnkiFreqEntry {
+    pub dict_title: String,
+    /// `(display, numeric_rank)` pairs in dictionary order.
+    pub values: Vec<(String, i64)>,
+}
+
 /// One rendered headword group inside the Yomitan popup.
 #[derive(Clone, Debug)]
 pub struct PopupGroup {
     pub headword: String,
     pub book_word: String,
+    /// Raw dictionary reading before tone splitting (e.g. Pinyin or Korean reading).
+    pub raw_reading: String,
+    /// Dictionary-named Simplified/Traditional forms (from `gl.scripts`), when specified.
+    pub scripts_simp: Option<String>,
+    pub scripts_trad: Option<String>,
     /// True when no installed dictionary contains this word (allows custom reading/definition).
     pub unlisted: bool,
     /// Combined Traditional / Simplified / variant forms lifted from all dictionaries, shown at top.
@@ -353,6 +366,7 @@ pub struct PopupGroup {
     pub trace: Vec<String>,
     pub reading_tones: Vec<(String, u8)>,
     pub freq_badges: Vec<(String, String)>,
+    pub freqs_full: Vec<AnkiFreqEntry>,
     pub entries: Vec<DictEntry>,
 }
 
@@ -981,12 +995,16 @@ fn lookup_slice_locked(
             let groups = std::sync::Arc::new(vec![PopupGroup {
                 headword: word.clone(),
                 book_word: word,
+                raw_reading: String::new(),
+                scripts_simp: None,
+                scripts_trad: None,
                 unlisted: true,
                 forms: Vec::new(),
                 pron: Vec::new(),
                 trace: Vec::new(),
                 reading_tones: Vec::new(),
                 freq_badges: Vec::new(),
+                freqs_full: Vec::new(),
                 entries: Vec::new(),
             }]);
             return Some((rel_ranges, groups));
@@ -1088,13 +1106,14 @@ pub const ANKI_MARKERS: &[(&str, &str)] = &[
     ("{expression}", "The word, as the dictionary writes it"),
     (
         "{expression-simplified}",
-        "The word in Simplified characters (converted via OpenCC if needed)",
+        "The word in Simplified characters (dictionary form or OpenCC)",
     ),
     (
         "{expression-traditional}",
-        "The word in Traditional characters (converted via OpenCC if needed)",
+        "The word in Traditional characters (dictionary form or OpenCC)",
     ),
-    ("{reading}", "Pinyin for Chinese, IPA / reading for Korean"),
+    ("{reading}", "Pinyin for Chinese, reading or IPA for Korean"),
+    ("{ipa}", "IPA pronunciation from pronunciation dictionaries"),
     ("{main-definition}", "The first dictionary's definitions"),
     ("{glossary}", "Every dictionary's definitions"),
     (
@@ -1113,17 +1132,23 @@ pub const ANKI_MARKERS: &[(&str, &str)] = &[
     ("{cloze-body}", "The word as the book writes it"),
     ("{cloze-suffix}", "The sentence after the word"),
     ("{document-title}", "The book's title"),
-    ("{frequencies}", "The frequency lists' ranks"),
+    ("{frequencies}", "The frequency lists' ranks, as a list"),
     (
         "{frequency-harmonic-rank}",
-        "Combined harmonic mean frequency rank for sorting",
+        "Combined harmonic mean frequency rank for sorting (9999999 if none)",
     ),
-    ("{audio}", "Word audio clip (when available)"),
-    ("{sentence-audio}", "Sentence audio clip (when available)"),
+    (
+        "{audio}",
+        "The word, spoken by the Read Aloud voice (empty if none set up)",
+    ),
+    (
+        "{sentence-audio}",
+        "The sentence, from downloaded DuChinese/book audio or the Read Aloud voice",
+    ),
     ("{screenshot}", "Empty placeholder (Yomitan compatibility)"),
     (
         "{popup-selection-text}",
-        "Selected popup text (Yomitan compatibility)",
+        "Empty placeholder (Yomitan compatibility)",
     ),
 ];
 
@@ -1133,6 +1158,7 @@ pub fn default_anki_field_template(field: &str, first: bool) -> &'static str {
         ("Expression", "{expression}"),
         ("ExpressionReading", "{reading}"),
         ("ExpressionAudio", "{audio}"),
+        ("SentenceAudio", "{sentence-audio}"),
         ("SelectionText", "{popup-selection-text}"),
         ("MainDefinition", "{main-definition}"),
         (
@@ -1153,183 +1179,623 @@ pub fn default_anki_field_template(field: &str, first: bool) -> &'static str {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
-    if low.contains("word") || low.contains("expr") || low.contains("vocab") || low == "front" {
-        "{expression}"
-    } else if low.contains("read") || low.contains("pinyin") {
-        "{reading}"
-    } else if low.contains("sent") {
-        "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}"
-    } else if low.contains("mean") || low.contains("gloss") || low.contains("def") || low == "back"
-    {
-        "{glossary}"
-    } else if first {
-        "{expression}"
-    } else {
-        ""
+    match low.as_str() {
+        "simplified" => "{expression-simplified}",
+        "traditional" => "{expression-traditional}",
+        "word" | "term" | "vocab" | "vocabulary" | "hanzi" | "front" | "key" | "targetword" => {
+            "{expression}"
+        }
+        "reading" | "pinyin" | "wordreading" => "{reading}",
+        "ipa" | "pronunciation" => "{ipa}",
+        "definition" | "meaning" | "meanings" | "english" | "back" | "gloss" => "{main-definition}",
+        "definitions" | "glossaries" => "{glossary}",
+        "example" | "examplesentence" | "context" => {
+            "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}"
+        }
+        "sentenceaudio" | "exampleaudio" => "{sentence-audio}",
+        "audio" | "wordaudio" | "expressionaudio" | "vocabaudio" => "{audio}",
+        "frequencysort" => "{frequency-harmonic-rank}",
+        "frequencies" => "{frequencies}",
+        "source" | "book" => "{document-title}",
+        _ if first => "{expression}",
+        _ => "",
     }
 }
 
-/// Extract the sentence containing `word` from `paragraph` (bounded by CJK/Latin sentence
-/// punctuation), or a centered window around `word` if no punctuation is present.
-pub fn extract_surrounding_sentence(paragraph: &str, word: &str) -> String {
-    let para = paragraph.trim();
-    if para.is_empty() {
+/// Surrounding sentence split into `(prefix, body, suffix)` around the exact looked-up word.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnkiSentenceCloze {
+    pub prefix: String,
+    pub body: String,
+    pub suffix: String,
+    /// UTF-8 byte range of `prefix + body + suffix` inside the source paragraph (when known).
+    pub sentence_byte_range: Option<Range<usize>>,
+}
+
+impl AnkiSentenceCloze {
+    pub fn full(&self) -> String {
+        let mut s = String::with_capacity(self.prefix.len() + self.body.len() + self.suffix.len());
+        s.push_str(&self.prefix);
+        s.push_str(&self.body);
+        s.push_str(&self.suffix);
+        s
+    }
+}
+
+fn is_sentence_end_punct(c: char) -> bool {
+    matches!(c, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '．')
+}
+
+fn is_sentence_closer(c: char) -> bool {
+    matches!(
+        c,
+        '」' | '』' | '”' | '’' | '）' | ')' | '》' | '】' | '〉' | '"' | '\''
+    )
+}
+
+fn matching_closer(open: char) -> Option<char> {
+    Some(match open {
+        '「' => '」',
+        '『' => '』',
+        '“' => '”',
+        '‘' => '’',
+        '（' => '）',
+        '(' => ')',
+        '《' => '》',
+        '【' => '】',
+        '〈' => '〉',
+        _ => return None,
+    })
+}
+
+fn sentence_end_char_idx(chars: &[char], at: usize, korean: bool) -> Option<usize> {
+    let c = chars[at];
+    let western = korean && matches!(c, '.' | '?' | '!');
+    if !is_sentence_end_punct(c) && !western {
+        return None;
+    }
+    let end = at
+        + 1
+        + chars[at + 1..]
+            .iter()
+            .take_while(|&&ch| {
+                is_sentence_end_punct(ch) || is_sentence_closer(ch) || (korean && ch == '.')
+            })
+            .count();
+    (!western
+        || chars
+            .get(end)
+            .is_none_or(|ch| ch.is_whitespace() || *ch == '\0'))
+    .then_some(end)
+}
+
+/// Extract the exact sentence and `(prefix, body, suffix)` cloze around `word` at `byte_start`
+/// inside `paragraph`, matching CJK & Korean sentence boundaries and closing quotes.
+pub fn extract_surrounding_cloze(
+    paragraph: &str,
+    byte_start: Option<usize>,
+    word: &str,
+    korean: bool,
+) -> AnkiSentenceCloze {
+    if paragraph.trim().is_empty() {
+        return AnkiSentenceCloze {
+            body: word.to_owned(),
+            ..Default::default()
+        };
+    }
+
+    // Locate the exact hovered occurrence of `word` when `byte_start` points to it,
+    // otherwise fall back to `paragraph.find(word)`.
+    let pos_byte = byte_start
+        .filter(|&b| b <= paragraph.len() && paragraph.is_char_boundary(b))
+        .and_then(|b| {
+            if !word.is_empty() && paragraph[b..].starts_with(word) {
+                Some(b)
+            } else if !word.is_empty() {
+                // Allow slight offset drift (e.g. leading punctuation/whitespace) within a small window.
+                let win_lo = paragraph[..b]
+                    .char_indices()
+                    .rev()
+                    .nth(3)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                paragraph[win_lo..]
+                    .find(word)
+                    .map(|rel| win_lo + rel)
+                    .or_else(|| paragraph.find(word))
+            } else {
+                Some(b)
+            }
+        })
+        .or_else(|| (!word.is_empty()).then(|| paragraph.find(word)).flatten());
+
+    let Some(pos_byte) = pos_byte else {
+        let trimmed = paragraph.trim();
+        let excerpt: String = trimmed.chars().take(150).collect();
+        return AnkiSentenceCloze {
+            prefix: excerpt,
+            body: String::new(),
+            suffix: String::new(),
+            sentence_byte_range: None,
+        };
+    };
+
+    let char_starts: Vec<(usize, char)> = paragraph.char_indices().collect();
+    let chars: Vec<char> = char_starts.iter().map(|(_, c)| *c).collect();
+    let src = char_starts
+        .binary_search_by_key(&pos_byte, |(b, _)| *b)
+        .unwrap_or(0);
+    let word_chars = word.chars().count();
+    let side = 150usize;
+    let is_block = |c: char| c == '\0' || c == '\n' || c == '\r';
+
+    let mut start = src;
+    while start > 0 && src - start < side {
+        let c = chars[start - 1];
+        if is_block(c)
+            || if korean {
+                sentence_end_char_idx(&chars, start - 1, true).is_some_and(|e| e <= src)
+            } else {
+                is_sentence_end_punct(c)
+            }
+        {
+            break;
+        }
+        start -= 1;
+    }
+    while start < src && is_sentence_closer(chars[start]) {
+        start += 1;
+    }
+
+    let mut end = (src + word_chars).min(chars.len());
+    while end < chars.len() && end - src < side {
+        let c = chars[end];
+        if is_block(c) {
+            break;
+        }
+        if let Some(boundary) = sentence_end_char_idx(&chars, end, korean) {
+            end = boundary;
+            break;
+        }
+        end += 1;
+    }
+
+    // Trim surrounding whitespace while tracking exact offsets.
+    while start < src && chars[start].is_whitespace() {
+        start += 1;
+    }
+    while end > (src + word_chars).min(chars.len()) && chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+
+    // Trim unmatched opening quote before the word / unmatched closing quote after it.
+    let rel_src = src.saturating_sub(start);
+    let slice_chars = &chars[start..end];
+    let mut trim_lead = 0usize;
+    if let Some(i) = (0..rel_src).rev().find(|&i| {
+        matching_closer(slice_chars[i]).is_some_and(|close| !slice_chars[i + 1..].contains(&close))
+    }) {
+        trim_lead = i + 1;
+    }
+    start += trim_lead;
+    let slice_chars = &chars[start..end];
+    let rel_after = (src + word_chars)
+        .saturating_sub(start)
+        .min(slice_chars.len());
+    if let Some(i) = (rel_after..slice_chars.len()).find(|&i| {
+        let c = slice_chars[i];
+        is_sentence_closer(c)
+            && !matches!(c, '"' | '\'')
+            && !slice_chars[..i]
+                .iter()
+                .any(|&o| matching_closer(o) == Some(c))
+    }) {
+        end = start + i;
+    }
+
+    let byte_of = |ci: usize| -> usize {
+        char_starts
+            .get(ci)
+            .map(|(b, _)| *b)
+            .unwrap_or(paragraph.len())
+    };
+    let s_byte = byte_of(start);
+    let e_byte = byte_of(end);
+    let body_start = pos_byte.clamp(s_byte, e_byte);
+    let body_end = (pos_byte + word.len()).clamp(body_start, e_byte);
+
+    AnkiSentenceCloze {
+        prefix: paragraph[s_byte..body_start].to_owned(),
+        body: paragraph[body_start..body_end].to_owned(),
+        suffix: paragraph[body_end..e_byte].to_owned(),
+        sentence_byte_range: (s_byte < e_byte).then_some(s_byte..e_byte),
+    }
+}
+
+/// One dictionary's data for Anki card glossary rendering.
+#[derive(Clone, Debug, Default)]
+pub struct AnkiGlossEntry {
+    pub dict_title: String,
+    pub raw_glossaries: Vec<String>,
+    pub gloss_tags: Vec<String>,
+    pub plain_brief: String,
+}
+
+/// Complete structured data for expanding Yomitan Anki note templates.
+#[derive(Clone, Debug, Default)]
+pub struct AnkiCardData {
+    pub headword: String,
+    pub book_word: String,
+    pub reading: String,
+    pub pron: Vec<String>,
+    pub unlisted: bool,
+    pub korean: bool,
+    pub scripts_simp: Option<String>,
+    pub scripts_trad: Option<String>,
+    pub typed_reading: String,
+    pub typed_definition: String,
+    pub glossaries: Vec<AnkiGlossEntry>,
+    pub freqs: Vec<AnkiFreqEntry>,
+    pub installed_freq_titles: Vec<String>,
+    pub cloze: AnkiSentenceCloze,
+    pub book_title: String,
+}
+
+impl AnkiCardData {
+    pub fn from_group(
+        g: &PopupGroup,
+        korean: bool,
+        typed_reading: String,
+        typed_definition: String,
+        installed_freq_titles: Vec<String>,
+        cloze: AnkiSentenceCloze,
+        book_title: String,
+    ) -> Self {
+        let glossaries = g
+            .entries
+            .iter()
+            .map(|e| {
+                let plain = e.plain_definitions(&g.headword);
+                let brief = plain
+                    .first()
+                    .map(|s| s.split(';').next().unwrap_or(s).trim().to_owned())
+                    .unwrap_or_default();
+                AnkiGlossEntry {
+                    dict_title: e.dict_title.clone(),
+                    raw_glossaries: e.raw_glossaries.clone(),
+                    gloss_tags: e.gloss_tags.clone(),
+                    plain_brief: brief,
+                }
+            })
+            .collect();
+        let reading = if !g.raw_reading.is_empty() {
+            g.raw_reading.clone()
+        } else {
+            g.reading_tones
+                .iter()
+                .map(|(s, _)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        Self {
+            headword: g.headword.clone(),
+            book_word: g.book_word.clone(),
+            reading,
+            pron: g.pron.clone(),
+            unlisted: g.unlisted,
+            korean,
+            scripts_simp: g.scripts_simp.clone(),
+            scripts_trad: g.scripts_trad.clone(),
+            typed_reading,
+            typed_definition,
+            glossaries,
+            freqs: g.freqs_full.clone(),
+            installed_freq_titles,
+            cloze,
+            book_title,
+        }
+    }
+
+    pub fn for_duplicate_check(g: &PopupGroup, korean: bool) -> Self {
+        Self::from_group(
+            g,
+            korean,
+            String::new(),
+            String::new(),
+            Vec::new(),
+            AnkiSentenceCloze::default(),
+            String::new(),
+        )
+    }
+}
+
+/// `[sound:...]` tags resolved for `{audio}` and `{sentence-audio}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnkiCardAudio {
+    pub word: String,
+    pub sentence: String,
+}
+
+fn escape_anki_html(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    hanstat::dict::sc::escape(s, &mut o);
+    o
+}
+
+fn typed_anki_html(s: &str) -> String {
+    escape_anki_html(s.trim())
+        .replace("\r\n", "\n")
+        .replace('\n', "<br>")
+}
+
+fn glossary_html_for_anki(html: &str) -> String {
+    static LINK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"<a href="[^"]*""#).unwrap());
+    static IMG: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"<img [^>]*>"#).unwrap());
+    let s = LINK.replace_all(html, "<span");
+    let s = s.replace("</a>", "</span>");
+    IMG.replace_all(&s, "").into_owned()
+}
+
+fn format_anki_glossary(data: &AnkiCardData, first_only: bool) -> String {
+    if data.unlisted {
+        return typed_anki_html(&data.typed_definition);
+    }
+    let slice = if first_only {
+        &data.glossaries[..data.glossaries.len().min(1)]
+    } else {
+        &data.glossaries[..]
+    };
+    let mut items: Vec<(&str, String)> = Vec::new();
+    for entry in slice {
+        let title = entry.dict_title.as_str();
+        for (idx, json) in entry.raw_glossaries.iter().enumerate() {
+            let mut body = String::new();
+            if hanstat::dict::sc::glossary(json, &mut body).is_err() || body.trim().is_empty() {
+                continue;
+            }
+            let extra_tags = entry.gloss_tags.get(idx).map(String::as_str).unwrap_or("");
+            let tags: Vec<&str> = extra_tags
+                .split_whitespace()
+                .chain(std::iter::once(title).filter(|t| !t.is_empty()))
+                .collect();
+            let prefix = if tags.is_empty() {
+                String::new()
+            } else {
+                format!("<i>({})</i> ", escape_anki_html(&tags.join(", ")))
+            };
+            items.push((
+                title,
+                format!("{prefix}<span>{}</span>", glossary_html_for_anki(&body)),
+            ));
+        }
+        // Fallback when raw JSON wasn't present (e.g. plain-text synthetic entries).
+        if entry.raw_glossaries.is_empty() && !entry.plain_brief.is_empty() {
+            let prefix = if title.is_empty() {
+                String::new()
+            } else {
+                format!("<i>({})</i> ", escape_anki_html(title))
+            };
+            items.push((
+                title,
+                format!(
+                    "{prefix}<span>{}</span>",
+                    escape_anki_html(&entry.plain_brief)
+                ),
+            ));
+        }
+    }
+    if items.is_empty() {
         return String::new();
     }
-    let Some(pos) = (!word.is_empty()).then(|| para.find(word)).flatten() else {
-        return para.chars().take(120).collect();
-    };
-    let is_sep = |c: char| matches!(c, '。' | '！' | '？' | '!' | '?' | '\n' | '\r');
-    let start = para[..pos]
-        .char_indices()
-        .rev()
-        .find(|(_, c)| is_sep(*c))
-        .map(|(i, c)| i + c.len_utf8())
-        .unwrap_or(0);
-    let after_word = pos + word.len();
-    let end = para[after_word..]
-        .char_indices()
-        .find(|(_, c)| is_sep(*c))
-        .map(|(i, c)| after_word + i + c.len_utf8())
-        .unwrap_or(para.len());
-    let sent = para[start..end].trim();
-    if sent.chars().count() <= 240 {
-        return sent.to_owned();
-    }
-    // Very long unpunctuated passage: take a ~120-char window centered around `word`.
-    let before_chars: Vec<(usize, char)> = para[..pos].char_indices().collect();
-    let win_start = before_chars
-        .len()
-        .checked_sub(45)
-        .and_then(|i| before_chars.get(i).map(|(b, _)| *b))
-        .unwrap_or(0);
-    let win_end = para[after_word..]
-        .char_indices()
-        .nth(75)
-        .map(|(i, _)| after_word + i)
-        .unwrap_or(para.len());
-    para[win_start..win_end].trim().to_owned()
-}
-
-fn parse_freq_rank(display: &str) -> Option<f64> {
-    let mut digits = String::new();
-    let mut started = false;
-    for c in display.chars() {
-        if c.is_ascii_digit() {
-            digits.push(c);
-            started = true;
-        } else if started && c == ',' {
-            continue;
-        } else if started {
-            break;
-        }
-    }
-    digits
-        .parse::<u64>()
-        .ok()
-        .filter(|&n| n > 0)
-        .map(|n| n as f64)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn expand_template(
-    tpl: &str,
-    word: &str,
-    reading: &str,
-    gloss: &str,
-    first_gloss: &str,
-    freqs: &[(String, String)],
-    sentence: &str,
-    book_title: &str,
-) -> String {
-    let simp = hanstat::script::fold_t2s(word);
-    let trad = hanstat::script::fold_s2t(word);
-    let primary = if first_gloss.is_empty() {
-        gloss
+    let mut out = String::from(r#"<div style="text-align: left;" class="yomitan-glossary">"#);
+    if items.len() == 1 {
+        out.push_str(&format!(
+            r#"<div data-dictionary="{}">{}</div>"#,
+            escape_anki_html(items[0].0),
+            items[0].1
+        ));
     } else {
-        first_gloss
-    };
-    let brief = primary.split(';').next().unwrap_or(primary).trim();
-    let (cloze_prefix, cloze_body, cloze_suffix) = if let Some(pos) = sentence.find(word) {
-        (&sentence[..pos], word, &sentence[pos + word.len()..])
-    } else {
-        (sentence, word, "")
-    };
-    let bold_sentence = if !sentence.is_empty() && !word.is_empty() {
-        format!("{cloze_prefix}<b>{cloze_body}</b>{cloze_suffix}")
-    } else {
-        sentence.to_owned()
-    };
-    let freqs_str: String = freqs
-        .iter()
-        .map(|(d, v)| format!("{d}: {v}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let ranks: Vec<f64> = freqs
-        .iter()
-        .filter_map(|(_, v)| parse_freq_rank(v))
-        .collect();
-    let harmonic_rank = if ranks.is_empty() {
-        "9999999".to_owned()
-    } else {
-        let sum_inv: f64 = ranks.iter().map(|r| 1.0 / r).sum();
-        if sum_inv > 0.0 {
-            ((ranks.len() as f64) / sum_inv).round().max(1.0) as u64
-        } else {
-            9_999_999
+        out.push_str("<ol>");
+        for (t, h) in &items {
+            out.push_str(&format!(
+                r#"<li data-dictionary="{}">{h}</li>"#,
+                escape_anki_html(t)
+            ));
         }
-        .to_string()
-    };
-    let mut out = tpl
-        .replace("{expression}", word)
-        .replace("{expression-simplified}", &simp)
-        .replace("{expression-traditional}", &trad)
-        .replace("{reading}", reading)
-        .replace("{main-definition}", primary)
-        .replace("{glossary}", gloss)
-        .replace("{glossary-first}", primary)
-        .replace("{glossary-brief}", brief)
-        .replace("{sentence}", &bold_sentence)
-        .replace("{document-title}", book_title)
-        .replace("{book}", book_title)
-        .replace("{cloze-prefix}", cloze_prefix)
-        .replace("{cloze-body}", cloze_body)
-        .replace("{cloze-suffix}", cloze_suffix)
-        .replace("{frequencies}", &freqs_str)
-        .replace("{frequency-harmonic-rank}", &harmonic_rank)
-        .replace("{audio}", "")
-        .replace("{sentence-audio}", "")
-        .replace("{screenshot}", "")
-        .replace("{popup-selection-text}", "");
-    for (title, val) in freqs {
-        let slug = freq_marker_name(title);
-        if !slug.is_empty() {
-            let marker = format!("{{single-frequency-{slug}}}");
-            out = out.replace(&marker, val);
-        }
+        out.push_str("</ol>");
     }
-    // Strip any unmatched `{single-frequency-...}` markers so raw placeholders never land on cards.
-    while let Some(s) = out.find("{single-frequency-") {
-        if let Some(rel_e) = out[s..].find('}') {
-            out.replace_range(s..=s + rel_e, "");
-        } else {
-            break;
-        }
-    }
+    out.push_str("</div>");
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+fn resolve_anki_marker(name: &str, data: &AnkiCardData, audio: &AnkiCardAudio) -> Option<String> {
+    let headword = if !data.headword.is_empty() {
+        data.headword.as_str()
+    } else {
+        data.book_word.as_str()
+    };
+    Some(match name {
+        "expression" => escape_anki_html(headword),
+        "expression-simplified" => {
+            if data.korean {
+                escape_anki_html(headword)
+            } else {
+                let s = data
+                    .scripts_simp
+                    .clone()
+                    .unwrap_or_else(|| hanstat::script::fold_t2s(headword));
+                escape_anki_html(&s)
+            }
+        }
+        "expression-traditional" => {
+            if data.korean {
+                escape_anki_html(headword)
+            } else {
+                let t = data
+                    .scripts_trad
+                    .clone()
+                    .unwrap_or_else(|| hanstat::script::fold_s2t(headword));
+                escape_anki_html(&t)
+            }
+        }
+        "reading" => {
+            if data.unlisted {
+                typed_anki_html(&data.typed_reading)
+            } else if data.korean {
+                if !data.reading.is_empty() && data.reading != headword {
+                    escape_anki_html(&data.reading)
+                } else if !data.pron.is_empty() {
+                    escape_anki_html(&data.pron.join(" · "))
+                } else {
+                    String::new()
+                }
+            } else if !data.reading.is_empty() && data.reading != headword {
+                escape_anki_html(&data.reading)
+            } else {
+                String::new()
+            }
+        }
+        "ipa" | "pronunciation" => escape_anki_html(&data.pron.join(" · ")),
+        "glossary" => format_anki_glossary(data, false),
+        "glossary-first" | "main-definition" => format_anki_glossary(data, true),
+        "glossary-brief" => {
+            if data.unlisted {
+                let brief = data
+                    .typed_definition
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                escape_anki_html(brief)
+            } else {
+                let brief = data
+                    .glossaries
+                    .first()
+                    .map(|e| e.plain_brief.as_str())
+                    .unwrap_or("");
+                escape_anki_html(brief)
+            }
+        }
+        "sentence" => {
+            if !data.cloze.body.is_empty() {
+                format!(
+                    "{}<b>{}</b>{}",
+                    escape_anki_html(&data.cloze.prefix),
+                    escape_anki_html(&data.cloze.body),
+                    escape_anki_html(&data.cloze.suffix)
+                )
+            } else {
+                escape_anki_html(&data.cloze.full())
+            }
+        }
+        "cloze-prefix" => escape_anki_html(&data.cloze.prefix),
+        "cloze-body" => escape_anki_html(&data.cloze.body),
+        "cloze-suffix" => escape_anki_html(&data.cloze.suffix),
+        "document-title" | "book" => escape_anki_html(&data.book_title),
+        "frequencies" => {
+            let items: Vec<String> = data
+                .freqs
+                .iter()
+                .filter(|b| !b.values.is_empty())
+                .map(|b| {
+                    let vals: Vec<&str> = b.values.iter().map(|(d, _)| d.as_str()).collect();
+                    format!(
+                        "<li>{}: {}</li>",
+                        escape_anki_html(&b.dict_title),
+                        escape_anki_html(&vals.join(", "))
+                    )
+                })
+                .collect();
+            if items.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<ul style="text-align: left;">{}</ul>"#, items.concat())
+            }
+        }
+        "frequency-harmonic-rank" => {
+            let ranks: Vec<f64> = data
+                .freqs
+                .iter()
+                .filter_map(|b| b.values.first())
+                .filter(|(_, v)| *v > 0)
+                .map(|(_, v)| *v as f64)
+                .collect();
+            if ranks.is_empty() {
+                "9999999".to_owned()
+            } else {
+                let sum_inv: f64 = ranks.iter().map(|r| 1.0 / r).sum();
+                if sum_inv > 0.0 {
+                    ((ranks.len() as f64 / sum_inv).floor() as i64).to_string()
+                } else {
+                    "9999999".to_owned()
+                }
+            }
+        }
+        "audio" => audio.word.clone(),
+        "sentence-audio" => audio.sentence.clone(),
+        "screenshot" | "popup-selection-text" => String::new(),
+        other => {
+            let slug = other.strip_prefix("single-frequency-")?;
+            let slug_low = slug.to_lowercase();
+            if let Some(entry) = data
+                .freqs
+                .iter()
+                .find(|b| freq_marker_name(&b.dict_title) == slug_low)
+            {
+                let vals: Vec<&str> = entry.values.iter().map(|(d, _)| d.as_str()).collect();
+                return Some(escape_anki_html(&vals.join(", ")));
+            }
+            // Known installed frequency list without a rank for this word (or stale/uninstalled
+            // `{single-frequency-...}` marker): expand cleanly to empty so raw placeholders never
+            // land on Anki cards.
+            let _ = &data.installed_freq_titles;
+            return Some(String::new());
+        }
+    })
+}
+
+/// Single-pass Yomitan template expander (matching pre-GPUI `Fill::apply` and Android `fillAnkiTemplate`):
+/// unknown non-`single-frequency` markers stay literal, and values containing `{...}` are never re-expanded.
+pub fn expand_template_for_card(tpl: &str, data: &AnkiCardData, audio: &AnkiCardAudio) -> String {
+    let mut out = String::with_capacity(tpl.len());
+    let mut rest = tpl;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('}') {
+            Some(j) if !after[..j].contains('{') => {
+                match resolve_anki_marker(&after[..j], data, audio) {
+                    Some(v) => out.push_str(&v),
+                    None => out.push_str(&rest[i..i + j + 2]),
+                }
+                rest = &after[j + 1..];
+            }
+            _ => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Returns `(wants_word_audio, wants_sentence_audio)` for `profile`'s configured field templates.
+pub fn profile_wants_audio(profile: &AnkiCardProfile) -> (bool, bool) {
+    let has = |m: &str| profile.fields.iter().any(|(_, t)| t.contains(m));
+    (has("{audio}"), has("{sentence-audio}"))
+}
+
 fn build_note_from_profile(
     profile: &AnkiCardProfile,
     client: &AnkiClient,
-    word: &str,
-    reading: &str,
-    gloss: &str,
-    first_gloss: &str,
-    freqs: &[(String, String)],
-    sentence: &str,
-    book_title: &str,
+    data: &AnkiCardData,
+    audio: &AnkiCardAudio,
 ) -> Result<Note, String> {
     let deck = if !profile.deck.trim().is_empty() {
         profile.deck.clone()
@@ -1357,36 +1823,27 @@ fn build_note_from_profile(
             profile
                 .fields
                 .iter()
-                .map(|(fname, tpl)| {
-                    (
-                        fname.clone(),
-                        expand_template(
-                            tpl,
-                            word,
-                            reading,
-                            gloss,
-                            first_gloss,
-                            freqs,
-                            sentence,
-                            book_title,
-                        ),
-                    )
-                })
+                .map(|(fname, tpl)| (fname.clone(), expand_template_for_card(tpl, data, audio)))
                 .collect()
         } else {
             let field_names = client.model_field_names(&model)?;
             if field_names.is_empty() {
                 return Err(format!("Note type “{model}” has no fields"));
             }
-            let front = if reading.is_empty() {
-                word.to_owned()
+            let expr = resolve_anki_marker("expression", data, audio).unwrap_or_default();
+            let read = resolve_anki_marker("reading", data, audio).unwrap_or_default();
+            let gloss = resolve_anki_marker("glossary", data, audio).unwrap_or_default();
+            let sent = resolve_anki_marker("sentence", data, audio).unwrap_or_default();
+            let title = resolve_anki_marker("document-title", data, audio).unwrap_or_default();
+            let front = if read.is_empty() {
+                expr
             } else {
-                format!("{word}<br><small>{reading}</small>")
+                format!("{expr}<br><small>{read}</small>")
             };
-            let back = if sentence.is_empty() {
-                gloss.to_owned()
+            let back = if sent.is_empty() {
+                gloss
             } else {
-                format!("{gloss}<br><br><small>{sentence} — {book_title}</small>")
+                format!("{gloss}<br><br><small>{sent} — {title}</small>")
             };
             field_names
                 .iter()
@@ -1416,9 +1873,22 @@ fn build_note_from_profile(
     })
 }
 
+fn store_audio_clip_to_anki(
+    client: &AnkiClient,
+    clip: &crate::tts_engine::CardAudioClip,
+) -> Result<String, String> {
+    let dir = std::env::temp_dir().join("hanstat-anki-audio");
+    let _ = std::fs::create_dir_all(&dir);
+    let tmp = dir.join(format!("{}_{}", std::process::id(), clip.media_name));
+    std::fs::write(&tmp, &clip.bytes).map_err(|e| format!("Could not stage audio clip: {e}"))?;
+    let res = client.store_media(&clip.media_name, &tmp);
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
+
 pub fn check_anki_duplicates_blocking(
     cfg: &AnkiCardSettings,
-    items: &[(String, String)],
+    items: &[AnkiCardData],
     korean: bool,
 ) -> Result<Vec<String>, String> {
     if !cfg.enabled || !cfg.profile(korean).configured() || items.is_empty() {
@@ -1476,9 +1946,15 @@ pub fn check_anki_duplicates_blocking(
             t
         }
     };
+    let no_audio = AnkiCardAudio::default();
 
     let mut notes = Vec::with_capacity(items.len());
-    for (w, reading) in items {
+    for item in items {
+        let key_word = if !item.headword.is_empty() {
+            item.headword.clone()
+        } else {
+            item.book_word.clone()
+        };
         let fields = if has_custom_fields {
             profile
                 .fields
@@ -1486,15 +1962,17 @@ pub fn check_anki_duplicates_blocking(
                 .map(|(fname, tpl)| {
                     (
                         fname.clone(),
-                        expand_template(tpl, w, reading, "", "", &[], "", ""),
+                        expand_template_for_card(tpl, item, &no_audio),
                     )
                 })
                 .collect()
         } else {
-            let front = if reading.is_empty() {
-                w.clone()
+            let expr = resolve_anki_marker("expression", item, &no_audio).unwrap_or_default();
+            let read = resolve_anki_marker("reading", item, &no_audio).unwrap_or_default();
+            let front = if read.is_empty() {
+                expr
             } else {
-                format!("{w}<br><small>{reading}</small>")
+                format!("{expr}<br><small>{read}</small>")
             };
             fallback_fields
                 .iter()
@@ -1506,7 +1984,7 @@ pub fn check_anki_duplicates_blocking(
                 .collect()
         };
         notes.push((
-            w.clone(),
+            key_word,
             Note {
                 deck: deck.clone(),
                 model: model.clone(),
@@ -1548,19 +2026,22 @@ pub fn gui_browse_word_blocking(word: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Add a looked-up word to Anki via AnkiConnect using the configured card template.
-#[allow(clippy::too_many_arguments)]
+/// Add a looked-up word to Anki via AnkiConnect using the configured card template,
+/// attaching DuChinese / native chapter narration or Read Aloud TTS audio when
+/// `{audio}` / `{sentence-audio}` are used in the profile's templates.
 pub fn add_to_anki_blocking(
-    word: &str,
-    reading: &str,
-    gloss: &str,
-    first_gloss: &str,
-    freqs: &[(String, String)],
-    sentence: &str,
-    book_title: &str,
-    korean: bool,
+    data: &AnkiCardData,
+    audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
 ) -> Result<String, String> {
     let cfg = PopupConfig::load().anki;
+    add_to_anki_with_settings(&cfg, data, audio_ctx)
+}
+
+fn add_to_anki_with_settings(
+    cfg: &AnkiCardSettings,
+    data: &AnkiCardData,
+    audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
+) -> Result<String, String> {
     let client = AnkiClient::new(
         if cfg.url.trim().is_empty() {
             DEFAULT_URL
@@ -1573,21 +2054,91 @@ pub fn add_to_anki_blocking(
             Some(&cfg.key)
         },
     );
-    let profile = cfg.profile(korean);
-    let note = build_note_from_profile(
-        profile,
-        &client,
-        word,
-        reading,
-        gloss,
-        first_gloss,
-        freqs,
-        sentence,
-        book_title,
-    )?;
+    let profile = cfg.profile(data.korean);
+    let (want_word, want_sentence) = profile_wants_audio(profile);
+    let mut audio = AnkiCardAudio::default();
+    let mut missing: Vec<String> = Vec::new();
+    let mut word_no_voice = false;
+    let mut sentence_no_voice = false;
+
+    let speak_word = if !data.headword.is_empty() {
+        data.headword.as_str()
+    } else {
+        data.book_word.as_str()
+    };
+    if want_word && !speak_word.trim().is_empty() {
+        if let Some(ctx) = audio_ctx {
+            match crate::tts_engine::resolve_card_tts_audio(ctx, speak_word, false) {
+                Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                    Ok(stored) => audio.word = format!("[sound:{stored}]"),
+                    Err(e) => missing.push(format!("word audio: {e}")),
+                },
+                Ok(None) => word_no_voice = true,
+                Err(e) => missing.push(format!("word audio: {e}")),
+            }
+        } else {
+            word_no_voice = true;
+        }
+    }
+
+    let sentence_full = data.cloze.full();
+    let sentence_clean = sentence_full.trim();
+    if want_sentence && !sentence_clean.is_empty() {
+        if let Some(ctx) = audio_ctx {
+            let mut native_failed = false;
+            match crate::tts_engine::resolve_card_native_sentence_audio(ctx, sentence_clean) {
+                Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                    Ok(stored) => audio.sentence = format!("[sound:{stored}]"),
+                    Err(e) => {
+                        missing.push(format!("sentence audio: {e}"));
+                        native_failed = true;
+                    }
+                },
+                Ok(None) => {}
+                Err(e) => {
+                    missing.push(format!("sentence audio: {e}"));
+                    native_failed = true;
+                }
+            }
+            if audio.sentence.is_empty() && !native_failed {
+                match crate::tts_engine::resolve_card_tts_audio(ctx, sentence_clean, true) {
+                    Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                        Ok(stored) => audio.sentence = format!("[sound:{stored}]"),
+                        Err(e) => missing.push(format!("sentence audio: {e}")),
+                    },
+                    Ok(None) => sentence_no_voice = true,
+                    Err(e) => missing.push(format!("sentence audio: {e}")),
+                }
+            }
+        } else {
+            sentence_no_voice = true;
+        }
+    }
+
+    if word_no_voice && sentence_no_voice {
+        missing.push("no read-aloud voice set up".to_owned());
+    } else if word_no_voice {
+        missing.push("no word audio (no read-aloud voice set up)".to_owned());
+    } else if sentence_no_voice {
+        missing.push("no sentence audio (no read-aloud voice set up)".to_owned());
+    }
+
+    let note = build_note_from_profile(profile, &client, data, &audio)?;
     let deck = note.deck.clone();
     let _id = client.add_note(&note)?;
-    Ok(format!("Added “{word}” to Anki deck “{deck}”"))
+    let display_word = if !data.headword.is_empty() {
+        data.headword.as_str()
+    } else {
+        data.book_word.as_str()
+    };
+    if missing.is_empty() {
+        Ok(format!("Added “{display_word}” to Anki deck “{deck}”"))
+    } else {
+        Ok(format!(
+            "Added “{display_word}” to Anki deck “{deck}” ({})",
+            missing.join("; ")
+        ))
+    }
 }
 
 /// Test AnkiConnect connectivity and return version + deck list (run off the UI thread).
@@ -1831,6 +2382,7 @@ fn build_popup_group(
     let reading_tones = split_reading_with_tones(&g.reading, headword_han);
 
     let mut freq_badges = Vec::new();
+    let mut freqs_full = Vec::new();
     for fb in &g.freqs {
         let title = engine
             .dicts
@@ -1843,7 +2395,42 @@ fn build_popup_group(
             } else {
                 first.value.to_string()
             };
-            freq_badges.push((title, val));
+            freq_badges.push((title.clone(), val));
+        }
+        let values: Vec<(String, i64)> = fb
+            .values
+            .iter()
+            .map(|v| {
+                let disp = if !v.display.is_empty() {
+                    v.display.clone()
+                } else {
+                    v.value.to_string()
+                };
+                (disp, i64::from(v.value))
+            })
+            .collect();
+        if !values.is_empty() {
+            freqs_full.push(AnkiFreqEntry {
+                dict_title: title,
+                values,
+            });
+        }
+    }
+
+    let mut scripts_simp: Option<String> = None;
+    let mut scripts_trad: Option<String> = None;
+    for part in &g.parts {
+        for gl in &part.glossaries {
+            if scripts_simp.is_none()
+                && let Some(s) = &gl.scripts.simplified
+            {
+                scripts_simp = Some(s.clone());
+            }
+            if scripts_trad.is_none()
+                && let Some(t) = &gl.scripts.traditional
+            {
+                scripts_trad = Some(t.clone());
+            }
         }
     }
 
@@ -1863,11 +2450,19 @@ fn build_popup_group(
             .get(part.dict)
             .map(|d| d.title.clone())
             .unwrap_or_else(|| "Dictionary".to_owned());
-        let raw_glossaries: Vec<String> = part
-            .glossaries
-            .iter()
-            .filter_map(|gl| gl.json.as_ref().ok().cloned())
-            .collect();
+        let mut raw_glossaries = Vec::new();
+        let mut gloss_tags = Vec::new();
+        for gl in &part.glossaries {
+            if let Ok(json) = &gl.json {
+                raw_glossaries.push(json.clone());
+                let combined_tags: Vec<&str> = gl
+                    .def_tags
+                    .split_whitespace()
+                    .chain(gl.term_tags.split_whitespace())
+                    .collect();
+                gloss_tags.push(combined_tags.join(" "));
+            }
+        }
         if raw_glossaries.is_empty() {
             continue;
         }
@@ -1881,6 +2476,7 @@ fn build_popup_group(
                 collapsed,
                 definitions: Vec::new(),
                 raw_glossaries,
+                gloss_tags,
                 lines_loaded: false,
                 lines: Vec::new(),
             });
@@ -1900,11 +2496,8 @@ fn build_popup_group(
                 dict_title,
                 collapsed: false,
                 definitions: plain_defs,
-                raw_glossaries: if all_lines.len() == POPUP_LINE_LIMIT {
-                    raw_glossaries
-                } else {
-                    Vec::new()
-                },
+                raw_glossaries,
+                gloss_tags,
                 lines_loaded: true,
                 lines: all_lines,
             });
@@ -1914,12 +2507,16 @@ fn build_popup_group(
     PopupGroup {
         headword: g.headword.clone(),
         book_word,
+        raw_reading: g.reading.clone(),
+        scripts_simp,
+        scripts_trad,
         unlisted: g.is_unlisted(),
         forms,
         pron: g.pron.clone(),
         trace: g.trace.iter().map(|&s| s.to_owned()).collect(),
         reading_tones,
         freq_badges,
+        freqs_full,
         entries,
     }
 }
@@ -2225,5 +2822,235 @@ mod lookup_key_close_tests {
     fn popup_config_dismiss_on_lookup_key_defaults_true() {
         let cfg: PopupConfig = serde_json::from_str("{}").unwrap();
         assert!(cfg.dismiss_on_lookup_key);
+    }
+
+    #[test]
+    fn default_anki_field_templates_cover_lapis_and_sentence_audio() {
+        assert_eq!(
+            default_anki_field_template("SentenceAudio", false),
+            "{sentence-audio}"
+        );
+        assert_eq!(
+            default_anki_field_template("sentence_audio", false),
+            "{sentence-audio}"
+        );
+        assert_eq!(
+            default_anki_field_template("ExampleAudio", false),
+            "{sentence-audio}"
+        );
+        assert_eq!(
+            default_anki_field_template("ExpressionAudio", false),
+            "{audio}"
+        );
+        assert_eq!(default_anki_field_template("Audio", false), "{audio}");
+        assert_eq!(default_anki_field_template("WordAudio", false), "{audio}");
+        assert_eq!(
+            default_anki_field_template("Sentence", false),
+            "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}"
+        );
+        assert_eq!(
+            default_anki_field_template("Simplified", false),
+            "{expression-simplified}"
+        );
+        assert_eq!(
+            default_anki_field_template("Traditional", false),
+            "{expression-traditional}"
+        );
+        assert_eq!(default_anki_field_template("IPA", false), "{ipa}");
+        assert_eq!(
+            default_anki_field_template("Source", false),
+            "{document-title}"
+        );
+    }
+
+    #[test]
+    fn extract_surrounding_cloze_tracks_exact_occurrence_and_quotes() {
+        // Repeated word "吃": hovering the second occurrence picks the second sentence.
+        let para = "我喜欢吃苹果。他也爱吃辣！";
+        let second_chi = para.rfind("吃").unwrap();
+        let c = extract_surrounding_cloze(para, Some(second_chi), "吃", false);
+        assert_eq!(c.prefix, "他也爱");
+        assert_eq!(c.body, "吃");
+        assert_eq!(c.suffix, "辣！");
+        assert_eq!(c.full(), "他也爱吃辣！");
+        let r = c.sentence_byte_range.unwrap();
+        assert_eq!(&para[r], "他也爱吃辣！");
+
+        // Closing quote stays attached to its sentence and doesn't leak into the next.
+        let quoted = "他说：“很好吃。”我也觉得好吃。";
+        let second_hao = quoted.rfind("好吃").unwrap();
+        let c2 = extract_surrounding_cloze(quoted, Some(second_hao), "好吃", false);
+        assert_eq!(c2.full(), "我也觉得好吃。");
+
+        // Korean Western periods split sentences cleanly.
+        let ko = "밥을 먹었어요. 정말 맛있었어요.";
+        let pos = ko.find("먹었어요").unwrap();
+        let c3 = extract_surrounding_cloze(ko, Some(pos), "먹었어요", true);
+        assert_eq!(c3.prefix, "밥을 ");
+        assert_eq!(c3.body, "먹었어요");
+        assert_eq!(c3.suffix, ".");
+    }
+
+    #[test]
+    fn expand_template_for_card_covers_all_handlebars_and_escapes_html() {
+        let data = AnkiCardData {
+            headword: "发现".into(),
+            book_word: "發現".into(),
+            reading: "fā xiàn".into(),
+            pron: vec!["fa˥ ɕjɛn˥˩".into()],
+            unlisted: false,
+            korean: false,
+            scripts_simp: Some("发现".into()),
+            scripts_trad: Some("發現".into()),
+            typed_reading: String::new(),
+            typed_definition: String::new(),
+            glossaries: vec![
+                AnkiGlossEntry {
+                    dict_title: "CC-CEDICT".into(),
+                    raw_glossaries: vec![r#"["to find; to discover", "to notice"]"#.into()],
+                    gloss_tags: vec!["v".into()],
+                    plain_brief: "to find".into(),
+                },
+                AnkiGlossEntry {
+                    dict_title: "Dict2".into(),
+                    raw_glossaries: vec![r#"["uncover <secret>"]"#.into()],
+                    gloss_tags: vec![String::new()],
+                    plain_brief: "uncover <secret>".into(),
+                },
+            ],
+            freqs: vec![
+                AnkiFreqEntry {
+                    dict_title: "Danmei Rank".into(),
+                    values: vec![("100".into(), 100), ("#100".into(), 100)],
+                },
+                AnkiFreqEntry {
+                    dict_title: "Web Novels".into(),
+                    values: vec![("300".into(), 300)],
+                },
+            ],
+            installed_freq_titles: vec!["Danmei Rank".into(), "Web Novels".into(), "Unused".into()],
+            cloze: AnkiSentenceCloze {
+                prefix: "我<".into(),
+                body: "發現".into(),
+                suffix: ">了{reading}。".into(),
+                sentence_byte_range: None,
+            },
+            book_title: "Book & <Title>".into(),
+        };
+        let audio = AnkiCardAudio {
+            word: "[sound:hanstat_word.mp3]".into(),
+            sentence: "[sound:hanstat_du_sent.opus]".into(),
+        };
+
+        assert_eq!(
+            expand_template_for_card("{expression}", &data, &audio),
+            "发现"
+        );
+        assert_eq!(
+            expand_template_for_card("{expression-simplified}", &data, &audio),
+            "发现"
+        );
+        assert_eq!(
+            expand_template_for_card("{expression-traditional}", &data, &audio),
+            "發現"
+        );
+        assert_eq!(
+            expand_template_for_card("{reading}", &data, &audio),
+            "fā xiàn"
+        );
+        assert_eq!(
+            expand_template_for_card("{ipa}", &data, &audio),
+            "fa˥ ɕjɛn˥˩"
+        );
+        assert_eq!(
+            expand_template_for_card("{pronunciation}", &data, &audio),
+            "fa˥ ɕjɛn˥˩"
+        );
+        assert_eq!(
+            expand_template_for_card(
+                "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}",
+                &data,
+                &audio
+            ),
+            "我&lt;<b>發現</b>&gt;了{reading}。"
+        );
+        assert_eq!(
+            expand_template_for_card("{sentence}", &data, &audio),
+            "我&lt;<b>發現</b>&gt;了{reading}。"
+        );
+        assert_eq!(
+            expand_template_for_card("{document-title}", &data, &audio),
+            "Book &amp; &lt;Title&gt;"
+        );
+        assert_eq!(
+            expand_template_for_card("{book}", &data, &audio),
+            "Book &amp; &lt;Title&gt;"
+        );
+        assert_eq!(
+            expand_template_for_card("{audio}", &data, &audio),
+            "[sound:hanstat_word.mp3]"
+        );
+        assert_eq!(
+            expand_template_for_card("{sentence-audio}", &data, &audio),
+            "[sound:hanstat_du_sent.opus]"
+        );
+        assert_eq!(expand_template_for_card("{screenshot}", &data, &audio), "");
+        assert_eq!(
+            expand_template_for_card("{popup-selection-text}", &data, &audio),
+            ""
+        );
+        assert_eq!(
+            expand_template_for_card("{frequencies}", &data, &audio),
+            r#"<ul style="text-align: left;"><li>Danmei Rank: 100, #100</li><li>Web Novels: 300</li></ul>"#
+        );
+        // Harmonic mean of 100 and 300 = 2 / (1/100 + 1/300) = 150.
+        assert_eq!(
+            expand_template_for_card("{frequency-harmonic-rank}", &data, &audio),
+            "150"
+        );
+        assert_eq!(
+            expand_template_for_card("{single-frequency-Danmei-Rank}", &data, &audio),
+            "100, #100"
+        );
+        assert_eq!(
+            expand_template_for_card("{single-frequency-unused}", &data, &audio),
+            ""
+        );
+        // Unknown non-frequency markers stay literal.
+        assert_eq!(
+            expand_template_for_card("{unknown-marker}", &data, &audio),
+            "{unknown-marker}"
+        );
+
+        let main_def = expand_template_for_card("{main-definition}", &data, &audio);
+        let first_def = expand_template_for_card("{glossary-first}", &data, &audio);
+        let all_def = expand_template_for_card("{glossary}", &data, &audio);
+        assert_eq!(main_def, first_def);
+        assert!(main_def.contains("yomitan-glossary"));
+        assert!(main_def.contains("CC-CEDICT"));
+        assert!(!main_def.contains("Dict2"));
+        assert!(all_def.contains("CC-CEDICT"));
+        assert!(all_def.contains("Dict2"));
+        assert!(all_def.contains("&lt;secret&gt;"));
+        assert_eq!(
+            expand_template_for_card("{glossary-brief}", &data, &audio),
+            "to find"
+        );
+
+        // Korean reading falls back to IPA when reading is empty or equals headword.
+        let ko = AnkiCardData {
+            headword: "먹다".into(),
+            book_word: "먹었어요".into(),
+            reading: "먹다".into(),
+            pron: vec!["mʌk̚t͈a".into()],
+            korean: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            expand_template_for_card("{expression}", &ko, &audio),
+            "먹다"
+        );
+        assert_eq!(expand_template_for_card("{reading}", &ko, &audio), "mʌk̚t͈a");
+        assert_eq!(expand_template_for_card("{ipa}", &ko, &audio), "mʌk̚t͈a");
     }
 }

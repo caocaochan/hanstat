@@ -14,6 +14,7 @@ import io.github.caocaochan.hanstat.readerbridge.AudiobookExportResult
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.HbookImportResult
 import io.github.caocaochan.hanstat.readerbridge.HbookInspectInfo
+import io.github.caocaochan.hanstat.readerbridge.NativeAudioClip
 import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
@@ -466,8 +467,9 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
 
     /**
      * Try to satisfy Anki `{sentence-audio}` from offline book audio before Azure fallback:
-     * 1) Cached `.hbook` / Azure MP3 clip matching [sentenceText]
-     * 2) Sliced MP3 clip from native chapter narration (DuChinese / Slow Chinese / 두루책방 SMIL)
+     * 1) Sliced MP3 clip from native chapter narration (DuChinese / Slow Chinese / 두루책방 SMIL)
+     *    when [ReadAloudConfig.preferNativeAudio] is enabled
+     * 2) Cached `.hbook` / Azure MP3 clip matching [sentenceText]
      */
     fun findOrExtractSentenceAudio(
         book: ImportedBook,
@@ -478,19 +480,61 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
     ): Boolean {
         val clean = sentenceText.trim()
         if (clean.isEmpty()) return false
-        val dir = bookAudioDir(book.id)
+        val cleanCompact = clean.filterNot { it.isWhitespace() }
 
-        // 1. Direct lookup against active Azure voice/rate cache.
-        val activeClip = azureClipFile(book.id, config.voiceFor(book.language), config.rateFor(book.language), clean)
-        if (activeClip.isFile && activeClip.length() > 64L) {
-            activeClip.copyTo(destFile, overwrite = true)
-            return true
-        }
-
-        // 2. Scan book chapter sentences & native narration when spine is known.
+        // 1. Prefer native chapter narration (DuChinese / SMIL) when enabled and spine is known.
         if (spine != null && spine >= 0) {
             val extracted = runCatching {
                 book.open().use { reader ->
+                    if (config.preferNativeAudio) {
+                        val native = nativeChapterNarration(reader, spine, book.id)
+                        val clips = native?.clips.orEmpty()
+                        if (clips.isNotEmpty()) {
+                            val exact = clips.firstOrNull { c ->
+                                val t = c.text.trim()
+                                val tc = t.filterNot { it.isWhitespace() }
+                                t == clean || (tc.isNotEmpty() && tc == cleanCompact)
+                            }
+                            val matchedSpan: Pair<NativeAudioClip, NativeAudioClip>? = if (exact != null) {
+                                exact to exact
+                            } else {
+                                val containing = clips.firstOrNull { c ->
+                                    val tc = c.text.filterNot { it.isWhitespace() }
+                                    tc.isNotEmpty() && tc.contains(cleanCompact)
+                                }
+                                if (containing != null) {
+                                    containing to containing
+                                } else {
+                                    val parts = clips.filter { c ->
+                                        val tc = c.text.filterNot { it.isWhitespace() }
+                                        tc.isNotEmpty() && cleanCompact.contains(tc)
+                                    }
+                                    if (parts.isNotEmpty() && parts.all { it.audioPath == parts.first().audioPath }) {
+                                        parts.first() to parts.last()
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }
+                            if (matchedSpan != null) {
+                                val (firstClip, lastClip) = matchedSpan
+                                if (firstClip.audioPath.lowercase().endsWith(".mp3")) {
+                                    val endMs = lastClip.endMs ?: (lastClip.beginMs + 8_000uL)
+                                    if (endMs > firstClip.beginMs) {
+                                        val ok = extractMp3Clip(
+                                            srcPath = firstClip.audioPath,
+                                            startMs = firstClip.beginMs,
+                                            endMs = endMs,
+                                            destPath = destFile.absolutePath,
+                                        )
+                                        if (ok) return@use true
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Fallback to cached `.hbook` / preferred-profile TTS clip for this sentence.
                     val preferred = preferredVoiceProfile(book.id)
                     val sents = chapterSentences(reader, spine, book.id, preferred)
                     val matchedSent = sents.firstOrNull { s ->
@@ -505,27 +549,17 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
                             return@use true
                         }
                     }
-
-                    val native = nativeChapterNarration(reader, spine, book.id)
-                    val clip = native?.clips?.firstOrNull { c ->
-                        val t = c.text.trim()
-                        t == clean || (t.isNotEmpty() && (t.contains(clean) || clean.contains(t)))
-                    }
-                    if (clip != null && clip.audioPath.lowercase().endsWith(".mp3")) {
-                        val endMs = clip.endMs ?: (clip.beginMs + 8_000uL)
-                        if (endMs > clip.beginMs) {
-                            return@use extractMp3Clip(
-                                srcPath = clip.audioPath,
-                                startMs = clip.beginMs,
-                                endMs = endMs,
-                                destPath = destFile.absolutePath,
-                            )
-                        }
-                    }
                     false
                 }
             }.getOrDefault(false)
             if (extracted) return true
+        }
+
+        // 3. Direct lookup against active Azure voice/rate cache (e.g. when spine is unavailable).
+        val activeClip = azureClipFile(book.id, config.voiceFor(book.language), config.rateFor(book.language), clean)
+        if (activeClip.isFile && activeClip.length() > 64L) {
+            activeClip.copyTo(destFile, overwrite = true)
+            return true
         }
         return false
     }
