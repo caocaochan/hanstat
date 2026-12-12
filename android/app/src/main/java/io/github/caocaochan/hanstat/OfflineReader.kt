@@ -74,7 +74,7 @@ internal fun OfflineReader(
     if (current != null) {
         var position by remember(current) { mutableStateOf(current.start) }
         val activeDisplay = remember(display, current, defaultVertical, displayVersion) {
-            if (displayVersion == 0) current.display else display.get(defaultVertical)
+            display.get(defaultVertical)
         }
         read(current.session, position, { position = it }, { anchor, progress, immediate ->
             onSave(anchor, progress, current.openedAt, immediate)

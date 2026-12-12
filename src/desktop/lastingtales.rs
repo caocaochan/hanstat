@@ -3273,15 +3273,21 @@ mod imp {
                                     .w(th.sz(28.0))
                                     .h(th.sz(28.0))
                                     .px(px(0.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let next = mapped.saturating_sub(1);
-                                        if let Some(l) = this.lt.store.link_mut(&bid_m) {
-                                            l.calibrate(spine, next);
-                                            let _ = this.lt.store.save();
-                                        }
-                                        set_input(&this.lt.inputs.progress_num, next.to_string(), cx);
-                                        cx.notify();
-                                    })),
+                                    .when(mapped > 0, |b| {
+                                        b.on_click(cx.listener(move |this, _, _, cx| {
+                                            let next = mapped.saturating_sub(1);
+                                            if let Some(l) = this.lt.store.link_mut(&bid_m) {
+                                                l.calibrate(spine, next);
+                                                let _ = this.lt.store.save();
+                                            }
+                                            set_input(
+                                                &this.lt.inputs.progress_num,
+                                                next.to_string(),
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        }))
+                                    }),
                             )
                             .child(
                                 button("lt-cal-plus", "+", None, ButtonVariant::Secondary, false, th)

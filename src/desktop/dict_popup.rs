@@ -46,6 +46,13 @@ impl LookupModifier {
         }
     }
 
+    /// True only when an explicit lookup modifier key (`Shift`/`Alt`/`Ctrl`) is actively held.
+    /// Returns `false` for `LookupModifier::None` so hover-only lookup never blocks normal clicks,
+    /// drag text selection, VN click-to-advance, or child-popup dismissal.
+    pub fn is_modifier_held(self, mods: &gpui::Modifiers) -> bool {
+        !matches!(self, Self::None) && self.is_held(mods)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Shift => "Shift",
@@ -272,6 +279,17 @@ pub struct DictEntry {
     pub lines_loaded: bool,
     /// Structured, CSS-styled lines parsed by `crate::gloss` (lists, pills, colors, `<details>`).
     pub lines: Vec<crate::gloss::GlossLine>,
+}
+
+impl DictEntry {
+    /// Return plain-text definitions even when this dictionary entry was collapsed
+    /// (and therefore skipped eager structured-content parsing).
+    pub fn plain_definitions(&self, headword: &str) -> Vec<String> {
+        if !self.definitions.is_empty() {
+            return self.definitions.clone();
+        }
+        parse_entry_glossaries(&self.raw_glossaries, None, headword).1
+    }
 }
 
 /// Cached per-group display metadata computed once when a lookup opens
@@ -1114,17 +1132,87 @@ pub fn default_anki_field_template(field: &str, first: bool) -> &'static str {
     }
 }
 
+/// Extract the sentence containing `word` from `paragraph` (bounded by CJK/Latin sentence
+/// punctuation), or a centered window around `word` if no punctuation is present.
+pub fn extract_surrounding_sentence(paragraph: &str, word: &str) -> String {
+    let para = paragraph.trim();
+    if para.is_empty() {
+        return String::new();
+    }
+    let Some(pos) = (!word.is_empty()).then(|| para.find(word)).flatten() else {
+        return para.chars().take(120).collect();
+    };
+    let is_sep = |c: char| matches!(c, '。' | '！' | '？' | '!' | '?' | '\n' | '\r');
+    let start = para[..pos]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| is_sep(*c))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let after_word = pos + word.len();
+    let end = para[after_word..]
+        .char_indices()
+        .find(|(_, c)| is_sep(*c))
+        .map(|(i, c)| after_word + i + c.len_utf8())
+        .unwrap_or(para.len());
+    let sent = para[start..end].trim();
+    if sent.chars().count() <= 240 {
+        return sent.to_owned();
+    }
+    // Very long unpunctuated passage: take a ~120-char window centered around `word`.
+    let before_chars: Vec<(usize, char)> = para[..pos].char_indices().collect();
+    let win_start = before_chars
+        .len()
+        .checked_sub(45)
+        .and_then(|i| before_chars.get(i).map(|(b, _)| *b))
+        .unwrap_or(0);
+    let win_end = para[after_word..]
+        .char_indices()
+        .nth(75)
+        .map(|(i, _)| after_word + i)
+        .unwrap_or(para.len());
+    para[win_start..win_end].trim().to_owned()
+}
+
+fn parse_freq_rank(display: &str) -> Option<f64> {
+    let mut digits = String::new();
+    let mut started = false;
+    for c in display.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            started = true;
+        } else if started && c == ',' {
+            continue;
+        } else if started {
+            break;
+        }
+    }
+    digits
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n > 0)
+        .map(|n| n as f64)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn expand_template(
     tpl: &str,
     word: &str,
     reading: &str,
     gloss: &str,
+    first_gloss: &str,
+    freqs: &[(String, String)],
     sentence: &str,
     book_title: &str,
 ) -> String {
     let simp = hanstat::script::fold_t2s(word);
     let trad = hanstat::script::fold_s2t(word);
-    let brief = gloss.split(';').next().unwrap_or(gloss).trim();
+    let primary = if first_gloss.is_empty() {
+        gloss
+    } else {
+        first_gloss
+    };
+    let brief = primary.split(';').next().unwrap_or(primary).trim();
     let (cloze_prefix, cloze_body, cloze_suffix) = if let Some(pos) = sentence.find(word) {
         (&sentence[..pos], word, &sentence[pos + word.len()..])
     } else {
@@ -1135,13 +1223,34 @@ fn expand_template(
     } else {
         sentence.to_owned()
     };
-    tpl.replace("{expression}", word)
+    let freqs_str: String = freqs
+        .iter()
+        .map(|(d, v)| format!("{d}: {v}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ranks: Vec<f64> = freqs
+        .iter()
+        .filter_map(|(_, v)| parse_freq_rank(v))
+        .collect();
+    let harmonic_rank = if ranks.is_empty() {
+        "9999999".to_owned()
+    } else {
+        let sum_inv: f64 = ranks.iter().map(|r| 1.0 / r).sum();
+        if sum_inv > 0.0 {
+            ((ranks.len() as f64) / sum_inv).round().max(1.0) as u64
+        } else {
+            9_999_999
+        }
+        .to_string()
+    };
+    let mut out = tpl
+        .replace("{expression}", word)
         .replace("{expression-simplified}", &simp)
         .replace("{expression-traditional}", &trad)
         .replace("{reading}", reading)
-        .replace("{main-definition}", gloss)
+        .replace("{main-definition}", primary)
         .replace("{glossary}", gloss)
-        .replace("{glossary-first}", gloss)
+        .replace("{glossary-first}", primary)
         .replace("{glossary-brief}", brief)
         .replace("{sentence}", &bold_sentence)
         .replace("{document-title}", book_title)
@@ -1149,20 +1258,39 @@ fn expand_template(
         .replace("{cloze-prefix}", cloze_prefix)
         .replace("{cloze-body}", cloze_body)
         .replace("{cloze-suffix}", cloze_suffix)
-        .replace("{frequencies}", "")
-        .replace("{frequency-harmonic-rank}", "9999999")
+        .replace("{frequencies}", &freqs_str)
+        .replace("{frequency-harmonic-rank}", &harmonic_rank)
         .replace("{audio}", "")
         .replace("{sentence-audio}", "")
         .replace("{screenshot}", "")
-        .replace("{popup-selection-text}", "")
+        .replace("{popup-selection-text}", "");
+    for (title, val) in freqs {
+        let slug = freq_marker_name(title);
+        if !slug.is_empty() {
+            let marker = format!("{{single-frequency-{slug}}}");
+            out = out.replace(&marker, val);
+        }
+    }
+    // Strip any unmatched `{single-frequency-...}` markers so raw placeholders never land on cards.
+    while let Some(s) = out.find("{single-frequency-") {
+        if let Some(rel_e) = out[s..].find('}') {
+            out.replace_range(s..=s + rel_e, "");
+        } else {
+            break;
+        }
+    }
+    out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_note_from_profile(
     profile: &AnkiCardProfile,
     client: &AnkiClient,
     word: &str,
     reading: &str,
     gloss: &str,
+    first_gloss: &str,
+    freqs: &[(String, String)],
     sentence: &str,
     book_title: &str,
 ) -> Result<Note, String> {
@@ -1195,7 +1323,16 @@ fn build_note_from_profile(
                 .map(|(fname, tpl)| {
                     (
                         fname.clone(),
-                        expand_template(tpl, word, reading, gloss, sentence, book_title),
+                        expand_template(
+                            tpl,
+                            word,
+                            reading,
+                            gloss,
+                            first_gloss,
+                            freqs,
+                            sentence,
+                            book_title,
+                        ),
                     )
                 })
                 .collect()
@@ -1309,7 +1446,12 @@ pub fn check_anki_duplicates_blocking(
             profile
                 .fields
                 .iter()
-                .map(|(fname, tpl)| (fname.clone(), expand_template(tpl, w, reading, "", "", "")))
+                .map(|(fname, tpl)| {
+                    (
+                        fname.clone(),
+                        expand_template(tpl, w, reading, "", "", &[], "", ""),
+                    )
+                })
                 .collect()
         } else {
             let front = if reading.is_empty() {
@@ -1370,10 +1512,13 @@ pub fn gui_browse_word_blocking(word: &str) -> Result<(), String> {
 }
 
 /// Add a looked-up word to Anki via AnkiConnect using the configured card template.
+#[allow(clippy::too_many_arguments)]
 pub fn add_to_anki_blocking(
     word: &str,
     reading: &str,
     gloss: &str,
+    first_gloss: &str,
+    freqs: &[(String, String)],
     sentence: &str,
     book_title: &str,
     korean: bool,
@@ -1392,16 +1537,35 @@ pub fn add_to_anki_blocking(
         },
     );
     let profile = cfg.profile(korean);
-    let note =
-        build_note_from_profile(profile, &client, word, reading, gloss, sentence, book_title)?;
+    let note = build_note_from_profile(
+        profile,
+        &client,
+        word,
+        reading,
+        gloss,
+        first_gloss,
+        freqs,
+        sentence,
+        book_title,
+    )?;
     let deck = note.deck.clone();
     let _id = client.add_note(&note)?;
     Ok(format!("Added “{word}” to Anki deck “{deck}”"))
 }
 
 /// Test AnkiConnect connectivity and return version + deck list (run off the UI thread).
-pub fn test_anki_connect_blocking() -> Result<(u64, Vec<String>), String> {
-    let client = AnkiClient::new(DEFAULT_URL, None);
+pub fn test_anki_connect_blocking(url: &str, key: &str) -> Result<(u64, Vec<String>), String> {
+    let effective_url = if url.trim().is_empty() {
+        DEFAULT_URL
+    } else {
+        url.trim()
+    };
+    let effective_key = if key.trim().is_empty() {
+        None
+    } else {
+        Some(key.trim())
+    };
+    let client = AnkiClient::new(effective_url, effective_key);
     let ver = client.version()?;
     let decks = client.deck_names()?;
     Ok((ver, decks))

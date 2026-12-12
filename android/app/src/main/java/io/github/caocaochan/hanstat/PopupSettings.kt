@@ -204,7 +204,7 @@ internal fun PopupDictionarySettingsSection(
 
     // Frequency ordering
     val freqDicts = remember(dictionaries) {
-        dictionaries.filter { it.freqCount > 0 && !it.sourceLanguage.equals("ko", ignoreCase = true) }
+        dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }
     }
     if (freqDicts.isNotEmpty()) {
         val currentLabel = settings.freqSortDictId

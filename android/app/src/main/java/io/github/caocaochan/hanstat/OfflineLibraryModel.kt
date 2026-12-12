@@ -103,6 +103,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var settingsVersion by mutableIntStateOf(0)
         private set
+
+    fun notifyReaderDefaultsChanged() {
+        settingsVersion++
+    }
     var todayStats by mutableStateOf(TodayReadingSummary())
         private set
     var allTimeTotals by mutableStateOf(AllTimeReadingTotals())
@@ -858,6 +862,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabulary = updated.second
             shelfSummaries = updated.third
             vocabVersion++
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -873,6 +879,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabulary = updated.first
             shelfSummaries = updated.second
             vocabVersion++
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -963,6 +971,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun updateReadAloudConfig(transform: (ReadAloudConfig) -> ReadAloudConfig) {
         val next = transform(readAloudConfig)
         readAloudConfig = next
+        ReadAloudEngine.updateConfig(next)
         viewModelScope.launch(Dispatchers.IO) {
             audioStore.saveConfig(next)
             val cached = audioStore.cachedAzureVoices(next.azureRegion)
@@ -1782,6 +1791,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabulary = updated
             vocabVersion++
             refreshShelfSummariesAsync()
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -1924,10 +1935,24 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabulary = updated
             vocabVersion++
             refreshShelfSummariesAsync()
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
     // ----- Reading tracker, goals, speed & reader bottom-bar settings -----
+
+    private fun refreshMeasuredSpeedsAsync(ts: ReadingTrackerSettings = trackerSettings) {
+        val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        viewModelScope.launch {
+            val (zh, ko) = withContext(Dispatchers.IO) {
+                stats.measuredSpeedCpm(false, ts.speedAudio, todayEpoch) to
+                    stats.measuredSpeedCpm(true, ts.speedAudio, todayEpoch)
+            }
+            measuredCpmZh = zh
+            measuredCpmKo = ko
+        }
+    }
 
     fun updateTrackerSettings(transform: (ReadingTrackerSettings) -> ReadingTrackerSettings) {
         val prev = trackerSettings
@@ -1941,13 +1966,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         lan.notifyLocalChange()
         dropbox.notifyLocalChange()
         viewModelScope.launch {
-            val today = withContext(Dispatchers.IO) {
-                stats.todaySummary(
-                    todayEpoch = todayEpoch,
-                    goalListening = next.goalListening,
+            val (today, zh, ko) = withContext(Dispatchers.IO) {
+                Triple(
+                    stats.todaySummary(
+                        todayEpoch = todayEpoch,
+                        goalListening = next.goalListening,
+                    ),
+                    stats.measuredSpeedCpm(false, next.speedAudio, todayEpoch),
+                    stats.measuredSpeedCpm(true, next.speedAudio, todayEpoch),
                 )
             }
             todayStats = today
+            measuredCpmZh = zh
+            measuredCpmKo = ko
             statsVersion++
         }
     }
@@ -2829,6 +2860,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             allTimeTotals = allTime
             bookSeconds = secs
             statsVersion++
+            refreshMeasuredSpeedsAsync(ts)
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
         } else {
@@ -2851,6 +2883,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 allTimeTotals = result.second
                 bookSeconds = result.third
                 statsVersion++
+                refreshMeasuredSpeedsAsync(ts)
                 lan.notifyLocalChange()
                 dropbox.notifyLocalChange()
             }
@@ -2877,6 +2910,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             allTimeTotals = allTime
             bookSeconds = secs
             statsVersion++
+            refreshMeasuredSpeedsAsync(ts)
         }
     }
 
@@ -2909,6 +2943,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             allTimeTotals = allTime
             bookSeconds = secs
             statsVersion++
+            refreshMeasuredSpeedsAsync(ts)
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
         }
@@ -2941,6 +2976,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             allTimeTotals = allTime
             bookSeconds = secs
             statsVersion++
+            refreshMeasuredSpeedsAsync(ts)
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
         }
@@ -2963,6 +2999,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             todayStats = updated
             allTimeTotals = allTime
             bookSeconds = secs
+            measuredCpmZh = null
+            measuredCpmKo = null
             statsVersion++
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
@@ -3351,6 +3389,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     libraryMetaStore.loadCustomColumns(),
                 )
             }
+            if (statsChanged) refreshMeasuredSpeedsAsync(ts)
             val delIds = deletedBooks.mapTo(hashSetOf()) { it.id }
             withContext(Dispatchers.Main) {
                 if (delIds.isNotEmpty()) {
@@ -3643,15 +3682,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             )
             if (updated != currentTracker) {
                 trackerStore.save(updated)
+                val todayEpoch = localReadingDayEpoch(updated.dayStartHour)
                 val today = stats.todaySummary(
-                    todayEpoch = localReadingDayEpoch(updated.dayStartHour),
+                    todayEpoch = todayEpoch,
                     goalListening = updated.goalListening,
                 )
+                val zh = stats.measuredSpeedCpm(false, updated.speedAudio, todayEpoch)
+                val ko = stats.measuredSpeedCpm(true, updated.speedAudio, todayEpoch)
                 withContext(Dispatchers.Main) {
                     trackerSettings = updated
                     todayStats = today
+                    measuredCpmZh = zh
+                    measuredCpmKo = ko
                     statsVersion++
                 }
+                displayChanged = true
             }
             appliedTracker = true
         }
@@ -3819,14 +3864,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val count = stats.mergeSessions(records)
         if (count > 0) {
             val ts = trackerSettings
+            val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
             val today = stats.todaySummary(
-                todayEpoch = localReadingDayEpoch(ts.dayStartHour),
+                todayEpoch = todayEpoch,
                 goalListening = ts.goalListening,
             )
             val secs = stats.allBookSeconds()
+            val allTime = stats.allTimeTotals()
+            val zh = stats.measuredSpeedCpm(false, ts.speedAudio, todayEpoch)
+            val ko = stats.measuredSpeedCpm(true, ts.speedAudio, todayEpoch)
             withContext(Dispatchers.Main) {
                 todayStats = today
+                allTimeTotals = allTime
                 bookSeconds = secs
+                measuredCpmZh = zh
+                measuredCpmKo = ko
                 statsVersion++
             }
         }

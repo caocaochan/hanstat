@@ -309,6 +309,7 @@ internal class LanSyncModel(
         uploadSessions: Boolean,
         appDark: Boolean,
         rememberDesktop: Boolean = true,
+        savedPrefs: LanPeerSyncPrefs? = null,
     ) {
         val review = state as? LanState.Review ?: return
         val session = connection ?: return
@@ -346,13 +347,22 @@ internal class LanSyncModel(
                 var savedName: String? = null
                 val grant = review.grant
                 if (rememberDesktop && grant != null) {
-                    val prefs = LanPeerSyncPrefs(
-                        bookFiles = true,
-                        audio = true,
-                        places = true,
-                        shelf = true,
-                        savedItems = true,
-                        sessions = downloadSessions || uploadSessions || review.sessions.isEmpty(),
+                    val hasMissingFiles = review.offers.any { it.bytes != null && it.id !in local } ||
+                        local.keys.any { id -> offered[id]?.bytes == null }
+                    val hasAnyAudio = review.offers.any { it.audioFiles.isNotEmpty() } ||
+                        review.localAudioFiles.values.any { it.isNotEmpty() }
+                    val hasAnySaved = review.offers.any { !it.savedItems.isNullOrEmpty() } ||
+                        review.localSavedCounts.values.any { it > 0 }
+                    val hasAnySessions = review.sessions.isNotEmpty() || review.localSessionsCount > 0
+                    val prefs = savedPrefs ?: LanPeerSyncPrefs(
+                        bookFiles = !hasMissingFiles || download.any { it.file } || upload.any { it.file },
+                        audio = !hasAnyAudio || download.any { it.audioFiles.isNotEmpty() } || upload.any { it.audioFiles.isNotEmpty() },
+                        places = download.any { it.place } || upload.any { it.place } ||
+                            (review.offers.none { it.place != null } && places.isEmpty()),
+                        shelf = download.any { it.shelf || it.options } || upload.any { it.shelf || it.options } ||
+                            (review.offers.isEmpty() && local.isEmpty()),
+                        savedItems = !hasAnySaved || download.any { it.savedItems } || upload.any { it.savedItems },
+                        sessions = if (hasAnySessions) (downloadSessions || uploadSessions) else true,
                         vocabulary = downloadSettings.vocabulary || uploadSettings.vocabulary,
                         direction = downloadSettings.direction || review.settings.direction == null,
                         typography = downloadSettings.typography || review.settings.typography == null,

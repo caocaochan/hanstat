@@ -79,6 +79,10 @@ pub fn render_modal_overlay(
                 this.stop_voice_preview();
                 this.active_modal = None;
                 this.reset_stats_armed = false;
+                this.reset_book_confirm = None;
+                this.capturing_shortcut = None;
+                this.chinese_ui_font_dropdown_open = false;
+                this.anki_marker_picker_idx = None;
                 cx.notify();
             }))
             .child(
@@ -957,6 +961,8 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     toggle_switch("set-reduce-motion", app.reduce_motion, th).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.reduce_motion = !this.reduce_motion;
+                            this.store.settings.reduce_motion = this.reduce_motion;
+                            let _ = this.store.settings.save();
                             cx.notify();
                         }),
                     ),
@@ -1510,15 +1516,17 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 .w(th.sz(26.0))
                                 .h(th.sz(26.0))
                                 .px(px(0.0))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    rs::update_meta(|st| {
-                                        st.settings.idle_mins =
-                                            st.settings.idle_mins.saturating_sub(1).max(1);
-                                    });
-                                    let _ = rs::save();
-                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
-                                    cx.notify();
-                                })),
+                                .when(idle_mins > 1, |b| {
+                                    b.on_click(cx.listener(|_, _, _, cx| {
+                                        rs::update_meta(|st| {
+                                            st.settings.idle_mins =
+                                                st.settings.idle_mins.saturating_sub(1).max(1);
+                                        });
+                                        let _ = rs::save();
+                                        crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                        cx.notify();
+                                    }))
+                                }),
                         )
                         .child(
                             div()
@@ -1534,15 +1542,17 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 .w(th.sz(26.0))
                                 .h(th.sz(26.0))
                                 .px(px(0.0))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    rs::update_meta(|st| {
-                                        st.settings.idle_mins =
-                                            (st.settings.idle_mins + 1).min(60);
-                                    });
-                                    let _ = rs::save();
-                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
-                                    cx.notify();
-                                })),
+                                .when(idle_mins < 60, |b| {
+                                    b.on_click(cx.listener(|_, _, _, cx| {
+                                        rs::update_meta(|st| {
+                                            st.settings.idle_mins =
+                                                (st.settings.idle_mins + 1).min(60);
+                                        });
+                                        let _ = rs::save();
+                                        crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                        cx.notify();
+                                    }))
+                                }),
                         ),
                     th,
                 ))
@@ -1711,6 +1721,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                         this.store.settings.cpm =
                                             (this.store.settings.cpm - 25.0).max(50.0);
                                         let _ = this.store.settings.save();
+                                        this.store.refresh_reading_summary();
                                         cx.notify();
                                     })),
                             )
@@ -1729,6 +1740,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                         this.store.settings.cpm =
                                             (this.store.settings.cpm + 25.0).min(1500.0);
                                         let _ = this.store.settings.save();
+                                        this.store.refresh_reading_summary();
                                         cx.notify();
                                     })),
                             )
@@ -1739,6 +1751,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     this.store.settings.cpm_by_hand =
                                         !this.store.settings.cpm_by_hand;
                                     let _ = this.store.settings.save();
+                                    this.store.refresh_reading_summary();
                                     cx.notify();
                                 })),
                         ),
@@ -1760,6 +1773,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                         this.store.settings.ko_cpm =
                                             (this.store.settings.ko_cpm - 25.0).max(50.0);
                                         let _ = this.store.settings.save();
+                                        this.store.refresh_reading_summary();
                                         cx.notify();
                                     })),
                             )
@@ -1778,6 +1792,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                         this.store.settings.ko_cpm =
                                             (this.store.settings.ko_cpm + 25.0).min(1500.0);
                                         let _ = this.store.settings.save();
+                                        this.store.refresh_reading_summary();
                                         cx.notify();
                                     })),
                             )
@@ -1788,6 +1803,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     this.store.settings.ko_cpm_by_hand =
                                         !this.store.settings.ko_cpm_by_hand;
                                     let _ = this.store.settings.save();
+                                    this.store.refresh_reading_summary();
                                     cx.notify();
                                 })),
                         ),
@@ -1936,9 +1952,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                                 th,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_layout = ReaderLayoutMode::SinglePage;
-                                this.save_reader_prefs();
-                                cx.notify();
+                                this.set_reader_layout(ReaderLayoutMode::SinglePage, cx);
                             })),
                         )
                         .child(
@@ -1949,9 +1963,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                                 th,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_layout = ReaderLayoutMode::TwoPageSpread;
-                                this.save_reader_prefs();
-                                cx.notify();
+                                this.set_reader_layout(ReaderLayoutMode::TwoPageSpread, cx);
                             })),
                         )
                         .child(
@@ -1962,9 +1974,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                                 th,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_layout = ReaderLayoutMode::ContinuousScroll;
-                                this.save_reader_prefs();
-                                cx.notify();
+                                this.set_reader_layout(ReaderLayoutMode::ContinuousScroll, cx);
                             })),
                         )
                         .child(
@@ -1975,9 +1985,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                                 th,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_layout = ReaderLayoutMode::Vertical;
-                                this.save_reader_prefs();
-                                cx.notify();
+                                this.set_reader_layout(ReaderLayoutMode::Vertical, cx);
                             })),
                         )
                         .child(
@@ -1988,9 +1996,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                                 th,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_layout = ReaderLayoutMode::VisualNovel;
-                                this.save_reader_prefs();
-                                cx.notify();
+                                this.set_reader_layout(ReaderLayoutMode::VisualNovel, cx);
                             })),
                         ),
                     th,
@@ -2056,6 +2062,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_word_highlights = WordHighlightMode::Off;
+                                this.save_reader_prefs();
                                 cx.notify();
                             })),
                         )
@@ -2068,6 +2075,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_word_highlights = WordHighlightMode::UnknownOnly;
+                                this.save_reader_prefs();
                                 cx.notify();
                             })),
                         )
@@ -2080,6 +2088,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_word_highlights = WordHighlightMode::ByAnkiStatus;
+                                this.save_reader_prefs();
                                 cx.notify();
                             })),
                         ),
@@ -3988,6 +3997,12 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 move |this, _, _, cx| {
                     this.tts.config.switch_slot(sl);
                     this.tts_pause_for_popup = this.tts.config.pause_for_popup;
+                    this.azure_live_voices.clear();
+                    let next_instruct = this.tts.config.local_instruct.clone();
+                    this.local_instruct_input.update(cx, |inp, cx| {
+                        inp.set_value(next_instruct);
+                        cx.notify();
+                    });
                     cx.notify();
                 },
             )),
@@ -4735,8 +4750,13 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .px(px(8.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.tts.config.save_azure_key("");
-                                    this.push_toast("Azure Speech key removed", cx);
+                                    match this.tts.config.save_azure_key("") {
+                                        Ok(()) => this.push_toast("Azure Speech key removed", cx),
+                                        Err(e) => this.push_toast(
+                                            format!("Could not remove Azure key: {e}"),
+                                            cx,
+                                        ),
+                                    }
                                 })),
                             )
                         }),
@@ -4867,6 +4887,8 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.default_segmenter = hanstat::segment::SegmenterKind::Auto;
+                            this.store.settings.set_segmenter_kind(this.default_segmenter);
+                            let _ = this.store.settings.save();
                             cx.notify();
                         })),
                     )
@@ -4879,6 +4901,8 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.default_segmenter = hanstat::segment::SegmenterKind::Ltp;
+                            this.store.settings.set_segmenter_kind(this.default_segmenter);
+                            let _ = this.store.settings.save();
                             cx.notify();
                         })),
                     )
@@ -4891,6 +4915,8 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.default_segmenter = hanstat::segment::SegmenterKind::Jieba;
+                            this.store.settings.set_segmenter_kind(this.default_segmenter);
+                            let _ = this.store.settings.save();
                             cx.notify();
                         })),
                     ),
@@ -5980,18 +6006,6 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                         }),
                     ),
                     th,
-                ))
-                .child(setting_row(
-                    "Vertical sync (VSync)",
-                    "Cap frame presentation to display refresh rate (applies after restart)",
-                    toggle_switch("set-vsync", app.store.settings.vsync, th).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.store.settings.vsync = !this.store.settings.vsync;
-                            let _ = this.store.settings.save();
-                            this.push_toast("VSync preference saved (restart to apply)", cx);
-                        },
-                    )),
-                    th,
                 )),
         )
         .child(data_dir_card)
@@ -6125,9 +6139,11 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                             )
                             .h(th.sz(30.0))
                             .px(px(12.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.check_for_updates_bg(cx);
-                            })),
+                            .when(!app.update_checking && !app.update_installing, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| {
+                                    this.check_for_updates_bg(cx);
+                                }))
+                            }),
                         )
                         .when_some(app.installed_update.clone(), |row, (_, tag)| {
                             row.child(
@@ -6177,9 +6193,11 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     )
                                     .h(th.sz(30.0))
                                     .px(px(12.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.install_pending_update_bg(true, cx);
-                                    })),
+                                    .when(!(app.update_installing && app.update_restart_after), |b| {
+                                        b.on_click(cx.listener(|this, _, _, cx| {
+                                            this.install_pending_update_bg(true, cx);
+                                        }))
+                                    }),
                                 )
                                 .when(!app.update_installing, |row| {
                                     row.child(
@@ -6245,6 +6263,31 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     )
                 }),
         )
+        .child({
+            let auto_upd = hanstat::update::Settings::load().auto_update;
+            card(th).flex().flex_col().child(setting_row(
+                "Check for updates automatically on launch",
+                "Look for new releases when 夜读 starts",
+                toggle_switch("about-auto-upd", auto_upd, th).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let mut s = hanstat::update::Settings::load();
+                        s.auto_update = !s.auto_update;
+                        let on = s.auto_update;
+                        let _ = s.save();
+                        this.push_toast(
+                            if on {
+                                "Automatic update checks enabled"
+                            } else {
+                                "Automatic update checks disabled"
+                            },
+                            cx,
+                        );
+                        cx.notify();
+                    },
+                )),
+                th,
+            ))
+        })
 }
 
 fn render_settings_method(th: &YeduTheme) -> Div {

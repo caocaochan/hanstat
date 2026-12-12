@@ -203,6 +203,10 @@ pub fn render_book(
                                         {
                                             this.default_segmenter =
                                                 hanstat::segment::SegmenterKind::Auto;
+                                            this.store
+                                                .settings
+                                                .set_segmenter_kind(this.default_segmenter);
+                                            let _ = this.store.settings.save();
                                             this.trigger_book_analysis(cx);
                                         }
                                     },
@@ -222,6 +226,10 @@ pub fn render_book(
                                         {
                                             this.default_segmenter =
                                                 hanstat::segment::SegmenterKind::Ltp;
+                                            this.store
+                                                .settings
+                                                .set_segmenter_kind(this.default_segmenter);
+                                            let _ = this.store.settings.save();
                                             this.trigger_book_analysis(cx);
                                         }
                                     },
@@ -241,6 +249,10 @@ pub fn render_book(
                                         {
                                             this.default_segmenter =
                                                 hanstat::segment::SegmenterKind::Jieba;
+                                            this.store
+                                                .settings
+                                                .set_segmenter_kind(this.default_segmenter);
+                                            let _ = this.store.settings.save();
                                             this.trigger_book_analysis(cx);
                                         }
                                     },
@@ -261,9 +273,11 @@ pub fn render_book(
                         app.book_analyzing,
                         &th,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.trigger_book_analysis(cx);
-                    })),
+                    .when(!app.book_analyzing, |b| {
+                        b.on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_book_analysis(cx);
+                        }))
+                    }),
                 )
                 .child({
                     let is_marked = row.as_ref().is_some_and(|r| r.marked_read);
@@ -285,7 +299,7 @@ pub fn render_book(
                         th.dark,
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some((title, now_read)) = this.store.toggle_book_read(&mark_id) {
+                        if let Some((title, now_read)) = this.toggle_book_read(&mark_id) {
                             this.trigger_library_recompute(cx);
                             this.trigger_book_analysis(cx);
                             this.push_toast(
@@ -350,10 +364,12 @@ pub fn render_book(
                         &th,
                     )
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.book_export_open = !this.book_export_open;
-                        cx.notify();
-                    })),
+                    .when(full.is_some(), |b| {
+                        b.on_click(cx.listener(|this, _, _, cx| {
+                            this.book_export_open = !this.book_export_open;
+                            cx.notify();
+                        }))
+                    }),
                 )
                 .child({
                     let id_del = open.id.clone();
@@ -686,11 +702,10 @@ fn render_full_overview(
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let r = &a.report;
-    let cpm = if a.book.korean {
-        app.store.settings.ko_cpm.max(40.0) as f64
-    } else {
-        app.store.settings.cpm.max(40.0) as f64
-    };
+    let cpm = app.store.settings.effective_cpm(
+        a.book.korean,
+        hanstat::reading_stats::measured_now_of(a.book.korean),
+    );
     let est_mins = r.han_total as f64 / cpm;
 
     let kpi = |label: &'static str, val: String, sub: String, col: gpui::Hsla| {
@@ -1285,7 +1300,7 @@ fn render_full_words(
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.mark_word_known(&word_mark, cx);
+                                    this.mark_word_known_for(&word_mark, korean, cx);
                                 },
                             ))
                         } else {
@@ -1677,7 +1692,15 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                             .text_size(gpui::rems(12.0 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.jump_reader_chapter(i, false, cx);
+                                    let target = this
+                                        .store
+                                        .open_book
+                                        .as_ref()
+                                        .and_then(|ob| {
+                                            ob.chapters.iter().position(|c| c.spine_idx == i)
+                                        })
+                                        .unwrap_or(i);
+                                    this.jump_reader_chapter(target, false, cx);
                                     this.navigate(Route::Reader, cx);
                                 },
                             )),

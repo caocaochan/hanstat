@@ -128,7 +128,6 @@ internal data class AnkiDroidState(
             ?: if (!korean) {
                 decks.firstOrNull { it.id == config.deckId }
                     ?: config.deckName.takeIf { it.isNotBlank() }?.let { name -> decks.firstOrNull { it.name == name } }
-                    ?: decks.firstOrNull()
             } else {
                 null
             }
@@ -138,7 +137,6 @@ internal data class AnkiDroidState(
             ?: if (!korean) {
                 models.firstOrNull { it.id == config.modelId }
                     ?: config.modelName.takeIf { it.isNotBlank() }?.let { name -> models.firstOrNull { it.name == name } }
-                    ?: models.firstOrNull()
             } else {
                 null
             }
@@ -591,7 +589,7 @@ internal class AnkiDroidStore(
             val values = ContentValues().apply {
                 put("mid", model.id)
                 put("flds", sized.joinToString(FIELD_SEPARATOR))
-                put("tags", cleanTags.ifEmpty { "yedu" })
+                put("tags", cleanTags)
             }
             val noteUri = gateway.insert(notesUri, values)
                 ?: return AnkiAddResult.Failed("AnkiDroid did not accept the note.")

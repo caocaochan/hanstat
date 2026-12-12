@@ -756,6 +756,9 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                 np.dict_order = next;
                                                 np.dict_enabled = next;
                                                 np.tracker = next;
+                                                np.custom_columns = next;
+                                                np.skip_hapax = next;
+                                                np.shelf = next;
                                                 this.update_lan_peer_prefs(id5.clone(), np, cx);
                                             }),
                                         ),
@@ -1213,83 +1216,100 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         )
                     }),
             )
-            .when(!app.sync_conflicts.is_empty(), |root| {
-                let mut ccard = card(th)
-                    .p(px(16.0))
+        }
+    };
+
+    let body = body.when(!app.sync_conflicts.is_empty(), |root| {
+        let mut ccard = card(th)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(kicker(
+                format!("POSITION CONFLICTS ({})", app.sync_conflicts.len()),
+                th.peach_ink,
+            ));
+        for (ci, conf) in app.sync_conflicts.iter().enumerate() {
+            let bid_d = conf.book_id.clone();
+            let bid_r = conf.book_id.clone();
+            ccard = ccard.child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(th.mantle)
                     .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(kicker(
-                        format!("POSITION CONFLICTS ({})", app.sync_conflicts.len()),
-                        th.peach_ink,
-                    ));
-                for (ci, conf) in app.sync_conflicts.iter().enumerate() {
-                    let bid_d = conf.book_id.clone();
-                    let bid_r = conf.book_id.clone();
-                    ccard = ccard.child(
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
                         div()
-                            .p(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(th.mantle)
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(gpui::rems(12.5 / 16.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(th.text)
-                                            .truncate()
-                                            .child(conf.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(gpui::rems(11.0 / 16.0))
-                                            .text_color(th.muted)
-                                            .child(format!(
-                                                "Desktop Ch. {} vs. {} Ch. {}",
-                                                conf.local_chapter,
-                                                conf.source_device,
-                                                conf.remote_chapter
-                                            )),
-                                    ),
+                                    .text_size(gpui::rems(12.5 / 16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th.text)
+                                    .truncate()
+                                    .child(conf.title.clone()),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .gap(px(6.0))
-                                    .child(
-                                        button(("cf-desk", ci), "Keep desktop", None, ButtonVariant::Secondary, false, th)
-                                            .h(th.sz(24.0))
-                                            .px(px(8.0))
-                                            .text_size(gpui::rems(11.0 / 16.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.resolve_sync_conflict(bid_d.clone(), false, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        button(("cf-rem", ci), "Use remote", None, ButtonVariant::Primary, false, th)
-                                            .h(th.sz(24.0))
-                                            .px(px(8.0))
-                                            .text_size(gpui::rems(11.0 / 16.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.resolve_sync_conflict(bid_r.clone(), true, cx);
-                                            })),
-                                    ),
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(th.muted)
+                                    .child(format!(
+                                        "Desktop Ch. {} vs. {} Ch. {}",
+                                        conf.local_chapter, conf.source_device, conf.remote_chapter
+                                    )),
                             ),
-                    );
-                }
-                root.child(ccard)
-            })
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.0))
+                            .child(
+                                button(
+                                    ("cf-desk", ci),
+                                    "Keep desktop",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(24.0))
+                                .px(px(8.0))
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.resolve_sync_conflict(bid_d.clone(), false, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    ("cf-rem", ci),
+                                    "Use remote",
+                                    None,
+                                    ButtonVariant::Primary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(24.0))
+                                .px(px(8.0))
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.resolve_sync_conflict(bid_r.clone(), true, cx);
+                                    },
+                                )),
+                            ),
+                    ),
+            );
         }
-    };
+        root.child(ccard)
+    });
 
     div()
         .w(th.sz(760.0))
@@ -1599,6 +1619,9 @@ pub fn render_catalogues_modal(
                                         .child(toggle_switch("du-opt-trad", app.du_traditional, th).on_click(
                                             cx.listener(|this, _, _, cx| {
                                                 this.du_traditional = !this.du_traditional;
+                                                this.store.settings.duchinese.traditional =
+                                                    this.du_traditional;
+                                                let _ = this.store.settings.save();
                                                 cx.notify();
                                             }),
                                         )),
@@ -1612,6 +1635,9 @@ pub fn render_catalogues_modal(
                                         .child(toggle_switch("du-opt-tr", app.du_translations, th).on_click(
                                             cx.listener(|this, _, _, cx| {
                                                 this.du_translations = !this.du_translations;
+                                                this.store.settings.duchinese.translations =
+                                                    this.du_translations;
+                                                let _ = this.store.settings.save();
                                                 cx.notify();
                                             }),
                                         )),
@@ -1625,6 +1651,9 @@ pub fn render_catalogues_modal(
                                         .child(toggle_switch("du-opt-aud", app.du_with_audio, th).on_click(
                                             cx.listener(|this, _, _, cx| {
                                                 this.du_with_audio = !this.du_with_audio;
+                                                this.store.settings.duchinese.audio =
+                                                    this.du_with_audio;
+                                                let _ = this.store.settings.save();
                                                 cx.notify();
                                             }),
                                         )),
@@ -2343,9 +2372,11 @@ pub fn render_catalogues_modal(
                                 sel_count == 0 && !notes_changed,
                                 th,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.download_jjwxc_selected(cx);
-                            })),
+                            .when(sel_count > 0 || notes_changed, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| {
+                                    this.download_jjwxc_selected(cx);
+                                }))
+                            }),
                         ),
                     );
                 }
@@ -2450,18 +2481,19 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.active_modal = None;
-                                            match this
-                                                .store
-                                                .open_book_from_path(&p_open, None, Some(&t_open))
-                                            {
-                                                Ok(()) => {
-                                                    this.navigate(crate::app::Route::Reader, cx)
+                                        .when(p_open.is_file(), |b| {
+                                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.active_modal = None;
+                                                if let Err(e) = this.open_path_in_reader(
+                                                    &p_open,
+                                                    Some(&t_open),
+                                                    true,
+                                                    cx,
+                                                ) {
+                                                    this.push_toast(e, cx);
                                                 }
-                                                Err(e) => this.push_toast(e, cx),
-                                            }
-                                        })),
+                                            }))
+                                        }),
                                     ),
                             ),
                     );
@@ -3774,6 +3806,7 @@ fn modal_header(title: &'static str, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                 .cursor(CursorStyle::PointingHand)
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.stop_voice_preview();
                     this.active_modal = None;
                     cx.notify();
                 }))

@@ -204,6 +204,29 @@ internal object ReaderTypefaces {
                     if (chosen != null) choices[key] = chosen
                 }
             }
+            // Migrate legacy shared zh_serif / zh_sans keys into explicit Simplified & Traditional slots
+            // so resetting Traditional Chinese to System default never falls back to a stale legacy key.
+            var migrated = false
+            for ((legacyKey, slot) in listOf("zh_serif" to ReaderFontSlot.Serif, "zh_sans" to ReaderFontSlot.Sans)) {
+                val legacyChosen = choices.remove(legacyKey) ?: continue
+                migrated = true
+                val hansKey = slotKey(slot, BookLanguage.Simplified)
+                val hantKey = slotKey(slot, BookLanguage.Traditional)
+                if (!choices.containsKey(hansKey)) choices[hansKey] = legacyChosen
+                if (!choices.containsKey(hantKey)) choices[hantKey] = legacyChosen
+            }
+            if (migrated) {
+                prefs.edit {
+                    for (slot in listOf(ReaderFontSlot.Serif, ReaderFontSlot.Sans)) {
+                        val legacyKey = if (slot == ReaderFontSlot.Serif) "zh_serif" else "zh_sans"
+                        remove(legacyKey)
+                        val hansKey = slotKey(slot, BookLanguage.Simplified)
+                        val hantKey = slotKey(slot, BookLanguage.Traditional)
+                        choices[hansKey]?.let { putString(hansKey, it.toJson().toString()) }
+                        choices[hantKey]?.let { putString(hantKey, it.toJson().toString()) }
+                    }
+                }
+            }
             loaded = true
         }
     }
@@ -284,15 +307,33 @@ internal object ReaderTypefaces {
 
     fun choose(context: Context, slot: ReaderFontSlot, language: BookLanguage, family: ChosenFont?) {
         val key = slotKey(slot, language)
-        if (family == null) choices.remove(key) else choices[key] = family
         val legacy = legacySlotKey(slot, language)
-        if (family == null && legacy != null && language == BookLanguage.Simplified) {
-            choices.remove(legacy)
+        var migratedOtherKey: String? = null
+        var migratedOtherFont: ChosenFont? = null
+        if (family == null) {
+            choices.remove(key)
+            if (legacy != null) {
+                val legacyChosen = choices.remove(legacy)
+                if (legacyChosen != null) {
+                    val otherLang = if (language == BookLanguage.Simplified) BookLanguage.Traditional else BookLanguage.Simplified
+                    val otherKey = slotKey(slot, otherLang)
+                    if (!choices.containsKey(otherKey)) {
+                        choices[otherKey] = legacyChosen
+                        migratedOtherKey = otherKey
+                        migratedOtherFont = legacyChosen
+                    }
+                }
+            }
+        } else {
+            choices[key] = family
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             if (family == null) {
                 remove(key)
-                if (legacy != null && language == BookLanguage.Simplified) remove(legacy)
+                if (legacy != null) remove(legacy)
+                if (migratedOtherKey != null && migratedOtherFont != null) {
+                    putString(migratedOtherKey, migratedOtherFont.toJson().toString())
+                }
             } else {
                 putString(key, family.toJson().toString())
             }

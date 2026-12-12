@@ -126,6 +126,7 @@ internal fun SettingsDetail(
     onClearAudioCache: suspend () -> Int = { 0 },
     einkSettings: EInkSettings = LocalEInkSettings.current,
     onUpdateEInkSettings: ((EInkSettings) -> EInkSettings) -> Unit = {},
+    onDefaultsChanged: () -> Unit = {},
 ) {
     val testRefresh = remember { EInkRefreshState() }
     val hostView = androidx.compose.ui.platform.LocalView.current
@@ -138,7 +139,7 @@ internal fun SettingsDetail(
                 onTestFullRefresh = { testRefresh.triggerFullRefresh(einkSettings, hostView) },
             )
             SettingsGroup.Reader -> ReaderDefaultSettings(
-                defaultVertical, onDefaultVertical, tapToToggle, onTapToToggle,
+                onDefaultVertical, tapToToggle, onTapToToggle, onDefaultsChanged,
             )
             SettingsGroup.Mascot -> {
                 val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
@@ -183,7 +184,6 @@ internal fun SettingsDetail(
             }
             SettingsGroup.Goals -> {
                 ReadingGoalAndSpeedSettings(
-                    goal = goal,
                     onGoal = onGoal,
                     settings = trackerSettings,
                     onUpdate = onUpdateTrackerSettings,
@@ -237,10 +237,10 @@ internal fun SettingsDetail(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderDefaultSettings(
-    defaultVertical: Boolean,
     onDefaultVertical: (Boolean) -> Unit,
     tapToToggle: Boolean,
     onTapToToggle: (Boolean) -> Unit,
+    onDefaultsChanged: () -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember(context) { ReaderDefaultsStore(context) }
@@ -248,11 +248,12 @@ private fun ReaderDefaultSettings(
     var colours by rememberSaveable { mutableStateOf(false) }
     var fonts by rememberSaveable { mutableStateOf(false) }
     ReadingAppearancePanel(
-        layout = display.layout.copy(vertical = defaultVertical),
+        layout = display.layout,
         onLayout = {
             display = display.copy(layout = it)
             store.saveLayout(it)
             onDefaultVertical(it.vertical)
+            onDefaultsChanged()
         },
         theme = display.theme,
         onTheme = { colours = true },
@@ -271,10 +272,11 @@ private fun ReaderDefaultSettings(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ReaderFontPanel(
-                    display.layout.copy(vertical = defaultVertical),
+                    display.layout,
                     onLayout = {
                         display = display.copy(layout = it)
                         store.saveLayout(it)
+                        onDefaultsChanged()
                     },
                     language = null,
                     onBack = { fonts = false },
@@ -296,16 +298,19 @@ private fun ReaderDefaultSettings(
                     onTheme = {
                         display = display.copy(theme = it)
                         store.saveTheme(display)
+                        onDefaultsChanged()
                     },
                     onColors = { paper, ink ->
                         display = display.copy(theme = ReaderTheme.Custom, paper = paper, ink = ink)
                         store.saveTheme(display)
+                        onDefaultsChanged()
                     },
                     onBack = { colours = false },
                     customColors = display.customColors,
                     onCustomColors = { custom ->
                         display = display.copy(theme = ReaderTheme.Custom, paper = custom.page, ink = custom.ink, customColors = custom)
                         store.saveTheme(display)
+                        onDefaultsChanged()
                     },
                 )
             }
@@ -315,7 +320,6 @@ private fun ReaderDefaultSettings(
 
 @Composable
 private fun ReadingGoalAndSpeedSettings(
-    goal: Int,
     onGoal: (Int) -> Unit,
     settings: ReadingTrackerSettings,
     onUpdate: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit,
@@ -979,39 +983,39 @@ private fun VoiceSettingsScreen(
         label = "Chinese playback speed",
         displayValue = String.format(java.util.Locale.US, "%.2f×", config.playbackSpeed),
         initialInput = String.format(java.util.Locale.US, "%.2f", config.playbackSpeed),
-        rangeHint = "0.50–2.00×",
+        rangeHint = "0.50–2.50×",
         min = 0.50f,
-        max = 2.00f,
+        max = 2.50f,
         step = 0.05f,
         allowDecimal = true,
-        onCommit = { v -> onUpdate { it.copy(playbackSpeed = v.coerceIn(0.50f, 2.00f)) } },
+        onCommit = { v -> onUpdate { it.copy(playbackSpeed = v.coerceIn(0.50f, 2.50f)) } },
     )
     androidx.compose.material3.Slider(
-        value = config.playbackSpeed.coerceIn(0.50f, 2.00f),
+        value = config.playbackSpeed.coerceIn(0.50f, 2.50f),
         onValueChange = { v ->
-            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.00f)
+            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
             onUpdate { it.copy(playbackSpeed = snapped) }
         },
-        valueRange = 0.50f..2.00f,
+        valueRange = 0.50f..2.50f,
     )
     NumericSliderHeader(
         label = "Korean playback speed",
         displayValue = String.format(java.util.Locale.US, "%.2f×", config.playbackSpeedKo),
         initialInput = String.format(java.util.Locale.US, "%.2f", config.playbackSpeedKo),
-        rangeHint = "0.50–2.00×",
+        rangeHint = "0.50–2.50×",
         min = 0.50f,
-        max = 2.00f,
+        max = 2.50f,
         step = 0.05f,
         allowDecimal = true,
-        onCommit = { v -> onUpdate { it.copy(playbackSpeedKo = v.coerceIn(0.50f, 2.00f)) } },
+        onCommit = { v -> onUpdate { it.copy(playbackSpeedKo = v.coerceIn(0.50f, 2.50f)) } },
     )
     androidx.compose.material3.Slider(
-        value = config.playbackSpeedKo.coerceIn(0.50f, 2.00f),
+        value = config.playbackSpeedKo.coerceIn(0.50f, 2.50f),
         onValueChange = { v ->
-            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.00f)
+            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
             onUpdate { it.copy(playbackSpeedKo = snapped) }
         },
-        valueRange = 0.50f..2.00f,
+        valueRange = 0.50f..2.50f,
     )
     AnalysisCheckRow(
         "Prefer DuChinese / EPUB chapter audio",

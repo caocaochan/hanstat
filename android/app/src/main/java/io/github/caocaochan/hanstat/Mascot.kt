@@ -499,7 +499,10 @@ internal fun MascotGoalCheerOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (BuildConfig.EREADER_BUILD || !visible) return
+    if (BuildConfig.EREADER_BUILD) return
+    var everVisible by remember { mutableStateOf(false) }
+    if (visible) everVisible = true
+    if (!everVisible) return
     val context = LocalContext.current
     val prefs = remember(visible) { MascotPrefs.load(context) }
     val night = remember(visible, prefs) { isNight(prefs.nightStart, prefs.nightEnd) }

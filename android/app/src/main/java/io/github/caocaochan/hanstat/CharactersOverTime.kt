@@ -48,7 +48,7 @@ internal fun CharactersOverTime(
 ) {
     val p = LocalYedu.current
     val end = today.toEpochDay()
-    val all = remember(timed, dated) { withDatedBooks(timed, dated.filter { it.korean == korean }) }
+    val all = remember(timed, dated, korean) { withDatedBooks(timed, dated.filter { it.korean == korean }) }
     val read = all.filterValues { it.chars > 0 }
     if (read.isEmpty()) return
     val first = minOf(read.keys.min(), end - 6)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +38,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -399,6 +402,11 @@ internal fun sliceChapterForVnSlide(
     )
 }
 
+internal class VnViewportController {
+    var stepForward: (() -> Unit)? = null
+    var stepBackward: (() -> Unit)? = null
+}
+
 @Composable
 internal fun VisualNovelViewport(
     language: BookLanguage,
@@ -430,6 +438,7 @@ internal fun VisualNovelViewport(
     onBlankTap: (() -> Unit)?,
     onOpenBacklog: () -> Unit,
     onOpenVnSettings: () -> Unit,
+    controller: VnViewportController? = null,
     modifier: Modifier = Modifier,
 ) {
     val safeIndex = slideIndex.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
@@ -479,6 +488,21 @@ internal fun VisualNovelViewport(
         }
     }
 
+    SideEffect {
+        controller?.stepForward = {
+            if (cardHidden) cardHidden = false else stepForward()
+        }
+        controller?.stepBackward = {
+            if (cardHidden) cardHidden = false else stepBackward()
+        }
+    }
+    DisposableEffect(controller) {
+        onDispose {
+            controller?.stepForward = null
+            controller?.stepBackward = null
+        }
+    }
+
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
     Box(
@@ -500,8 +524,12 @@ internal fun VisualNovelViewport(
                     },
                 )
             }
-            .clickable(enabled = cardHidden || settings.clickToAdvance) {
-                if (cardHidden) cardHidden = false else stepForward()
+            .clickable(enabled = cardHidden || onBlankTap != null || settings.clickToAdvance) {
+                when {
+                    cardHidden -> cardHidden = false
+                    onBlankTap != null -> onBlankTap()
+                    settings.clickToAdvance -> stepForward()
+                }
             },
     ) {
         // Scene illustration softly shown on the stage behind the dialogue card, or full-opacity when card is hidden.
@@ -642,6 +670,13 @@ internal fun VisualNovelViewport(
                                 color = if (current.isDialogue) palette.accent.copy(alpha = 0.55f) else palette.border.copy(alpha = 0.5f),
                                 shape = RoundedCornerShape(18.dp),
                             )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                enabled = settings.clickToAdvance || onBlankTap != null,
+                            ) {
+                                if (settings.clickToAdvance) stepForward() else onBlankTap?.invoke()
+                            }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -674,9 +709,9 @@ internal fun VisualNovelViewport(
                                 },
                                 onSelection = onSelection,
                                 onBlankTap = if (settings.clickToAdvance) ({ stepForward() }) else onBlankTap,
+                                onToggleControlsTap = onBlankTap,
                                 onPageSwipe = { forward ->
-                                    val goNext = if (layout.vertical) !forward else forward
-                                    if (goNext) stepForward() else stepBackward()
+                                    if (forward) stepForward() else stepBackward()
                                 },
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -972,16 +1007,18 @@ internal fun VnSettingsPanel(
             FilterChip(settings.contextLines == count, { onChange(settings.copy(contextLines = count)) }, { Text(if (count == 0) "Off" else "$count") })
         }
     }
-    VnToggleRow("Typewriter reveal", settings.typewriter) { onChange(settings.copy(typewriter = it)) }
-    if (settings.typewriter) {
-        var cps by remember(settings.revealCps) { mutableFloatStateOf(settings.revealCps) }
-        Text("Reveal speed · ${cps.roundToInt()} chars/sec", style = MaterialTheme.typography.labelMedium, color = p.muted)
-        Slider(
-            value = cps,
-            onValueChange = { cps = (kotlin.math.round(it / 5f) * 5f).coerceIn(15f, 120f) },
-            onValueChangeFinished = { onChange(settings.copy(revealCps = cps)) },
-            valueRange = 15f..120f,
-        )
+    if (!BuildConfig.EREADER_BUILD) {
+        VnToggleRow("Typewriter reveal", settings.typewriter) { onChange(settings.copy(typewriter = it)) }
+        if (settings.typewriter) {
+            var cps by remember(settings.revealCps) { mutableFloatStateOf(settings.revealCps) }
+            Text("Reveal speed · ${cps.roundToInt()} chars/sec", style = MaterialTheme.typography.labelMedium, color = p.muted)
+            Slider(
+                value = cps,
+                onValueChange = { cps = (kotlin.math.round(it / 5f) * 5f).coerceIn(15f, 120f) },
+                onValueChangeFinished = { onChange(settings.copy(revealCps = cps)) },
+                valueRange = 15f..120f,
+            )
+        }
     }
     VnToggleRow("Tap card or stage to advance", settings.clickToAdvance) { onChange(settings.copy(clickToAdvance = it)) }
     VnToggleRow("Show scene illustrations on stage", settings.sceneIllustrations) { onChange(settings.copy(sceneIllustrations = it)) }

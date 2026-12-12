@@ -22,6 +22,7 @@ internal fun StatsScreen(
     offlineLibrary: OfflineLibraryModel,
     readingGoal: Int,
     onOpenBook: (LibraryBook) -> Unit,
+    onOpenReader: (LibraryBook) -> Unit = onOpenBook,
 ) {
     val p = LocalYedu.current
     Column(Modifier.fillMaxSize()) {
@@ -48,6 +49,9 @@ internal fun StatsScreen(
                 offlineLibrary::loadDailyTotals,
                 onOpenBookById = { id ->
                     books.firstOrNull { it.id == id }?.let { onOpenBook(it); true } ?: false
+                },
+                onOpenBookInReaderById = { id ->
+                    books.firstOrNull { it.id == id }?.let { onOpenReader(it); true } ?: false
                 },
                 readBooks = offlineLibrary.vocabulary.readBooks,
                 charGoal = offlineLibrary.trackerSettings.dailyGoalChars,

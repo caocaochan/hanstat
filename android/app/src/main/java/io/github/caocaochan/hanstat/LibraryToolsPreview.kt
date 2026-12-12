@@ -17,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -121,6 +122,7 @@ internal fun ShelfToolsPreview(
     var newColumnType by rememberSaveable { mutableStateOf(CustomColumnType.Text) }
     var renamingColumnId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameDraft by rememberSaveable { mutableStateOf("") }
+    var deletingColumnId by rememberSaveable { mutableStateOf<String?>(null) }
     PreviewPanel {
         ActionRow("Reading path", "Plan books and vocabulary study", Glyph.Open) { onOpen(LibraryTool.Path) }
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
@@ -208,7 +210,7 @@ internal fun ShelfToolsPreview(
                                 onToggleCustomColumn(col.id, enabled)
                             }
                         }
-                        GlyphButton(Glyph.Close, "Delete ${col.name}") { onDeleteCustomColumn(col.id) }
+                        GlyphButton(Glyph.Close, "Delete ${col.name}") { deletingColumnId = col.id }
                     }
                     if (onMoveCustomColumn != null || onRenameCustomColumn != null) {
                         Row(
@@ -277,6 +279,23 @@ internal fun ShelfToolsPreview(
                 },
             )
         }
+        val deleteTarget = customColumns.columns.firstOrNull { it.id == deletingColumnId }
+        if (deleteTarget != null) {
+            AlertDialog(
+                onDismissRequest = { deletingColumnId = null },
+                title = { Text("Delete “${deleteTarget.name}”?") },
+                text = { Text("Removes this custom column and all values saved for it on your books.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        deletingColumnId = null
+                        onDeleteCustomColumn(deleteTarget.id)
+                    }) { Text("Delete", color = p.red) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingColumnId = null }) { Text("Cancel") }
+                },
+            )
+        }
         AnalysisSearch("New column name", newColumnName, { newColumnName = it })
         YeduDropdown(
             label = "Column type",
@@ -323,7 +342,7 @@ internal fun CollectionPreview(
             books.filter { (it.language == BookLanguage.Korean) == isKorean }
         }
     }
-    val reading = remember(selected) { selected.filter { it.progress in 1..99 } }
+    val reading = remember(selected) { selected.filter { it.imported?.read != true && it.progress in 1..99 } }
     val vocabVersion = offlineLibrary.vocabVersion
     val report by produceState<CollectionReport?>(null, importedInLang, isKorean, vocabVersion) {
         value = if (importedInLang.isEmpty()) null else offlineLibrary.computeCollection(isKorean)
@@ -356,7 +375,7 @@ internal fun CollectionPreview(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Metric(selected.size.toString(), "Books", Modifier.weight(1f))
                     Metric(formatCount(selected.sumOf { it.chapters.size }), "Chapters", Modifier.weight(1f))
-                    Metric(selected.count { it.progress >= 100 }.toString(), "Finished", Modifier.weight(1f))
+                    Metric(selected.count { it.imported?.read == true || it.progress >= 100 }.toString(), "Finished", Modifier.weight(1f))
                 }
                 if (importedInLang.isNotEmpty()) {
                     val current = report
@@ -1071,6 +1090,7 @@ internal fun BookAudioScreen(
     val audioVersion = offlineLibrary.audioVersion
     var selectedBookId by rememberSaveable { mutableStateOf(books.firstOrNull()?.id) }
     val selectedBook = books.firstOrNull { it.id == selectedBookId } ?: books.firstOrNull()
+    var profileRefreshTick by remember { mutableIntStateOf(0) }
     var includeBookInExport by rememberSaveable { mutableStateOf(true) }
     var status by rememberSaveable { mutableStateOf<String?>(null) }
     var statusFailed by rememberSaveable { mutableStateOf(false) }
@@ -1182,16 +1202,28 @@ internal fun BookAudioScreen(
         if (books.isEmpty()) {
             Text("Import an EPUB/TXT book or a full .hbook package to manage book audio.", color = p.muted)
         } else {
-            YeduDropdown(
+            val titleCounts = remember(books) { books.groupingBy { it.title }.eachCount() }
+            val bookItems = remember(books, titleCounts) {
+                books.map { b ->
+                    val label = if ((titleCounts[b.title] ?: 0) > 1) {
+                        "${b.title} (${b.format.extension.uppercase()} · ${b.id.take(6)})"
+                    } else {
+                        b.title
+                    }
+                    b.id to label
+                }
+            }
+            YeduKeyedDropdown(
                 label = "Book",
-                options = books.map { it.title },
-                selected = selectedBook?.title.orEmpty(),
-                onSelect = { title ->
-                    books.firstOrNull { it.title == title }?.let { selectedBookId = it.id }
-                },
+                items = bookItems,
+                selectedKey = selectedBook?.id,
+                onSelect = { id -> selectedBookId = id },
             )
             if (selectedBook != null) {
                 val cur = summary
+                val preferredProfileId = remember(selectedBook.id, profileRefreshTick, audioVersion) {
+                    offlineLibrary.preferredBookVoiceProfile(selectedBook.id)
+                }
                 if (cur == null) {
                     Text("Scanning offline audio…", color = p.muted)
                 } else {
@@ -1204,6 +1236,7 @@ internal fun BookAudioScreen(
                     if (cur.profiles.isNotEmpty()) {
                         SectionHeading("Saved voice profiles")
                         cur.profiles.forEach { prof ->
+                            val isActive = if (preferredProfileId != null) prof.profileId == preferredProfileId else prof.preferred
                             val pct = if (prof.totalSentences > 0u) {
                                 ((prof.cachedClips.toFloat() / prof.totalSentences.toFloat()) * 100f).roundToInt()
                             } else 0
@@ -1213,7 +1246,15 @@ internal fun BookAudioScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(p.mantle)
-                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                    .border(
+                                        1.dp,
+                                        if (isActive) p.teal.copy(alpha = 0.7f) else p.border.copy(alpha = 0.6f),
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable {
+                                        offlineLibrary.setBookPreferredVoiceProfile(selectedBook.id, prof.profileId)
+                                        profileRefreshTick++
+                                    }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1221,8 +1262,10 @@ internal fun BookAudioScreen(
                                     Text(prof.label, style = MaterialTheme.typography.titleSmall)
                                     Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (prof.preferred) {
+                                if (isActive) {
                                     Text("Active", color = p.tealText, style = MaterialTheme.typography.labelSmall)
+                                } else {
+                                    Text("Use", color = p.accentText, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }

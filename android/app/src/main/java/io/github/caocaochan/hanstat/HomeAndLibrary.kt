@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -700,7 +701,7 @@ private fun TodayCard(
     val nf = java.text.NumberFormat.getIntegerInstance()
     val effSecs = stats.effectiveSeconds(trackerSettings.goalListening)
     val effChars = stats.effectiveChars(trackerSettings.goalListening)
-    val timeGoal = trackerSettings.dailyGoalMinutes.takeIf { it > 0 } ?: goal
+    val timeGoal = trackerSettings.dailyGoalMinutes
     val charGoal = trackerSettings.dailyGoalChars
     val timeLabel = when {
         effSecs in 1..59 -> "${effSecs} s"
@@ -1277,8 +1278,22 @@ internal fun BookScreen(
     var readNoWords by rememberSaveable(book.id) { mutableStateOf(existingReadRecord?.noWords ?: false) }
     var readStarted by rememberSaveable(book.id) { mutableStateOf<Long?>(existingReadRecord?.started) }
     var readFinished by rememberSaveable(book.id) { mutableStateOf<Long?>(existingReadRecord?.finished) }
+    var startedTouched by rememberSaveable(book.id) { mutableStateOf(false) }
+    var finishedTouched by rememberSaveable(book.id) { mutableStateOf(false) }
     val readerBookTotals by produceState<BookReadingTotals?>(null, book.id, markReadOpen) {
         value = if (markReadOpen && loadBookReadingTotals != null) loadBookReadingTotals() else null
+    }
+    LaunchedEffect(markReadOpen, readerBookTotals) {
+        if (markReadOpen && readerBookTotals != null) {
+            if (!startedTouched && readStarted == null) {
+                readStarted = readerBookTotals?.firstDayEpoch
+                startedTouched = true
+            }
+            if (!finishedTouched && readFinished == null) {
+                readFinished = readerBookTotals?.lastDayEpoch
+                finishedTouched = true
+            }
+        }
     }
     fun openMarkReadDialog() {
         readMinCount = existingReadRecord?.minCount ?: defaultReadMinCount
@@ -1286,6 +1301,8 @@ internal fun BookScreen(
         readNoWords = existingReadRecord?.noWords ?: false
         readStarted = existingReadRecord?.started
         readFinished = existingReadRecord?.finished
+        startedTouched = false
+        finishedTouched = false
         markReadOpen = true
     }
     val isMarkedRead = book.imported?.read == true
@@ -1553,8 +1570,6 @@ internal fun BookScreen(
     }
 
     if (markReadOpen && (onPreviewMarkReadFull != null || onPreviewMarkRead != null) && onMarkRead != null) {
-        val effectiveStarted = readStarted ?: readerBookTotals?.firstDayEpoch
-        val effectiveFinished = readFinished ?: readerBookTotals?.lastDayEpoch
         val fullPreview by produceState<MarkReadFullPreview?>(null, book.id, readMinCount, readPercent, readNoWords) {
             if (readNoWords) {
                 value = null
@@ -1651,8 +1666,14 @@ internal fun BookScreen(
                     }
                     Text("Reading dates (optional, auto-filled from reader sessions)", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DayButton("Started", effectiveStarted, Modifier.weight(1f)) { readStarted = it }
-                        DayButton("Finished", effectiveFinished, Modifier.weight(1f)) { readFinished = it }
+                        DayButton("Started", readStarted, Modifier.weight(1f)) {
+                            startedTouched = true
+                            readStarted = it
+                        }
+                        DayButton("Finished", readFinished, Modifier.weight(1f)) {
+                            finishedTouched = true
+                            readFinished = it
+                        }
                     }
                 }
             },
@@ -1661,7 +1682,7 @@ internal fun BookScreen(
                     enabled = readNoWords || fullPreview != null,
                     onClick = {
                         markReadOpen = false
-                        val (s, f) = effectiveStarted to effectiveFinished
+                        val (s, f) = readStarted to readFinished
                         onMarkRead(
                             readPercent,
                             readMinCount,

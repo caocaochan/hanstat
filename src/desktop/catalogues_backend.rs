@@ -304,7 +304,7 @@ pub fn import_duchinese_course(
         chapters: epub_chapters,
     };
     let epub_bytes = du_epub::build(&epub_book)?;
-    let dir = hanstat::models::app_dir().join("duchinese");
+    let dir = hanstat::settings::Settings::load().duchinese.folder();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dest = dir.join(du_store::file_name(&course.title, traditional));
     std::fs::write(&dest, &epub_bytes).map_err(|e| format!("Write EPUB failed: {e}"))?;

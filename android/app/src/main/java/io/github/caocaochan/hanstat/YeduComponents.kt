@@ -189,7 +189,7 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
     val art = cachedArt ?: loadedCover?.takeIf { it.first == coverPath }?.second
     val p = LocalYedu.current
     val eink = LocalEInkSettings.current
-    val mono = BuildConfig.EREADER_BUILD || eink.grayscaleImages
+    val mono = eink.grayscaleImages
     val imgFilter = if (mono) EInkComposeGrayscaleFilter else null
     val bgTint = if (BuildConfig.EREADER_BUILD) p.base else book.coverTint
     Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).background(bgTint)) {
@@ -341,6 +341,68 @@ internal fun YeduDropdown(
                     onClick = {
                         expanded = false
                         onSelect(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun <T> YeduKeyedDropdown(
+    label: String,
+    items: List<Pair<T, String>>,
+    selectedKey: T?,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val p = LocalYedu.current
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = items.firstOrNull { it.first == selectedKey }?.second.orEmpty()
+    ExposedDropdownMenuBox(
+        expanded = expanded && enabled,
+        onExpandedChange = { if (enabled) expanded = it },
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = selectedLabel,
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            singleLine = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+            containerColor = p.mantle,
+        ) {
+            items.forEach { (key, optionLabel) ->
+                val isSelected = key == selectedKey
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            optionLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isSelected) p.accent else p.text,
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        { Symbol(Glyph.Check, p.accent, 18) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(key)
                     },
                 )
             }

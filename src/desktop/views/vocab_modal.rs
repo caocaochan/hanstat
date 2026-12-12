@@ -350,7 +350,7 @@ fn render_overview(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yed
                         .id(("ov-rb-del", i))
                         .cursor(CursorStyle::PointingHand)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.toggle_book_read(&rid);
+                            this.toggle_book_read(&rid);
                             this.trigger_library_recompute(cx);
                         }))
                         .child(icon(Icon::X, 11.0, false, th.muted)),
@@ -514,9 +514,14 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, window: &Window, cx: &mut Context<
                                         cx.listener(|this, _, _, cx| {
                                             let (mut s, _) = anki::Settings::load();
                                             s.enabled = !s.enabled;
+                                            let enabled = s.enabled;
                                             let _ = s.save();
-                invalidate_anki_view_cache();
-                                            this.trigger_library_recompute(cx);
+                                            invalidate_anki_view_cache();
+                                            if enabled {
+                                                this.reload_anki_info(cx);
+                                            } else {
+                                                this.trigger_library_recompute(cx);
+                                            }
                                         }),
                                     ),
                                 ),
@@ -1817,7 +1822,7 @@ fn render_learned(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yedu
                         .px(px(8.0))
                         .text_size(th.sz(11.5))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.toggle_book_read(&rid);
+                            this.toggle_book_read(&rid);
                             this.trigger_library_recompute(cx);
                         })),
                     ),
@@ -1963,7 +1968,12 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
     } else {
         app.store.known.marked.iter().map(String::as_str).collect()
     };
-    lookups.retain(|l| l.count >= min_c && (!hide_known || !marked_set.contains(l.word.as_str())));
+    lookups.retain(|l| {
+        l.count >= min_c
+            && (!hide_known
+                || (!marked_set.contains(l.word.as_str())
+                    && app.word_known_state(&l.word, ko) == crate::app::WordKnownState::Unknown))
+    });
 
     let mut c = card(th).p(px(18.0)).flex().flex_col().gap(px(10.0)).child(
         div()
@@ -2152,7 +2162,9 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
                                                                     cx,
                                                                 );
                                                             } else {
-                                                                this.mark_word_known(&w_mark, cx);
+                                                                this.mark_word_known_for(
+                                                                    &w_mark, false, cx,
+                                                                );
                                                             }
                                                         });
                                                     }),

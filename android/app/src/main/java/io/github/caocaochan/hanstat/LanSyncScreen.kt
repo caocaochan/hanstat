@@ -700,7 +700,7 @@ private fun ReviewTransfer(
     review: LanState.Review,
     local: List<ImportedBook>,
     places: Map<String, ImportedPlace>,
-    onConfirm: (List<LanChoice>, List<LanChoice>, LanSettingsChoice, LanSettingsChoice, Boolean, Boolean, Boolean, Boolean) -> Unit,
+    onConfirm: (List<LanChoice>, List<LanChoice>, LanSettingsChoice, LanSettingsChoice, Boolean, Boolean, Boolean, Boolean, LanPeerSyncPrefs?) -> Unit,
     onCancel: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -1089,9 +1089,29 @@ private fun ReviewTransfer(
             Button(
                 enabled = hasSelection && uploads.size <= MaxLanBooks,
                 onClick = {
+                    val hasSessionsOption = review.sessions.isNotEmpty() || review.localSessionsCount > 0
+                    val chosenPeerPrefs = LanPeerSyncPrefs(
+                        bookFiles = (downloadableBooks.isEmpty() && uploadableBooks.isEmpty()) ||
+                            downloadFiles.isNotEmpty() || uploadFiles.isNotEmpty(),
+                        audio = syncAudio,
+                        places = syncPlaces,
+                        shelf = syncShelf,
+                        savedItems = syncSavedNotes,
+                        sessions = if (hasSessionsOption) syncSessions else true,
+                        vocabulary = syncVocab,
+                        direction = syncLayout || remoteSettings.direction == null,
+                        typography = syncLayout || remoteSettings.typography == null,
+                        theme = !BuildConfig.EREADER_BUILD && (syncTheme || remoteSettings.theme == null),
+                        dictOrder = syncDicts || remoteSettings.dictionaries == null,
+                        dictEnabled = syncDicts || remoteSettings.dictionaries == null,
+                        tracker = syncTracker || remoteSettings.tracker == null,
+                        customColumns = syncColumns,
+                        skipHapax = syncVocab || remoteSettings.skipHapax == null,
+                        lastingtales = syncLastingTales,
+                    )
                     onConfirm(
                         downloads, uploads, incomingSettings, outgoingSettings,
-                        dlSessions, ulSessions, appDark, rememberDesktop,
+                        dlSessions, ulSessions, appDark, rememberDesktop, chosenPeerPrefs,
                     )
                 },
             ) { Text("Review on desktop") }

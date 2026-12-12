@@ -859,9 +859,10 @@ impl TtsController {
     }
 
     pub fn set_speed(&mut self, speed: f32) {
-        let s = speed.clamp(0.6, 2.0);
+        let s = speed.clamp(0.5, 2.0);
         self.config.playback_speed = s;
         self.speed_bits.store(s.to_bits(), Ordering::Relaxed);
+        self.config.save();
     }
 
     pub fn stop(&mut self) {

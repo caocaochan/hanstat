@@ -637,7 +637,8 @@ fn export_portable_reader_settings(
         });
     }
     if choice.theme {
-        let rth = crate::theme::resolve_reader_theme(&reader.theme_id, &[]);
+        let custom_themes = crate::theme::load_custom_themes();
+        let rth = crate::theme::resolve_reader_theme(&reader.theme_id, &custom_themes);
         ps.theme = Some(ThemeSettings {
             id: rth.id.to_owned(),
             dark: rth.dark,
@@ -1082,8 +1083,8 @@ fn apply_lan_transfer(
         out.need_recompute = true;
     }
 
-    // Apply incoming global book deletion tombstones to existing local books.
-    for entry in &store.history.entries {
+    // Apply incoming global book deletion tombstones to existing local books (Chinese & Korean).
+    for entry in store.history.all() {
         if tombstones.should_delete_local_book(&entry.id) {
             out.deleted_book_ids.push(entry.id.clone());
         }
@@ -3644,19 +3645,19 @@ pub fn sync_dropbox_now_blocking(
 #[allow(dead_code)]
 pub fn disconnect_dropbox() -> Result<(), String> {
     let _ = DROPBOX_SLOT.store("");
-    invalidate_dropbox_connected_cache();
     let cfg_path = hanstat::models::app_dir()
         .join("dropbox")
         .join("config.json");
-    if let Ok(raw) = std::fs::read_to_string(&cfg_path)
-        && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw)
+    if let Ok(raw) = hanstat::saver::read(&cfg_path)
+        && let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&raw)
         && let Some(obj) = v.as_object_mut()
     {
         obj.insert("connected".to_owned(), serde_json::Value::Bool(false));
-        if let Ok(json) = serde_json::to_string_pretty(&v) {
-            let _ = std::fs::write(&cfg_path, json);
+        if let Ok(json) = serde_json::to_vec_pretty(&v) {
+            let _ = hanstat::saver::write(&cfg_path, json);
         }
     }
+    invalidate_dropbox_connected_cache();
     Ok(())
 }
 

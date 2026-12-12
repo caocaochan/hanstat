@@ -397,6 +397,7 @@ private fun YeduApp(
     val back: () -> Unit = {
         fullscreen = false
         if (detail == DetailScreen.Sync) offlineLibrary.lan.reset()
+        if (detail == DetailScreen.Updates) updateToInstall = null
         detail = when {
             detail == DetailScreen.Analysis -> DetailScreen.Book
             detail == DetailScreen.Reader && returnToBook -> DetailScreen.Book
@@ -456,7 +457,10 @@ private fun YeduApp(
                     defaultVertical = defaultVertical,
                     initialDisplay = display,
                     displayVersion = offlineLibrary.settingsVersion,
-                    onDisplay = changeDisplay,
+                    onDisplay = { next ->
+                        changeDisplay(next)
+                        if (next.layout.vertical != defaultVertical) onDefaultVertical(next.layout.vertical)
+                    },
                     keyInput = readerKeyInput,
                     shortcuts = shortcuts,
                     performance = readerPerformance,
@@ -508,6 +512,12 @@ private fun YeduApp(
                     },
                     preferNativeAudio = offlineLibrary.readAloudConfig.preferNativeAudio,
                     initialReadAloudSpeed = offlineLibrary.readAloudConfig.speedFor(selectedBook.language),
+                    onReadAloudSpeed = { speed ->
+                        offlineLibrary.updateReadAloudConfig { cfg ->
+                            if (selectedBook.language == BookLanguage.Korean) cfg.copy(playbackSpeedKo = speed)
+                            else cfg.copy(playbackSpeed = speed)
+                        }
+                    },
                     isBookRead = imported?.read ?: false,
                     onMarkBookRead = imported?.let { target ->
                         {
@@ -827,6 +837,7 @@ private fun YeduApp(
                                         onClearAudioCache = offlineLibrary::clearAllBookAudio,
                                         einkSettings = offlineLibrary.einkSettings,
                                         onUpdateEInkSettings = offlineLibrary::updateEInkSettings,
+                                        onDefaultsChanged = offlineLibrary::notifyReaderDefaultsChanged,
                                     )
                                 }
                                 DetailScreen.Updates -> UpdatesScreen(updateToInstall)
@@ -918,7 +929,7 @@ private fun YeduApp(
                                         VocabularyScreen(offlineLibrary)
                                     }
                                     Destination.Stats -> screenState.SaveableStateProvider("stats/${statsPage.name}") {
-                                        StatsScreen(statsPage, { statsPage = it }, visibleLibrary.books, offlineLibrary, readingGoal, openBook)
+                                        StatsScreen(statsPage, { statsPage = it }, visibleLibrary.books, offlineLibrary, readingGoal, openBook, openReader)
                                     }
                                     Destination.Settings -> SettingsPreview(
                                         appearance = appearance,
@@ -937,7 +948,10 @@ private fun YeduApp(
                                             offlineLibrary.lastingTales.signingIn -> "Connecting…"
                                             else -> "Track reading progress, journeys & chapter counts"
                                         },
-                                        onUpdates = { detail = DetailScreen.Updates },
+                                        onUpdates = {
+                                            updateToInstall = null
+                                            detail = DetailScreen.Updates
+                                        },
                                         onDetail = { settingsGroup = it; detail = DetailScreen.SettingsDetail },
                                         onCatalogues = {
                                             shelfFromSettings = true

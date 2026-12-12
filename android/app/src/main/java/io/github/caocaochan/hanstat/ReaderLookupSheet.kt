@@ -153,6 +153,7 @@ internal fun ReaderLookupSheet(
     }
     val listState = remember { LazyListState() }
     val openFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    var foldVersion by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val openDictBars = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val deferredLoaded = remember { androidx.compose.runtime.mutableStateMapOf<String, List<io.github.caocaochan.hanstat.readerbridge.GlossLine>>() }
     val ankiDuplicates = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
@@ -161,7 +162,10 @@ internal fun ReaderLookupSheet(
     if (lastGroupsRef[0] !== orderedGroups) {
         lastGroupsRef[0] = orderedGroups
         if (dragY != 0f) dragY = 0f
-        if (openFolds.isNotEmpty()) openFolds.clear()
+        if (openFolds.isNotEmpty()) {
+            openFolds.clear()
+            foldVersion++
+        }
         if (openDictBars.isNotEmpty()) openDictBars.clear()
         if (deferredLoaded.isNotEmpty()) deferredLoaded.clear()
         if (ankiDuplicates.isNotEmpty()) ankiDuplicates.clear()
@@ -465,7 +469,7 @@ internal fun ReaderLookupSheet(
                                             }
                                         }
                                         val lines = loaded ?: emptyList()
-                                        val chunks = remember(lines, openFolds.size) {
+                                        val chunks = remember(lines, foldVersion) {
                                             if (openFolds.isEmpty()) cachedDefaultGlossChunks(lines)
                                             else chunkGlossLines(visibleGlossLines(lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open })
                                         }
@@ -482,7 +486,10 @@ internal fun ReaderLookupSheet(
                                                     is GlossChunk.Summary -> {
                                                         val id = "$foldKey/${chunk.line.summary}"
                                                         val open = openFolds[id] ?: chunk.line.open
-                                                        GlossLineRow(chunk.line, open, onLinkTap = handleCrossRef) { openFolds[id] = !open }
+                                                        GlossLineRow(chunk.line, open, onLinkTap = handleCrossRef) {
+                                                            openFolds[id] = !open
+                                                            foldVersion++
+                                                        }
                                                     }
                                                 }
                                             }
@@ -524,7 +531,10 @@ internal fun ReaderLookupSheet(
                                             is GlossChunk.Summary -> {
                                                 val id = "$foldKey/${chunk.line.summary}"
                                                 val open = openFolds[id] ?: chunk.line.open
-                                                GlossLineRow(chunk.line, open, onLinkTap = handleCrossRef) { openFolds[id] = !open }
+                                                GlossLineRow(chunk.line, open, onLinkTap = handleCrossRef) {
+                                                    openFolds[id] = !open
+                                                    foldVersion++
+                                                }
                                             }
                                         }
                                     }

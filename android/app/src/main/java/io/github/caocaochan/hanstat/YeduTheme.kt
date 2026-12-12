@@ -48,7 +48,10 @@ internal data class YeduPalette(
     val green: Color = if (dark) Color(0xFFA6E3A1) else Color(0xFF327526),
     /** A reader theme's word-status colours (unseen, new, learning, young, mature), if it has its own. */
     val words: List<Color>? = null,
+    /** Body text ink colour in the reader viewport when distinct from UI [text]. */
+    val ink: Color? = null,
 ) {
+    val bodyInk: Color get() = ink ?: text
     val wordColors: List<Color> get() = words ?: listOf(red, accent, yellow, teal, green)
 
     // Latte's Blue and Teal work for icons and graphics. Use Text for small labels.

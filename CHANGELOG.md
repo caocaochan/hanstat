@@ -1,5 +1,33 @@
 # Changelog
 
+## [2026.12.12.01] - 2026-12-12
+
+### Added
+
+- **Automatic startup update check toggle (Desktop).** Added a **Check for updates automatically on launch** switch under **Settings → About & updates** backed by `update.json` (`auto_update`).
+- **Quick-add Anki toggle on mobile (Android standard & e-reader).** Exposed the **Quick-add from dictionary popup** preference per language profile in **Settings → Anki**.
+
+### Improved
+
+- **Stable Library analysis cache across unrelated releases (Desktop).** Switched `build.rs` fingerprinting from an exclusion denylist to explicit source allowlists and resolved `Cargo.lock` dependency-closure hashing for `hanstat-analysis` and `hanstat-reading-core`, preventing UI, sync, TTS, catalogue, settings, or unrelated crate updates from invalidating users' existing Library caches.
+
+### Fixed
+
+- **Desktop settings persistence, split-brain & dead-control fixes (Desktop).**
+  - Preserved live `tts` configuration when `ReaderPrefs::save()` writes `reader.json` so typography/theme/layout edits no longer overwrite session TTS changes, and eliminated the `YeduApp`/`YeduStore` `plan_settings` split-brain so Reading Path settings apply immediately when marking books read and no longer clobber `left_out` toggles.
+  - Wired **System** theme to follow live OS light/dark appearance, implemented **Auto-shuffle mascot design** (on launch and timed intervals) with clamped night hours, honored **Override automatic Chinese/Korean reading speed** (`cpm_by_hand`/`ko_cpm_by_hand`) consistently across Home, Library, Overview, Reader, and exports, removed the dead VSync toggle, and fixed CJK sans-serif font rendering for Quote Card PNG exports.
+  - Persisted **Reduced motion**, **Chinese segmenter**, **Settings → Reader → Word-status underlines**, **TTS playback speed pills** (with accurate speed labels and unified `0.5×–2.0×` range), **Toolbar dark/light Reader theme sync**, **Match Traditional ↔ Simplified** reload, **DuChinese** catalogue toggles and custom folder path, and **Qwen3-TTS style prompt** population across language slots.
+- **Desktop Reader, Dictionary Popup, TTS, Library & Sync fixes (Desktop).**
+  - Fixed `LookupModifier::None` (hover-only lookup) blocking VN click-to-advance, text selection, TTS jump, and child-popup clicks; prevented disabled buttons from firing clicks; fixed `Escape` on nested popups and Reader theme switches to re-render `DictPopupOverlay`; replaced direct `active_lookup = None` resets with `close_all_popups()` so TTS never stays popup-paused.
+  - Fixed AnkiConnect **Test connection** to honor custom URL/API key, populated `{frequencies}`, `{frequency-harmonic-rank}`, `{single-frequency-*}`, `{glossary-first}`/`{main-definition}`, collapsed-dictionary glosses, and exact surrounding sentences for Anki cards.
+  - Synced TTS language slot when opening Korean books, removed `duchinese.traditional` bleed into non-DuChinese TTS, cleared stale fetched Azure voices on slot switch, fixed split-paragraph & VN TTS sentence highlights, and added TTS auto-follow across Single Page, Two-Page Spread, Continuous Scroll, and Vertical layouts.
+  - Fixed Continuous Scroll progress/saved position/`Space`/`PageDown`/`PageUp` scrolling, Vertical dynamic page counts/margins/line-height, `paragraph_spacing` pagination & `page_width` support, VN nav arrows/margins/wheel-up, layout-switch position preservation with even spread alignment, `End of Book` banner in all layouts, `Ctrl+F` `Enter`/`Shift+Enter` search stepping, `T`/`Q` visible-paragraph targeting, modal shortcut guards, and character-only daily goals in the Reader footer/stats popover.
+  - Fixed `+ Known` language targeting in Book/Vocab views, Book **Sections → Read** chapter mapping, Library filter cache invalidation/empty-filter drawers/language-switch selection clearing/Korean unit labels/invalid-cell validation, JJWXC rebuild rekeying (history, custom columns, and LastingTales links), catalogue open/import Reader cleanup, Vocabulary Anki auto-load & full known-state filtering, per-book `book_inputs` overrides in Reader, post-data-folder-move font rescanning, and LAN/Dropbox sync fixes (all 9 LAN Settings flags, Korean deletion tombstones, LAN conflict display/preservation, custom theme export, and atomic Dropbox disconnect).
+- **Android Reader, Visual Novel, E-Ink, Read Aloud & Stats fixes (Android standard & e-reader).**
+  - Fixed Visual Novel bottom-bar navigation/progress, keyboard & E-Ink hardware page-turn keys, Peek `"Read here"`, Bookmarks, and blank-tap chrome toggle; fixed Vertical-RL horizontal swipe direction and eliminated double-inverted Vertical VN E-Ink tap zones.
+  - Synced live Read Aloud speed between the Reader sheet, Settings, and ExoPlayer (with unified `0.50×–2.50×` range); fixed E-Ink **Grayscale images** so it can be toggled off on E-Reader builds; fixed E-Ink hardware key swap/disable precedence over default D-Pad shortcuts; wired Custom Reader Theme **UI text**, **Lookup highlight**, and **Search match** swatches; synced `defaultVertical`, Settings → Reader defaults, synced `dailyGoalMinutes` (including `0`/Off), and live `measuredCpmZh`/`measuredCpmKo` refreshes; fixed Traditional Chinese `"System default"` font reset when legacy keys exist.
+  - Fixed deferred dictionary fold collapse/re-expand, Saved Passages → Create Anki card chapter/cloze extraction, Peek `"Read here"` multi-hop link clearing & flush, multiple bookmarks per chapter in Continuous Scroll, LAN Sync Review preference persistence, IPA/Korean frequency dictionary filtering in Anki & Popup settings, Mark-as-Read `"Clear"` dates, Activity All-Time race/`goalListening`/`goalForDay`/`speedAudio`/deleted-book gating/TalkBack units/`"Open in Reader"` routing/`CharactersOverTime` language key, Collection `"Finished"`/`"In progress"` `imported.read` accounting, one-shot `updateToInstall` handoff, E-Reader UI guards, mascot cheer exit animation, Book Audio book-ID selection & clickable voice profiles, custom column delete confirmation, and immediate sync notifications.
+
 ## [2026.12.12.00] - 2026-12-12
 
 ### Added

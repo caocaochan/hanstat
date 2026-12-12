@@ -47,6 +47,10 @@ pub struct Settings {
     pub chinese_ui_font: Option<String>,
     /// Show the mascot (the app's `mascot` module).
     pub mascot: bool,
+    /// Reduce UI motion/animations (replace slide & spring transitions with calm crossfades).
+    pub reduce_motion: bool,
+    /// Default Chinese segmenter (`"auto"`, `"ltp"`, or `"jieba"`).
+    pub default_segmenter: String,
     /// Which mascot design is shown.
     pub mascot_design: MascotDesign,
     /// Switch between all the mascots at random, instead of always showing
@@ -234,6 +238,8 @@ impl Default for Settings {
             ui_text: 1.0,
             chinese_ui_font: None,
             mascot: true,
+            reduce_motion: false,
+            default_segmenter: "auto".to_owned(),
             mascot_design: MascotDesign::Design1,
             mascot_shuffle: false,
             mascot_shuffle_every: 0,
@@ -343,6 +349,42 @@ impl Settings {
         } else {
             self.book_inputs.insert(id.to_owned(), options);
         }
+    }
+
+    /// Effective reading speed in chars/syllables per minute: uses the user's
+    /// manual override when `cpm_by_hand` / `ko_cpm_by_hand` is enabled, or
+    /// prefers `measured` (from reader sessions) when available otherwise.
+    pub fn effective_cpm(&self, korean: bool, measured: Option<f64>) -> f64 {
+        let (manual, by_hand) = if korean {
+            (self.ko_cpm, self.ko_cpm_by_hand)
+        } else {
+            (self.cpm, self.cpm_by_hand)
+        };
+        if by_hand {
+            manual.max(40.0) as f64
+        } else {
+            measured
+                .filter(|v| v.is_finite() && *v >= 40.0)
+                .unwrap_or_else(|| manual.max(40.0) as f64)
+        }
+    }
+
+    /// Parse [`Settings::default_segmenter`] into a [`crate::segment::SegmenterKind`].
+    pub fn segmenter_kind(&self) -> crate::segment::SegmenterKind {
+        match self.default_segmenter.to_ascii_lowercase().as_str() {
+            "ltp" => crate::segment::SegmenterKind::Ltp,
+            "jieba" => crate::segment::SegmenterKind::Jieba,
+            _ => crate::segment::SegmenterKind::Auto,
+        }
+    }
+
+    pub fn set_segmenter_kind(&mut self, kind: crate::segment::SegmenterKind) {
+        self.default_segmenter = match kind {
+            crate::segment::SegmenterKind::Auto | crate::segment::SegmenterKind::Kiwi => "auto",
+            crate::segment::SegmenterKind::Ltp => "ltp",
+            crate::segment::SegmenterKind::Jieba => "jieba",
+        }
+        .to_owned();
     }
 
     pub fn save(&self) -> Result<(), String> {

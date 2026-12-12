@@ -1095,8 +1095,20 @@ impl ReaderPrefs {
 
     pub fn save(&self) {
         let p = Self::path();
-        if let Ok(json) = serde_json::to_vec_pretty(self) {
-            let _ = hanstat::saver::write(&p, json);
+        if let Ok(mut value) = serde_json::to_value(self) {
+            // Preserve the live `"tts"` section saved independently by `TtsConfig::save()`
+            // so saving Reader prefs never clobbers TTS changes made during the session.
+            if let Some(out_obj) = value.as_object_mut()
+                && let Ok(existing_bytes) = hanstat::saver::read(&p)
+                && let Ok(serde_json::Value::Object(existing_obj)) =
+                    serde_json::from_slice::<serde_json::Value>(&existing_bytes)
+                && let Some(tts) = existing_obj.get("tts")
+            {
+                out_obj.insert("tts".to_owned(), tts.clone());
+            }
+            if let Ok(json) = serde_json::to_vec_pretty(&value) {
+                let _ = hanstat::saver::write(&p, json);
+            }
         }
     }
 
@@ -1265,9 +1277,12 @@ pub fn paginate_chapter(
     content_h: f32,
     font_size: f32,
     line_height_mult: f32,
+    paragraph_spacing: Option<f32>,
 ) -> Vec<PageSlice> {
     let line_h = (font_size * line_height_mult).max(16.0);
-    let para_gap = (font_size * 0.65).clamp(10.0, 20.0);
+    let para_gap = paragraph_spacing
+        .unwrap_or_else(|| (font_size * 0.65).clamp(10.0, 20.0))
+        .clamp(0.0, 64.0);
     let usable_h = content_h.max(line_h * 4.0);
     let usable_w = content_w.max(220.0);
 
@@ -1573,7 +1588,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
         };
-        let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75);
+        let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75, None);
         assert!(
             pages.len() >= 2,
             "expected multiple pages, got {}",
@@ -1605,7 +1620,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
         };
-        let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75);
+        let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75, None);
         assert_eq!(pages.len(), 1);
         assert!(
             !pages[0]
@@ -1698,7 +1713,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
         };
-        let pages = paginate_chapter(&ch, false, 480.0, 320.0, 20.0, 1.75);
+        let pages = paginate_chapter(&ch, false, 480.0, 320.0, 20.0, 1.75, None);
         assert!(pages.len() >= 2);
         // Every paginated slice must match its exact byte offset in the original paragraph
         for page in &pages {

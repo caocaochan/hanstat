@@ -183,7 +183,6 @@ internal object ReadAloudEngine {
     private var nativeCurrentAudioPath: String? = null
     private var nativeTickerJob: Job? = null
     private var activeConfig: ReadAloudConfig = ReadAloudConfig()
-    private var preferredProfileId: String? = null
     private var loadJob: Job? = null
     private var prefetchJob: Job? = null
     private var onChapterFinished: ((Int) -> Unit)? = null
@@ -283,7 +282,6 @@ internal object ReadAloudEngine {
         nativeSourceLabel = ""
         nativeCurrentAudioPath = null
         nativeTickerJob?.cancel()
-        preferredProfileId = preferredProfile
         onChapterFinished = onChapterEnd
         pausedByLookup = false
         pausedByGoalSound = false
@@ -792,6 +790,20 @@ internal object ReadAloudEngine {
             return
         }
         playSentenceAt(prev, autoPlay = cur.playing || cur.loading)
+    }
+
+    fun updateConfig(config: ReadAloudConfig) {
+        activeConfig = config
+        if (_state.value.active) {
+            val nextSpeed = currentBookSpeed()
+            player?.playbackParameters = PlaybackParameters(nextSpeed)
+            if (_state.value.speed != nextSpeed) {
+                _state.value = _state.value.copy(speed = nextSpeed)
+            }
+            if (!config.pauseOnLookup && pausedByLookup) {
+                pausedByLookup = false
+            }
+        }
     }
 
     fun setSpeed(speed: Float) {

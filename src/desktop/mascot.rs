@@ -250,7 +250,7 @@ pub fn add_custom_line_blocking(
     text: String,
     synthesize: bool,
     tts_cfg: &crate::tts_engine::TtsConfig,
-) -> Result<CustomMascotLine, String> {
+) -> Result<(CustomMascotLine, Option<String>), String> {
     let text = text.trim().to_owned();
     if text.is_empty() {
         return Err("Enter a line for the mascot first.".to_owned());
@@ -265,6 +265,8 @@ pub fn add_custom_line_blocking(
     let mut voice = "silent".to_owned();
     let mut voice_label = "Text bubble only".to_owned();
     let mut secs = 0.0_f64;
+
+    let mut synth_warn: Option<String> = None;
 
     if synthesize {
         let pcm_res: Result<(Vec<i16>, String, String), String> = match tts_cfg.source {
@@ -320,16 +322,22 @@ pub fn add_custom_line_blocking(
             }
         };
 
-        if let Ok((pcm, v_id, v_lbl)) = pcm_res
-            && !pcm.is_empty()
-        {
-            secs = pcm.len() as f64 / f64::from(hanstat::tts_core::opus::RATE);
-            let ogg = hanstat::tts_core::opus::encode(&pcm)?;
-            let dir = hanstat::models::app_dir().join("mascot-lines");
-            let _ = std::fs::create_dir_all(&dir);
-            hanstat::saver::write(&dir.join(format!("{id}.opus")), ogg)?;
-            voice = v_id;
-            voice_label = v_lbl;
+        match pcm_res {
+            Ok((pcm, v_id, v_lbl)) if !pcm.is_empty() => {
+                secs = pcm.len() as f64 / f64::from(hanstat::tts_core::opus::RATE);
+                let ogg = hanstat::tts_core::opus::encode(&pcm)?;
+                let dir = hanstat::models::app_dir().join("mascot-lines");
+                let _ = std::fs::create_dir_all(&dir);
+                hanstat::saver::write(&dir.join(format!("{id}.opus")), ogg)?;
+                voice = v_id;
+                voice_label = v_lbl;
+            }
+            Ok(_) => {
+                synth_warn = Some("TTS returned empty audio".to_owned());
+            }
+            Err(e) => {
+                synth_warn = Some(e);
+            }
         }
     }
 
@@ -344,7 +352,7 @@ pub fn add_custom_line_blocking(
     let mut lines = load_custom_lines();
     lines.insert(0, line.clone());
     save_custom_lines(&lines)?;
-    Ok(line)
+    Ok((line, synth_warn))
 }
 
 pub fn delete_custom_line(id: &str) -> Result<(), String> {
@@ -607,14 +615,29 @@ pub fn is_night_now(s: &Settings) -> bool {
         c.set(Some((now_inst, m)));
         m
     });
-    let start = s.mascot_night;
-    let end = s.mascot_night_end;
+    let start = s.night_start();
+    let end = s.night_end();
     if start == end {
         true
     } else if start < end {
         mins >= start && mins < end
     } else {
         mins >= start || mins < end
+    }
+}
+
+/// Pick a random [`MascotDesign`] different from `current` for auto-shuffle.
+pub fn pick_shuffled_design(current: MascotDesign) -> MascotDesign {
+    let all = MascotDesign::ALL;
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as usize ^ (d.as_secs() as usize))
+        .unwrap_or(1);
+    let idx = seed % all.len();
+    if all[idx] == current {
+        all[(idx + 1) % all.len()]
+    } else {
+        all[idx]
     }
 }
 

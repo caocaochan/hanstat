@@ -99,52 +99,6 @@ internal fun List<ReaderSentence>.near(position: ReaderPosition): Int {
 }
 
 @Composable
-internal fun VisualNovelCard(
-    sentence: ReaderSentence,
-    chapter: String,
-    index: Int,
-    count: Int,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onBacklog: () -> Unit,
-    onContinue: () -> Unit,
-) {
-    val p = LocalYedu.current
-    SectionHeading("Visual Novel", "Backlog", onBacklog)
-    Column(
-        Modifier.fillMaxWidth().background(p.crust, RoundedCornerShape(16.dp)).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text(chapter, color = p.muted, style = MaterialTheme.typography.labelLarge)
-        Text(
-            sentence.text,
-            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif),
-        )
-        Text("Card ${index + 1} of $count", color = p.muted, style = MaterialTheme.typography.bodySmall)
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = onPrevious, enabled = index > 0) { Text("Previous card") }
-        TextButton(onClick = onNext, enabled = index + 1 < count) { Text("Next card") }
-    }
-    Button(onClick = onContinue) { Text("Read here") }
-}
-
-@Composable
-internal fun NovelBacklog(
-    book: LibraryBook,
-    cards: List<ReaderSentence>,
-    history: IntArray,
-    onBack: () -> Unit,
-    onOpen: (Int) -> Unit,
-) {
-    SectionHeading("Backlog", "Back", onBack)
-    history.reversed().forEach { index ->
-        val line = cards.getOrNull(index) ?: return@forEach
-        ActionRow(line.text, book.chapters[line.position.chapter].title) { onOpen(index) }
-    }
-}
-
-@Composable
 internal fun ReadAloudPreview(
     sentence: ReaderSentence,
     speed: Float,

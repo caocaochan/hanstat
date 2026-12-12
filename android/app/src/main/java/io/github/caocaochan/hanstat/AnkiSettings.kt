@@ -231,12 +231,19 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
     ) { on ->
         offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(checkAllModels = on) } }
     }
+    AnalysisCheckRow(
+        "Quick-add from dictionary popup",
+        "Tap + in the popup to create a card directly using this template (long-press to edit fields)",
+        profile.quickAdd,
+    ) { on ->
+        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(quickAdd = on) } }
+    }
 
     markerTargetField?.let { targetField ->
         val selectedModel = anki.models.firstOrNull { it.id == profile.modelId }
             ?: anki.models.firstOrNull { it.name == profile.modelName }
         val freqMarkers = offlineLibrary.dictionaries
-            .filter { it.freqCount > 0 }
+            .filter { it.freqCount > 0 && !it.isPronunciationDict }
             .map { dict ->
                 val slug = ankiFreqMarkerName(dict.title)
                 AnkiMarkerInfo("{single-frequency-$slug}", "Rank from ${dict.title} (empty if unranked)")

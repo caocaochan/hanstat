@@ -128,6 +128,7 @@ fn main() -> std::process::ExitCode {
                 window.set_window_title("夜读");
                 let app_entity = cx.new(|cx| {
                     let mut app = YeduApp::new(initial_route, cx);
+                    app.sync_system_appearance(window);
                     app.focus_handle.focus(window);
                     app.attach_window_observers(window, saved.maximized, cx);
                     app
@@ -149,6 +150,12 @@ fn main() -> std::process::ExitCode {
                         app.tts.stop();
                         app.save_reading_position();
                         app.flush_reading_session();
+                        if app.route == Route::Reader
+                            && let Some(b) = &app.store.open_book
+                        {
+                            let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
+                            app.lt_on_reader_close(&bid, sp);
+                        }
                     });
                     hanstat::reading_stats::flush();
                     hanstat::saver::flush();
@@ -163,6 +170,12 @@ fn main() -> std::process::ExitCode {
                         app.tts.stop();
                         app.save_reading_position();
                         app.flush_reading_session();
+                        if app.route == Route::Reader
+                            && let Some(b) = &app.store.open_book
+                        {
+                            let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
+                            app.lt_on_reader_close(&bid, sp);
+                        }
                     });
                     hanstat::reading_stats::flush();
                     hanstat::saver::flush();

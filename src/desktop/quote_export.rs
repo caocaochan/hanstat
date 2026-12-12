@@ -5,7 +5,7 @@
 
 pub use crate::book_report_export::{BookReportData, save_book_report_png};
 use crate::theme::ReaderTheme;
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use ab_glyph::{Font, FontArc, FontRef, GlyphId, PxScale, ScaleFont};
 use gpui::RenderImage;
 use image::{Frame, Rgba, RgbaImage};
 use std::path::Path;
@@ -23,6 +23,94 @@ fn inter_reg() -> &'static FontRef<'static> {
     F.get_or_init(|| {
         FontRef::try_from_slice(crate::icons::INTER_REGULAR).expect("bundled Inter Regular")
     })
+}
+
+/// Optional on-demand CJK sans-serif font loaded from standard system font paths
+/// so the Quote Card `Sans` font toggle visibly switches Chinese & Korean typography.
+fn cjk_sans() -> Option<&'static FontArc> {
+    static F: OnceLock<Option<FontArc>> = OnceLock::new();
+    F.get_or_init(|| {
+        let candidates: &[&str] = &[
+            // Windows
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\msjh.ttc",
+            r"C:\Windows\Fonts\malgun.ttf",
+            r"C:\Windows\Fonts\simhei.ttf",
+            // macOS
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+            // Linux
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        ];
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path)
+                && let Ok(font) = FontArc::try_from_vec(bytes)
+                && font.glyph_id('中') != GlyphId(0)
+            {
+                return Some(font);
+            }
+        }
+        None
+    })
+    .as_ref()
+}
+
+fn draw_text_font<F: Font>(
+    img: &mut RgbaImage,
+    font: &F,
+    scale_px: f32,
+    x: f32,
+    y_baseline: f32,
+    text: &str,
+    col: Rgba<u8>,
+) -> f32 {
+    let scale = PxScale::from(scale_px);
+    let scaled = font.as_scaled(scale);
+    let mut caret = x;
+    let mut prev = None;
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+
+    for ch in text.chars() {
+        let gid = font.glyph_id(ch);
+        if let Some(p) = prev {
+            caret += scaled.kern(p, gid);
+        }
+        prev = Some(gid);
+        let glyph = gid.with_scale_and_position(scale, ab_glyph::point(caret, y_baseline));
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|gx, gy, cov| {
+                let px = bounds.min.x.floor() as i32 + gx as i32;
+                let py = bounds.min.y.floor() as i32 + gy as i32;
+                if px >= 0 && px < iw && py >= 0 && py < ih {
+                    blend_px(img.get_pixel_mut(px as u32, py as u32), col, cov);
+                }
+            });
+        }
+        caret += scaled.h_advance(gid);
+    }
+    caret - x
+}
+
+fn measure_text_font<F: Font>(font: &F, scale_px: f32, text: &str) -> f32 {
+    let scale = PxScale::from(scale_px);
+    let scaled = font.as_scaled(scale);
+    let mut caret = 0.0f32;
+    let mut prev = None;
+    for ch in text.chars() {
+        let gid = font.glyph_id(ch);
+        if let Some(p) = prev {
+            caret += scaled.kern(p, gid);
+        }
+        prev = Some(gid);
+        caret += scaled.h_advance(gid);
+    }
+    caret
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,14 +228,14 @@ fn measure_text(font: &FontRef<'static>, scale_px: f32, text: &str) -> f32 {
     w
 }
 
-fn wrap_text(font: &FontRef<'static>, scale_px: f32, text: &str, max_w: f32) -> Vec<String> {
+fn wrap_text_with<F: Fn(&str) -> f32>(measure: F, text: &str, max_w: f32) -> Vec<String> {
     let mut lines = Vec::new();
     for para in text.lines() {
         let mut cur = String::new();
         for ch in para.chars() {
             let mut next = cur.clone();
             next.push(ch);
-            if !cur.is_empty() && measure_text(font, scale_px, &next) > max_w {
+            if !cur.is_empty() && measure(&next) > max_w {
                 lines.push(cur);
                 cur = ch.to_string();
             } else {
@@ -162,6 +250,40 @@ fn wrap_text(font: &FontRef<'static>, scale_px: f32, text: &str, max_w: f32) -> 
         lines.push(String::new());
     }
     lines
+}
+
+#[derive(Clone, Copy)]
+enum QuoteBodyFont {
+    Ref(&'static FontRef<'static>),
+    Arc(&'static FontArc),
+}
+
+impl QuoteBodyFont {
+    fn measure(self, scale_px: f32, text: &str) -> f32 {
+        match self {
+            Self::Ref(f) => measure_text(f, scale_px, text),
+            Self::Arc(f) => measure_text_font(f, scale_px, text),
+        }
+    }
+
+    fn draw(
+        self,
+        img: &mut RgbaImage,
+        scale_px: f32,
+        x: f32,
+        y: f32,
+        text: &str,
+        col: Rgba<u8>,
+    ) -> f32 {
+        match self {
+            Self::Ref(f) => draw_text(img, f, scale_px, x, y, text, col),
+            Self::Arc(f) => draw_text_font(img, f, scale_px, x, y, text, col),
+        }
+    }
+
+    fn wrap(self, scale_px: f32, text: &str, max_w: f32) -> Vec<String> {
+        wrap_text_with(|s| self.measure(scale_px, s), text, max_w)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -257,10 +379,16 @@ pub fn render_quote_card_rgba(
     );
 
     let wk = wenkai();
-    let body_font = if opts.use_sans && quote.is_ascii() {
-        inter_reg()
+    let body_font = if opts.use_sans {
+        if quote.is_ascii() {
+            QuoteBodyFont::Ref(inter_reg())
+        } else if let Some(sans) = cjk_sans() {
+            QuoteBodyFont::Arc(sans)
+        } else {
+            QuoteBodyFont::Ref(wk)
+        }
     } else {
-        wk
+        QuoteBodyFont::Ref(wk)
     };
     let ink = hex_rgba(rth.ink, 255);
     let text_margin = pad as f32 + 64.0;
@@ -303,10 +431,10 @@ pub fn render_quote_card_rgba(
             let cx = right_start - ci as f32 * col_step;
             for (ri, &ch) in col.iter().enumerate() {
                 let s = ch.to_string();
-                let cw = measure_text(body_font, font_px, &s);
+                let cw = body_font.measure(font_px, &s);
                 let x = cx + ((font_px - cw) * 0.5).max(0.0);
                 let y = top_y + (ri as f32 + 1.0) * char_step;
-                draw_text(&mut img, body_font, font_px, x, y, &s, ink);
+                body_font.draw(&mut img, font_px, x, y, &s, ink);
             }
         }
 
@@ -409,11 +537,11 @@ pub fn render_quote_card_rgba(
         }
     };
 
-    let mut lines = wrap_text(body_font, font_px, quote, max_text_w);
+    let mut lines = body_font.wrap(font_px, quote, max_text_w);
     let max_lines = ((h as f32 - pad as f32 * 2.0 - 250.0) / (font_px * 1.65)).max(4.0) as usize;
     if lines.len() > max_lines {
         font_px = (font_px * 0.82).max(22.0);
-        lines = wrap_text(body_font, font_px, quote, max_text_w);
+        lines = body_font.wrap(font_px, quote, max_text_w);
         lines.truncate(max_lines + 2);
     }
 
@@ -435,9 +563,8 @@ pub fn render_quote_card_rgba(
     );
 
     for (i, line) in lines.iter().enumerate() {
-        draw_text(
+        body_font.draw(
             &mut img,
-            body_font,
             font_px,
             text_margin,
             start_y + i as f32 * line_h,

@@ -378,7 +378,7 @@ fn render_hero_card(
                                         th.dark,
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some((t, st)) = this.store.toggle_book_read(&book_id_mark) {
+                                        if let Some((t, st)) = this.toggle_book_read(&book_id_mark) {
                                             this.trigger_library_recompute(cx);
                                             this.push_toast(
                                                 if st {

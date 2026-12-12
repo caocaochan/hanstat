@@ -286,6 +286,10 @@ private val IntMapSaver = listSaver<HashMap<Int, Int>, Int>(
 @Stable
 private data class ReaderBottomBarConfig(
     val isContinuous: Boolean,
+    val isVisualNovel: Boolean,
+    val vnSlideIndex: Int,
+    val vnSlideCount: Int,
+    val vnEndOffset: Int,
     val chapterIndex: Int,
     val chapterCount: Int,
     val chapterIndicator: String?,
@@ -303,7 +307,7 @@ private data class ReaderBottomBarConfig(
 
 private enum class ReaderPanel {
     Contents, Find, Appearance, Actions, Selection, Lookup, SavedItems, SavedItem, Note, RemoveSavedItem, Quote,
-    Novel, Backlog, VnSettings, VnBacklog, Playback, Translation, Session, Theme, Fonts, VocabularyHighlights, Anki,
+    VnSettings, VnBacklog, Playback, Translation, Session, Theme, Fonts, VocabularyHighlights, Anki,
 }
 private val PositionSaver = listSaver<ReaderPosition?, Int>(
     save = { it?.let { listOf(it.chapter, it.offset) } ?: emptyList() },
@@ -371,6 +375,7 @@ internal fun ReaderScreen(
     onSelectVoiceProfile: (String?) -> Unit = {},
     preferNativeAudio: Boolean = true,
     initialReadAloudSpeed: Float = 1.0f,
+    onReadAloudSpeed: (Float) -> Unit = {},
     isBookRead: Boolean = false,
     onMarkBookRead: (() -> Unit)? = null,
     lastingTalesSummary: String? = null,
@@ -462,6 +467,7 @@ internal fun ReaderScreen(
     var cardGroup by remember { mutableStateOf<DictionaryLookupGroup?>(null) }
     var cardTypedReading by rememberSaveable { mutableStateOf("") }
     var cardTypedDef by rememberSaveable { mutableStateOf("") }
+    var cardChapterSpine by rememberSaveable { mutableIntStateOf(0) }
     var cardReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
     var selectedText by rememberSaveable { mutableStateOf("") }
     var selectionPosition by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
@@ -482,8 +488,6 @@ internal fun ReaderScreen(
     var pendingContents by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var contentsError by remember { mutableStateOf<String?>(null) }
     var modeLocation by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
-    var novelIndex by rememberSaveable { mutableIntStateOf(-1) }
-    var novelHistory by rememberSaveable { mutableStateOf(intArrayOf()) }
     var playbackIndex by rememberSaveable { mutableIntStateOf(-1) }
     var playbackStarted by rememberSaveable { mutableStateOf(false) }
     var playing by rememberSaveable { mutableStateOf(false) }
@@ -726,6 +730,7 @@ internal fun ReaderScreen(
         }
     }
     val viewportController = remember { ReaderViewportController() }
+    val vnController = remember { VnViewportController() }
     val syncViewportLookupOverlay: () -> Unit = remember(viewportController, lookupState, currentChapterIndexRef) {
         {
             viewportController.setLookupOverlay(
@@ -769,8 +774,27 @@ internal fun ReaderScreen(
         ankiMarks = vocabAnkiMarks,
         unrevealedSpoilers = unrevealedSpoilers,
     )
+    val vnSlides = remember(entry, vnSettings.grouping, vnSettings.keepDialogue, layout.visualNovel) {
+        if (layout.visualNovel) buildVnSlides(entry, vnSettings) else emptyList()
+    }
+    var vnSlideIndex by remember(visible.chapter, vnSlides) {
+        mutableIntStateOf(vnSlides.indexForOffset(visible.offset))
+    }
+    LaunchedEffect(visible.offset, vnSlides, layout.visualNovel) {
+        if (layout.visualNovel && vnSlides.isNotEmpty()) {
+            val targetIdx = vnSlides.indexForOffset(visible.offset)
+            val cur = vnSlides.getOrNull(vnSlideIndex)
+            if (cur == null || visible.offset !in cur.utf16Start..cur.utf16End) {
+                vnSlideIndex = targetIdx
+            }
+        }
+    }
     fun currentStartOfPage(): ReaderPosition = visible.copy(
-        offset = if (isContinuous) (viewportController.currentScrollOffset() ?: liveScroll.topOffset) else (hud.page?.start ?: hud.liveOffset),
+        offset = when {
+            layout.visualNovel -> vnSlides.getOrNull(vnSlideIndex)?.utf16Start ?: visible.offset
+            isContinuous -> viewportController.currentScrollOffset() ?: liveScroll.topOffset
+            else -> hud.page?.start ?: hud.liveOffset
+        },
     )
     val match = searchHit?.takeIf { it.chapter == visible.chapter }?.offset?.let { it until it + matchLength }
     fun computePrevious(): ReaderPosition? = if (isContinuous) {
@@ -795,8 +819,8 @@ internal fun ReaderScreen(
             }
         }
     }
-    val flushPendingProgress: (Boolean) -> Unit = { immediate ->
-        if (!previewing) {
+    fun flushPendingProgress(immediate: Boolean, force: Boolean = false) {
+        if (!previewing || force) {
             if (isContinuous) {
                 val snap = viewportController.currentScrollSnapshot()
                 if (snap != null) {
@@ -887,6 +911,18 @@ internal fun ReaderScreen(
             peek = null
             savedPreviewLabel = null
         }
+        searchHit = null
+        searchHits = emptyList()
+        searchHitIndex = -1
+        query = ""
+        pendingContents = null
+        contentsError = null
+    }
+    val dismissAllPeek = {
+        stopPlayback()
+        linkBackStack = emptyList()
+        peek = null
+        savedPreviewLabel = null
         searchHit = null
         searchHits = emptyList()
         searchHitIndex = -1
@@ -1004,8 +1040,52 @@ internal fun ReaderScreen(
             move(ReaderPosition(visible.chapter - 1, Int.MAX_VALUE))
         }
     }
+    val stepVnSlide: (Int) -> Unit = { nextIdx ->
+        val target = vnSlides.getOrNull(nextIdx)
+        if (target != null) {
+            val forward = nextIdx > vnSlideIndex
+            val prevIdx = vnSlideIndex
+            val prevSlide = vnSlides.getOrNull(prevIdx)
+            val leftIllustration = prevSlide is VnSlide.Image
+            val canCount = canCountReadingChars()
+            vnSlideIndex = nextIdx
+            noteInteraction()
+            if (canCount) {
+                if (forward && prevSlide is VnSlide.Text && countedVnSlides.add(visible.chapter to prevIdx)) {
+                    hud.addForwardChars((charPrefixIndex.countBefore(prevSlide.utf16End) - charPrefixIndex.countBefore(prevSlide.utf16Start)).coerceAtLeast(0))
+                    hud.pageTurns++
+                } else if (!forward && target is VnSlide.Text && countedVnSlides.remove(visible.chapter to nextIdx)) {
+                    hud.subtractBackwardChars((charPrefixIndex.countBefore(target.utf16End) - charPrefixIndex.countBefore(target.utf16Start)).coerceAtLeast(0))
+                }
+            }
+            val newPos = ReaderPosition(visible.chapter, target.utf16Start)
+            hud.liveOffset = target.utf16Start
+            if (previewing) peek = newPos else onProgress(newPos)
+            if (!previewing) {
+                entry.source?.let { src ->
+                    val pct = (((visible.chapter + (nextIdx + 1f) / vnSlides.size.coerceAtLeast(1)) / book.chapters.size) * 100).roundToInt()
+                    onSourceProgress(SourcePosition(visible.chapter.toUInt(), src.sourceOffset(target.utf16Start)), pct, false)
+                }
+            }
+            if (forward && vnSettings.voiceOnStep && book.imported != null && target is VnSlide.Text) {
+                startLiveReadAloud(visible.chapter, target.utf16Start)
+            }
+            einkRefresh.recordTurn(einkSettings, chapterChanged = false, leftIllustration = leftIllustration, view = hostView)
+        }
+    }
     val stepViewport: (Boolean) -> Unit = { forward ->
-        if (isContinuous) {
+        if (layout.visualNovel) {
+            val handler = if (forward) vnController.stepForward else vnController.stepBackward
+            if (handler != null) {
+                handler()
+            } else if (forward) {
+                if (vnSlideIndex + 1 < vnSlides.size) stepVnSlide(vnSlideIndex + 1)
+                else if (visible.chapter < book.chapters.lastIndex) handleChapterAdvance(true)
+            } else {
+                if (vnSlideIndex > 0) stepVnSlide(vnSlideIndex - 1)
+                else if (visible.chapter > 0) handleChapterAdvance(false)
+            }
+        } else if (isContinuous) {
             noteInteraction()
             viewportController.scrollByPage(forward)
         } else {
@@ -1025,41 +1105,60 @@ internal fun ReaderScreen(
         quoteReturn = from
         panel = ReaderPanel.Quote
     }
-    val openAnkiCard: (String, String, ReaderPanel) -> Unit = { text, meaning, from ->
+    val openAnkiCard: (String, String, ReaderPanel, ReaderPosition?) -> Unit = { text, meaning, from, targetPos ->
+        val pos = targetPos ?: selectionPosition
+        val targetChapter = pos?.chapter ?: visible.chapter
         cardText = text
         cardMeaning = meaning
         cardGroup = null
         cardTypedReading = ""
         cardTypedDef = ""
-        val cloze = selectionPosition?.let { extractSurroundingCloze(entry, it.offset, text.length, text) }
-            ?: AnkiSentenceCloze(body = text)
+        cardChapterSpine = targetChapter
+        val immediateChapter = when {
+            pos == null -> null
+            pos.chapter == visible.chapter -> entry
+            native != null -> native.cachedChapter(pos.chapter)
+            else -> book.chapters.getOrNull(pos.chapter)
+        }
+        val cloze = if (pos != null && immediateChapter != null) {
+            extractSurroundingCloze(immediateChapter, pos.offset, text.length, text)
+        } else {
+            AnkiSentenceCloze(body = text)
+        }
         cardCloze = cloze
         cardSentence = cloze.full
         cardReturn = from
         onRefreshAnki()
         panel = ReaderPanel.Anki
+        if (pos != null && immediateChapter == null && native != null && pos.chapter in book.chapters.indices) {
+            lookupScope.launch {
+                val loadedChap = withContext(Dispatchers.IO) {
+                    runCatching { native.chapter(book.chapters[pos.chapter].title, pos.chapter) }.getOrNull()
+                }
+                if (loadedChap != null && panel == ReaderPanel.Anki && cardText == text && cardChapterSpine == pos.chapter) {
+                    val resolved = extractSurroundingCloze(loadedChap, pos.offset, text.length, text)
+                    cardCloze = resolved
+                    cardSentence = resolved.full
+                }
+            }
+        }
     }
     val openAnkiGroupCard: (DictionaryLookupGroup, String, String, ReaderPanel) -> Unit = { group, typedR, typedD, from ->
+        val pos = selectionPosition
         cardText = group.term
         cardMeaning = ""
         cardGroup = group
         cardTypedReading = typedR
         cardTypedDef = typedD
+        cardChapterSpine = pos?.chapter ?: visible.chapter
         val matchLen = group.matchedLength.takeIf { it > 0 } ?: group.term.length
-        val cloze = selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, group.term) }
+        val cloze = pos?.let { extractSurroundingCloze(entry, it.offset, matchLen, group.term) }
             ?: AnkiSentenceCloze(body = group.term)
         cardCloze = cloze
         cardSentence = cloze.full
         cardReturn = from
         onRefreshAnki()
         panel = ReaderPanel.Anki
-    }
-    val openNovelCard: (Int) -> Unit = { index ->
-        if (index in sentences.indices) {
-            novelIndex = index
-            if (index !in novelHistory) novelHistory = novelHistory + index
-            panel = ReaderPanel.Novel
-        }
     }
     val beginPlaybackAt: (Int) -> Unit = { index ->
         sentences.getOrNull(index)?.let { sentence ->
@@ -1084,7 +1183,6 @@ internal fun ReaderScreen(
         val ready = preparedSentences ?: return@LaunchedEffect
         val index = ready.near(location)
         when (panel) {
-            ReaderPanel.Novel -> openNovelCard(index)
             ReaderPanel.Playback -> playbackIndex = index
             ReaderPanel.Translation -> translationIndex = index
             else -> Unit
@@ -1192,13 +1290,23 @@ internal fun ReaderScreen(
     SideEffect {
         keyInput.handle = keyHandler@{ event ->
             if (panel != null || lookupState.visible) return@keyHandler false
-            val command = shortcuts.entries.firstOrNull { (_, key) -> key?.matches(event) == true }?.key
-                ?: if (einkSettings.hardwareKeysEnabled) {
-                    resolveEInkHardwareKey(event.keyCode, einkSettings.swapHardwareKeys)
-                } else {
-                    null
-                }
-                ?: return@keyHandler false
+            val modifierMask = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON
+            val noModifiers = (KeyEvent.normalizeMetaState(event.metaState) and modifierMask) == 0
+            val customCommand = shortcuts.entries.firstOrNull { (cmd, key) ->
+                key != null && key != cmd.default && key.matches(event)
+            }?.key
+            val hardwareCommand = if (einkSettings.hardwareKeysEnabled && noModifiers) {
+                resolveEInkHardwareKey(event.keyCode, einkSettings.swapHardwareKeys)
+            } else {
+                null
+            }
+            val defaultCommand = shortcuts.entries.firstOrNull { (cmd, key) ->
+                key != null && key == cmd.default && key.matches(event)
+            }?.key?.takeUnless {
+                BuildConfig.EREADER_BUILD && !einkSettings.hardwareKeysEnabled &&
+                    (it == ReaderCommand.Previous || it == ReaderCommand.Next)
+            }
+            val command = customCommand ?: hardwareCommand ?: defaultCommand ?: return@keyHandler false
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 when (command) {
                     ReaderCommand.Previous -> stepViewport(false)
@@ -1230,6 +1338,10 @@ internal fun ReaderScreen(
         ?: if (koreanBook) 250 else 300
     val bottomBarConfig = ReaderBottomBarConfig(
         isContinuous = isContinuous,
+        isVisualNovel = layout.visualNovel,
+        vnSlideIndex = vnSlideIndex.coerceIn(0, (vnSlides.size - 1).coerceAtLeast(0)),
+        vnSlideCount = vnSlides.size,
+        vnEndOffset = vnSlides.getOrNull(vnSlideIndex)?.utf16End ?: 0,
         chapterIndex = visible.chapter,
         chapterCount = book.chapters.size,
         chapterIndicator = chapterIndicator,
@@ -1335,16 +1447,23 @@ internal fun ReaderScreen(
                             }
                             TextButton(onClick = clearPeek) { Text("Back to place") }
                             TextButton(
-                                enabled = hud.page != null,
+                                enabled = (layout.visualNovel && isPageReady) || hud.page != null,
                                 onClick = {
-                                    val target = if (isContinuous) currentStartOfPage() else visible.copy(offset = hud.liveOffset)
+                                    val target = currentStartOfPage()
                                     if (isContinuous) {
                                         scrollHighWater[target.chapter] = maxOf(scrollHighWater[target.chapter] ?: 0, target.offset)
                                     }
-                                    hud.page?.let(saveMeasured)
-                                    flushPendingProgress(true)
+                                    if (layout.visualNovel) {
+                                        entry.source?.let { src ->
+                                            val pct = (((target.chapter + (vnSlideIndex + 1f) / vnSlides.size.coerceAtLeast(1)) / book.chapters.size) * 100).roundToInt()
+                                            onSourceProgress(SourcePosition(target.chapter.toUInt(), src.sourceOffset(target.offset)), pct, true)
+                                        }
+                                    } else {
+                                        hud.page?.let(saveMeasured)
+                                    }
+                                    dismissAllPeek()
                                     onProgress(target)
-                                    clearPeek()
+                                    flushPendingProgress(true, force = true)
                                 },
                             ) { Text("Read here") }
                         }
@@ -1356,6 +1475,11 @@ internal fun ReaderScreen(
                     val targetOffset = liveAudio.utf16Start
                     if (visible.chapter != targetSpine) {
                         move(ReaderPosition(targetSpine, targetOffset))
+                    } else if (layout.visualNovel) {
+                        val curSlide = vnSlides.getOrNull(vnSlideIndex)
+                        if (curSlide == null || targetOffset !in curSlide.utf16Start..curSlide.utf16End) {
+                            move(ReaderPosition(targetSpine, targetOffset))
+                        }
                     } else if (!isContinuous) {
                         val currentPage = hud.page
                         val pageEnd = currentPage?.next ?: Int.MAX_VALUE
@@ -1460,21 +1584,6 @@ internal fun ReaderScreen(
                         panel = ReaderPanel.Selection
                     }
                 }
-                val vnSlides = remember(entry, vnSettings.grouping, vnSettings.keepDialogue, layout.visualNovel) {
-                    if (layout.visualNovel) buildVnSlides(entry, vnSettings) else emptyList()
-                }
-                var vnSlideIndex by remember(visible.chapter, vnSlides) {
-                    mutableIntStateOf(vnSlides.indexForOffset(visible.offset))
-                }
-                LaunchedEffect(visible.offset, vnSlides) {
-                    if (layout.visualNovel && vnSlides.isNotEmpty()) {
-                        val targetIdx = vnSlides.indexForOffset(visible.offset)
-                        val cur = vnSlides.getOrNull(vnSlideIndex)
-                        if (cur == null || visible.offset !in cur.utf16Start..cur.utf16End) {
-                            vnSlideIndex = targetIdx
-                        }
-                    }
-                }
                 if (layout.visualNovel) {
                     VisualNovelViewport(
                         language = book.language,
@@ -1500,34 +1609,7 @@ internal fun ReaderScreen(
                         hasNextChapter = visible.chapter < book.chapters.lastIndex,
                         isBookRead = isBookRead,
                         onMarkBookRead = onMarkBookRead,
-                        onStepSlide = { nextIdx ->
-                            val target = vnSlides.getOrNull(nextIdx) ?: return@VisualNovelViewport
-                            val forward = nextIdx > vnSlideIndex
-                            val prevIdx = vnSlideIndex
-                            val prevSlide = vnSlides.getOrNull(prevIdx)
-                            val canCount = canCountReadingChars()
-                            vnSlideIndex = nextIdx
-                            noteInteraction()
-                            if (canCount) {
-                                if (forward && prevSlide is VnSlide.Text && countedVnSlides.add(visible.chapter to prevIdx)) {
-                                    hud.addForwardChars((charPrefixIndex.countBefore(prevSlide.utf16End) - charPrefixIndex.countBefore(prevSlide.utf16Start)).coerceAtLeast(0))
-                                    hud.pageTurns++
-                                } else if (!forward && target is VnSlide.Text && countedVnSlides.remove(visible.chapter to nextIdx)) {
-                                    hud.subtractBackwardChars((charPrefixIndex.countBefore(target.utf16End) - charPrefixIndex.countBefore(target.utf16Start)).coerceAtLeast(0))
-                                }
-                            }
-                            val newPos = ReaderPosition(visible.chapter, target.utf16Start)
-                            if (previewing) peek = newPos else onProgress(newPos)
-                            if (!previewing) {
-                                entry.source?.let { src ->
-                                    val pct = (((visible.chapter + (nextIdx + 1f) / vnSlides.size.coerceAtLeast(1)) / book.chapters.size) * 100).roundToInt()
-                                    onSourceProgress(SourcePosition(visible.chapter.toUInt(), src.sourceOffset(target.utf16Start)), pct, false)
-                                }
-                            }
-                            if (forward && vnSettings.voiceOnStep && book.imported != null && target is VnSlide.Text) {
-                                startLiveReadAloud(visible.chapter, target.utf16Start)
-                            }
-                        },
+                        onStepSlide = stepVnSlide,
                         onChapterAdvance = handleChapterAdvance,
                         onWordTap = handleWordTap,
                         onSelection = handleSelection,
@@ -1535,6 +1617,7 @@ internal fun ReaderScreen(
                         onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
                         onOpenBacklog = { panel = ReaderPanel.VnBacklog },
                         onOpenVnSettings = { panel = ReaderPanel.VnSettings },
+                        controller = vnController,
                     )
                 } else {
                 ReaderViewport(
@@ -1743,7 +1826,7 @@ internal fun ReaderScreen(
             lookupPerformance = lookupPerformance,
             popupSettings = popupSettings,
             dictionaries = dictionaries,
-            appPalette = p,
+            appPalette = appPalette,
             currentEntry = { currentEntryRef[0] },
             currentChapterIndex = { currentChapterIndexRef[0] },
             onOpenTools = { primaryTerm, location, end ->
@@ -1754,12 +1837,13 @@ internal fun ReaderScreen(
                 panel = ReaderPanel.Selection
             },
             onOpenAnki = { word, meaning ->
-                selectionPosition = lookupState.selectionPosition
+                val loc = lookupState.selectionPosition
+                selectionPosition = loc
                 selectionEnd = lookupState.selectionEnd
                 selectedText = lookupState.selectedText
                 lookupState.hide()
                 syncViewportLookupOverlay()
-                openAnkiCard(word, meaning, ReaderPanel.Lookup)
+                openAnkiCard(word, meaning, ReaderPanel.Lookup, loc)
             },
             onOpenAnkiGroup = { grp, typedR, typedD ->
                 selectionPosition = lookupState.selectionPosition
@@ -1871,7 +1955,7 @@ internal fun ReaderScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 4.dp else 9.dp),
         ) {
-            if (activePanel in listOf(ReaderPanel.Novel, ReaderPanel.Backlog, ReaderPanel.Translation) ||
+            if (activePanel == ReaderPanel.Translation ||
                 (activePanel == ReaderPanel.Playback && !liveAudioActive)
             ) {
                 if (preparedSentences == null || modeLocation != null) {
@@ -1978,13 +2062,39 @@ internal fun ReaderScreen(
                     }
                     ReaderSavedItemsStatus(saved)
                     val bookmarks = items.filter { it.passage == null && it.position.chapter in book.chapters.indices }
-                    val currentBookmark = hud.page?.let { measured ->
-                        bookmarks.lastOrNull {
-                            it.position.chapter == visible.chapter && it.position.offset >= measured.start &&
-                                (measured.next == null || it.position.offset < measured.next)
+                    val currentBookmark = when {
+                        layout.visualNovel -> {
+                            val curSlide = vnSlides.getOrNull(vnSlideIndex)
+                            val nextSlide = vnSlides.getOrNull(vnSlideIndex + 1)
+                            curSlide?.let { slide ->
+                                bookmarks.lastOrNull {
+                                    it.position.chapter == visible.chapter &&
+                                        it.position.offset >= slide.utf16Start &&
+                                        (nextSlide == null || nextSlide.utf16Start <= slide.utf16Start || it.position.offset < nextSlide.utf16Start) &&
+                                        (nextSlide == null || nextSlide.utf16Start > slide.utf16Start || it.position.offset == slide.utf16Start)
+                                }
+                            }
+                        }
+                        isContinuous -> {
+                            val snap = viewportController.currentScrollSnapshot()
+                            val visTop = snap?.topOffset ?: liveScroll.topOffset
+                            val visBottom = snap?.bottomOffset ?: liveScroll.bottomOffset
+                            bookmarks.lastOrNull {
+                                it.position.chapter == visible.chapter && if (visBottom > visTop) {
+                                    it.position.offset in visTop until visBottom
+                                } else {
+                                    it.position.offset == visTop
+                                }
+                            }
+                        }
+                        else -> hud.page?.let { measured ->
+                            bookmarks.lastOrNull {
+                                it.position.chapter == visible.chapter && it.position.offset >= measured.start &&
+                                    (measured.next == null || it.position.offset < measured.next)
+                            }
                         }
                     }
-                    if (saved.canEdit && hud.page != null) {
+                    if (saved.canEdit && ((layout.visualNovel && isPageReady) || hud.page != null)) {
                         if (currentBookmark != null) {
                             ActionRow("Manage bookmark", glyph = Glyph.Bookmark) {
                                 activeItemId = currentBookmark.id
@@ -2052,7 +2162,9 @@ internal fun ReaderScreen(
                             }
                         }
                     }
-                    if (BuildConfig.EREADER_BUILD || einkSettings.fullRefreshCadence > 0 || einkSettings.useOnyxEpd) {
+                    if (BuildConfig.EREADER_BUILD || einkSettings.fullRefreshCadence > 0 || einkSettings.useOnyxEpd ||
+                        einkSettings.refreshOnChapter || einkSettings.refreshAfterIllustration
+                    ) {
                         ActionRow(
                             "Full screen refresh",
                             "Clear E-Ink ghosting now",
@@ -2119,7 +2231,7 @@ internal fun ReaderScreen(
                         ActionRow("Export quote", glyph = Glyph.Export) {
                             openQuote(selectedText, location, ReaderPanel.Selection)
                         }
-                        ActionRow("Create Anki card") { openAnkiCard(selectedText, "", ReaderPanel.Selection) }
+                        ActionRow("Create Anki card") { openAnkiCard(selectedText, "", ReaderPanel.Selection, location) }
                         if (entry.paragraphs.isNotEmpty()) {
                             if (book.imported != null) {
                                 ActionRow("Read aloud from here", glyph = Glyph.Play) {
@@ -2128,7 +2240,9 @@ internal fun ReaderScreen(
                                 }
                             } else {
                                 ActionRow("Read aloud from here", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, location) }
-                                ActionRow("Translate sentence") { openMode(ReaderPanel.Translation, location) }
+                                if (!BuildConfig.EREADER_BUILD) {
+                                    ActionRow("Translate sentence") { openMode(ReaderPanel.Translation, location) }
+                                }
                             }
                         }
                     }
@@ -2166,7 +2280,7 @@ internal fun ReaderScreen(
                             ActionRow("Export quote", glyph = Glyph.Export) {
                                 openQuote(text, item.position, ReaderPanel.SavedItem)
                             }
-                            ActionRow("Create Anki card") { openAnkiCard(text, item.note, ReaderPanel.SavedItem) }
+                            ActionRow("Create Anki card") { openAnkiCard(text, item.note, ReaderPanel.SavedItem, item.position) }
                         }
                     }
                 }
@@ -2219,7 +2333,7 @@ internal fun ReaderScreen(
                         plainMeaningFallback = cardMeaning,
                         frequencyDictTitles = dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title },
                         bookId = book.id,
-                        chapterSpine = visible.chapter,
+                        chapterSpine = cardChapterSpine,
                     ),
                     anki = ankiState,
                     onRefreshAnki = onRefreshAnki,
@@ -2236,20 +2350,6 @@ internal fun ReaderScreen(
                         }
                     },
                 )
-                ReaderPanel.Novel -> sentences.getOrNull(novelIndex)?.let { sentence ->
-                    VisualNovelCard(
-                        sentence, book.chapters[sentence.position.chapter].title, novelIndex, sentences.size,
-                        onPrevious = { openNovelCard(novelIndex - 1) },
-                        onNext = { openNovelCard(novelIndex + 1) },
-                        onBacklog = { panel = ReaderPanel.Backlog },
-                        onContinue = {
-                            clearPeek()
-                            onProgress(sentence.position)
-                            panel = null
-                        },
-                    )
-                }
-                ReaderPanel.Backlog -> NovelBacklog(book, sentences, novelHistory, { panel = ReaderPanel.Novel }, openNovelCard)
                 ReaderPanel.Playback -> if (liveAudioActive) {
                     LiveReadAloudSheet(
                         state = liveAudio,
@@ -2263,7 +2363,10 @@ internal fun ReaderScreen(
                             onSelectVoiceProfile(profileId)
                             startLiveReadAloud(liveAudio.spine, liveAudio.utf16Start, forceProfile = profileId != null)
                         },
-                        onSpeed = ReadAloudEngine::setSpeed,
+                        onSpeed = { speed ->
+                            ReadAloudEngine.setSpeed(speed)
+                            onReadAloudSpeed(speed)
+                        },
                         onPlayPause = ReadAloudEngine::togglePlayPause,
                         onPrevious = ReadAloudEngine::previousSentence,
                         onRestart = ReadAloudEngine::restartSentence,
@@ -2693,7 +2796,7 @@ private fun ReaderLookupOverlay(
         onSampleMarkKnown = onKnownWord,
         onAnki = onOpenAnki,
         onAnkiGroup = onOpenAnkiGroup,
-        quickAddAnki = ankiState.resolveCardDestination(book.language == BookLanguage.Korean) != null,
+        quickAddAnki = ankiState.resolveCardDestination(book.language == BookLanguage.Korean)?.profile?.quickAdd == true,
         onQuickAddAnki = { grp, typedR, typedD ->
             val matchLen = grp.matchedLength.takeIf { it > 0 } ?: grp.term.length
             val entry = currentEntry()
@@ -2751,6 +2854,10 @@ private fun ReaderBottomProgressRow(
 ) {
     val p = LocalYedu.current
     val isContinuous = config.isContinuous
+    val isVisualNovel = config.isVisualNovel
+    val vnSlideIndex = config.vnSlideIndex
+    val vnSlideCount = config.vnSlideCount
+    val vnEndOffset = config.vnEndOffset
     val chapterIndex = config.chapterIndex
     val chapterCount = config.chapterCount
     val chapterIndicator = config.chapterIndicator
@@ -2768,29 +2875,32 @@ private fun ReaderBottomProgressRow(
     val scrollPercent = hud.scrollPercent
     val charsRead = hud.charsRead
     val readingSeconds = hud.readingSeconds
-    val hasPrev = if (isContinuous) {
-        scrollPercent > 0 || chapterIndex > 0
-    } else {
-        page != null && (page.previous != null || chapterIndex > 0)
+    val hasPrev = when {
+        isVisualNovel -> vnSlideIndex > 0 || chapterIndex > 0
+        isContinuous -> scrollPercent > 0 || chapterIndex > 0
+        else -> page != null && (page.previous != null || chapterIndex > 0)
     }
-    val hasNext = if (isContinuous) {
-        scrollPercent < 100 || chapterIndex < chapterCount - 1
-    } else {
-        page != null && (page.next != null || chapterIndex < chapterCount - 1)
+    val hasNext = when {
+        isVisualNovel -> (vnSlideCount > 0 && vnSlideIndex + 1 < vnSlideCount) || chapterIndex < chapterCount - 1
+        isContinuous -> scrollPercent < 100 || chapterIndex < chapterCount - 1
+        else -> page != null && (page.next != null || chapterIndex < chapterCount - 1)
     }
-    val progress = if (isContinuous) {
-        (chapterIndex + scrollPercent / 100f) / chapterCount.coerceAtLeast(1)
-    } else {
-        (chapterIndex + (page?.let { (it.lastIndex + 1f) / it.count } ?: 0f)) / chapterCount.coerceAtLeast(1)
+    val progress = when {
+        isVisualNovel -> (chapterIndex + if (vnSlideCount > 0) (vnSlideIndex + 1f) / vnSlideCount else 0f) / chapterCount.coerceAtLeast(1)
+        isContinuous -> (chapterIndex + scrollPercent / 100f) / chapterCount.coerceAtLeast(1)
+        else -> (chapterIndex + (page?.let { (it.lastIndex + 1f) / it.count } ?: 0f)) / chapterCount.coerceAtLeast(1)
     }
     val chapterCharsTotal = charPrefixIndex.total
-    val chapterCharsReadNow = if (isContinuous) {
-        (chapterCharsTotal * scrollPercent) / 100
-    } else {
-        page?.let { charPrefixIndex.countBefore(it.next ?: Int.MAX_VALUE) } ?: 0
+    val chapterCharsReadNow = when {
+        isVisualNovel -> charPrefixIndex.countBefore(vnEndOffset)
+        isContinuous -> (chapterCharsTotal * scrollPercent) / 100
+        else -> page?.let { charPrefixIndex.countBefore(it.next ?: Int.MAX_VALUE) } ?: 0
     }
-    val chapterPct = if (isContinuous) scrollPercent
-    else page?.let { (((it.lastIndex + 1f) / it.count.coerceAtLeast(1)) * 100f).roundToInt() } ?: 0
+    val chapterPct = when {
+        isVisualNovel -> if (vnSlideCount > 0) (((vnSlideIndex + 1f) / vnSlideCount) * 100f).roundToInt() else 0
+        isContinuous -> scrollPercent
+        else -> page?.let { (((it.lastIndex + 1f) / it.count.coerceAtLeast(1)) * 100f).roundToInt() } ?: 0
+    }
     val bookPct = (((chapterIndex + chapterPct / 100f) / chapterCount.coerceAtLeast(1)) * 100f).roundToInt().coerceIn(0, 100)
     val nf = remember { java.text.NumberFormat.getIntegerInstance() }
     val extraMetrics = buildList {
@@ -2834,7 +2944,15 @@ private fun ReaderBottomProgressRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        GlyphButton(Glyph.Previous, if (isContinuous) "Scroll up" else "Previous page", enabled = hasPrev) { onStep(false) }
+        GlyphButton(
+            Glyph.Previous,
+            when {
+                isVisualNovel -> "Previous slide"
+                isContinuous -> "Scroll up"
+                else -> "Previous page"
+            },
+            enabled = hasPrev,
+        ) { onStep(false) }
         Column(
             Modifier.weight(1f).clickable(onClick = onOpenSession),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2842,14 +2960,20 @@ private fun ReaderBottomProgressRow(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(chapterIndicator.orEmpty(), color = p.muted, style = MaterialTheme.typography.bodySmall)
                 if (bottomBarSettings.pageNumber) {
-                    if (isContinuous) {
-                        Text(
+                    when {
+                        isVisualNovel -> if (vnSlideCount > 0) {
+                            Text(
+                                "Slide ${vnSlideIndex + 1} of $vnSlideCount",
+                                color = p.accentText,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        isContinuous -> Text(
                             "Scroll · $scrollPercent%",
                             color = p.accentText,
                             style = MaterialTheme.typography.labelSmall,
                         )
-                    } else {
-                        page?.let {
+                        else -> page?.let {
                             val label = if (it.firstIndex == it.lastIndex) {
                                 "Page ${it.firstIndex + 1} of ${it.count}"
                             } else {
@@ -2871,6 +2995,14 @@ private fun ReaderBottomProgressRow(
             }
             ProgressLine(progress, p.accent, Modifier.fillMaxWidth())
         }
-        GlyphButton(Glyph.Next, if (isContinuous) "Scroll down" else "Next page", enabled = hasNext) { onStep(true) }
+        GlyphButton(
+            Glyph.Next,
+            when {
+                isVisualNovel -> "Next slide"
+                isContinuous -> "Scroll down"
+                else -> "Next page"
+            },
+            enabled = hasNext,
+        ) { onStep(true) }
     }
 }

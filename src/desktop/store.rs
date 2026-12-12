@@ -568,6 +568,7 @@ pub struct YeduStore {
     pub known: known::Settings,
     pub plan_settings: hanstat::plan::Settings,
     pub columns: hanstat::library_columns::Columns,
+    pub columns_rev: u64,
     pub summary: Summary,
     pub day_books: std::collections::BTreeMap<i32, Vec<(String, f64, u64)>>,
     pub books: Vec<BookRow>,
@@ -627,6 +628,7 @@ impl YeduStore {
             known,
             plan_settings,
             columns,
+            columns_rev: 0,
             summary,
             day_books,
             books,
@@ -641,11 +643,12 @@ impl YeduStore {
         }
     }
 
-    pub fn save_left_out(&mut self) {
+    pub fn save_left_out(&mut self, plan: &mut hanstat::plan::Settings) {
         let mut sorted: Vec<String> = self.left_out.iter().cloned().collect();
         sorted.sort();
-        self.plan_settings.left_out = sorted;
-        let _ = self.plan_settings.save();
+        plan.left_out = sorted.clone();
+        self.plan_settings = plan.clone();
+        let _ = plan.save();
     }
 
     pub fn refresh_reading_summary(&mut self) {
@@ -677,11 +680,9 @@ impl YeduStore {
                 counted_chars,
                 total_chars,
             );
-            let cpm = if row.korean {
-                self.settings.ko_cpm.max(40.0) as f64
-            } else {
-                self.settings.cpm.max(40.0) as f64
-            };
+            let cpm = self
+                .settings
+                .effective_cpm(row.korean, rs::measured_now_of(row.korean));
             let rem_chars = (total_chars as f64 * (1.0 - row.progress as f64)).max(0.0);
             row.est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
         }
@@ -897,7 +898,12 @@ impl YeduStore {
         self.set_daily_goal(cur_mins, chars);
     }
 
-    pub fn toggle_book_read(&mut self, id: &str) -> Option<(String, bool)> {
+    pub fn toggle_book_read(
+        &mut self,
+        id: &str,
+        read_percent: u8,
+        read_min_count: u32,
+    ) -> Option<(String, bool)> {
         let idx = self.books.iter().position(|b| b.id == id)?;
         let title = self.books[idx].title.clone();
         let korean = self.books[idx].korean;
@@ -909,8 +915,8 @@ impl YeduStore {
         if new_state {
             let read_ts = now_unix();
             self.books[idx].marked_read_at = Some(read_ts);
-            let percent = self.plan_settings.read_percent;
-            let min_count = self.plan_settings.read_min_count;
+            let percent = read_percent;
+            let min_count = read_min_count;
             let profile_path = hanstat::profile::path_in(&History::path(), id);
             let words: Vec<String> = hanstat::profile::Profile::load(&profile_path)
                 .map(|p| {
@@ -966,8 +972,11 @@ impl YeduStore {
         if old.is_empty() || new.is_empty() || old == new {
             return;
         }
-        let (mut hist, _) = History::load();
-        let _ = hist.rekey(old, new);
+        let _ = self.history.rekey(old, new);
+        if self.columns.rekey(old, new) {
+            self.columns_rev = self.columns_rev.wrapping_add(1);
+            let _ = self.columns.save();
+        }
         hanstat::books::delete(&hanstat::books::dir_in(&History::path()), old);
         rs::rekey(old, new, |s| {
             spine_map.get(s as usize).copied().unwrap_or(s)
@@ -1103,11 +1112,7 @@ fn build_book_row(
         counted_chars,
         total_chars,
     );
-    let cpm = if korean {
-        settings.ko_cpm.max(40.0) as f64
-    } else {
-        settings.cpm.max(40.0) as f64
-    };
+    let cpm = settings.effective_cpm(korean, rs::measured_now_of(korean));
     let rem_chars = (total_chars as f64 * (1.0 - progress as f64)).max(0.0);
     let est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
 
@@ -1168,9 +1173,11 @@ pub fn load_open_book_blocking(
     };
     let mut cover_asset: Option<CoverAsset> = None;
 
+    let input_opts = hanstat::settings::Settings::load().inputs_for(path, Some(&id));
+
     // Single-pass open (in-memory ZIP avoids 800+ BufReader<File> seek flushes across spine chapters;
     // still avoids double-parsing with InputOptions::load and skips count_preview_freq).
-    if let Ok(epub) = Epub::open(path, EncodingChoice::Auto, LanguageChoice::Auto) {
+    if let Ok(epub) = Epub::open(path, input_opts.encoding, input_opts.language) {
         korean = epub.korean;
         if title_opt.is_none() && !epub.title.trim().is_empty() {
             title_opt = Some(epub.title.clone());
@@ -1280,7 +1287,7 @@ pub fn load_open_book_blocking(
 
     // Fallback to plain extract::Book sections only if streaming EPUB DOM produced no chapters
     if chapters.is_empty() {
-        let book: Book = InputOptions::default().load(path, None)?;
+        let book: Book = input_opts.load(path, None)?;
         korean = book.korean;
         format_str = book.format.to_owned();
         if title_opt.is_none() {
@@ -1976,11 +1983,22 @@ fn estimate_known_total(k: &known::Settings) -> usize {
     for &b in &k.levels {
         n += known::hsk_count(b);
     }
+    for &b in &k.hsk2021 {
+        n += known::hsk2021_count(b);
+    }
     for &b in &k.hsk2 {
         n += known::hsk2_count(b);
     }
+    for &b in &k.tocfl {
+        n += known::tocfl_count(b);
+    }
     for list in &k.lists {
         n += list.words.len();
+    }
+    for rb in &k.read {
+        if !rb.no_words && !rb.korean {
+            n += rb.words.len();
+        }
     }
     n
 }

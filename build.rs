@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -21,164 +22,112 @@ fn icon() {
     }
 }
 
-/// Sources that cannot change what `analyze::analyze_book` counts for a given
-/// text, segmenter, model and word lists: the windows, the CLI, what happens
-/// before the text exists (`extract`: the text itself is in the cache key),
-/// what is applied to the counts afterwards (Anki, known words, discovery,
-/// History, profiles, the reading path, series, the writing-style rating and
-/// the Library's stats and charts, the image exports), the module list in `lib.rs`, and
-/// downloading (the model's identity is in the key), writing files, the
-/// window's colours, the settings file (read only by the windows and the CLI),
-/// keyboard shortcuts and the Library's search. Anything not listed
-/// here, including a file added later, is part of the fingerprint.
-const NOT_ANALYSIS: &[&str] = &[
-    "src/main.rs",
-    "src/desktop",
-    "src/lib.rs",
-    "src/bin",
-    "src/history.rs",
-    "src/books.rs",
-    "src/book_cache.rs",
-    "src/history",
-    "src/profile.rs",
-    "src/plan.rs",
-    "src/plan",
-    "src/series.rs",
-    "src/library_columns.rs",
-    "src/style.rs",
-    "src/style_scale.rs",
-    // Versioned by `seg_llm::method()` in the cache key, so prompt/parser
-    // tweaks only invalidate LLM-reviewed cache entries, not baseline ones.
-    "src/seg_llm.rs",
-    "src/extract",
-    "src/anki.rs",
-    "src/anki_connect.rs",
-    "src/known.rs",
-    "src/child_guard.rs",
-    "src/models.rs",
-    "src/update.rs",
-    "src/saver.rs",
-    "src/portal.rs",
-    "src/settings.rs",
-    "src/search.rs",
-    "src/reader",
-    "src/reading_stats.rs",
-    "src/dict",
-    "src/duchinese",
-    "src/jjwxc",
-    "src/duru_core.rs",
-    "src/slow_chinese",
-    "src/secret.rs",
-    // LAN sync with the Android app: moves settings, books and marks, counts nothing.
-    "src/android_lan",
-];
-
-/// Shared-crate sources that are part of the analysis: all of
-/// `crates/analysis` (segmenting, word lists, name discovery, counting) and
-/// what it reads text with in `crates/reading-core`.
-const SHARED_ANALYSIS: &[&str] = &[
+/// Explicit allowlist of sources and embedded tables that can change what
+/// `analyze::analyze_book` counts for a given text, segmenter, model and word
+/// lists. Using an allowlist (rather than excluding non-analysis files) ensures
+/// newly added UI, sync, TTS, catalogue or settings modules cannot accidentally
+/// invalidate every user's Library cache.
+///
+/// Not here:
+/// * `src/seg_llm.rs` — versioned by `seg_llm::method()` in the cache key, so
+///   prompt/parser tweaks only invalidate LLM-reviewed entries.
+/// * `src/cache.rs` — versioned by its own `FORMAT` constant in the cache key.
+/// * Vocabulary level lists (`data/HSK*.tsv`, `data/TOCFL-*.tsv`,
+///   `data/Korean-curriculum-*.tsv`) — applied after counting.
+const ANALYSIS_SOURCES: &[&str] = &[
+    "src/analyze.rs",
+    "src/segment.rs",
+    "src/korean.rs",
     "crates/analysis/Cargo.toml",
     "crates/analysis/src",
     "crates/reading-core/src/chars.rs",
     "crates/reading-core/src/script.rs",
+    "data/CEDICT-words.txt",
+    "data/chengyu.txt",
+    "data/extra-words.txt",
+    "data/normative-words.txt",
+    "data/STCharacters.txt",
+    "data/STPhrases.txt",
+    "data/TSCharacters.txt",
 ];
 
-/// Bundled data that is not read by the analysis: licences and the
-/// vocabulary lists of `known.rs`. (The word lists of `lexicon.rs`, which
-/// word discovery shares, decide which tokens are split again.)
-const NOT_ANALYSIS_DATA: &[&str] = &[
-    "data/HSK30-2025.tsv",
-    "data/HSK30-2021.tsv",
-    "data/HSK20-2012.tsv",
-    "data/TOCFL-2024.tsv",
-    "data/separable-words.txt",
-    "data/Duru-catalogue.tsv",
-    "data/Duru-catalogue-NOTICE.txt",
-    "data/Kiwi-NOTICE.txt",
-    "data/Korean-curriculum-words.tsv",
-    "data/Korean-curriculum-grammar.tsv",
+/// Sources and manifest that can change what text and chapters are extracted
+/// from an EPUB or TXT file.
+const EXTRACTION_SOURCES: &[&str] = &[
+    "src/extract",
+    "crates/reading-core/src/extract",
+    "crates/reading-core/Cargo.toml",
 ];
 
-/// `HANSTAT_ANALYSIS_FINGERPRINT`: a hash of the analysis sources, the
-/// tables they embed and the dependency versions. The analysis cache
-/// (`src/cache.rs`) puts it in every key, so results saved by a build whose
-/// analysis differs are never read, while a release that only touches the
-/// rest keeps the cache.
+/// Sources outside [`ANALYSIS_SOURCES`] that still change a Library row's
+/// counts or word data for the same book and settings.
+///
+/// Not here: the known words (`known.rs`, the vocabulary lists, Anki), which
+/// reach a row as content, the words themselves being hashed with its inputs
+/// (`lang_inputs_digest`); and the coverage, in [`COVERAGE_SOURCES`].
+const LIBRARY_SOURCES: &[&str] = &[
+    "src/extract",
+    "crates/reading-core/src/extract",
+    "crates/reading-core/Cargo.toml",
+    "src/history/row.rs",
+    "src/profile.rs",
+];
+
+/// What turns a row's word data and the known words into its known-word
+/// shares (`BookCoverage::compute`, `history::Known`).
+const COVERAGE_SOURCES: &[&str] = &["src/anki.rs", "src/history/coverage.rs"];
+
+/// What `hanstat_reading_core::tree::build` reads a chapter's text with.
+const READER_TEXT_SOURCES: &[&str] = &[
+    "crates/reading-core/src/tree.rs",
+    "crates/reading-core/src/css.rs",
+    "crates/reading-core/src/style.rs",
+    "crates/reading-core/src/epub.rs",
+];
+
+/// `HANSTAT_ANALYSIS_FINGERPRINT`: a hash of the analysis sources, the tables
+/// they embed, and the resolved dependency graph of `hanstat-analysis` in
+/// `Cargo.lock`. The analysis cache (`src/cache.rs`) puts it in every key, so
+/// results saved by a build whose analysis differs are never read, while
+/// releases touching UI, sync, TTS, dictionaries, or unrelated dependencies in
+/// the root `Cargo.toml` / `Cargo.lock` keep the cache and Library intact.
 fn analysis_fingerprint() {
-    for p in ["src", "data", "Cargo.toml", "Cargo.lock", "build.rs"]
-        .into_iter()
-        .chain(SHARED_ANALYSIS.iter().copied())
-    {
+    let mut watched = BTreeSet::from(["build.rs", "Cargo.lock"]);
+    for list in [
+        ANALYSIS_SOURCES,
+        EXTRACTION_SOURCES,
+        LIBRARY_SOURCES,
+        COVERAGE_SOURCES,
+        READER_TEXT_SOURCES,
+    ] {
+        watched.extend(list.iter().copied());
+    }
+    for p in watched {
         println!("cargo:rerun-if-changed={p}");
     }
-    let mut files = Vec::new();
-    walk(Path::new("src"), &mut files);
-    walk(Path::new("data"), &mut files);
-    for p in SHARED_ANALYSIS {
-        let p = Path::new(p);
-        if p.is_dir() {
-            walk(p, &mut files);
-        } else {
-            files.push(p.to_path_buf());
-        }
-    }
-    let mut files: Vec<(String, PathBuf)> = files
-        .into_iter()
-        .map(|p| (p.to_string_lossy().replace('\\', "/"), p))
-        .filter(|(name, _)| {
-            !NOT_ANALYSIS
-                .iter()
-                .any(|x| name == x || name.starts_with(&format!("{x}/")))
-                && !NOT_ANALYSIS_DATA.contains(&name.as_str())
-                && !name.ends_with("-LICENSE.txt")
-        })
-        .collect();
-    files.sort();
 
-    let mut h = Fnv::new();
-    for (name, path) in &files {
-        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{name}: {e}"));
-        h.item(name.as_bytes());
-        h.item(&bytes);
-    }
-    // The manifests without this package's own version, which changes with
-    // every release: features and dependency versions are what matter.
-    let manifest = read("Cargo.toml");
-    let manifest: Vec<&str> = manifest
-        .lines()
-        .scan(false, |seen, l| {
-            let own = !*seen && l.starts_with("version = ");
-            *seen |= own;
-            Some((!own).then_some(l))
-        })
-        .flatten()
-        .collect();
-    h.item(manifest.join("\n").as_bytes());
-    let lock = read("Cargo.lock");
-    let mut lines = Vec::new();
-    let mut prev = "";
-    for l in lock.lines() {
-        if !(prev == "name = \"hanstat\"" && l.starts_with("version = ")) {
-            lines.push(l);
-        }
-        prev = l;
-    }
-    h.item(lines.join("\n").as_bytes());
-    println!("cargo:rustc-env=HANSTAT_ANALYSIS_FINGERPRINT={:016x}", h.0);
+    let lock = parse_lockfile(&read("Cargo.lock"));
+
+    let mut analysis = Fnv::new();
+    hash_files(&mut analysis, ANALYSIS_SOURCES);
+    hash_lock_closure(&mut analysis, &lock, "hanstat-analysis");
+    println!(
+        "cargo:rustc-env=HANSTAT_ANALYSIS_FINGERPRINT={:016x}",
+        analysis.0
+    );
 
     // `HANSTAT_LIBRARY_FINGERPRINT`: the analysis plus what turns it into a
     // Library row (the text, discovered names, the row and its word data).
     // A Library row recorded by a build with another one is analysed again
     // in the background.
     let mut lib = Fnv::new();
-    lib.item(format!("{:016x}", h.0).as_bytes());
+    lib.item(format!("{:016x}", analysis.0).as_bytes());
     hash_files(&mut lib, LIBRARY_SOURCES);
     println!("cargo:rustc-env=HANSTAT_LIBRARY_FINGERPRINT={:016x}", lib.0);
 
     let mut extraction = Fnv::new();
-    hash_files(&mut extraction, &["src/extract"]);
-    extraction.item(manifest.join("\n").as_bytes());
-    extraction.item(lines.join("\n").as_bytes());
+    hash_files(&mut extraction, EXTRACTION_SOURCES);
+    hash_lock_closure(&mut extraction, &lock, "hanstat-reading-core");
     println!(
         "cargo:rustc-env=HANSTAT_EXTRACTION_FINGERPRINT={:016x}",
         extraction.0
@@ -205,30 +154,153 @@ fn analysis_fingerprint() {
     );
 }
 
-/// What `hanstat_reading_core::tree::build` reads a chapter's text with.
-const READER_TEXT_SOURCES: &[&str] = &[
-    "crates/reading-core/src/tree.rs",
-    "crates/reading-core/src/css.rs",
-    "crates/reading-core/src/style.rs",
-    "crates/reading-core/src/epub.rs",
-];
+#[derive(Default)]
+struct LockPackage {
+    name: String,
+    version: String,
+    source: String,
+    checksum: String,
+    deps: Vec<String>,
+}
 
-/// Sources and data outside the analysis fingerprint that still change a
-/// Library row's counts or word data for the same book and settings.
+/// Parse `[[package]]` entries from `Cargo.lock` (lockfile v3/v4) without
+/// adding a build dependency.
+fn parse_lockfile(contents: &str) -> Vec<LockPackage> {
+    let mut packages = Vec::new();
+    let mut cur: Option<LockPackage> = None;
+    let mut in_deps = false;
+
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line == "[[package]]" {
+            if let Some(pkg) = cur.take() {
+                packages.push(pkg);
+            }
+            cur = Some(LockPackage::default());
+            in_deps = false;
+            continue;
+        }
+        let Some(pkg) = cur.as_mut() else {
+            continue;
+        };
+        if in_deps {
+            if line == "]" {
+                in_deps = false;
+            } else if let Some(dep) = parse_quoted(line.trim_end_matches(',').trim()) {
+                pkg.deps.push(dep);
+            }
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("name = ").and_then(parse_quoted) {
+            pkg.name = v;
+        } else if let Some(v) = line.strip_prefix("version = ").and_then(parse_quoted) {
+            pkg.version = v;
+        } else if let Some(v) = line.strip_prefix("source = ").and_then(parse_quoted) {
+            pkg.source = v;
+        } else if let Some(v) = line.strip_prefix("checksum = ").and_then(parse_quoted) {
+            pkg.checksum = v;
+        } else if line == "dependencies = [" {
+            in_deps = true;
+        }
+    }
+    if let Some(pkg) = cur {
+        packages.push(pkg);
+    }
+    packages
+}
+
+fn parse_quoted(s: &str) -> Option<String> {
+    s.strip_prefix('"')?.strip_suffix('"').map(str::to_owned)
+}
+
+/// Hash the canonical `(name, version, source, checksum)` of `root_name` and
+/// every package reachable from it in `Cargo.lock`.
 ///
-/// Not here: the known words (`known.rs`, the vocabulary lists, Anki), which
-/// reach a row as content, the words themselves being hashed with its inputs
-/// (`App::lang_inputs`); and the coverage, in [`COVERAGE_SOURCES`].
-const LIBRARY_SOURCES: &[&str] = &[
-    "src/extract",
-    "crates/analysis/src/discover.rs",
-    "src/history/row.rs",
-    "src/profile.rs",
-];
+/// Hashing resolved package tuples instead of raw lockfile text ensures that
+/// unrelated crates added to the workspace (even if they introduce a second
+/// version of a shared crate and cause Cargo to append version disambiguators
+/// to `dependencies = [...]`) do not change the fingerprint.
+fn hash_lock_closure(h: &mut Fnv, packages: &[LockPackage], root_name: &str) {
+    let roots: Vec<usize> = packages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| (p.name == root_name).then_some(i))
+        .collect();
+    assert_eq!(
+        roots.len(),
+        1,
+        "expected exactly one `{root_name}` package in Cargo.lock, found {}",
+        roots.len()
+    );
 
-/// What turns a row's word data and the known words into its known-word
-/// shares (`BookCoverage::compute`, `history::Known`).
-const COVERAGE_SOURCES: &[&str] = &["src/anki.rs", "src/history/coverage.rs"];
+    let mut visited = vec![false; packages.len()];
+    let mut queue = VecDeque::new();
+    visited[roots[0]] = true;
+    queue.push_back(roots[0]);
+
+    while let Some(idx) = queue.pop_front() {
+        for spec in &packages[idx].deps {
+            let mut parts = spec.splitn(3, ' ');
+            let dep_name = parts.next().expect("non-empty Cargo.lock dependency");
+            let dep_ver = parts.next();
+            let dep_src = parts
+                .next()
+                .map(|s| s.trim_start_matches('(').trim_end_matches(')'));
+
+            let mut matched = false;
+            for (cand_idx, cand) in packages.iter().enumerate() {
+                if cand.name != dep_name {
+                    continue;
+                }
+                if let Some(ver) = dep_ver
+                    && cand.version != ver
+                {
+                    continue;
+                }
+                if let Some(src) = dep_src
+                    && cand.source != src
+                {
+                    continue;
+                }
+                matched = true;
+                if !visited[cand_idx] {
+                    visited[cand_idx] = true;
+                    queue.push_back(cand_idx);
+                }
+            }
+            assert!(
+                matched,
+                "Cargo.lock dependency `{spec}` of `{}` did not match any [[package]]",
+                packages[idx].name
+            );
+        }
+    }
+
+    let mut resolved: Vec<(&str, &str, &str, &str)> = packages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            visited[i].then_some((
+                p.name.as_str(),
+                p.version.as_str(),
+                p.source.as_str(),
+                p.checksum.as_str(),
+            ))
+        })
+        .collect();
+    resolved.sort_unstable();
+    assert!(
+        resolved.len() > 1,
+        "lockfile closure for `{root_name}` unexpectedly empty"
+    );
+
+    for (name, version, source, checksum) in resolved {
+        h.item(name.as_bytes());
+        h.item(version.as_bytes());
+        h.item(source.as_bytes());
+        h.item(checksum.as_bytes());
+    }
+}
 
 /// Hash these files (directories: every file under them), in name order.
 fn hash_files(h: &mut Fnv, paths: &[&str]) {

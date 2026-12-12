@@ -1,8 +1,6 @@
 package io.github.caocaochan.hanstat
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -18,11 +16,8 @@ import android.graphics.RectF
 import android.graphics.RenderNode
 import android.graphics.Typeface
 import android.os.SystemClock
-import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
-import android.view.Menu
-import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -286,8 +281,6 @@ internal fun ReaderViewport(
     }
 }
 
-private const val SelectionToolsId = 0x5901
-
 internal class NativePageView(context: Context) : View(context) {
     var onPage: (ReaderPage) -> Unit = {}
     var onScrollProgress: (ReaderScrollProgress) -> Unit = {}
@@ -310,7 +303,7 @@ internal class NativePageView(context: Context) : View(context) {
     fun applyEInkSettings(settings: EInkSettings) {
         val changed = einkSettings != settings
         einkSettings = settings
-        val filter = if (BuildConfig.EREADER_BUILD || settings.grayscaleImages) EInkAndroidGrayscaleFilter else null
+        val filter = if (settings.grayscaleImages) EInkAndroidGrayscaleFilter else null
         if (bitmapPaint.colorFilter !== filter) {
             bitmapPaint.colorFilter = filter
             clearRenderNodeCaches()
@@ -353,6 +346,8 @@ internal class NativePageView(context: Context) : View(context) {
     private var greenArgb: Int = 0xFFA6E3A1.toInt()
     private var newArgb: Int = 0xFF907AA9.toInt()
     private var youngArgb: Int = 0xFF286983.toInt()
+    private var lookupHighlightArgb: Int = 0xFFF9E2AF.toInt()
+    private var searchMatchArgb: Int = 0xFFFAB387.toInt()
 
     private var presenting = false
     private var offset = 0
@@ -394,7 +389,6 @@ internal class NativePageView(context: Context) : View(context) {
     private var dragOriginY = 0f
     private var dragMoved = false
     private var dragMode = DragMode.None
-    private var selectionMode: ActionMode? = null
     private var appliedLocaleTag: String? = null
 
     private enum class DragMode { None, Creating, StartHandle, EndHandle }
@@ -754,7 +748,7 @@ internal class NativePageView(context: Context) : View(context) {
             val dx = e2.x - e1.x
             val dy = e2.y - e1.y
             if (abs(dx) < width * 0.14f || abs(dx) < 1.35f * abs(dy)) return false
-            onPageSwipe(dx < 0)
+            onPageSwipe(if (chapter.vertical) dx > 0 else dx < 0)
             return true
         }
 
@@ -771,7 +765,6 @@ internal class NativePageView(context: Context) : View(context) {
             dragOriginY = e.y
             dragMoved = false
             dragMode = DragMode.Creating
-            selectionMode?.finish()
             invalidate()
         }
     })
@@ -855,12 +848,14 @@ internal class NativePageView(context: Context) : View(context) {
         this.palette = palette
         darkTheme = palette.dark
         baseArgb = palette.base.toArgb()
-        textArgb = palette.text.toArgb()
+        textArgb = palette.bodyInk.toArgb()
         mutedArgb = palette.muted.toArgb()
         borderArgb = palette.border.toArgb()
         accentArgb = palette.accent.toArgb()
         tealArgb = palette.teal.toArgb()
         mauveArgb = palette.mauve.toArgb()
+        lookupHighlightArgb = palette.yellow.toArgb()
+        searchMatchArgb = palette.peach.toArgb()
         val words = palette.wordColors
         redArgb = words[0].toArgb()
         newArgb = words[1].toArgb()
@@ -1143,7 +1138,7 @@ internal class NativePageView(context: Context) : View(context) {
             if (BuildConfig.EREADER_BUILD) {
                 drawMonochromeBoxHighlight(canvas, line, match.first, match.last + 1, strokeDp = 1.6f, dashed = false)
             } else {
-                fillPaint.color = withAlpha(accentArgb, 0.28f)
+                fillPaint.color = withAlpha(searchMatchArgb, 0.34f)
                 drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
             }
         }
@@ -1154,7 +1149,7 @@ internal class NativePageView(context: Context) : View(context) {
                 einkPatternPaint.strokeWidth = 2.2f * density
                 drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, einkPatternPaint, true)
             } else {
-                fillPaint.color = withAlpha(accentArgb, 0.34f)
+                fillPaint.color = withAlpha(lookupHighlightArgb, 0.35f)
                 drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
             }
         }
@@ -2117,12 +2112,10 @@ internal class NativePageView(context: Context) : View(context) {
                     when {
                         dStart <= handleHitRadius && dStart <= dEnd -> {
                             dragMode = DragMode.StartHandle
-                            selectionMode?.finish()
                             return true
                         }
                         dEnd <= handleHitRadius -> {
                             dragMode = DragMode.EndHandle
-                            selectionMode?.finish()
                             return true
                         }
                     }
@@ -2211,115 +2204,12 @@ internal class NativePageView(context: Context) : View(context) {
     private fun hasSelection(): Boolean = selectionStart >= 0 && selectionEnd > selectionStart
 
     private fun clearSelection() {
-        selectionMode?.finish()
-        selectionMode = null
         dragMode = DragMode.None
         if (selectionStart != -1 || selectionEnd != -1) {
             selectionStart = -1
             selectionEnd = -1
             selectionAnchor = -1
             invalidate()
-        }
-    }
-
-    private fun showSelectionActionMode() {
-        val chapter = laidOut ?: return
-        if (!hasSelection()) return
-        selectionMode?.finish()
-        selectionMode = startActionMode(object : ActionMode.Callback2() {
-            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                menu.add(Menu.NONE, SelectionToolsId, 0, "Yedu tools")
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                menu.add(Menu.NONE, android.R.id.copy, 1, android.R.string.copy)
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(Menu.NONE, android.R.id.selectAll, 2, android.R.string.selectAll)
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-                return true
-            }
-
-            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
-
-            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
-                val bounds = selectionBoundsRect(chapter)
-                if (bounds != null) {
-                    outRect.set(bounds)
-                } else {
-                    outRect.set(width / 2 - 40, height / 2 - 40, width / 2 + 40, height / 2 + 40)
-                }
-            }
-
-            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                val selected = chapter.textBetween(selectionStart, selectionEnd).trim()
-                return when (item.itemId) {
-                    SelectionToolsId -> {
-                        val s = selectionStart
-                        val e = selectionEnd
-                        clearSelection()
-                        if (selected.isNotEmpty()) {
-                            onSelection(ViewportSelection(selected, s, e))
-                        }
-                        true
-                    }
-                    android.R.id.copy -> {
-                        if (selected.isNotEmpty()) {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("Yedu", selected))
-                        }
-                        clearSelection()
-                        true
-                    }
-                    android.R.id.selectAll -> {
-                        selectVisiblePage(chapter)
-                        mode.invalidateContentRect()
-                        invalidate()
-                        true
-                    }
-                    else -> false
-                }
-            }
-
-            override fun onDestroyActionMode(mode: ActionMode) {
-                if (selectionMode === mode) {
-                    selectionMode = null
-                    if (dragMode == DragMode.None && (selectionStart != -1 || selectionEnd != -1)) {
-                        selectionStart = -1
-                        selectionEnd = -1
-                        selectionAnchor = -1
-                        invalidate()
-                    }
-                }
-            }
-        }, ActionMode.TYPE_FLOATING)
-    }
-
-    private fun selectVisiblePage(chapter: LaidOutChapter) {
-        var minStart = Int.MAX_VALUE
-        var maxEnd = -1
-        if (chapter.continuous) {
-            val page = chapter.pages.firstOrNull() ?: return
-            val range = chapter.visibleLineRange(scrollYFloat, continuousViewportHeight(chapter), padPx = 0f)
-            if (!range.isEmpty()) {
-                for (i in range) {
-                    val line = page.lines[i]
-                    if (line.utf16End <= line.utf16Start) continue
-                    if (line.utf16Start < minStart) minStart = line.utf16Start
-                    if (line.utf16End > maxEnd) maxEnd = line.utf16End
-                }
-            }
-        } else {
-            val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-            val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
-            for (i in first..last) {
-                for (line in chapter.pages[i].lines) {
-                    if (line.utf16End <= line.utf16Start) continue
-                    if (line.utf16Start < minStart) minStart = line.utf16Start
-                    if (line.utf16End > maxEnd) maxEnd = line.utf16End
-                }
-            }
-        }
-        if (maxEnd > minStart) {
-            selectionStart = minStart
-            selectionEnd = maxEnd
         }
     }
 
@@ -2660,47 +2550,6 @@ internal class NativePageView(context: Context) : View(context) {
             }
         }
         return null
-    }
-
-    private fun selectionBoundsRect(chapter: LaidOutChapter): Rect? {
-        val sy = if (chapter.continuous) scrollYFloat else 0f
-        val first = if (chapter.continuous) 0 else (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-        val last = if (chapter.continuous) 0 else min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
-        var left = Float.MAX_VALUE
-        var top = Float.MAX_VALUE
-        var right = -Float.MAX_VALUE
-        var bottom = -Float.MAX_VALUE
-        for (slot in 0..(last - first)) {
-            val originX = chapter.marginLeft + slot * (chapter.pageWidth + chapter.columnGap)
-            val originY = chapter.marginTop - sy
-            val page = chapter.pages[first + slot]
-            val lineRange = if (chapter.continuous) {
-                chapter.visibleLineRange(sy, continuousViewportHeight(chapter))
-            } else {
-                page.lines.indices
-            }
-            if (lineRange.isEmpty()) continue
-            for (li in lineRange) {
-                val line = page.lines[li]
-                if (line.utf16End <= selectionStart || line.utf16Start >= selectionEnd) continue
-                val s = (selectionStart - line.utf16Start).coerceIn(0, line.text.length)
-                val e = (selectionEnd - line.utf16Start).coerceIn(s, line.text.length)
-                if (e <= s) continue
-                if (!line.vertical) {
-                    left = min(left, originX + line.x + line.charOffsets[s])
-                    right = max(right, originX + line.x + line.charOffsets[e])
-                    top = min(top, originY + line.baseline - line.fontSize)
-                    bottom = max(bottom, originY + line.baseline + line.fontSize * 0.25f)
-                } else {
-                    left = min(left, originX + line.x - line.fontSize * 0.55f)
-                    right = max(right, originX + line.x + line.fontSize * 0.55f)
-                    top = min(top, originY + line.y + line.charOffsets[s])
-                    bottom = max(bottom, originY + line.y + line.charOffsets[e])
-                }
-            }
-        }
-        if (left >= right || top >= bottom) return null
-        return Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
     }
 
     companion object {

@@ -128,6 +128,7 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                             cx.listener(|this, _, _, cx| {
                                 if this.library_korean {
                                     this.library_korean = false;
+                                    this.lib_selected_ids.clear();
                                     this.store.settings.library_korean = false;
                                     let _ = this.store.settings.save();
                                     this.trigger_library_recompute(cx);
@@ -138,6 +139,7 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                             cx.listener(|this, _, _, cx| {
                                 if !this.library_korean {
                                     this.library_korean = true;
+                                    this.lib_selected_ids.clear();
                                     this.store.settings.library_korean = true;
                                     let _ = this.store.settings.save();
                                     this.trigger_library_recompute(cx);
@@ -314,8 +316,9 @@ fn render_books_tab(
         bool,
         usize,
         bool,
+        i32,
         usize,
-        usize,
+        u64,
     );
     thread_local! {
         static LIB_FILTER_CACHE: std::cell::RefCell<Option<(LibFilterCacheKey, Vec<usize>)>> =
@@ -329,9 +332,10 @@ fn render_books_tab(
         app.library_sort,
         app.library_sort_asc,
         vocab_stats.map(|s| s as *const _ as usize).unwrap_or(0),
-        app.store.settings.style_weight > 0.0,
+        app.store.settings.writing_style,
+        (app.store.settings.style_weight * 100.0).round() as i32,
         app.store.columns.fields.len(),
-        app.store.columns.values.len(),
+        app.store.columns_rev,
     );
     let filtered_indices: Vec<usize> = LIB_FILTER_CACHE.with(|c| {
         if let Some((k, v)) = c.borrow().as_ref()
@@ -894,7 +898,7 @@ fn render_books_tab(
                                     if let Some(b) = this.store.books.iter().find(|b| b.id == id)
                                         && !b.marked_read
                                     {
-                                        this.store.toggle_book_read(&id);
+                                        this.toggle_book_read(&id);
                                         n += 1;
                                     }
                                 }
@@ -923,7 +927,7 @@ fn render_books_tab(
                                     if let Some(b) = this.store.books.iter().find(|b| b.id == id)
                                         && b.marked_read
                                     {
-                                        this.store.toggle_book_read(&id);
+                                        this.toggle_book_read(&id);
                                         n += 1;
                                     }
                                 }
@@ -966,29 +970,36 @@ fn render_books_tab(
     };
 
     if filtered.is_empty() {
-        return div().w_full().flex().flex_col().child(controls).child(
-            card(th)
-                .p(px(36.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(gpui::rems(15.0 / 16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(th.text)
-                        .child("No books match this filter"),
-                )
-                .child(
-                    div()
-                        .text_size(gpui::rems(13.0 / 16.0))
-                        .text_color(th.muted)
-                        .child(
-                            "Clear the search or difficulty filter, switch language, or add books.",
-                        ),
-                ),
-        );
+        return div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(controls)
+            .when_some(columns_drawer, |d, dr| d.child(dr))
+            .when_some(bulk_bar, |d, bar| d.child(bar))
+            .child(
+                card(th)
+                    .p(px(36.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(15.0 / 16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(th.text)
+                            .child("No books match this filter"),
+                    )
+                    .child(
+                        div()
+                            .text_size(gpui::rems(13.0 / 16.0))
+                            .text_color(th.muted)
+                            .child(
+                                "Clear the search or difficulty filter, switch language, or add books.",
+                            ),
+                    ),
+            );
     }
 
     let col_w = |col: HistCol, custom_ty: Option<FieldType>| -> f32 {
@@ -1541,7 +1552,7 @@ fn render_books_tab(
             ))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                if let Some((title, now_read)) = this.store.toggle_book_read(&id_mark) {
+                if let Some((title, now_read)) = this.toggle_book_read(&id_mark) {
                     this.trigger_library_recompute(cx);
                     this.push_toast(
                         if now_read {
@@ -1935,16 +1946,34 @@ fn render_books_tab(
                                         } else {
                                             match ft {
                                                 FieldType::Text => Some(ColValue::Text(raw)),
-                                                FieldType::Number => {
-                                                    raw.parse::<f64>().ok().map(ColValue::Number)
-                                                }
-                                                FieldType::Date => {
-                                                    parse_ymd_days(&raw).map(ColValue::Date)
-                                                }
+                                                FieldType::Number => match raw.parse::<f64>() {
+                                                    Ok(v) if v.is_finite() => {
+                                                        Some(ColValue::Number(v))
+                                                    }
+                                                    _ => {
+                                                        this.push_toast(
+                                                            "Enter a valid number (or clear to empty)",
+                                                            cx,
+                                                        );
+                                                        return;
+                                                    }
+                                                },
+                                                FieldType::Date => match parse_ymd_days(&raw) {
+                                                    Some(d) => Some(ColValue::Date(d)),
+                                                    None => {
+                                                        this.push_toast(
+                                                            "Use YYYY-MM-DD date format (or clear to empty)",
+                                                            cx,
+                                                        );
+                                                        return;
+                                                    }
+                                                },
                                                 _ => None,
                                             }
                                         };
                                         this.store.columns.set_value(&bid, fid, parsed);
+                                        this.store.columns_rev =
+                                            this.store.columns_rev.wrapping_add(1);
                                         let _ = this.store.columns.save();
                                         this.lib_editing_cell = None;
                                         cx.notify();
@@ -2848,7 +2877,7 @@ fn render_path_tab(
                                     th.dark,
                                 ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some((t, _)) = this.store.toggle_book_read(&id_mark) {
+                                    if let Some((t, _)) = this.toggle_book_read(&id_mark) {
                                         this.trigger_library_recompute(cx);
                                         this.push_toast(format!("Marked “{t}” read"), cx);
                                     }
@@ -2884,7 +2913,7 @@ fn render_path_tab(
                                 .text_size(gpui::rems(11.5 / 16.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.store.left_out.insert(id_out.clone());
-                                    this.store.save_left_out();
+                                    this.save_left_out();
                                     this.trigger_library_recompute(cx);
                                 })),
                             ),
@@ -2938,7 +2967,7 @@ fn render_path_tab(
                 .text_size(gpui::rems(12.0 / 16.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.left_out.remove(&restore_id);
-                    this.store.save_left_out();
+                    this.save_left_out();
                     this.trigger_library_recompute(cx);
                 })),
             );
@@ -3264,10 +3293,11 @@ fn render_collection_stats(
                     ))
                 })
                 .when_some(longest, |row, b| {
+                    let unit_l = if korean { "syllables" } else { "chars" };
                     row.child(kpi_tile(
                         "LONGEST BOOK",
                         b.title.clone(),
-                        format!("{} chars", fmt_int(b.han_total)),
+                        format!("{} {unit_l}", fmt_int(b.han_total)),
                         th.teal_ink,
                         th,
                     ))
@@ -3299,10 +3329,11 @@ fn render_collection_stats(
                                 .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(th.muted)
                                 .child(format!(
-                                    "Collection read: {:.1}% ({} of {} chars)",
+                                    "Collection read: {:.1}% ({} of {} {})",
                                     read_frac * 100.0,
                                     fmt_int(read_chars),
-                                    fmt_int(total_chars)
+                                    fmt_int(total_chars),
+                                    if korean { "syllables" } else { "chars" }
                                 )),
                         ),
                 )
@@ -4529,7 +4560,11 @@ fn render_reading_activity_stats(
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(th.muted)
                             .truncate()
-                            .child(format!("{} chars", fmt_int(bchars))),
+                            .child(format!(
+                                "{} {}",
+                                fmt_int(bchars),
+                                if korean { "syllables" } else { "chars" }
+                            )),
                     );
                 if let Some(bid) = maybe_id {
                     row = row
@@ -5099,7 +5134,8 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                         .on_click(
                                             move |_, _, cx| {
                                                 ent_c.update(cx, |this, cx| {
-                                                    this.mark_word_known(&word_mark, cx);
+                                                    let is_ko = this.library_korean;
+                                                    this.mark_word_known_for(&word_mark, is_ko, cx);
                                                 });
                                             },
                                         ),

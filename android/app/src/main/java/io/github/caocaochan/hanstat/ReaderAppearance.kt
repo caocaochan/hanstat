@@ -284,6 +284,7 @@ internal data class CustomReaderColors(
         val deskC = parsePageColor(desk) ?: lerp(pageC, parsePageColor(ink) ?: app.text, 0.06f)
         val barC = parsePageColor(bar) ?: lerp(pageC, parsePageColor(ink) ?: app.text, 0.10f)
         val inkC = parsePageColor(ink) ?: app.text
+        val textC = parsePageColor(text) ?: inkC
         val subtleC = parsePageColor(subtle) ?: lerp(pageC, inkC, 0.72f)
         val mutedC = parsePageColor(muted) ?: lerp(pageC, inkC, 0.30f)
         val accentC = parsePageColor(accent) ?: app.accent
@@ -306,7 +307,8 @@ internal data class CustomReaderColors(
             crust = deskC,
             surface = barC,
             border = mutedC,
-            text = inkC,
+            text = textC,
+            ink = inkC,
             muted = subtleC,
             accent = accentC,
             teal = cyanC,
@@ -762,7 +764,7 @@ internal fun ReaderTheme.palette(
         // aloud `cyan` (the desktop's read-aloud colour), word marks the theme's own.
         return app.copy(
             dark = dark, base = c.page, mantle = c.page, crust = c.desk, surface = c.bar,
-            border = c.muted, text = c.ink, muted = c.subtle, accent = c.accent,
+            border = c.muted, text = c.text, ink = c.ink, muted = c.subtle, accent = c.accent,
             teal = c.cyan, mauve = c.cyan, red = c.red, peach = c.orange, yellow = c.yellow,
             green = c.words[4], words = c.words, onAccent = if (dark) c.desk else c.page,
         )
@@ -1206,13 +1208,17 @@ internal fun ReaderThemePanel(
             Modifier.fillMaxWidth().background(palette.base, RoundedCornerShape(10.dp)).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(sample, color = palette.text, style = MaterialTheme.typography.bodyLarge)
+            Text(sample, color = palette.bodyInk, style = MaterialTheme.typography.bodyLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Subtle", color = palette.muted, style = MaterialTheme.typography.labelSmall)
                 Text("Link", color = palette.accent, style = MaterialTheme.typography.labelSmall)
                 Text(
                     "Lookup", color = palette.text, style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.background(palette.yellow.copy(alpha = 0.35f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+                )
+                Text(
+                    "Search", color = palette.text, style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.background(palette.peach.copy(alpha = 0.34f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
                 )
                 Text(
                     "Read aloud", color = palette.text, style = MaterialTheme.typography.labelSmall,
