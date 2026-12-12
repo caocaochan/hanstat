@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.12.03] - 2026-12-12
+
+### Changed
+
+- **DuChinese catalogue downloads stay in the catalogue (Desktop & Android).** Downloading a DuChinese title on desktop now adds it to the Library in the background—with per-title downloading state, serialized catalogue record updates, and manual-addition sync tombstones—without closing the catalogue or replacing the open book in the Reader. Updated button and status wording from **Import** to **Download** across desktop and Android.
+
+### Fixed
+
+- **Desktop Read Aloud `K` shortcut restarting from the beginning (Desktop).** Fixed `K` (**Play / Pause Read aloud**) to pause and resume active playback in place—matching the popover Play/Pause button—instead of stopping and restarting DuChinese/native or TTS playback from the top of the page.
+- **Desktop Reader `Ctrl+F` search toggle (Desktop).** Pressing `Ctrl+F` while the Reader search drawer is open now closes the drawer and restores focus to the Reader.
+- **Visual Novel "Speak each line and pause" stopping at card boundaries (Desktop & Android).** Clipped native DuChinese/SMIL narration and TTS playback to the active Visual Novel card so stepping forward speaks only that card instead of continuing through the chapter, stopped playback when toggling the setting or stepping onto non-text slides, removed redundant spoken-sentence highlighting inside VN cards, and unified the setting label to **Speak each line and pause**.
+- **Desktop Reading Path action row wrapping (Desktop).** Flattened Reading Path card actions to wrap at the card level with `flex_shrink_0()` so fractional display scaling no longer pushes the last button below the card row height.
+
 ## [2026.12.12.02] - 2026-12-12
 
 ### Added

@@ -329,6 +329,13 @@ internal fun buildVnSlides(chapter: ReaderChapter, settings: VnSettings): List<V
     return slides
 }
 
+// An illustration has a position but no text. Adjacent text cards share a boundary.
+internal fun VnSlide.containsOffset(offset: Int): Boolean =
+    offset == utf16Start || offset in utf16Start until utf16End
+
+internal fun VnSlide.Text.overlapsSpeech(start: UInt, end: UInt): Boolean =
+    start.toInt() < utf16End && end.toInt() > utf16Start
+
 /** Find the slide index closest to a chapter UTF-16 offset. */
 internal fun List<VnSlide>.indexForOffset(offset: Int): Int {
     if (isEmpty()) return 0
@@ -418,7 +425,6 @@ internal fun VisualNovelViewport(
     palette: YeduPalette,
     vocabulary: VocabularyOverlay,
     savedHighlights: List<IntRange>,
-    spokenHighlight: IntRange?,
     match: IntRange?,
     lookupHighlight: IntRange?,
     revealedSpoilers: Set<Int>,
@@ -690,7 +696,7 @@ internal fun VisualNovelViewport(
                                 match = match,
                                 lookupHighlight = lookupHighlight,
                                 savedHighlights = savedHighlights,
-                                spokenHighlight = spokenHighlight,
+                                spokenHighlight = null,
                                 vocabulary = vocabulary,
                                 links = slicedChapter.source?.links.orEmpty(),
                                 onLinkTap = onLinkTap,
@@ -1022,7 +1028,7 @@ internal fun VnSettingsPanel(
     }
     VnToggleRow("Tap card or stage to advance", settings.clickToAdvance) { onChange(settings.copy(clickToAdvance = it)) }
     VnToggleRow("Show scene illustrations on stage", settings.sceneIllustrations) { onChange(settings.copy(sceneIllustrations = it)) }
-    VnToggleRow("Speak slide on step (Read aloud)", settings.voiceOnStep) { onChange(settings.copy(voiceOnStep = it)) }
+    VnToggleRow("Speak each line and pause", settings.voiceOnStep) { onChange(settings.copy(voiceOnStep = it)) }
     Button(onClick = onExitVn, modifier = Modifier.fillMaxWidth()) { Text("Switch back to Pages") }
 }
 

@@ -1844,18 +1844,9 @@ fn render_stage(
         } else {
             Arc::new(Vec::new())
         };
-        let tts_match_idx = if app.reader_layout == ReaderLayoutMode::VisualNovel {
-            if app.reader_prefs.vn.voice_on_step {
-                0
-            } else {
-                page_idx
-            }
-        } else {
-            idx
-        };
-        let tts_sent = app.tts.current_sentence();
-        let tts_sent_range = tts_sent.and_then(|(p, r)| {
-            if p != tts_match_idx {
+        let highlight_audio = app.reader_layout != ReaderLayoutMode::VisualNovel;
+        let tts_sent_range = app.tts.current_sentence().and_then(|(p, r)| {
+            if !highlight_audio || p != idx {
                 return None;
             }
             let slice_end = byte_offset + rendered.len();
@@ -1867,11 +1858,12 @@ fn render_stage(
             (rel_s < rel_e && rendered.is_char_boundary(rel_s) && rendered.is_char_boundary(rel_e))
                 .then_some(rel_s..rel_e)
         });
-        let tts_bg = if tts_sent_range.is_none() && app.tts.current_para() == Some(tts_match_idx) {
-            Some(with_alpha(hex(rth.cyan), 0.20))
-        } else {
-            None
-        };
+        let tts_bg =
+            if highlight_audio && tts_sent_range.is_none() && app.tts.current_para() == Some(idx) {
+                Some(with_alpha(hex(rth.cyan), 0.20))
+            } else {
+                None
+            };
 
         ReaderParagraph {
             entity: entity.clone(),
@@ -6379,10 +6371,12 @@ fn render_aa_popover(
                                 div()
                                     .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
-                                    .child("Speak each line & wait"),
+                                    .child("Speak each line and pause"),
                             )
                             .child(vn_toggle("vn-voice-step", vn.voice_on_step).on_click(
                                 cx.listener(|this, _, _, cx| {
+                                    this.tts.stop();
+                                    this.reader_tts_playing = false;
                                     this.reader_prefs.vn.voice_on_step =
                                         !this.reader_prefs.vn.voice_on_step;
                                     this.save_reader_prefs();
@@ -7279,13 +7273,7 @@ fn render_tts_popover(
                     )
                     .flex_1()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.tts.is_active() {
-                            this.tts.toggle_pause();
-                            this.reader_tts_playing = this.tts.is_playing();
-                            cx.notify();
-                        } else {
-                            this.toggle_reader_tts(cx);
-                        }
+                        this.toggle_reader_tts(cx);
                     })),
                 )
                 .child(r_btn("rtts-next", "Next ›", false).on_click(cx.listener(

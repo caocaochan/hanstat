@@ -47,7 +47,7 @@ use crate::sync_backend::{
 };
 use crate::text_input::TextInput;
 use crate::theme::{YeduTheme, hex, with_alpha};
-use crate::tts_engine::TtsController;
+use crate::tts_engine::{PlaybackScope, TtsController};
 use crate::views::{book, home, library, modals, reader};
 use gpui::{
     AnimationExt, AnyElement, Context, CursorStyle, Decorations, Div, Entity, ExternalPaths,
@@ -528,6 +528,12 @@ enum BatchJob {
     },
 }
 
+fn record_manual_book_addition(id: &str) {
+    let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+    ts.record_book_added_manual(id, hanstat::android_lan_core::tombstones::now_unix_ms());
+    let _ = ts.save();
+}
+
 type ReaderPagesKey = (
     String,
     usize,
@@ -811,6 +817,7 @@ pub struct YeduApp {
     pub catalogue_tab: CatalogueTab,
     pub du_entries: Vec<DuEntry>,
     pub du_imported_books: std::collections::HashMap<(u64, bool), String>,
+    pub du_downloading: HashSet<(u64, bool)>,
     pub du_hide_imported: bool,
     pub du_loading: bool,
     pub du_show_signin: bool,
@@ -1929,6 +1936,7 @@ impl YeduApp {
             },
             du_entries: Vec::new(),
             du_imported_books: std::collections::HashMap::new(),
+            du_downloading: HashSet::new(),
             du_hide_imported: false,
             du_loading: false,
             du_show_signin: false,
@@ -2493,12 +2501,7 @@ impl YeduApp {
                             let was_absent = app.store.history.find(&canonical_id).is_none();
                             let _ = app.store.history.record(entry, false);
                             if was_absent {
-                                let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-                                ts.record_book_added_manual(
-                                    &canonical_id,
-                                    hanstat::android_lan_core::tombstones::now_unix_ms(),
-                                );
-                                let _ = ts.save();
+                                record_manual_book_addition(&canonical_id);
                             }
                             if let Some(asset) = cover {
                                 app.store.covers.insert(canonical_id.clone(), asset);
@@ -2694,13 +2697,7 @@ impl YeduApp {
                     added += 1;
                     let eid = entry.id.clone();
                     if manual {
-                        let mut ts =
-                            hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-                        ts.record_book_added_manual(
-                            &eid,
-                            hanstat::android_lan_core::tombstones::now_unix_ms(),
-                        );
-                        let _ = ts.save();
+                        record_manual_book_addition(&eid);
                     }
                     let do_rebuild = last_rebuild.elapsed() >= Duration::from_millis(500);
                     if do_rebuild {
@@ -2858,12 +2855,7 @@ impl YeduApp {
                                 match analyze_book_full(None, &path, None, seg_kind, &s, &k) {
                                     Ok((_, e)) => {
                                         if manual {
-                                            let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-                                            ts.record_book_added_manual(
-                                                &e.id,
-                                                hanstat::android_lan_core::tombstones::now_unix_ms(),
-                                            );
-                                            let _ = ts.save();
+                                            record_manual_book_addition(&e.id);
                                         }
                                         let new_cover = crate::store::load_cover_from_disk(&e.id);
                                         Some((e, true, None, new_cover))
@@ -3577,32 +3569,45 @@ impl YeduApp {
     }
 
     pub fn import_duchinese_entry(&mut self, entry: DuEntry, cx: &mut Context<Self>) {
-        if !self.store.settings.duchinese.enabled {
+        let edition = (entry.course.id, self.du_traditional);
+        if !self.store.settings.duchinese.enabled || !self.du_downloading.insert(edition) {
             return;
         }
         let trad = self.du_traditional;
         let trans = self.du_translations;
         let audio = self.du_with_audio;
         let title = entry.title.clone();
-        self.push_toast(format!("Building DuChinese EPUB for “{title}”…"), cx);
+        let settings = self.store.settings.clone();
+        let known = self.store.known.clone();
+        let segmenter = self.default_segmenter;
+        self.push_toast(format!("Downloading “{title}”…"), cx);
         cx.spawn(async move |this, cx| {
             let course = entry.course;
             let res = cx
                 .background_executor()
-                .spawn(async move { import_duchinese_course(&course, trad, trans, audio) })
+                .spawn(async move {
+                    let path = import_duchinese_course(&course, trad, trans, audio)?;
+                    analyze_book_full(None, &path, None, segmenter, &settings, &known)
+                        .map(|(_, entry)| entry)
+                })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(path) => {
-                    app.active_modal = None;
-                    match app.open_path_in_reader(&path, Some(&title), true, cx) {
-                        Ok(()) => {
-                            app.refresh_duchinese_imported(cx);
-                            app.push_toast(format!("Imported DuChinese “{title}”"), cx);
-                        }
-                        Err(e) => app.push_toast(e, cx),
+            let _ = this.update(cx, |app, cx| {
+                app.du_downloading.remove(&edition);
+                // A download must not replace the current reader or close the catalogue.
+                match res.and_then(|entry| {
+                    let id = entry.id.clone();
+                    app.store.history.record(entry, false)?;
+                    Ok(id)
+                }) {
+                    Ok(id) => {
+                        record_manual_book_addition(&id);
+                        app.du_imported_books.insert(edition, id);
+                        app.store.rebuild_books_from_history();
+                        app.trigger_library_recompute(cx);
+                        app.push_toast(format!("Downloaded “{title}” to the Library"), cx);
                     }
+                    Err(e) => app.push_toast(e, cx),
                 }
-                Err(e) => app.push_toast(e, cx),
             });
         })
         .detach();
@@ -7341,6 +7346,7 @@ impl YeduApp {
         } else if self.update_installing {
             Some("Wait for the update install to finish before moving the data folder.")
         } else if self.du_loading
+            || !self.du_downloading.is_empty()
             || self.slow_loading
             || self.jj_loading
             || self.jj_downloading
@@ -8373,7 +8379,7 @@ impl YeduApp {
             book_id,
             ch_idx,
             paras,
-            start_para,
+            PlaybackScope::From(start_para),
             korean,
             traditional,
             Some(native),
@@ -8529,8 +8535,8 @@ impl YeduApp {
     pub fn toggle_reader_tts(&mut self, cx: &mut Context<Self>) {
         self.stop_voice_preview();
         if self.tts.is_active() {
-            self.tts.stop();
-            self.reader_tts_playing = false;
+            self.tts.toggle_pause();
+            self.reader_tts_playing = self.tts.is_playing();
             cx.notify();
             return;
         }
@@ -8579,7 +8585,7 @@ impl YeduApp {
                 book_id,
                 ch_idx,
                 slide_texts,
-                cur_slide,
+                PlaybackScope::From(cur_slide),
                 korean,
                 traditional,
                 Some(native),
@@ -8638,7 +8644,7 @@ impl YeduApp {
             book_id,
             ch_idx,
             paras,
-            start_para,
+            PlaybackScope::From(start_para),
             korean,
             traditional,
             Some(native),
@@ -10499,15 +10505,15 @@ impl YeduApp {
     /// Speak a single VN slide via Read Aloud and stop at its end.
     pub fn vn_speak_slide_idx(&mut self, slide_idx: usize, cx: &mut Context<Self>) {
         self.ensure_vn_slides();
-        let Some(text) = self
+        if self
             .vn_slides_cache
             .get(slide_idx)
             .and_then(|s| s.text())
-            .map(str::to_owned)
-            .filter(|t| !t.trim().is_empty())
-        else {
+            .is_none_or(|t| t.trim().is_empty())
+        {
+            self.tts.stop();
             return;
-        };
+        }
         let Some(open) = &self.store.open_book else {
             return;
         };
@@ -10529,8 +10535,11 @@ impl YeduApp {
         self.tts.start_chapter(
             book_id,
             ch_idx,
-            vec![text],
-            0,
+            self.vn_slides_cache
+                .iter()
+                .map(|s| s.text().unwrap_or_default().to_owned())
+                .collect(),
+            PlaybackScope::Only(slide_idx),
             korean,
             traditional,
             Some(native),
@@ -11156,9 +11165,14 @@ impl YeduApp {
             && self.route == Route::Reader
             && self.active_modal.is_none()
         {
+            let next = !self.reader_search_open;
             self.close_reader_overlays();
-            self.reader_search_open = true;
-            self.reader_search_input.read(cx).focus(window);
+            self.reader_search_open = next;
+            if next {
+                self.reader_search_input.read(cx).focus(window);
+            } else {
+                self.focus_handle.focus(window);
+            }
             cx.notify();
             return;
         }

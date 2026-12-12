@@ -596,7 +596,7 @@ internal fun CataloguesScreen(
                                 val audioNote = if (res.nativeChapters.isNotEmpty()) {
                                     " with ${res.nativeChapters.size} narrated chapter(s)"
                                 } else ""
-                                "Imported ${book.title} (${res.importedChapters}/${res.totalChapters} chapters$audioNote)."
+                                "Downloaded ${book.title} (${res.importedChapters}/${res.totalChapters} chapters$audioNote)."
                             }
                         },
                     )
@@ -782,7 +782,7 @@ private fun DuChineseCourseRow(
                 }
             } else {
                 Button(enabled = !anyBusy, onClick = onImport) {
-                    Text(if (busy) "Importing…" else "Import")
+                    Text(if (busy) "Downloading…" else "Download")
                 }
             }
         }

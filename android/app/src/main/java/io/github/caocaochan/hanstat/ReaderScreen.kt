@@ -677,21 +677,37 @@ internal fun ReaderScreen(
             chapterNativeAudioLabel = loadNativeChapterAudio(imported, visible.chapter)?.label
         }
     }
+    val vnSlides = remember(entry, vnSettings.grouping, vnSettings.keepDialogue, layout.visualNovel) {
+        if (layout.visualNovel) buildVnSlides(entry, vnSettings) else emptyList()
+    }
     val audioScope = rememberCoroutineScope()
-    fun startLiveReadAloud(targetChapter: Int, targetOffset: Int, forceProfile: Boolean = false) {
+    var pendingAudio by remember(book.id) { mutableStateOf<Job?>(null) }
+    fun startLiveReadAloud(
+        targetChapter: Int,
+        targetOffset: Int,
+        forceProfile: Boolean = false,
+        replay: VnSlide.Text? = null,
+    ) {
         val imported = book.imported ?: return
-        audioScope.launch {
+        val slide = replay ?: if (layout.visualNovel && vnSettings.voiceOnStep) {
+            vnSlides.getOrNull(vnSlides.indexForOffset(targetOffset)) as? VnSlide.Text ?: return
+        } else null
+        pendingAudio?.cancel()
+        if (slide != null && liveAudioActive) ReadAloudEngine.stop()
+        pendingAudio = audioScope.launch {
             val speed = if (liveAudioActive) liveAudio.speed else initialReadAloudSpeed
             val onEnd: (Int) -> Unit = { finishedSpine ->
                 val nextSpine = finishedSpine + 1
-                if (nextSpine < book.chapters.size) {
+                if (slide == null && nextSpine < book.chapters.size) {
                     startLiveReadAloud(nextSpine, 0)
                 } else {
                     ReadAloudEngine.stop()
                 }
             }
             val nativeAudio = if (preferNativeAudio && !forceProfile && selectedVoiceProfile == null) {
-                loadNativeChapterAudio(imported, targetChapter)
+                loadNativeChapterAudio(imported, targetChapter)?.let { audio ->
+                    if (slide == null) audio else audio.forSlide(slide)
+                }
             } else null
             if (nativeAudio != null && nativeAudio.clips.isNotEmpty()) {
                 val startClipIdx = nativeAudio.clips.indexOfFirst { targetOffset < it.utf16End.toInt() }.let { idx ->
@@ -704,11 +720,15 @@ internal fun ReaderScreen(
                     nativeAudio = nativeAudio,
                     startClipIndex = startClipIdx,
                     speed = speed,
+                    singleSlide = slide != null,
                     onChapterEnd = onEnd,
                 )
                 return@launch
             }
-            val chapSentences = loadChapterSpokenSentences(imported, targetChapter)
+            val allSentences = loadChapterSpokenSentences(imported, targetChapter)
+            val chapSentences = if (slide == null) allSentences else allSentences.filter {
+                slide.overlapsSpeech(it.utf16Start, it.utf16End)
+            }
             if (chapSentences.isEmpty()) {
                 // A cover or picture page: start with the next chapter that has text.
                 onEnd(targetChapter)
@@ -774,8 +794,15 @@ internal fun ReaderScreen(
         ankiMarks = vocabAnkiMarks,
         unrevealedSpoilers = unrevealedSpoilers,
     )
-    val vnSlides = remember(entry, vnSettings.grouping, vnSettings.keepDialogue, layout.visualNovel) {
-        if (layout.visualNovel) buildVnSlides(entry, vnSettings) else emptyList()
+    var pendingVoiceChapter by remember(book.id) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(visible.chapter, isPageReady, pendingVoiceChapter) {
+        if (pendingVoiceChapter == visible.chapter && isPageReady) {
+            pendingVoiceChapter = null
+            val first = vnSlides.firstOrNull()
+            if (layout.visualNovel && vnSettings.voiceOnStep && first is VnSlide.Text) {
+                startLiveReadAloud(visible.chapter, first.utf16Start, replay = first)
+            }
+        }
     }
     var vnSlideIndex by remember(visible.chapter, vnSlides) {
         mutableIntStateOf(vnSlides.indexForOffset(visible.offset))
@@ -784,7 +811,7 @@ internal fun ReaderScreen(
         if (layout.visualNovel && vnSlides.isNotEmpty()) {
             val targetIdx = vnSlides.indexForOffset(visible.offset)
             val cur = vnSlides.getOrNull(vnSlideIndex)
-            if (cur == null || visible.offset !in cur.utf16Start..cur.utf16End) {
+            if (cur == null || !cur.containsOffset(visible.offset)) {
                 vnSlideIndex = targetIdx
             }
         }
@@ -1008,6 +1035,11 @@ internal fun ReaderScreen(
         val canCount = canCountReadingChars()
         noteInteraction()
         playing = false
+        if (layout.visualNovel && vnSettings.voiceOnStep) {
+            pendingAudio?.cancel()
+            if (liveAudioActive) ReadAloudEngine.stop()
+            pendingVoiceChapter = (visible.chapter + 1).takeIf { forward && it < book.chapters.size }
+        }
         if (forward) {
             if (!previewing) {
                 if (isContinuous) {
@@ -1067,8 +1099,13 @@ internal fun ReaderScreen(
                     onSourceProgress(SourcePosition(visible.chapter.toUInt(), src.sourceOffset(target.utf16Start)), pct, false)
                 }
             }
-            if (forward && vnSettings.voiceOnStep && book.imported != null && target is VnSlide.Text) {
-                startLiveReadAloud(visible.chapter, target.utf16Start)
+            if (vnSettings.voiceOnStep && book.imported != null) {
+                if (forward && target is VnSlide.Text) {
+                    startLiveReadAloud(visible.chapter, target.utf16Start, replay = target)
+                } else {
+                    pendingAudio?.cancel()
+                    if (liveAudioActive) ReadAloudEngine.stop()
+                }
             }
             einkRefresh.recordTurn(einkSettings, chapterChanged = false, leftIllustration = leftIllustration, view = hostView)
         }
@@ -1258,12 +1295,16 @@ internal fun ReaderScreen(
             }
         }
     }
-    LaunchedEffect(lifecycle, playing, playbackIndex, playbackRate, panel) {
+    LaunchedEffect(lifecycle, playing, playbackIndex, playbackRate, panel, layout.visualNovel, vnSettings.voiceOnStep) {
         if (playing && spoken != null && panel == null) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 delay(((spoken.text.length * 140).coerceIn(2_000, 6_000) / playbackRate).toLong())
-                if (playbackIndex < sentences.lastIndex) beginPlaybackAt(playbackIndex + 1)
-                else playing = false
+                val next = sentences.getOrNull(playbackIndex + 1)
+                val wait = layout.visualNovel && vnSettings.voiceOnStep
+                val card = vnSlides.getOrNull(vnSlideIndex)
+                if (next != null && (!wait || (next.position.chapter == visible.chapter && card?.containsOffset(next.position.offset) == true))) {
+                    beginPlaybackAt(playbackIndex + 1)
+                } else playing = false
             }
         }
     }
@@ -1477,7 +1518,7 @@ internal fun ReaderScreen(
                         move(ReaderPosition(targetSpine, targetOffset))
                     } else if (layout.visualNovel) {
                         val curSlide = vnSlides.getOrNull(vnSlideIndex)
-                        if (curSlide == null || targetOffset !in curSlide.utf16Start..curSlide.utf16End) {
+                        if (!vnSettings.voiceOnStep && curSlide?.containsOffset(targetOffset) != true) {
                             move(ReaderPosition(targetSpine, targetOffset))
                         }
                     } else if (!isContinuous) {
@@ -1595,7 +1636,6 @@ internal fun ReaderScreen(
                         palette = pagePalette,
                         vocabulary = wordMarks,
                         savedHighlights = highlights,
-                        spokenHighlight = spokenHighlightRange,
                         match = match,
                         lookupHighlight = lookupState.highlightRangeFor(visible.chapter),
                         revealedSpoilers = revealedSpoilers,
@@ -1929,7 +1969,7 @@ internal fun ReaderScreen(
                         panel = null
                     },
                     onReplaySlide = if (book.imported != null) { slide ->
-                        startLiveReadAloud(visible.chapter, slide.utf16Start)
+                        startLiveReadAloud(visible.chapter, slide.utf16Start, replay = slide)
                     } else null,
                     onClose = { panel = null },
                 )
@@ -1981,7 +2021,14 @@ internal fun ReaderScreen(
                     settings = vnSettings,
                     vertical = layout.vertical,
                     onVertical = { v -> layout = layout.copy(vertical = v); saveDisplay() },
-                    onChange = { nextVn -> vnSettings = nextVn; vnStore.save(nextVn) },
+                    onChange = { nextVn ->
+                        if (nextVn.voiceOnStep != vnSettings.voiceOnStep) {
+                            pendingAudio?.cancel()
+                            if (liveAudioActive) ReadAloudEngine.stop()
+                        }
+                        vnSettings = nextVn
+                        vnStore.save(nextVn)
+                    },
                     onExitVn = {
                         layout = layout.copy(visualNovel = false)
                         saveDisplay()

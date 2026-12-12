@@ -11,6 +11,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.DuChineseChapterInput
+import io.github.caocaochan.hanstat.readerbridge.NativeAudioClip
+import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathBookInput
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
@@ -1993,7 +1995,7 @@ class ReaderNativeTest {
                 val smilDir = File(tempRoot, "smil_out").apply { mkdirs() }
                 val native = chapterNativeNarration(reader, 0u, null, smilDir.absolutePath)
                 assertNotNull("Slow Chinese EPUB with audio must expose SMIL narration", native)
-                assertEquals("EPUB narration", native!!.label)
+                assertEquals("Slow Chinese audio", native!!.label)
                 assertTrue(native.clips.isNotEmpty())
                 assertTrue(File(native.clips[0].audioPath).isFile)
             }
@@ -2747,6 +2749,24 @@ class ReaderNativeTest {
         } finally {
             tempFile.delete()
         }
+    }
+
+    @Test
+    fun vnPlaybackStopsAtCardBoundary() {
+        val card = VnSlide.Text(0, 3, 9, 3, 9, "你好。再见。")
+        assertTrue(card.containsOffset(3))
+        assertFalse(card.containsOffset(9))
+        val clips = List(4) { i ->
+            NativeAudioClip("chapter.mp3", i.toULong() * 1000uL, null, (i * 3).toUInt(), (i * 3 + 3).toUInt(), "你好。")
+        }
+        val audio = NativeChapterAudio("Test", clips)
+        val selected = audio.forSlide(card)
+        assertEquals(listOf(3u, 6u), selected.clips.map { it.utf16Start })
+        assertEquals(3000uL, selected.clips.last().endMs)
+        assertNull(audio.clips[2].endMs)
+        val timed = audio.copy(clips = clips.map { it.copy(endMs = it.beginMs + 900uL) })
+        assertEquals(2900uL, timed.forSlide(card).clips.last().endMs)
+        assertTrue(audio.forSlide(card.copy(utf16Start = 12, utf16End = 15)).clips.isEmpty())
     }
 
     @Test

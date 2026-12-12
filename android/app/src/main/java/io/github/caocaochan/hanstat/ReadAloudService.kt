@@ -42,6 +42,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** A recording can contain the whole chapter even when only one card is queued. */
+internal fun NativeChapterAudio.forSlide(slide: VnSlide.Text): NativeChapterAudio {
+    val selected = clips.filter { clip ->
+        slide.overlapsSpeech(clip.utf16Start, clip.utf16End)
+    }
+    val last = selected.lastOrNull() ?: return copy(clips = emptyList())
+    val next = clips.getOrNull(clips.lastIndexOf(last) + 1)
+    val nextStart = next?.takeIf { it.audioPath == last.audioPath && it.beginMs > last.beginMs }?.beginMs
+    if (nextStart == null || (last.endMs ?: ULong.MAX_VALUE) <= nextStart) return copy(clips = selected)
+    return copy(clips = selected.dropLast(1) + last.copy(endMs = nextStart))
+}
+
 internal data class CompletedSpokenSentence(
     val bookId: String,
     val korean: Boolean,
@@ -181,6 +193,7 @@ internal object ReadAloudEngine {
     private var nativeClips: List<NativeAudioClip> = emptyList()
     private var nativeSourceLabel: String = ""
     private var nativeCurrentAudioPath: String? = null
+    private var nativeStopAtMs: Long? = null
     private var nativeTickerJob: Job? = null
     private var activeConfig: ReadAloudConfig = ReadAloudConfig()
     private var loadJob: Job? = null
@@ -310,6 +323,7 @@ internal object ReadAloudEngine {
         nativeAudio: NativeChapterAudio,
         startClipIndex: Int,
         speed: Float,
+        singleSlide: Boolean = false,
         onChapterEnd: ((Int) -> Unit)? = null,
     ) {
         val app = context.applicationContext
@@ -328,6 +342,7 @@ internal object ReadAloudEngine {
         activeSpine = spine
         sentences = emptyList()
         nativeClips = nativeAudio.clips
+        nativeStopAtMs = if (singleSlide) nativeClips.lastOrNull()?.endMs?.toLong() else null
         nativeSourceLabel = nativeAudio.label
         nativeCurrentAudioPath = null
         loadJob?.cancel()
@@ -420,6 +435,13 @@ internal object ReadAloudEngine {
             val item = MediaItem.Builder()
                 .setUri(Uri.fromFile(file))
                 .setMediaMetadata(metadata)
+                .apply {
+                    if (clip.audioPath == nativeClips.last().audioPath) {
+                        nativeStopAtMs?.let { end ->
+                            setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(end).build())
+                        }
+                    }
+                }
                 .build()
             exo.stop()
             exo.setMediaItem(item, clip.beginMs.toLong())

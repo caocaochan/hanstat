@@ -2660,12 +2660,13 @@ fn render_path_tab(
 
             list = list.child(
                 card(th)
+                    .flex_shrink_0()
                     .px(px(14.0))
                     .py(px(11.0))
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(th.sz(12.0))
+                    .gap(th.sz(8.0))
                     .child(
                         div()
                             .flex()
@@ -2798,125 +2799,120 @@ fn render_path_tab(
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(th.sz(8.0))
-                            .when_some(step.from, |row, from_frac| {
-                                let pct = (from_frac * 100.0).round().clamp(1.0, 99.0);
-                                row.child(
-                                    div()
-                                        .id(("path-reading-badge", i))
-                                        .flex_none()
-                                        .tooltip(tip(
-                                            if step.learned_so_far > 0 {
-                                                format!(
-                                                    "Currently reading ({pct:.0}%) — pinned at the top of your reading path (~{} words already met in this book)",
-                                                    fmt_int(step.learned_so_far as u64)
-                                                )
-                                            } else {
-                                                format!(
-                                                    "Currently reading ({pct:.0}%) — pinned at the top of your reading path from your saved place"
-                                                )
-                                            },
-                                            th.dark,
-                                        ))
-                                        .child(pill_badge(
-                                            format!("Reading · {pct:.0}%"),
-                                            th.mauve,
-                                            th.mauve_ink,
-                                            th.dark,
-                                        )),
-                                )
-                            })
-                            .child(difficulty_pill(diff, th))
-                            .when(!learn_mode && has_study_words, |row| {
-                                row.child(
-                                    button(
-                                        ("path-save-study", i),
-                                        "Study list",
-                                        Some(Icon::FloppyDisk),
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        th,
-                                    )
-                                    .h(th.sz(28.0))
-                                    .px(th.sz(9.0))
-                                    .text_size(gpui::rems(11.5 / 16.0))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Some(step) = this
-                                                .computed_plan
-                                                .as_ref()
-                                                .and_then(|p| p.steps.get(i))
-                                            {
-                                                let title = step.title.clone();
-                                                let words = step.study_words.clone();
-                                                this.export_study_list_txt(&title, &words, cx);
-                                            }
-                                        },
-                                    )),
-                                )
-                            })
-                            .child(
-                                button(
-                                    ("path-mark", i),
-                                    "Mark read",
-                                    Some(Icon::Check),
-                                    ButtonVariant::Secondary,
-                                    false,
-                                    th,
-                                )
-                                .h(th.sz(28.0))
-                                .px(th.sz(9.0))
-                                .text_size(gpui::rems(11.5 / 16.0))
+                    // Wrap only at the card level. Fractional scale rounding can
+                    // otherwise push the last action below the measured row height.
+                    .when_some(step.from, |row, from_frac| {
+                        let pct = (from_frac * 100.0).round().clamp(1.0, 99.0);
+                        row.child(
+                            div()
+                                .id(("path-reading-badge", i))
+                                .flex_none()
                                 .tooltip(tip(
-                                    "Mark as read — adds this book's frequent words to known vocabulary",
+                                    if step.learned_so_far > 0 {
+                                        format!(
+                                            "Currently reading ({pct:.0}%) — pinned at the top of your reading path (~{} words already met in this book)",
+                                            fmt_int(step.learned_so_far as u64)
+                                        )
+                                    } else {
+                                        format!(
+                                            "Currently reading ({pct:.0}%) — pinned at the top of your reading path from your saved place"
+                                        )
+                                    },
                                     th.dark,
                                 ))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some((t, _)) = this.toggle_book_read(&id_mark) {
-                                        this.trigger_library_recompute(cx);
-                                        this.push_toast(format!("Marked “{t}” read"), cx);
+                                .child(pill_badge(
+                                    format!("Reading · {pct:.0}%"),
+                                    th.mauve,
+                                    th.mauve_ink,
+                                    th.dark,
+                                )),
+                        )
+                    })
+                    .child(difficulty_pill(diff, th))
+                    .when(!learn_mode && has_study_words, |row| {
+                        row.child(
+                            button(
+                                ("path-save-study", i),
+                                "Study list",
+                                Some(Icon::FloppyDisk),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(28.0))
+                            .px(th.sz(9.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(step) = this
+                                        .computed_plan
+                                        .as_ref()
+                                        .and_then(|p| p.steps.get(i))
+                                    {
+                                        let title = step.title.clone();
+                                        let words = step.study_words.clone();
+                                        this.export_study_list_txt(&title, &words, cx);
                                     }
-                                })),
-                            )
-                            .child(
-                                button(
-                                    ("path-read", i),
-                                    "Read",
-                                    Some(Icon::Play),
-                                    ButtonVariant::Primary,
-                                    false,
-                                    th,
-                                )
-                                .h(th.sz(28.0))
-                                .px(th.sz(11.0))
-                                .text_size(gpui::rems(12.0 / 16.0))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_book_in_reader(&id_read, cx);
-                                })),
-                            )
-                            .child(
-                                button(
-                                    ("path-leave-out", i),
-                                    "Leave out",
-                                    Some(Icon::EyeSlash),
-                                    ButtonVariant::Ghost,
-                                    false,
-                                    th,
-                                )
-                                .h(th.sz(28.0))
-                                .px(th.sz(8.0))
-                                .text_size(gpui::rems(11.5 / 16.0))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store.left_out.insert(id_out.clone());
-                                    this.save_left_out();
-                                    this.trigger_library_recompute(cx);
-                                })),
-                            ),
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        button(
+                            ("path-mark", i),
+                            "Mark read",
+                            Some(Icon::Check),
+                            ButtonVariant::Secondary,
+                            false,
+                            th,
+                        )
+                        .h(th.sz(28.0))
+                        .px(th.sz(9.0))
+                        .text_size(gpui::rems(11.5 / 16.0))
+                        .tooltip(tip(
+                            "Mark as read — adds this book's frequent words to known vocabulary",
+                            th.dark,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some((t, _)) = this.toggle_book_read(&id_mark) {
+                                this.trigger_library_recompute(cx);
+                                this.push_toast(format!("Marked “{t}” read"), cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        button(
+                            ("path-read", i),
+                            "Read",
+                            Some(Icon::Play),
+                            ButtonVariant::Primary,
+                            false,
+                            th,
+                        )
+                        .h(th.sz(28.0))
+                        .px(th.sz(11.0))
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_book_in_reader(&id_read, cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            ("path-leave-out", i),
+                            "Leave out",
+                            Some(Icon::EyeSlash),
+                            ButtonVariant::Ghost,
+                            false,
+                            th,
+                        )
+                        .h(th.sz(28.0))
+                        .px(th.sz(8.0))
+                        .text_size(gpui::rems(11.5 / 16.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.left_out.insert(id_out.clone());
+                            this.save_left_out();
+                            this.trigger_library_recompute(cx);
+                        })),
                     ),
             );
         }

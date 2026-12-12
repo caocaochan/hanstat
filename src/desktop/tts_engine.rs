@@ -725,6 +725,12 @@ pub struct NativeAudioCtx {
 
 type ActiveSentence = Arc<Mutex<Option<(usize, std::ops::Range<usize>)>>>;
 
+#[derive(Clone, Copy)]
+pub enum PlaybackScope {
+    From(usize),
+    Only(usize),
+}
+
 /// Shared playback state polled cleanly by the UI ticker.
 pub struct TtsController {
     pub config: TtsConfig,
@@ -1046,13 +1052,16 @@ impl TtsController {
         book_id: String,
         chapter_idx: usize,
         paragraphs: Vec<String>,
-        start_para: usize,
+        scope: PlaybackScope,
         korean: bool,
         traditional: bool,
         native: Option<NativeAudioCtx>,
     ) {
         self.stop();
         self.clear_error();
+        let start_para = match scope {
+            PlaybackScope::From(p) | PlaybackScope::Only(p) => p,
+        };
 
         let slot = if korean {
             VoiceLangSlot::Korean
@@ -1136,6 +1145,11 @@ impl TtsController {
         // translations, spoilers, and pure-punctuation fragments) while preserving exact `para_idx`.
         let mut flat_sents: Vec<(usize, std::ops::Range<usize>, String)> = Vec::new();
         for (p_idx, text) in paragraphs.iter().enumerate() {
+            // Recorded narration needs the surrounding slides to align the
+            // transcript and locate the first cue *after* this slide.
+            if !use_native && matches!(scope, PlaybackScope::Only(p) if p != p_idx) {
+                continue;
+            }
             for (range, sent) in split_spoken_sentences(text, korean) {
                 flat_sents.push((p_idx, range, sent));
             }
@@ -1156,7 +1170,14 @@ impl TtsController {
                         traditional,
                         &flat_sents,
                         start_para,
-                    ) {
+                    )
+                    .and_then(|track| match scope {
+                        PlaybackScope::Only(p) => track
+                            .ok_or_else(|| "No synchronized narration for this line.".to_owned())?
+                            .only_slide(p)
+                            .map(Some),
+                        PlaybackScope::From(_) => Ok(track),
+                    }) {
                         Ok(Some(track)) if !track.cues.is_empty() => {
                             let start_ci = track
                                 .cues
@@ -2522,6 +2543,27 @@ struct NativeTrack {
     cues: Vec<NativeCue>,
 }
 
+impl NativeTrack {
+    fn only_slide(mut self, slide: usize) -> Result<Self, String> {
+        // An untimed chapter fallback has an empty range. Never play the
+        // entire recording in response to a single-line request.
+        self.cues
+            .retain(|c| c.para_idx == slide && !c.range.is_empty());
+        let Some(first) = self.cues.first() else {
+            return Err("No synchronized narration for this line.".into());
+        };
+        let start = first.start_sample;
+        let end = self.cues.last().unwrap().end_sample;
+        self.pcm.truncate(end);
+        self.pcm.drain(..start);
+        for cue in &mut self.cues {
+            cue.start_sample -= start;
+            cue.end_sample -= start;
+        }
+        Ok(self)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_continuous_output_stream(
     device: &cpal::Device,
@@ -3222,7 +3264,7 @@ fn build_duchinese_cues(
                         .map(|(s, _)| (s, (s + want.len()).min(crd_chars.len())))
                 })
                 .or_else(|| {
-                    // Also try from 0 if the user jumped or VN mode passed a single slide
+                    // Retry from the beginning for out-of-order transcript text.
                     find_from(0, &want)
                 });
             let Some((m_start, m_end)) = hit else {
@@ -3403,6 +3445,20 @@ mod tests {
         );
         assert_eq!(cues[1].end_sample, cues[2].start_sample);
         assert_eq!(cues[2].end_sample, pcm.len());
+        let expected = pcm[cues[1].start_sample..cues[1].end_sample].to_vec();
+        // VN mode splits the two sentences in the second paragraph into separate cards.
+        let flat: Vec<_> = flat
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, _, text))| (i, 0..text.len(), text))
+            .collect();
+        let cues = build_duchinese_cues(&pcm, rate, &crd, false, &flat).unwrap();
+        let line = NativeTrack { pcm, rate, cues }.only_slide(1).unwrap();
+        assert_eq!(line.pcm, expected);
+        assert_eq!(line.cues.len(), 1);
+        assert_eq!(line.cues[0].start_sample, 0);
+        assert_eq!(line.cues[0].end_sample, line.pcm.len());
+        assert!(line.only_slide(0).is_err());
     }
 
     #[test]

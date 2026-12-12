@@ -1711,10 +1711,9 @@ pub fn render_catalogues_modal(
                 let total_f = filtered.len();
                 for (i, item) in filtered.into_iter().take(app.du_limit).enumerate() {
                     let entry_c = item.clone();
-                    let in_lib_id = app
-                        .du_imported_books
-                        .get(&(item.course.id, app.du_traditional))
-                        .cloned();
+                    let edition = (item.course.id, app.du_traditional);
+                    let downloading = app.du_downloading.contains(&edition);
+                    let in_lib_id = app.du_imported_books.get(&edition).cloned();
                     let other_script_in_lib = in_lib_id.is_none()
                         && app
                             .du_imported_books
@@ -1801,10 +1800,10 @@ pub fn render_catalogues_modal(
                                         d.child(
                                             button(
                                                 ("du-imp", i),
-                                                "Import & Read",
+                                                if downloading { "Downloading…" } else { "Download" },
                                                 Some(Icon::Download),
                                                 ButtonVariant::Secondary,
-                                                false,
+                                                downloading,
                                                 th,
                                             )
                                             .h(th.sz(24.0))

@@ -339,6 +339,9 @@ pub fn import_duchinese_course(
             }
         })
         .collect();
+    // Different titles can finish downloading at once while the catalogue stays open.
+    static RECORD_UPDATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = RECORD_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut records = du_store::Records::load();
     records.put(du_store::Record {
         course: course.clone(),
@@ -353,7 +356,7 @@ pub fn import_duchinese_course(
         added_at: 0,
         pending: None,
     });
-    let _ = records.save();
+    records.save()?;
     Ok(dest)
 }
 
