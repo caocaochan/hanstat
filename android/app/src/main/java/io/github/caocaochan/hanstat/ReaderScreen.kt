@@ -458,8 +458,9 @@ internal fun ReaderScreen(
     var quoteChapter by rememberSaveable { mutableStateOf("") }
     val quoteStore = remember(context) { QuoteOptionsStore(context) }
     var quoteOptions by remember { mutableStateOf(quoteStore.load()) }
-    val vnStore = remember(context) { VnSettingsStore(context) }
-    var vnSettings by remember { mutableStateOf(vnStore.load()) }
+    val vnBookKey = book.imported?.positionKey ?: book.id
+    val vnStore = remember(context, vnBookKey) { VnSettingsStore(context, vnBookKey) }
+    var vnSettings by remember(vnStore) { mutableStateOf(vnStore.load()) }
     var cardText by rememberSaveable { mutableStateOf("") }
     var cardMeaning by rememberSaveable { mutableStateOf("") }
     var cardSentence by rememberSaveable { mutableStateOf("") }
@@ -687,6 +688,7 @@ internal fun ReaderScreen(
         targetOffset: Int,
         forceProfile: Boolean = false,
         replay: VnSlide.Text? = null,
+        onSlideEnd: (() -> Unit)? = null,
     ) {
         val imported = book.imported ?: return
         val slide = replay ?: if (layout.visualNovel && vnSettings.voiceOnStep) {
@@ -698,6 +700,7 @@ internal fun ReaderScreen(
             val speed = if (liveAudioActive) liveAudio.speed else initialReadAloudSpeed
             val onEnd: (Int) -> Unit = { finishedSpine ->
                 val nextSpine = finishedSpine + 1
+                onSlideEnd?.invoke()
                 if (slide == null && nextSpine < book.chapters.size) {
                     startLiveReadAloud(nextSpine, 0)
                 } else {
@@ -1035,7 +1038,7 @@ internal fun ReaderScreen(
         val canCount = canCountReadingChars()
         noteInteraction()
         playing = false
-        if (layout.visualNovel && vnSettings.voiceOnStep) {
+        if (layout.visualNovel && vnSettings.voiceOnStep && !vnController.autoRunning) {
             pendingAudio?.cancel()
             if (liveAudioActive) ReadAloudEngine.stop()
             pendingVoiceChapter = (visible.chapter + 1).takeIf { forward && it < book.chapters.size }
@@ -1099,7 +1102,7 @@ internal fun ReaderScreen(
                     onSourceProgress(SourcePosition(visible.chapter.toUInt(), src.sourceOffset(target.utf16Start)), pct, false)
                 }
             }
-            if (vnSettings.voiceOnStep && book.imported != null) {
+            if (vnSettings.voiceOnStep && !vnController.autoRunning && book.imported != null) {
                 if (forward && target is VnSlide.Text) {
                     startLiveReadAloud(visible.chapter, target.utf16Start, replay = target)
                 } else {
@@ -1518,7 +1521,7 @@ internal fun ReaderScreen(
                         move(ReaderPosition(targetSpine, targetOffset))
                     } else if (layout.visualNovel) {
                         val curSlide = vnSlides.getOrNull(vnSlideIndex)
-                        if (!vnSettings.voiceOnStep && curSlide?.containsOffset(targetOffset) != true) {
+                        if (!vnSettings.voiceOnStep && !vnController.autoRunning && curSlide?.containsOffset(targetOffset) != true) {
                             move(ReaderPosition(targetSpine, targetOffset))
                         }
                     } else if (!isContinuous) {
@@ -1631,6 +1634,8 @@ internal fun ReaderScreen(
                         chapter = entry,
                         slides = vnSlides,
                         slideIndex = vnSlideIndex,
+                        gateStore = vnStore,
+                        chapterIndex = visible.chapter,
                         settings = vnSettings,
                         layout = layout,
                         palette = pagePalette,
@@ -1658,6 +1663,25 @@ internal fun ReaderScreen(
                         onOpenBacklog = { panel = ReaderPanel.VnBacklog },
                         onOpenVnSettings = { panel = ReaderPanel.VnSettings },
                         controller = vnController,
+                        autoPaused = panel != null || !isPageReady || previewing || playing ||
+                            (liveAudioActive && !vnSettings.autoVoice),
+                        speakAndWait = if (book.imported == null) null else { line ->
+                            val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                            startLiveReadAloud(visible.chapter, line.utf16Start, replay = line, onSlideEnd = { done.complete(Unit) })
+                            val job = pendingAudio
+                            try {
+                                job?.join()
+                                while (!done.isCompleted && job === pendingAudio && ReadAloudEngine.state.value.let { it.active && it.error == null }) {
+                                    delay(80)
+                                }
+                                done.isCompleted
+                            } finally {
+                                if (job === pendingAudio && !done.isCompleted) {
+                                    job?.cancel()
+                                    if (ReadAloudEngine.state.value.error == null) ReadAloudEngine.stop()
+                                }
+                            }
+                        },
                     )
                 } else {
                 ReaderViewport(

@@ -1,6 +1,20 @@
 package io.github.caocaochan.hanstat
 
 import android.content.Context
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
+import io.github.caocaochan.hanstat.readerbridge.TextAlign
 import android.graphics.Bitmap
 import android.graphics.BlendMode
 import android.graphics.BlendModeColorFilter
@@ -12,6 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -74,7 +90,7 @@ internal enum class VnGrouping(val label: String, val sentenceCount: Int?) {
     OneSentence("1 sentence", 1),
     TwoSentences("2 sentences", 2),
     ThreeSentences("3 sentences", 3),
-    Paragraph("Paragraph", null),
+    Paragraph("Whole paragraph", null),
 }
 
 internal enum class VnPlacement(val label: String) {
@@ -82,31 +98,53 @@ internal enum class VnPlacement(val label: String) {
     Bottom("Bottom"),
 }
 
-/** All 9 desktop Visual Novel settings (`src/reader/vn.rs` `VnSettings`). */
+/** Presentation choices are independent of sentence grouping and reading position. */
 internal data class VnSettings(
     val grouping: VnGrouping = VnGrouping.OneSentence,
     val keepDialogue: Boolean = true,
-    val placement: VnPlacement = VnPlacement.Center,
+    val placement: VnPlacement = VnPlacement.Bottom,
+    val style: VnStyle = VnStyle.Wisteria,
+    val nameplates: Boolean = true,
+    val transitions: Boolean = true,
+    val autoSeconds: Int = 5,
+    val autoVoice: Boolean = false,
+    val background: String = "",
     val contextLines: Int = 1,
     val typewriter: Boolean = !BuildConfig.EREADER_BUILD,
     val revealCps: Float = 50f,
     val clickToAdvance: Boolean = true,
     val sceneIllustrations: Boolean = true,
     val voiceOnStep: Boolean = false,
-)
+) {
+    val backgroundId: String get() = background.ifEmpty { if (sceneIllustrations) "chapter" else "desk" }
+}
 
-internal class VnSettingsStore(context: Context) {
+internal class VnSettingsStore(context: Context, bookKey: String? = null) {
+    private val backgroundKey = bookKey?.let { "vn_background.book.$it" } ?: "vn_background"
     private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+
+    fun gatePosition(art: String): Float =
+        prefs.getFloat("$backgroundKey.gate.$art", .5f).coerceIn(0f, 1f)
+
+    fun saveGatePosition(art: String, position: Float) {
+        prefs.edit { putFloat("$backgroundKey.gate.$art", position.coerceIn(0f, 1f)) }
+    }
 
     fun load(): VnSettings {
         val grouping = prefs.getString("vn_grouping", null)?.let { n -> VnGrouping.entries.firstOrNull { it.name == n } }
             ?: VnGrouping.OneSentence
         val placement = prefs.getString("vn_placement", null)?.let { n -> VnPlacement.entries.firstOrNull { it.name == n } }
-            ?: VnPlacement.Center
+            ?: VnPlacement.Bottom
         return VnSettings(
             grouping = grouping,
             keepDialogue = prefs.getBoolean("vn_keep_dialogue", true),
             placement = placement,
+            style = VnStyle.entries.firstOrNull { it.name == prefs.getString("vn_style", null) } ?: VnStyle.Wisteria,
+            background = prefs.getString(backgroundKey, null) ?: prefs.getString("vn_background", "").orEmpty(),
+            nameplates = prefs.getBoolean("vn_nameplates", true),
+            transitions = prefs.getBoolean("vn_transitions", true),
+            autoSeconds = prefs.getInt("vn_seconds", 5).coerceIn(1, 30),
+            autoVoice = prefs.getBoolean("vn_auto_voice", false),
             contextLines = prefs.getInt("vn_context_lines", 1).coerceIn(0, 2),
             typewriter = prefs.getBoolean("vn_typewriter", !BuildConfig.EREADER_BUILD),
             revealCps = prefs.getFloat("vn_reveal_cps", 50f).coerceIn(15f, 120f),
@@ -121,6 +159,12 @@ internal class VnSettingsStore(context: Context) {
             putString("vn_grouping", settings.grouping.name)
             putBoolean("vn_keep_dialogue", settings.keepDialogue)
             putString("vn_placement", settings.placement.name)
+            putString("vn_style", settings.style.name)
+            putString(backgroundKey, settings.background)
+            putBoolean("vn_nameplates", settings.nameplates)
+            putBoolean("vn_transitions", settings.transitions)
+            putInt("vn_seconds", settings.autoSeconds.coerceIn(1, 30))
+            putBoolean("vn_auto_voice", settings.autoVoice)
             putInt("vn_context_lines", settings.contextLines.coerceIn(0, 2))
             putBoolean("vn_typewriter", settings.typewriter)
             putFloat("vn_reveal_cps", settings.revealCps.coerceIn(15f, 120f))
@@ -147,6 +191,8 @@ internal sealed class VnSlide {
         val text: String,
         val spoilerText: String? = null,
         val spoilerIndex: Int? = null,
+        // Consecutive source paragraphs have separate style and ruby offsets.
+        val fragments: List<Text> = emptyList(),
         val isHeading: Boolean = false,
         val isDialogue: Boolean = false,
         override val sceneBreak: Boolean = false,
@@ -300,10 +346,7 @@ internal fun buildVnSlides(chapter: ReaderChapter, settings: VnSettings): List<V
             val e = paragraph.indexOfLast { !it.isWhitespace() } + 1
             if (e > s) listOf(s until e) else emptyList()
         } else {
-            val raw = splitVnParagraphSentences(paragraph, settings.keepDialogue)
-            if (groupCount == 1) raw else raw.chunked(groupCount).map { chunk ->
-                chunk.first().first..chunk.last().last
-            }
+            splitVnParagraphSentences(paragraph, settings.keepDialogue)
         }
         for (range in ranges) {
             val sliceText = paragraph.substring(range.first, range.last + 1)
@@ -326,7 +369,38 @@ internal fun buildVnSlides(chapter: ReaderChapter, settings: VnSettings): List<V
         }
     }
     emitImagesBefore(Int.MAX_VALUE)
-    return slides
+    if (groupCount == null || groupCount == 1) return slides
+    val grouped = mutableListOf<VnSlide>()
+    var used = 0
+    for (slide in slides) {
+        val prev = grouped.lastOrNull() as? VnSlide.Text
+        if (slide !is VnSlide.Text || slide.isHeading || slide.sceneBreak || used >= groupCount ||
+            prev == null || prev.isHeading || prev.spoilerText != null ||
+            (slide.spoilerText != null && prev.paragraphIndex != slide.paragraphIndex)
+        ) {
+            grouped.add(slide)
+            used = 1
+            continue
+        }
+        val parts = prev.fragments.ifEmpty { listOf(prev) }.toMutableList()
+        val last = parts.last()
+        if (last.paragraphIndex == slide.paragraphIndex) {
+            parts[parts.lastIndex] = last.copy(
+                localEnd = slide.localEnd,
+                utf16End = slide.utf16End,
+                text = chapter.paragraphs[last.paragraphIndex].substring(last.localStart, slide.localEnd),
+                spoilerText = slide.spoilerText,
+                spoilerIndex = slide.spoilerIndex,
+            )
+        } else parts.add(slide)
+        grouped[grouped.lastIndex] = if (parts.size == 1) parts.single() else prev.copy(
+            fragments = parts,
+            text = parts.joinToString("\n") { it.text },
+            utf16End = slide.utf16End,
+        )
+        used++
+    }
+    return grouped
 }
 
 // An illustration has a position but no text. Adjacent text cards share a boundary.
@@ -344,7 +418,7 @@ internal fun List<VnSlide>.indexForOffset(offset: Int): Int {
 }
 
 /**
- * Creates a single-paragraph [ReaderChapter] slice for a [VnSlide.Text] that preserves exact
+ * Creates a [ReaderChapter] slice for a [VnSlide.Text] that preserves exact
  * chapter-wide UTF-16 offsets, ruby annotations, inline EPUB styles, and links so
  * [ReaderViewport] renders it with full native typography, vocab highlights, and lookup.
  */
@@ -352,6 +426,7 @@ internal fun sliceChapterForVnSlide(
     chapter: ReaderChapter,
     slide: VnSlide.Text,
     revealChars: Int = Int.MAX_VALUE,
+    centered: Boolean = false,
 ): ReaderChapter {
     val visibleLen = if (revealChars >= slide.text.length) {
         slide.text.length
@@ -360,9 +435,40 @@ internal fun sliceChapterForVnSlide(
         val clamped = revealChars.coerceIn(0, slide.text.length)
         if (clamped > 0 && clamped < slide.text.length && slide.text[clamped - 1].isHighSurrogate()) clamped - 1 else clamped
     }
-    val shownText = slide.text.substring(0, visibleLen)
+    val texts = mutableListOf<String>()
+    val starts = mutableListOf<Int>()
+    val ruby = mutableMapOf<Int, List<ReaderRuby>>()
+    val styles = mutableMapOf<Int, ParagraphLayout>()
+    var remaining = visibleLen
+    for (part in slide.fragments.ifEmpty { listOf(slide) }) {
+        if (remaining <= 0 && texts.isNotEmpty()) break
+        val length = minOf(part.text.length, remaining)
+        val index = texts.size
+        texts.add(part.text.take(length))
+        starts.add(part.utf16Start)
+        val annotations = sliceVnRuby(chapter, part, length)
+        if (annotations.isNotEmpty()) ruby[index] = annotations
+        styles[index] = sliceVnStyle(chapter, part, length, centered)
+        remaining -= length + 1 // newline in the joined display text
+    }
+    val end = starts.last() + texts.last().length
+    return ReaderChapter(
+        title = chapter.title,
+        paragraphs = texts,
+        rubyByParagraph = ruby,
+        source = ImportedChapter(
+            starts = starts,
+            raw = chapter.source?.raw.orEmpty(),
+            illustration = null,
+            paragraphStyles = styles,
+            links = chapter.source?.links.orEmpty().filter { it.end > slide.utf16Start && it.start < end },
+        ),
+    )
+}
+
+private fun sliceVnRuby(chapter: ReaderChapter, slide: VnSlide.Text, visibleLen: Int): List<ReaderRuby> {
     val origRuby = chapter.rubyByParagraph[slide.paragraphIndex].orEmpty()
-    val slicedRuby = origRuby.mapNotNull { r ->
+    return origRuby.mapNotNull { r ->
         val origOff = r.offset ?: return@mapNotNull null
         val relStart = origOff - slide.localStart
         val relEnd = relStart + r.base.length
@@ -370,13 +476,17 @@ internal fun sliceChapterForVnSlide(
             r.copy(offset = relStart)
         } else null
     }
+}
+
+private fun sliceVnStyle(chapter: ReaderChapter, slide: VnSlide.Text, visibleLen: Int, centered: Boolean): ParagraphLayout {
     val origStyle = chapter.source?.paragraphStyles?.get(slide.paragraphIndex)
     val slicedRuns = origStyle?.runs.orEmpty().mapNotNull { span ->
         val s = (span.start - slide.localStart).coerceAtLeast(0)
         val e = (span.end - slide.localStart).coerceAtMost(visibleLen)
         if (e > s) StyledSpan(s, e, span.look) else null
     }
-    val vnStyle = (origStyle ?: ParagraphLayout()).copy(
+    return (origStyle ?: ParagraphLayout()).copy(
+        align = if (centered) TextAlign.CENTER else origStyle?.align ?: TextAlign.START,
         indent = false,
         quote = false,
         breakBefore = false,
@@ -392,24 +502,48 @@ internal fun sliceChapterForVnSlide(
         borderLeft = 0f,
         runs = slicedRuns,
     )
-    val origLinks = chapter.source?.links.orEmpty().filter {
-        it.end > slide.utf16Start && it.start < slide.utf16Start + visibleLen
+}
+
+internal fun vnSpeaker(text: String, previous: String?): String? {
+    val quote = text.indexOfAny(charArrayOf('“', '「', '『', '"', '‘'))
+    if (quote < 0) return null
+    val cue = text.take(quote).trim().ifEmpty { previous?.trim() ?: return null }
+    val name = when {
+        cue.startsWith('【') && cue.endsWith('】') -> cue.drop(1).dropLast(1)
+        cue.endsWith('：') || cue.endsWith(':') -> {
+            val label = cue.dropLast(1).trim()
+            val suffix = listOf("说道", "问道", "答道", "笑道", "低声说", "回答", "说", "问", "道", "説", "說", "問")
+                .firstOrNull { label.endsWith(it) }
+            label.removeSuffix(suffix.orEmpty())
+        }
+        else -> return null
+    }.trim()
+    if (name.isEmpty() || name.first() in "我你他她它谁" ||
+        name in setOf("有人", "众人", "男人", "女人", "老人", "旁白", "Narrator", "Chapter", "Voice", "He", "She")) return null
+    val cjk = name.length in 2..4 && name.all { it in '一'..'鿿' || it in '가'..'힣' }
+    val latin = name.length <= 28 && name.count { it == ' ' } < 2 && name.split(' ').all { word ->
+        word.isNotEmpty() && word.first() in 'A'..'Z' && word.all { it in 'a'..'z' || it in 'A'..'Z' }
     }
-    return ReaderChapter(
-        title = chapter.title,
-        paragraphs = listOf(shownText),
-        rubyByParagraph = if (slicedRuby.isEmpty()) emptyMap() else mapOf(0 to slicedRuby),
-        source = ImportedChapter(
-            starts = listOf(slide.utf16Start),
-            raw = chapter.source?.raw.orEmpty(),
-            illustration = null,
-            paragraphStyles = mapOf(0 to vnStyle),
-            links = origLinks,
-        ),
-    )
+    return name.takeIf { cjk || latin }
+}
+
+@Composable
+private fun VnScene(
+    bitmap: Bitmap?, chapter: String, animate: Boolean, modifier: Modifier, fit: Boolean,
+    alignment: Alignment = Alignment.Center,
+) {
+    val frame = Triple(bitmap, chapter, if (fit) ContentScale.Fit else ContentScale.Crop)
+    val draw: @Composable (Triple<Bitmap?, String, ContentScale>) -> Unit = { (art, _, scale) ->
+        if (art != null && !art.isRecycled) Image(art.asImageBitmap(), null, Modifier.fillMaxSize(),
+            contentScale = scale, alignment = alignment)
+    }
+    if (animate) {
+        Crossfade(frame, modifier, animationSpec = tween(380), label = "VN scene", content = draw)
+    } else Box(modifier) { draw(frame) }
 }
 
 internal class VnViewportController {
+    var autoRunning by mutableStateOf(false)
     var stepForward: (() -> Unit)? = null
     var stepBackward: (() -> Unit)? = null
 }
@@ -445,13 +579,17 @@ internal fun VisualNovelViewport(
     onOpenBacklog: () -> Unit,
     onOpenVnSettings: () -> Unit,
     controller: VnViewportController? = null,
+    autoPaused: Boolean = false,
+    speakAndWait: (suspend (VnSlide.Text) -> Boolean)? = null,
+    gateStore: VnSettingsStore? = null,
+    chapterIndex: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val safeIndex = slideIndex.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
     val current = slides.getOrNull(safeIndex)
     var cardHidden by remember(chapter) { mutableStateOf(false) }
     val effectiveTypewriter = settings.typewriter && !BuildConfig.EREADER_BUILD
-    var revealChars by remember(safeIndex, effectiveTypewriter, chapter) {
+    var revealChars by remember(safeIndex, current, effectiveTypewriter, chapter) {
         mutableIntStateOf(
             if (current is VnSlide.Text && effectiveTypewriter) 0 else Int.MAX_VALUE,
         )
@@ -460,7 +598,7 @@ internal fun VisualNovelViewport(
     val fullyRevealed = current !is VnSlide.Text || !effectiveTypewriter || revealChars >= totalChars
     val atEndOfBook = !hasNextChapter && slides.isNotEmpty() && safeIndex == slides.lastIndex
 
-    LaunchedEffect(safeIndex, effectiveTypewriter, settings.revealCps, chapter) {
+    LaunchedEffect(safeIndex, current, effectiveTypewriter, settings.revealCps, chapter) {
         if (current is VnSlide.Text && effectiveTypewriter) {
             val len = current.text.length
             val startNs = System.nanoTime()
@@ -494,6 +632,33 @@ internal fun VisualNovelViewport(
         }
     }
 
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val advance by rememberUpdatedState { stepForward() }
+    val running = controller?.autoRunning == true
+    var movingGate by remember(chapter, settings.style, settings.backgroundId, current) { mutableStateOf(false) }
+    val paused = movingGate || cardHidden || coveredByLookup || autoPaused || !fullyRevealed
+    LaunchedEffect(lifecycle, chapter, current, running, paused, settings.autoVoice, settings.autoSeconds) {
+        if (!running || current == null || paused) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (settings.autoVoice && current is VnSlide.Text) {
+                if (speakAndWait?.invoke(current) != true) {
+                    controller.autoRunning = false
+                    return@repeatOnLifecycle
+                }
+                delay(250)
+            } else {
+                delay(settings.autoSeconds.coerceIn(1, 30) * 1000L)
+            }
+            if (atEndOfBook) controller.autoRunning = false else advance()
+        }
+    }
+    val toggleAuto: () -> Unit = { controller?.autoRunning = !running }
+    val animate = settings.transitions && !BuildConfig.EREADER_BUILD && android.animation.ValueAnimator.areAnimatorsEnabled()
+    val speaker = if (settings.nameplates && current is VnSlide.Text && current.fragments.isEmpty()) {
+        vnSpeaker(current.text, (slides.getOrNull(safeIndex - 1) as? VnSlide.Text)?.text)
+    } else null
+    val plate = speaker ?: chapter.title
+
     SideEffect {
         controller?.stepForward = {
             if (cardHidden) cardHidden = false else stepForward()
@@ -504,6 +669,7 @@ internal fun VisualNovelViewport(
     }
     DisposableEffect(controller) {
         onDispose {
+            controller?.autoRunning = false
             controller?.stepForward = null
             controller?.stepBackward = null
         }
@@ -511,10 +677,24 @@ internal fun VisualNovelViewport(
 
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
-    Box(
+    val background = settings.backgroundId
+    val solid = when (background) {
+        "page" -> palette.base
+        "bar" -> palette.surface
+        else -> palette.crust
+    }
+    val framed = settings.style == VnStyle.Wisteria
+    val subtitles = settings.style == VnStyle.Afterglow
+    val moon = settings.style == VnStyle.MoonGate
+    val accent = when (settings.style) {
+        VnStyle.Wisteria -> palette.mauve
+        VnStyle.Afterglow -> if (palette.dark) palette.yellow else palette.peach
+        VnStyle.MoonGate -> palette.teal
+    }
+    BoxWithConstraints(
         modifier
             .fillMaxSize()
-            .background(palette.crust)
+            .background(solid)
             .pointerInput(safeIndex, slides.size, layout.vertical, hasNextChapter, hasPreviousChapter) {
                 detectHorizontalDragGestures(
                     onDragStart = { dragAccum = 0f },
@@ -538,22 +718,59 @@ internal fun VisualNovelViewport(
                 }
             },
     ) {
-        // Scene illustration softly shown on the stage behind the dialogue card, or full-opacity when card is hidden.
-        val stageImage = if (settings.sceneIllustrations && current is VnSlide.Text) current.sceneImage else null
-        if (stageImage != null && !stageImage.isRecycled) {
-            Image(
-                bitmap = stageImage.asImageBitmap(),
-                contentDescription = if (cardHidden) "Stage illustration" else null,
-                contentScale = if (cardHidden) ContentScale.Fit else ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(if (cardHidden) 1f else if (palette.dark) 0.16f else 0.14f),
-            )
+        val chapterArt = current?.sceneImage?.takeIf { background == "chapter" && !it.isRecycled }
+        val fallback = if (background == "chapter" && !BuildConfig.EREADER_BUILD) "moon" else background
+        val stageImage = chapterArt ?: rememberVnArt(fallback)
+        val wide = maxWidth > maxHeight && maxWidth >= 520.dp
+        val compact = maxHeight < 500.dp
+        val illustration = current is VnSlide.Image
+        val backdrop = when {
+            current is VnSlide.Image -> current.bitmap
+            moon && !cardHidden -> null
+            else -> stageImage
+        }
+        // Keep one crossfade alive when an illustration replaces the text backdrop.
+        Column(Modifier.fillMaxSize().padding(if (illustration) 20.dp else 0.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            VnScene(backdrop, chapter.title, animate, Modifier.weight(1f).fillMaxWidth(), illustration || cardHidden)
+            if (illustration) {
+                if (atEndOfBook && (isBookRead || onMarkBookRead != null)) {
+                    Spacer(Modifier.height(10.dp))
+                    VnEndOfBookBanner(
+                        isBookRead = isBookRead,
+                        palette = palette,
+                        onMarkBookRead = onMarkBookRead,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                VnFooterBar(
+                    index = safeIndex,
+                    count = slides.size,
+                    palette = palette,
+                    canPrev = safeIndex > 0 || hasPreviousChapter,
+                    canNext = safeIndex + 1 < slides.size || hasNextChapter,
+                    onPrev = ::stepBackward,
+                    onNext = ::stepForward,
+                    onBacklog = onOpenBacklog,
+                    autoRunning = running,
+                    onAuto = toggleAuto,
+                    onSettings = onOpenVnSettings,
+                )
+            }
+        }
+        if (current is VnSlide.Text && stageImage != null && subtitles && !cardHidden) {
+            val fade = if (settings.placement == VnPlacement.Bottom && !compact && current.text.length < 65) {
+                Brush.verticalGradient(0f to Color.Transparent, 0.34f to Color.Transparent,
+                    0.66f to palette.base.copy(alpha = 0.90f), 1f to palette.base)
+            } else Brush.verticalGradient(listOf(palette.base.copy(alpha = .77f), palette.base))
+            Box(Modifier.fillMaxSize().background(fade))
         }
 
         if (current == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No text in this chapter.", color = palette.muted)
             }
-            return@Box
+            return@BoxWithConstraints
         }
 
         if (cardHidden && current is VnSlide.Text) {
@@ -573,178 +790,180 @@ internal fun VisualNovelViewport(
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
-            return@Box
+            return@BoxWithConstraints
         }
 
         when (current) {
-            is VnSlide.Image -> {
-                Column(
-                    Modifier.fillMaxSize().padding(20.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (!current.bitmap.isRecycled) {
-                        Image(
-                            bitmap = current.bitmap.asImageBitmap(),
-                            contentDescription = "Chapter illustration",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
-                    }
-                    if (atEndOfBook && (isBookRead || onMarkBookRead != null)) {
-                        Spacer(Modifier.height(10.dp))
-                        VnEndOfBookBanner(
-                            isBookRead = isBookRead,
-                            palette = palette,
-                            onMarkBookRead = onMarkBookRead,
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    VnFooterBar(
-                        index = safeIndex,
-                        count = slides.size,
-                        palette = palette,
-                        canPrev = safeIndex > 0 || hasPreviousChapter,
-                        canNext = safeIndex + 1 < slides.size || hasNextChapter,
-                        onPrev = ::stepBackward,
-                        onNext = ::stepForward,
-                        onBacklog = onOpenBacklog,
-                        onSettings = onOpenVnSettings,
-                    )
-                }
-            }
+            is VnSlide.Image -> Unit
             is VnSlide.Text -> {
                 val contextSlides = if (settings.contextLines > 0) {
                     ((safeIndex - settings.contextLines).coerceAtLeast(0) until safeIndex)
                         .mapNotNull { slides.getOrNull(it) as? VnSlide.Text }
                 } else emptyList()
-                val slicedChapter = remember(chapter, current, revealChars) {
-                    sliceChapterForVnSlide(chapter, current, revealChars)
+                val centered = subtitles && !layout.vertical
+                val slicedChapter = remember(chapter, current, revealChars, centered) {
+                    sliceChapterForVnSlide(chapter, current, revealChars, centered)
                 }
                 val vnCardLayout = remember(layout) {
                     layout.copy(
-                        continuousScroll = false,
+                        continuousScroll = !layout.vertical,
+                        paragraphSpacing = 0f,
                         spread = false,
                         marginH = 8,
                         marginV = 8,
                     )
                 }
 
+                val split = moon && wide && stageImage != null
+                val panelWidth = if (split) maxWidth * .52f else minOf(880.dp, maxWidth)
+                val screenHeight = maxHeight
+                val panelShape = RoundedCornerShape(6.dp, 23.dp, 6.dp, 23.dp)
+                val lineHeight = layout.fontSize * layout.effectiveLineSpacing
+                val columns = ((panelWidth.value - 74f) / layout.fontSize).toInt().coerceAtLeast(4)
+                val lines = current.text.lines().sumOf { (it.length + columns - 1) / columns }.coerceIn(2, 9)
+                val textHeight = if (layout.vertical) (screenHeight * .48f).coerceAtMost(400.dp)
+                    else (lines * lineHeight + 24f).dp.coerceAtMost(screenHeight * .51f)
+                val gateSize = if (split) minOf(maxWidth * .39f, screenHeight * .76f)
+                    else minOf(maxWidth * .75f, screenHeight * .40f, (screenHeight - textHeight - 237.dp).coerceAtLeast(0.dp))
+                if (moon && stageImage != null && gateSize > 75.dp) {
+                    Box(Modifier.align(if (split) Alignment.CenterEnd else Alignment.TopCenter)
+                        .padding(top = if (split) 0.dp else 40.dp, end = if (split) maxWidth * .04f else 0.dp)
+                        .size(gateSize).border(1.dp, accent.copy(alpha = .55f), CircleShape).padding(7.dp)
+                        .border(1.dp, accent, CircleShape).padding(4.dp)) {
+                        val art = remember(chapterArt, fallback, chapterIndex) {
+                            if (chapterArt == null) fallback else {
+                                val index = chapter.source?.illustrations?.indexOfFirst { it.bitmap === chapterArt }
+                                "chapter:$chapterIndex:$index"
+                            }
+                        }
+                        var position by remember(gateStore, art) {
+                            mutableFloatStateOf(gateStore?.gatePosition(art) ?: .5f)
+                        }
+                        val horizontal = stageImage.width > stageImage.height
+                        val excess = abs(stageImage.width - stageImage.height)
+                        val gate = Modifier.fillMaxSize().clip(CircleShape)
+                        val pan = if (excess == 0) gate else gate
+                            .semantics { contentDescription = "Drag to frame the Moon Gate image" }
+                            .pointerInput(stageImage, art, gateStore, current) {
+                                val travel = min(size.width, size.height).toFloat() * excess / min(stageImage.width, stageImage.height)
+                                if (travel <= 0f) return@pointerInput
+                                try {
+                                    detectDragGestures(
+                                        onDragStart = { movingGate = true },
+                                        onDragEnd = {
+                                            gateStore?.saveGatePosition(art, position)
+                                            movingGate = false
+                                        },
+                                        onDragCancel = { movingGate = false },
+                                    ) { change, delta ->
+                                        change.consume()
+                                        val distance = if (horizontal) delta.x else delta.y
+                                        position = (position - distance / travel).coerceIn(0f, 1f)
+                                    }
+                                } finally {
+                                    movingGate = false
+                                }
+                            }
+                        val bias = 2f * position - 1f
+                        VnScene(stageImage, chapter.title, animate, pan, false,
+                            if (horizontal) BiasAbsoluteAlignment(bias, 0f) else BiasAbsoluteAlignment(0f, bias))
+                    }
+                }
+                val panelAlign = when {
+                    split -> Alignment.CenterStart
+                    moon && stageImage != null && gateSize > 75.dp -> Alignment.BottomCenter
+                    settings.placement == VnPlacement.Bottom -> Alignment.BottomCenter
+                    else -> Alignment.Center
+                }
+                val reserved = if (moon && !split && stageImage != null && gateSize > 75.dp) gateSize + 48.dp else 0.dp
                 Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = if (settings.placement == VnPlacement.Bottom) Arrangement.Bottom else Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    Modifier.align(panelAlign).widthIn(max = panelWidth).fillMaxWidth()
+                        .heightIn(
+                            min = if (reserved > 0.dp) (screenHeight - reserved) * (if (settings.placement == VnPlacement.Center) .95f else .85f) else 0.dp,
+                            max = screenHeight - reserved,
+                        )
+                        .padding(horizontal = if (framed) 12.dp else 18.dp, vertical = if (compact) 5.dp else 16.dp)
+                        .then(if (framed) Modifier.background(palette.base.copy(alpha = .94f), panelShape)
+                            .border(1.dp, accent.copy(alpha = .78f), panelShape).padding(5.dp)
+                            .border(1.dp, accent.copy(alpha = .23f), panelShape) else Modifier)
+                        .padding(horizontal = if (framed) 9.dp else 0.dp),
+                    horizontalAlignment = if (subtitles) Alignment.CenterHorizontally else Alignment.Start,
                 ) {
-                    if (current.sceneBreak) {
+                    if (!compact || (!layout.vertical && contextSlides.isEmpty())) {
                         Text(
-                            "※",
-                            color = palette.muted,
+                            if (framed) "✿   $plate" else plate,
+                            color = if (framed) palette.base else accent,
                             style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(bottom = 10.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = if (framed) Modifier.offset(y = (-19).dp)
+                                .background(accent, RoundedCornerShape(4.dp, 14.dp, 4.dp, 14.dp))
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                            else Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                         )
                     }
-                    // Softly dimmed preceding context lines above the dialogue card.
+                    if (current.sceneBreak) Text("•   •   •", color = accent, modifier = Modifier.align(Alignment.CenterHorizontally))
                     if (contextSlides.isNotEmpty()) {
-                        Column(
-                            Modifier.widthIn(max = 700.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp),
+                            horizontalAlignment = if (subtitles) Alignment.CenterHorizontally else Alignment.Start) {
                             contextSlides.forEachIndexed { idx, ctx ->
-                                val fade = if (contextSlides.size == 2 && idx == 0) 0.34f else 0.56f
-                                Text(
-                                    ctx.text,
-                                    color = palette.text.copy(alpha = fade),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Text(ctx.text, color = palette.text.copy(alpha = if (idx == 0 && contextSlides.size == 2) .53f else .77f),
+                                    style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
-
-                    // Main Dialogue Card backed by the native Canvas reader viewport.
-                    Column(
-                        Modifier
-                            .widthIn(max = 720.dp)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(palette.base)
-                            .border(
-                                width = if (current.isDialogue) 1.5.dp else 1.dp,
-                                color = if (current.isDialogue) palette.accent.copy(alpha = 0.55f) else palette.border.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(18.dp),
-                            )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = settings.clickToAdvance || onBlankTap != null,
-                            ) {
-                                if (settings.clickToAdvance) stepForward() else onBlankTap?.invoke()
-                            }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val cardMinH = if (layout.vertical) 240.dp else 120.dp
-                        val cardMaxH = if (layout.vertical) 420.dp else 340.dp
-                        Box(Modifier.fillMaxWidth().heightIn(min = cardMinH, max = cardMaxH)) {
-                            ReaderViewport(
-                                language = language,
-                                chapter = slicedChapter,
-                                offset = current.utf16Start,
-                                match = match,
-                                lookupHighlight = lookupHighlight,
-                                savedHighlights = savedHighlights,
-                                spokenHighlight = null,
-                                vocabulary = vocabulary,
-                                links = slicedChapter.source?.links.orEmpty(),
-                                onLinkTap = onLinkTap,
-                                layout = vnCardLayout,
-                                palette = palette,
-                                performance = performance,
-                                coveredByLookup = coveredByLookup,
-                                onPage = {},
-                                lookupPerformance = lookupPerformance,
-                                onWordTap = { sel, perfId ->
-                                    if (!fullyRevealed) {
-                                        revealChars = totalChars
-                                    } else {
-                                        onWordTap(sel, perfId)
-                                    }
-                                },
-                                onSelection = onSelection,
-                                onBlankTap = if (settings.clickToAdvance) ({ stepForward() }) else onBlankTap,
-                                onToggleControlsTap = onBlankTap,
-                                onPageSwipe = { forward ->
-                                    if (forward) stepForward() else stepBackward()
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        // DuChinese translation spoiler pill attached to this slide (Gaussian cloud blur when hidden).
-                        val spText = current.spoilerText
-                        val spIdx = current.spoilerIndex
-                        if (spText != null && spIdx != null) {
-                            VnSpoilerBlurPill(
-                                text = spText,
-                                revealed = spIdx in revealedSpoilers,
-                                palette = palette,
+                    if (subtitles && !compact) Text("────   ✦   ────", color = accent, fontSize = 13.sp)
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = reserved > 0.dp).height(textHeight)) {
+                        ReaderViewport(
+                            language = language,
+                            chapter = slicedChapter,
+                            offset = current.utf16Start,
+                            match = match,
+                            lookupHighlight = lookupHighlight,
+                            savedHighlights = savedHighlights,
+                            spokenHighlight = null,
+                            vocabulary = vocabulary,
+                            links = slicedChapter.source?.links.orEmpty(),
+                            onLinkTap = onLinkTap,
+                            layout = vnCardLayout,
+                            vnPanel = true,
+                            palette = palette,
+                            performance = performance,
+                            coveredByLookup = coveredByLookup,
+                            onPage = {},
+                            lookupPerformance = lookupPerformance,
+                            onWordTap = { sel, perfId ->
+                                if (!fullyRevealed) {
+                                    revealChars = totalChars
+                                } else {
+                                    onWordTap(sel, perfId)
+                                }
+                            },
+                            onSelection = onSelection,
+                            onBlankTap = if (settings.clickToAdvance) ({ stepForward() }) else onBlankTap,
+                            onToggleControlsTap = onBlankTap,
+                            onPageSwipe = { forward ->
+                                if (forward) stepForward() else stepBackward()
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    // DuChinese translation spoiler pill attached to this slide (Gaussian cloud blur when hidden).
+                    val spText = current.spoilerText
+                    val spIdx = current.spoilerIndex
+                    if (spText != null && spIdx != null) {
+                        VnSpoilerBlurPill(
+                            text = spText,
+                            revealed = spIdx in revealedSpoilers,
+                            palette = palette,
                                 onToggle = { onToggleSpoiler(spIdx) },
                             )
                         }
-                    }
-
                     if (atEndOfBook && (isBookRead || onMarkBookRead != null)) {
-                        Spacer(Modifier.height(10.dp))
-                        VnEndOfBookBanner(
-                            isBookRead = isBookRead,
-                            palette = palette,
-                            onMarkBookRead = onMarkBookRead,
-                        )
+                        VnEndOfBookBanner(isBookRead, palette, onMarkBookRead)
                     }
-
-                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(accent.copy(alpha = .22f))) {
+                        Box(Modifier.fillMaxWidth((safeIndex + 1f) / slides.size).height(2.dp).background(accent))
+                    }
                     VnFooterBar(
                         index = safeIndex,
                         count = slides.size,
@@ -754,8 +973,10 @@ internal fun VisualNovelViewport(
                         onPrev = ::stepBackward,
                         onNext = ::stepForward,
                         onBacklog = onOpenBacklog,
+                        autoRunning = running,
+                        onAuto = toggleAuto,
                         onHideCard = { cardHidden = true },
-                        hideCardLabel = if (stageImage != null) "Art" else "Hide",
+                        hideCardLabel = "Hide text",
                         onSettings = onOpenVnSettings,
                     )
                 }
@@ -949,36 +1170,28 @@ private fun VnFooterBar(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onBacklog: () -> Unit,
+    autoRunning: Boolean,
+    onAuto: () -> Unit,
     onHideCard: (() -> Unit)? = null,
     hideCardLabel: String = "Hide",
     onSettings: () -> Unit,
 ) {
-    val compactPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
     Row(
-        Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+        Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onPrev, enabled = canPrev, contentPadding = compactPadding) {
-            Text("‹ Prev", maxLines = 1, softWrap = false)
+        GlyphButton(Glyph.Contents, "Backlog", onClick = onBacklog)
+        if (onHideCard != null) GlyphButton(Glyph.EyeSlash, hideCardLabel, onClick = onHideCard)
+        GlyphButton(Glyph.Settings, "VN settings", onClick = onSettings)
+        TextButton(onClick = onAuto, contentPadding = PaddingValues(horizontal = 3.dp)) {
+            Text(if (autoRunning) "Stop" else "Auto", color = if (autoRunning) palette.tealText else palette.accentText)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBacklog, contentPadding = compactPadding) {
-                Text("Backlog", maxLines = 1, softWrap = false)
-            }
-            Text("${index + 1}/$count", color = palette.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-            if (onHideCard != null) {
-                TextButton(onClick = onHideCard, contentPadding = compactPadding) {
-                    Text(hideCardLabel, maxLines = 1, softWrap = false)
-                }
-            }
-            TextButton(onClick = onSettings, contentPadding = compactPadding) {
-                Text("VN", maxLines = 1, softWrap = false)
-            }
-        }
-        TextButton(onClick = onNext, enabled = canNext, contentPadding = compactPadding) {
-            Text("Next ›", maxLines = 1, softWrap = false)
-        }
+        Spacer(Modifier.weight(1f))
+        GlyphButton(Glyph.Previous, "Previous slide", enabled = canPrev, onClick = onPrev)
+        Text("${index + 1} / $count", color = palette.text, style = MaterialTheme.typography.labelMedium,
+            maxLines = 1, softWrap = false, modifier = Modifier.weight(2f, fill = false))
+        GlyphButton(Glyph.Next, "Next slide", enabled = canNext, onClick = onNext)
     }
 }
 
@@ -993,10 +1206,27 @@ internal fun VnSettingsPanel(
 ) {
     val p = LocalYedu.current
     SectionHeading("Visual Novel options", "Back", onBack)
-    Text("Slide grouping", style = MaterialTheme.typography.labelLarge, color = p.muted)
+    VnArtworkPicker(settings, onChange)
+    VnToggleRow("Speaker nameplates", settings.nameplates) { onChange(settings.copy(nameplates = it)) }
+    if (!BuildConfig.EREADER_BUILD) {
+        VnToggleRow("Scene transitions", settings.transitions) { onChange(settings.copy(transitions = it)) }
+    }
+    Text("Auto-advance", style = MaterialTheme.typography.labelLarge, color = p.muted)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(!settings.autoVoice, { onChange(settings.copy(autoVoice = false)) }, { Text("Reading delay") })
+        FilterChip(settings.autoVoice, { onChange(settings.copy(autoVoice = true)) }, { Text("After speech") })
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text((if (settings.autoVoice) "Image delay" else "Reading delay") + " · ${settings.autoSeconds} s",
+            color = p.text, modifier = Modifier.weight(1f))
+        TextButton({ onChange(settings.copy(autoSeconds = settings.autoSeconds - 1)) }, enabled = settings.autoSeconds > 1) { Text("−") }
+        TextButton({ onChange(settings.copy(autoSeconds = settings.autoSeconds + 1)) }, enabled = settings.autoSeconds < 30) { Text("+") }
+    }
+    Text("Tap Auto in the reader to start. Tap Stop to pause.", color = p.muted, style = MaterialTheme.typography.bodySmall)
+    Text("Text per slide", style = MaterialTheme.typography.labelLarge, color = p.muted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         VnGrouping.entries.forEach { g ->
-            FilterChip(settings.grouping == g, { onChange(settings.grouping.let { settings.copy(grouping = g) }) }, { Text(g.label) })
+            FilterChip(settings.grouping == g, { onChange(settings.copy(grouping = g)) }, { Text(g.label) })
         }
     }
     VnToggleRow("Keep quoted dialogue together", settings.keepDialogue) { onChange(settings.copy(keepDialogue = it)) }
@@ -1007,7 +1237,7 @@ internal fun VnSettingsPanel(
         }
         FilterChip(vertical, { onVertical(!vertical) }, { Text("Vertical text") })
     }
-    Text("Context lines above card", style = MaterialTheme.typography.labelLarge, color = p.muted)
+    Text("Previous slides above text", style = MaterialTheme.typography.labelLarge, color = p.muted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(0, 1, 2).forEach { count ->
             FilterChip(settings.contextLines == count, { onChange(settings.copy(contextLines = count)) }, { Text(if (count == 0) "Off" else "$count") })
@@ -1027,7 +1257,6 @@ internal fun VnSettingsPanel(
         }
     }
     VnToggleRow("Tap card or stage to advance", settings.clickToAdvance) { onChange(settings.copy(clickToAdvance = it)) }
-    VnToggleRow("Show scene illustrations on stage", settings.sceneIllustrations) { onChange(settings.copy(sceneIllustrations = it)) }
     VnToggleRow("Speak each line and pause", settings.voiceOnStep) { onChange(settings.copy(voiceOnStep = it)) }
     Button(onClick = onExitVn, modifier = Modifier.fillMaxWidth()) { Text("Switch back to Pages") }
 }

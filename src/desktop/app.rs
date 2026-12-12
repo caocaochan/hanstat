@@ -663,6 +663,8 @@ pub struct YeduApp {
     pub last_vertical_total_pages: usize,
     pub last_vertical_para_pages: Vec<(usize, usize)>,
     pub last_tts_scroll_para: Option<usize>,
+    pub vn_auto: crate::vn_art::AutoPlay,
+    pub vn_art: crate::vn_art::StageArt,
     pub vn_slides_cache_key: Option<(String, usize, crate::vn::VnGrouping, bool)>,
     pub vn_slides_cache: Arc<Vec<crate::vn::VnSlide>>,
     pub vn_reveal_start: Option<Instant>,
@@ -1428,6 +1430,9 @@ impl YeduApp {
                             }
                             changed = true;
                         }
+                        if app.vn_auto.running {
+                            app.tick_vn_auto(cx);
+                        }
                         if app.route == Route::Reader {
                             let active = app.tts.is_playing();
                             if active != app.reader_tts_playing || active {
@@ -1447,6 +1452,7 @@ impl YeduApp {
                                 match app.reader_layout {
                                     ReaderLayoutMode::VisualNovel => {
                                         if !app.reader_prefs.vn.voice_on_step
+                                            && !app.vn_auto.running
                                             && let Some(open) = &mut app.store.open_book
                                             && tts_idx < app.vn_slides_cache.len()
                                             && tts_idx != open.current_page
@@ -1783,6 +1789,8 @@ impl YeduApp {
             last_vertical_total_pages: 1,
             last_vertical_para_pages: Vec::new(),
             last_tts_scroll_para: None,
+            vn_auto: Default::default(),
+            vn_art: Default::default(),
             vn_slides_cache_key: None,
             vn_slides_cache: Arc::new(Vec::new()),
             vn_reveal_start: None,
@@ -8718,6 +8726,9 @@ impl YeduApp {
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.vn_auto.running && route != Route::Reader {
+            self.stop_vn_auto();
+        }
         self.open_menu = None;
         self.home_cover_menu = None;
         self.stats_book_menu = None;
@@ -10367,36 +10378,17 @@ impl YeduApp {
             && jump.chapter == open.current_chapter
         {
             self.reader_pending_search_jump = None;
-            let para_text = open
-                .chapters
-                .get(ch_idx)
-                .and_then(|c| c.paragraphs.get(jump.para_idx))
-                .map(String::as_str)
-                .unwrap_or("");
-            let mut cursor = 0usize;
-            let mut matched_slide: Option<usize> = None;
-            let mut first_in_para: Option<usize> = None;
-            for (si, slide) in self.vn_slides_cache.iter().enumerate() {
-                if slide.para_idx() == Some(jump.para_idx) {
-                    if first_in_para.is_none() {
-                        first_in_para = Some(si);
-                    }
-                    if let Some(stext) = slide.text() {
-                        let slice_start = para_text
-                            .get(cursor..)
-                            .and_then(|rest| rest.find(stext))
-                            .map(|off| cursor + off)
-                            .unwrap_or(cursor);
-                        let slice_end = (slice_start + stext.len()).min(para_text.len());
-                        cursor = slice_end;
-                        if jump.byte_offset >= slice_start && jump.byte_offset < slice_end {
-                            matched_slide = Some(si);
-                            break;
-                        }
-                    }
-                }
-            }
-            let target = matched_slide.or(first_in_para).unwrap_or(0);
+            let target = self
+                .vn_slides_cache
+                .iter()
+                .position(|slide| {
+                    slide.fragments().iter().any(|f| {
+                        f.para == jump.para_idx
+                            && (f.source_start..f.source_start + f.display.len())
+                                .contains(&jump.byte_offset)
+                    })
+                })
+                .unwrap_or_else(|| crate::vn::slide_for_para(&self.vn_slides_cache, jump.para_idx));
             if target != open.current_page {
                 open.current_page = target;
                 self.reader_turn_epoch += 1;
@@ -10486,7 +10478,7 @@ impl YeduApp {
         self.step_reader_page(1, cx);
         if self.reader_layout == ReaderLayoutMode::VisualNovel {
             self.start_vn_typewriter(cx);
-            if self.reader_prefs.vn.voice_on_step {
+            if self.reader_prefs.vn.voice_on_step && !self.vn_auto.running {
                 let cur = self
                     .store
                     .open_book
@@ -10603,6 +10595,9 @@ impl YeduApp {
         if self.reader_layout == next {
             return;
         }
+        if self.vn_auto.running {
+            self.stop_vn_auto();
+        }
         // Determine current paragraph before switching.
         let cur_para: Option<usize> =
             self.store
@@ -10685,16 +10680,37 @@ impl YeduApp {
 
     /// Re-slice VN chapter after grouping/keep_dialogue changes while keeping current paragraph.
     pub fn update_vn_slicing(&mut self, cx: &mut Context<Self>) {
-        let cur_para = self
-            .store
-            .open_book
-            .as_ref()
-            .and_then(|b| self.vn_slides_cache.get(b.current_page))
-            .and_then(|s| s.para_idx())
-            .unwrap_or(0);
+        let current = self.store.open_book.as_ref().map_or(0, |b| b.current_page);
+        let old = &self.vn_slides_cache;
+        let anchor = old
+            .get(current)
+            .and_then(|s| s.fragments().first())
+            .cloned();
+        let special = old
+            .iter()
+            .take(current)
+            .filter(|s| s.fragments().is_empty())
+            .count();
+        self.stop_vn_auto();
         self.vn_slides_cache_key = None;
         self.ensure_vn_slides();
-        let target = crate::vn::slide_for_para(&self.vn_slides_cache, cur_para);
+        let target = if let Some(anchor) = anchor {
+            self.vn_slides_cache.iter().position(|s| {
+                s.fragments().iter().any(|f| {
+                    f.para == anchor.para
+                        && (f.source_start..f.source_start + f.display.len())
+                            .contains(&anchor.source_start)
+                })
+            })
+        } else {
+            self.vn_slides_cache
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.fragments().is_empty())
+                .nth(special)
+                .map(|(i, _)| i)
+        }
+        .unwrap_or(0);
         if let Some(b) = &mut self.store.open_book {
             b.current_page = target;
         }

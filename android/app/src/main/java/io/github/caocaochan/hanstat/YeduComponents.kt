@@ -76,7 +76,7 @@ private val coverCache = object : LruCache<String, ImageBitmap>(
 }
 
 internal enum class Glyph(val code: String) {
-    Home("\ue2c2"), Books("\ue758"), Vocabulary("\ue0f8"), Settings("\ue270"),
+    EyeSlash("\ue224"), Home("\ue2c2"), Books("\ue758"), Vocabulary("\ue0f8"), Settings("\ue270"),
     Back("\ue058"), Next("\ue13a"), Previous("\ue138"), Search("\ue30c"),
     CaretDown("\ue136"), CaretUp("\ue13c"),
     Open("\ue0e6"), Add("\ue3d4"), Sync("\ue036"), Contents("\ue2f0"),

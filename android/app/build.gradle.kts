@@ -39,6 +39,7 @@ abstract class GenerateBrandAssets : DefaultTask() {
                     "lastingtales.png" -> resOutput.file("drawable-nodpi/lastingtales_icon.png")
                     else -> resOutput.file("drawable-nodpi/yedu_icon.png")
                 }
+                "webp" -> assetOutput.file("vn/$name")
                 "md" -> assetOutput.file(file.name)
                 else -> assetOutput.file("licenses/${file.name}")
             }
@@ -233,6 +234,7 @@ androidComponents.onVariants { variant ->
         inputsToBundle.from(
             rootProject.layout.projectDirectory.file("../CHANGELOG.md"),
             desktopAssets.file("icon.png"),
+            desktopAssets.dir("vn").asFileTree.matching { include("*.webp") },
             desktopAssets.file("lastingtales.png"),
             desktopAssets.dir("fonts").asFileTree.matching {
                 include("Inter-Regular.ttf", "Inter-SemiBold.ttf", "Phosphor.ttf", "Phosphor-Fill.ttf", "Inter-LICENSE.txt", "Phosphor-LICENSE.txt")

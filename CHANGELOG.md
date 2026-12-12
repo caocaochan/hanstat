@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.12.06] - 2026-12-12
+
+### Added
+
+- **Visual Novel mode on desktop and Android.** Choose Wisteria, Afterglow, or Moon Gate independently of the background. Each book remembers its own choice of chapter illustrations, seven included scenes, an imported image, or a solid color from the reader theme.
+- **Moon Gate framing.** Drag the artwork inside the circle to choose which part to show. The reader saves the framing separately for each book and image.
+- **Reading controls.** Show speaker names when the text identifies them, enable scene crossfades, or use Auto to advance after a reading delay or when narration finishes.
+
+### Fixed
+
+- **Text per slide.** Two- and three-sentence groups now span short paragraphs. You can also show one sentence or a whole paragraph and keep quoted dialogue together.
+- **Desktop reader.** Fixed a crash when opening EPUB chapters with embedded line breaks and kept Moon Gate artwork inside its circular frame.
+
 ## [2026.12.12.05] - 2026-12-12
 
 ### Fixed

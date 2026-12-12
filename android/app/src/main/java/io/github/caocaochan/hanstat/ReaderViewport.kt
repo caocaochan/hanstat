@@ -143,6 +143,7 @@ internal fun ReaderViewport(
     hasNextChapter: Boolean = false,
     chapterReady: Boolean = true,
     nextChapter: ReaderChapter? = null,
+    vnPanel: Boolean = false,
     loading: @Composable () -> Unit = {},
 ) {
     val density = LocalBaseDensity.current
@@ -238,6 +239,7 @@ internal fun ReaderViewport(
                             View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                         }
                     }
+                    view.vnPanel = vnPanel
                     view.onPage = onPage
                     view.onScrollProgress = onScrollProgress
                     view.onChapterAdvance = onChapterAdvance
@@ -276,7 +278,7 @@ internal fun ReaderViewport(
                     }
                 },
             )
-            if (laidOut == null) Box(Modifier.matchParentSize().background(palette.base)) { loading() }
+            if (laidOut == null) Box(Modifier.matchParentSize().then(if (vnPanel) Modifier else Modifier.background(palette.base))) { loading() }
         }
     }
 }
@@ -334,6 +336,13 @@ internal class NativePageView(context: Context) : View(context) {
     private var font: ReaderFont = ReaderFont.Serif
     private var palette: YeduPalette? = null
     private var darkTheme: Boolean = false
+    var vnPanel = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
     private var baseArgb: Int = 0xFFFFFFFF.toInt()
     private var textArgb: Int = 0xFF1F1D2E.toInt()
     private var mutedArgb: Int = 0xFF6E6A86.toInt()
@@ -422,7 +431,8 @@ internal class NativePageView(context: Context) : View(context) {
     private val handleRadius = 7f * density
     private val handleHitRadius = 26f * density
     private val highlightRadius = 3f * density
-    private val footerHeightPx = 92f * density
+    // VN supplies its own controls and scrolls only the current slide.
+    private val footerHeightPx get() = if (vnPanel) 0f else 92f * density
     private val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 14f * density
         textAlign = Paint.Align.CENTER
@@ -1014,7 +1024,7 @@ internal class NativePageView(context: Context) : View(context) {
         val clipSave = canvas.save()
         try {
             canvas.clipRect(0, 0, width, height)
-            canvas.drawColor(baseArgb)
+            if (!vnPanel) canvas.drawColor(baseArgb)
             val chapter = laidOut
             if (chapter == null || !presenting || chapter.pages.isEmpty()) return
 
@@ -1436,7 +1446,7 @@ internal class NativePageView(context: Context) : View(context) {
         prevFooterRect.setEmpty()
         nextFooterRect.setEmpty()
         val footerTop = chapter.contentHeight + 16f * density
-        if (footerTop <= maxVisibleY) {
+        if (!vnPanel && footerTop <= maxVisibleY) {
             rulePaint.color = withAlpha(borderArgb, 0.8f)
             canvas.drawLine(0f, footerTop, chapter.pageWidth, footerTop, rulePaint)
             val btnTop = footerTop + 14f * density
@@ -1487,7 +1497,7 @@ internal class NativePageView(context: Context) : View(context) {
             val totalH = chapter.contentHeight + footerHeightPx
             val trackTop = chapter.marginTop
             val trackH = (height - 2f * chapter.marginTop).coerceAtLeast(1f)
-            val thumbH = ((viewH / totalH) * trackH).coerceIn(scrollbarMinThumbPx, trackH * 0.85f)
+            val thumbH = ((viewH / totalH) * trackH).coerceIn(min(scrollbarMinThumbPx, trackH * 0.85f), trackH * 0.85f)
             val frac = (sy / maxY).coerceIn(0f, 1f)
             val thumbTop = trackTop + frac * (trackH - thumbH)
             val right = width - 4f * density

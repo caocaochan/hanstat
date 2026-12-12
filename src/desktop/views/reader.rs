@@ -31,7 +31,7 @@ use crate::theme::{READER_THEMES, ReaderTheme, YeduTheme, hex, resolve_reader_th
 use crate::typography::{
     TypesetParagraph, TypographyOpts, split_vertical_ranges, typeset_paragraph_cached,
 };
-use crate::vn::{VnGrouping, VnPlacement, VnSlideKind};
+use crate::vn::{VnGrouping, VnPlacement, VnSlideKind, VnStyle};
 use gpui::{
     AnimationExt, AnyElement, App, AvailableSpace, Bounds, Context, CursorStyle, Decorations, Div,
     Element, ElementId, Entity, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
@@ -428,6 +428,10 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     app.ensure_reader_pages(viewport);
     if app.reader_layout == ReaderLayoutMode::VisualNovel {
         app.ensure_vn_slides();
+        app.prepare_vn_art(cx);
+        if app.reader_aa_open {
+            app.prepare_vn_previews(cx);
+        }
     }
 
     let Some(mut open) = app.store.open_book.clone() else {
@@ -704,6 +708,55 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         None
     };
 
+    if app.reader_layout == ReaderLayoutMode::VisualNovel {
+        let scene = app
+            .vn_slides_cache
+            .get(page_idx)
+            .and_then(|slide| {
+                let path = match &slide.kind {
+                    VnSlideKind::Image { path } => Some(path.as_str()),
+                    _ if app.vn_background() == "chapter" => slide.scene_image.as_deref(),
+                    _ => None,
+                };
+                path.and_then(|p| open.images.get(p)).map(|a| a.0.clone())
+            })
+            .or_else(|| app.vn_art.image.clone());
+        let gate = app
+            .vn_slides_cache
+            .get(page_idx)
+            .filter(|s| {
+                scene.is_some()
+                    && app.reader_prefs.vn.style == VnStyle::MoonGate
+                    && !app.vn_card_hidden
+                    && s.text().is_some()
+            })
+            .map(|slide| {
+                let key = match (app.vn_background(), slide.scene_image.as_deref()) {
+                    ("chapter", Some(path)) if open.images.contains_key(path) => {
+                        format!("{}:chapter:{path}", open.id)
+                    }
+                    ("chapter", _) => format!("{}:moon", open.id),
+                    (id, _) => format!("{}:{id}", open.id),
+                };
+                let position = app
+                    .reader_prefs
+                    .vn
+                    .gate_positions
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0.5);
+                (key, position)
+            });
+        if let Some(retired) = app.vn_art.switch(
+            &open.id,
+            ch_idx,
+            scene,
+            gate,
+            app.reader_prefs.vn.transitions && !reduce,
+        ) {
+            let _ = window.drop_image(retired);
+        }
+    }
     let stage = render_stage(
         app,
         &open,
@@ -748,6 +801,15 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         .flex_col()
         .bg(rth.desk())
         .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            if this.vn_art.dragging() {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    this.vn_art.pan(ev.position);
+                    cx.notify();
+                } else {
+                    this.finish_gate_drag(cx);
+                }
+                return;
+            }
             let Some(drag) = this.popup_resize_drag else {
                 if this.dict_engine.config.auto_hide && this.active_lookup.is_some() {
                     this.schedule_popup_auto_hide(Some(ev.position), cx);
@@ -1763,11 +1825,14 @@ fn render_stage(
     ));
     let reader_weight =
         FontWeight(active_reader_weight(&app.reader_prefs, &app.reader_fonts, open.korean) as f32);
+    let subtitles = app.reader_layout == ReaderLayoutMode::VisualNovel
+        && app.reader_prefs.vn.style == VnStyle::Afterglow;
     let typo_opts = TypographyOpts {
         korean: open.korean,
         squeeze_punct: app.reader_prefs.squeeze_punct,
         latin_gap: app.reader_prefs.latin_gap,
-        justify: true,
+        justify: !subtitles,
+        centered: subtitles,
         ko_syllables: true,
     };
     let entity = cx.entity().clone();
@@ -2784,21 +2849,62 @@ fn render_stage(
             let vn = &app.reader_prefs.vn;
             let slides = &app.vn_slides_cache;
             let cur_slide = slides.get(page_idx).cloned();
+            let app_th = YeduTheme::for_dark(rth.dark);
+            let framed = vn.style == VnStyle::Wisteria;
+            let moon = vn.style == VnStyle::MoonGate;
+            let accent = match vn.style {
+                VnStyle::Wisteria => app_th.mauve_ink,
+                VnStyle::Afterglow => app_th.yellow_ink,
+                VnStyle::MoonGate => app_th.teal_ink,
+            };
+            let width = f32::from(viewport.width);
+            let height = f32::from(viewport.height);
+            let wide = width >= 820.0;
             let card_w = app
                 .reader_prefs
                 .page_width
-                .unwrap_or(780.0)
-                .clamp(440.0, (f32::from(viewport.width) - 120.0).max(460.0));
+                .unwrap_or((width * 0.87).min(1180.0))
+                .clamp(360.0, (width - 72.0).max(360.0));
             let visible_chars = app.vn_visible_chars();
             let is_revealing = visible_chars.is_some();
             let card_hidden = app.vn_card_hidden;
-            let scene_img = if vn.scene_illustrations {
-                cur_slide
-                    .as_ref()
-                    .and_then(|s| s.scene_image.as_deref())
-                    .and_then(|p| open.images.get(p).cloned())
-            } else {
-                None
+            let background = app.vn_background();
+            let solid = match background {
+                "page" => rth.page(),
+                "bar" => rth.bar(),
+                _ => rth.desk(),
+            };
+            let scene_img = app.vn_art.scene.clone();
+            let picture = |scene: Arc<gpui::RenderImage>, fit: ObjectFit, round: bool| {
+                let frame = |image| {
+                    img(image)
+                        .size_full()
+                        .when(round, |i| i.rounded_full())
+                        .object_fit(if matches!(&fit, ObjectFit::Cover) {
+                            ObjectFit::Cover
+                        } else {
+                            ObjectFit::Contain
+                        })
+                };
+                let mut d = div().relative().size_full().overflow_hidden();
+                if let Some(old) = app.vn_art.previous.as_ref() {
+                    d = d
+                        .child(div().absolute().inset_0().child(frame(old.clone())))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .child(frame(scene))
+                                .with_animation(
+                                    ("vn-picture", app.vn_art.epoch),
+                                    motion::ambient(false),
+                                    |el, t| el.opacity(t),
+                                ),
+                        );
+                } else {
+                    d = d.child(frame(scene));
+                }
+                d
             };
             let is_cg_slide = matches!(
                 cur_slide.as_ref().map(|s| &s.kind),
@@ -2806,26 +2912,30 @@ fn render_stage(
             );
             let ch_prog_frac = ((page_idx + 1) as f32 / total_pages.max(1) as f32).clamp(0.0, 1.0);
 
-            // Helper for discreet micro-utility icon buttons above the VN card
+            let split = moon && wide && scene_img.is_some() && !is_cg_slide && !card_hidden;
+            let ring = (width * 0.42).min((height - 210.0).max(156.0)).min(690.0);
+            let card_w = if split {
+                card_w.min(width * 0.45)
+            } else {
+                card_w
+            };
+            let show_labels = !subtitles && card_w > 680.0;
+            // Keep the quick menu out of the stage's click-to-advance handler.
             let micro_btn = |id: &'static str, ic: Icon, tip_text: &'static str, active: bool| {
                 let fg = if active { rth.accent() } else { rth.muted() };
                 let hover_bg = with_alpha(rth.muted(), 0.18);
                 div()
                     .id(id)
-                    .w(gpui::rems(26.0 / 16.0))
-                    .h(gpui::rems(26.0 / 16.0))
+                    .min_w(px(32.0))
+                    .px(px(6.0))
+                    .gap(px(6.0))
+                    .h(px(32.0))
                     .flex_shrink_0()
                     .rounded(px(7.0))
                     .bg(if active {
-                        with_alpha(rth.accent(), 0.18)
+                        with_alpha(accent, 0.18)
                     } else {
-                        with_alpha(rth.bar(), 0.72)
-                    })
-                    .border_1()
-                    .border_color(if active {
-                        with_alpha(rth.accent(), 0.45)
-                    } else {
-                        with_alpha(rth.border(), 0.75)
+                        gpui::transparent_black()
                     })
                     .flex()
                     .items_center()
@@ -2835,11 +2945,26 @@ fn render_stage(
                     .tooltip(tip(tip_text, rth.dark))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(icon(ic, 13.5, active, fg))
+                    .child(icon(ic, 17.0, active, if moon { accent } else { fg }))
+                    .when(show_labels, |d| {
+                        d.text_size(px(13.0))
+                            .text_color(rth.subtle())
+                            .child(match ic {
+                                Icon::List => "Backlog",
+                                Icon::Play => "Replay",
+                                Icon::Hourglass => "Auto",
+                                Icon::Pause => "Pause",
+                                Icon::Lightbulb => "Translate",
+                                Icon::EyeSlash => "Hide",
+                                _ => "",
+                            })
+                    })
             };
 
             let mut vn_stage = div()
                 .id("vn-stage-surface")
+                .bg(solid)
+                .overflow_hidden()
                 .relative()
                 .w_full()
                 .h_full()
@@ -2847,9 +2972,10 @@ fn render_stage(
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .when(vn.placement == VnPlacement::Bottom && !card_hidden, |d| {
-                    d.justify_end().pb(px(18.0))
-                })
+                .when(
+                    vn.placement == VnPlacement::Bottom && !card_hidden && !split && !is_cg_slide,
+                    |d| d.justify_end().pb(px(25.0)),
+                )
                 .when(vn.click_to_advance || card_hidden, |d| {
                     d.cursor(CursorStyle::PointingHand)
                 })
@@ -2914,31 +3040,40 @@ fn render_stage(
                     }),
                 );
 
-            // Ambient stage illustration (Centre veiled background, or full clarity when card is hidden)
-            if let Some((ref img_arc, iw, ih)) = scene_img
-                && (card_hidden || (vn.placement == VnPlacement::Center && !is_cg_slide))
+            if let Some(scene) = &scene_img
+                && !is_cg_slide
+                && (!moon || card_hidden)
             {
-                let max_w = (f32::from(viewport.width) - 160.0).max(320.0);
-                let max_h = (f32::from(viewport.height) - 140.0).max(260.0);
-                let scale = (max_w / iw.max(1.0)).min(max_h / ih.max(1.0)).min(1.0);
-                let dw = (iw * scale).max(64.0);
-                let dh = (ih * scale).max(64.0);
+                vn_stage =
+                    vn_stage.child(div().absolute().inset_0().overflow_hidden().child(picture(
+                        scene.clone(),
+                        if card_hidden {
+                            ObjectFit::Contain
+                        } else {
+                            ObjectFit::Cover
+                        },
+                        false,
+                    )));
+            } else if card_hidden && let Some(scene) = &scene_img {
                 vn_stage = vn_stage.child(
-                    div()
+                    img(scene.clone())
                         .absolute()
                         .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(if card_hidden { 1.0 } else { 0.24 })
-                        .child(
-                            img(img_arc.clone())
-                                .w(px(dw))
-                                .h(px(dh))
-                                .rounded(px(12.0))
-                                .object_fit(ObjectFit::Contain),
-                        ),
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
                 );
+            }
+            if subtitles && !card_hidden && !is_cg_slide && scene_img.is_some() {
+                let fade = if vn.placement == VnPlacement::Bottom {
+                    div().absolute().inset_0().bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(with_alpha(rth.page(), 0.0), 0.23),
+                        linear_color_stop(rth.page(), 0.90),
+                    ))
+                } else {
+                    div().absolute().inset_0().bg(with_alpha(rth.page(), 0.81))
+                };
+                vn_stage = vn_stage.child(fade);
             }
 
             if card_hidden {
@@ -2957,43 +3092,104 @@ fn render_stage(
                         .child("Click anywhere or press H to show text"),
                 );
             } else {
-                // Bottom placement: framed illustration in upper stage above ghost lines & card
-                if vn.placement == VnPlacement::Bottom
-                    && !is_cg_slide
-                    && let Some((ref img_arc, iw, ih)) = scene_img
-                {
-                    let max_w = card_w.min((f32::from(viewport.width) - 180.0).max(320.0));
-                    let max_h = (f32::from(viewport.height) * 0.40).clamp(160.0, 420.0);
-                    let scale = (max_w / iw.max(1.0)).min(max_h / ih.max(1.0)).min(1.0);
-                    let dw = (iw * scale).max(64.0);
-                    let dh = (ih * scale).max(64.0);
-                    vn_stage = vn_stage.child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .pb(px(12.0))
-                            .child(
-                                img(img_arc.clone())
-                                    .w(px(dw))
-                                    .h(px(dh))
-                                    .rounded(px(12.0))
-                                    .shadow(sheet_shadow.clone())
-                                    .object_fit(ObjectFit::Contain),
-                            ),
-                    );
-                }
-
-                // Foreground column (scene break + ghost context lines + micro bar + card)
                 let mut col = div()
                     .relative()
                     .w(px(card_w))
                     .max_w_full()
+                    .max_h_full()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0));
+                    .gap(px(6.0))
+                    .when(framed && !is_cg_slide, |d| {
+                        d.rounded(px(7.0))
+                            .rounded_tr(px(25.0))
+                            .rounded_bl(px(25.0))
+                            .border_1()
+                            .border_color(with_alpha(accent, 0.74))
+                            .bg(with_alpha(rth.page(), 0.94))
+                            .shadow(sheet_shadow.clone())
+                            .px(px(20.0))
+                            .pb(px(7.0))
+                            .pt(px(24.0))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset(px(5.0))
+                                    .rounded(px(6.0))
+                                    .rounded_tr(px(20.0))
+                                    .rounded_bl(px(20.0))
+                                    .border_1()
+                                    .border_color(with_alpha(accent, 0.20)),
+                            )
+                    })
+                    .when(!framed, |d| d.px(px(8.0)).py(px(8.0)));
+                let title = div()
+                    .flex()
+                    .gap(px(12.0))
+                    .items_center()
+                    .max_w_full()
+                    .when(framed, |d| {
+                        d.absolute()
+                            .top(px(-19.0))
+                            .left(px(25.0))
+                            .bg(accent)
+                            .px(px(19.0))
+                            .h(px(38.0))
+                            .rounded(px(5.0))
+                            .rounded_tr(px(16.0))
+                            .rounded_bl(px(16.0))
+                    })
+                    .when(subtitles, |d| d.justify_center())
+                    .when(moon, |d| d.mb(px(14.0)))
+                    .text_color(if framed { rth.page() } else { accent })
+                    .text_size(px(if moon { 24.0 } else { 17.0 }))
+                    .child(if framed {
+                        "✿"
+                    } else if moon {
+                        "◯"
+                    } else {
+                        "✦"
+                    })
+                    .child(
+                        div()
+                            .truncate()
+                            .max_w(px((card_w - 130.0).max(120.0)))
+                            .child(
+                                if vn.nameplates {
+                                    cur_slide
+                                        .as_ref()
+                                        .and_then(|s| s.text())
+                                        .filter(|t| !t.contains('\n'))
+                                        .and_then(|t| {
+                                            crate::vn::speaker(
+                                                t,
+                                                page_idx
+                                                    .checked_sub(1)
+                                                    .and_then(|i| slides.get(i))
+                                                    .and_then(|s| s.text()),
+                                            )
+                                        })
+                                } else {
+                                    None
+                                }
+                                .unwrap_or_else(|| chapter.label.clone()),
+                            ),
+                    );
+                if subtitles && !is_cg_slide {
+                    vn_stage = vn_stage.child(
+                        div()
+                            .absolute()
+                            .top(px(13.0))
+                            .left(px(24.0))
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(12.0))
+                            .bg(with_alpha(solid, 0.86))
+                            .child(title),
+                    );
+                } else if !is_cg_slide {
+                    col = col.child(title);
+                }
 
                 // Ghost context lines (1–2 preceding text slides, softly dimmed & click-to-jump)
                 let ctx_n = vn.context_lines.min(2) as usize;
@@ -3023,8 +3219,10 @@ fn render_stage(
                                     .py(px(6.0))
                                     .rounded(px(8.0))
                                     .cursor(CursorStyle::PointingHand)
-                                    .opacity(alpha)
-                                    .hover(move |s| s.bg(hover_bg).opacity(0.88))
+                                    .opacity(alpha + 0.19)
+                                    .truncate()
+                                    .when(subtitles, |d| d.text_center())
+                                    .hover(move |s| s.bg(hover_bg).opacity(0.92))
                                     .tooltip(tip("Click to jump back to this line", rth.dark))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -3061,37 +3259,30 @@ fn render_stage(
                     );
                 }
 
-                // Micro-utility toolbar row right above the card
+                if subtitles && !is_cg_slide {
+                    col = col.child(
+                        div()
+                            .text_center()
+                            .text_color(accent)
+                            .text_size(px(14.0))
+                            .child("───   ✦   ───"),
+                    );
+                }
                 let has_spoilers = cur_slide.as_ref().is_some_and(|s| !s.spoilers().is_empty());
                 let micro_bar = div()
                     .w_full()
-                    .px(px(4.0))
+                    .flex_shrink_0()
+                    .pt(px(6.0))
+                    .border_t_1()
+                    .border_color(with_alpha(accent, 0.26))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(gpui::rems(11.5 / 16.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rth.muted())
-                            .truncate()
-                            .child(chapter.label.clone()),
-                    )
-                    .child(
-                        div()
                             .flex()
-                            .flex_shrink_0()
                             .items_center()
-                            .gap(px(5.0))
-                            .child(
-                                div()
-                                    .pr(px(4.0))
-                                    .text_size(gpui::rems(11.0 / 16.0))
-                                    .text_color(rth.muted())
-                                    .child(format!("{} / {}", page_idx + 1, total_pages)),
-                            )
+                            .gap(px(3.0))
                             .child(
                                 micro_btn(
                                     "vn-btn-backlog",
@@ -3153,7 +3344,52 @@ fn render_stage(
                                 )),
                             ),
                     );
-                col = col.child(micro_bar);
+                let micro_bar = micro_bar.child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(
+                            micro_btn(
+                                "vn-auto",
+                                if app.vn_auto.running {
+                                    Icon::Pause
+                                } else {
+                                    Icon::Hourglass
+                                },
+                                if app.vn_auto.running {
+                                    "Stop auto-advance"
+                                } else {
+                                    "Start auto-advance"
+                                },
+                                app.vn_auto.running,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.vn_auto.running {
+                                    this.stop_vn_auto();
+                                } else {
+                                    this.vn_auto.running = true;
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            micro_btn("vn-prev", Icon::CaretLeft, "Previous slide", false)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.step_reader_page(-1, cx)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(rth.subtle())
+                                .child(format!("{} / {}", page_idx + 1, total_pages)),
+                        )
+                        .child(
+                            micro_btn("vn-next", Icon::CaretRight, "Next slide", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.vn_advance(cx))),
+                        ),
+                );
 
                 // Main VN card (Image CG or Text/Dialogue/Heading)
                 match cur_slide.as_ref().map(|s| &s.kind) {
@@ -3163,11 +3399,12 @@ fn render_stage(
                             let max_h = (f32::from(viewport.height) - 240.0).clamp(200.0, 560.0);
                             let scale = (max_w / iw.max(1.0)).min(max_h / ih.max(1.0)).min(1.0);
                             div().flex().justify_center().child(
-                                img(img_arc.clone())
+                                div()
                                     .w(px((iw * scale).max(64.0)))
                                     .h(px((ih * scale).max(64.0)))
                                     .rounded(px(10.0))
-                                    .object_fit(ObjectFit::Contain),
+                                    .overflow_hidden()
+                                    .child(picture(img_arc.clone(), ObjectFit::Contain, false)),
                             )
                         } else {
                             div()
@@ -3208,7 +3445,7 @@ fn render_stage(
                     }
                     Some(VnSlideKind::Text {
                         text,
-                        para_idx,
+                        fragments,
                         is_heading,
                         is_dialogue,
                         spoilers,
@@ -3218,16 +3455,17 @@ fn render_stage(
                         } else {
                             text.clone()
                         };
-                        let max_card_h = (f32::from(viewport.height) * 0.52).clamp(180.0, 460.0);
+                        let max_card_h = (height - 310.0 - 38.0 * ctx_n as f32).clamp(88.0, 540.0);
 
                         let mut card_body = div()
                             .id(("vn-card-scroll", page_idx))
                             .w_full()
                             .max_h(px(max_card_h))
                             .overflow_y_scroll()
-                            .px(px(30.0))
-                            .pt(px(26.0))
-                            .pb(px(20.0))
+                            .min_h_0()
+                            .px(px(if moon { 8.0 } else { 26.0 }))
+                            .pt(px(5.0))
+                            .pb(px(6.0))
                             .flex()
                             .flex_col()
                             .gap(px(14.0));
@@ -3245,32 +3483,18 @@ fn render_stage(
                                     .child(displayed),
                             );
                         } else if !displayed.is_empty() {
-                            // Lookups and search hits both refer to the full paragraph.
-                            let para_text = chapter
-                                .paragraphs
-                                .get(*para_idx)
-                                .map(String::as_str)
-                                .unwrap_or("");
-                            let first = slides[..page_idx]
-                                .iter()
-                                .rposition(|s| s.para_idx() != Some(*para_idx) || s.is_heading())
-                                .map_or(0, |i| i + 1);
-                            let mut cursor = 0;
-                            for previous in &slides[first..page_idx] {
-                                if let Some(part) = previous.text()
-                                    && let Some(offset) = para_text[cursor..].find(part)
-                                {
-                                    cursor += offset + part.len();
+                            for fragment in fragments {
+                                if fragment.display.start >= displayed.len() {
+                                    break;
                                 }
+                                let end = fragment.display.end.min(displayed.len());
+                                card_body = card_body.child(make_para(
+                                    fragment.para,
+                                    &displayed[fragment.display.start..end],
+                                    fragment.source_start,
+                                    false,
+                                ));
                             }
-                            let slide_byte_offset =
-                                cursor + para_text[cursor..].find(text).unwrap_or(0);
-                            card_body = card_body.child(make_para(
-                                *para_idx,
-                                &displayed,
-                                slide_byte_offset,
-                                false,
-                            ));
                         }
 
                         // Attached DuChinese blurred spoilers footer inside card
@@ -3315,47 +3539,18 @@ fn render_stage(
                             );
                         }
 
-                        let mut card_shell = div()
-                            .relative()
-                            .w_full()
-                            .rounded(px(16.0))
-                            .bg(rth.page())
-                            .border_1()
-                            .border_color(rth.border())
-                            .shadow(sheet_shadow)
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col();
-
-                        if *is_dialogue {
-                            // Subtle vertical dialogue accent bar on the inner-left edge
-                            card_shell = card_shell.child(
+                        if *is_dialogue && framed {
+                            col = col.child(
                                 div()
                                     .absolute()
-                                    .left_0()
+                                    .right(px(24.0))
                                     .top(px(16.0))
-                                    .bottom(px(18.0))
-                                    .w(px(3.5))
-                                    .rounded_r_full()
-                                    .bg(with_alpha(rth.accent(), 0.75)),
+                                    .text_size(px(19.0))
+                                    .text_color(with_alpha(accent, 0.47))
+                                    .child("✧  ✿"),
                             );
                         }
-
-                        card_shell = card_shell.child(card_body).child(
-                            // Chapter progress hairline along bottom edge of VN card
-                            div()
-                                .w_full()
-                                .h(px(2.5))
-                                .bg(with_alpha(rth.border(), 0.35))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(ch_prog_frac))
-                                        .bg(rth.accent()),
-                                ),
-                        );
-
-                        col = col.child(card_shell);
+                        col = col.child(card_body);
                     }
                     None => {}
                 }
@@ -3369,7 +3564,93 @@ fn render_stage(
                     );
                 }
 
-                vn_stage = vn_stage.child(col);
+                col = col.child(micro_bar).child(
+                    div()
+                        .h(px(2.0))
+                        .w_full()
+                        .rounded_full()
+                        .bg(with_alpha(accent, 0.16))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .w(gpui::relative(ch_prog_frac))
+                                .bg(accent),
+                        ),
+                );
+                if moon
+                    && !is_cg_slide
+                    && let Some(scene) = scene_img
+                {
+                    let diameter = if split {
+                        ring
+                    } else {
+                        (height * 0.29).min(width * 0.56)
+                    };
+                    let gate = div()
+                        .when(app.vn_art.movable(), |gate| {
+                            let release =
+                                |this: &mut YeduApp,
+                                 ev: &MouseUpEvent,
+                                 _: &mut Window,
+                                 cx: &mut Context<YeduApp>| {
+                                    if this.vn_art.dragging() {
+                                        this.vn_art.pan(ev.position);
+                                        this.finish_gate_drag(cx);
+                                        cx.stop_propagation();
+                                    }
+                                };
+                            gate.cursor(if app.vn_art.dragging() {
+                                CursorStyle::ClosedHand
+                            } else {
+                                CursorStyle::OpenHand
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    this.vn_click_down_pos = None;
+                                    this.vn_art.begin_drag(ev.position, diameter - 30.0);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_up(MouseButton::Left, cx.listener(release))
+                            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
+                        })
+                        .size(px(diameter))
+                        .flex_none()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(with_alpha(accent, 0.65))
+                        .p(px(9.0))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(accent)
+                                .p(px(4.0))
+                                .child(picture(scene, ObjectFit::Contain, true)),
+                        );
+                    if split {
+                        vn_stage = vn_stage.child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(38.0))
+                                .child(col)
+                                .child(gate),
+                        );
+                    } else {
+                        vn_stage = vn_stage
+                            .child(div().flex_1().min_h_0().flex().items_center().child(gate))
+                            .child(col);
+                    }
+                } else {
+                    vn_stage = vn_stage.child(col);
+                }
             }
 
             div().w_full().h_full().child(vn_stage)
@@ -3389,12 +3670,12 @@ fn render_stage(
         .flex_1()
         .min_h_0()
         .w_full()
-        .px(px(14.0))
-        .py(px(8.0))
+        .when(app.reader_layout != ReaderLayoutMode::VisualNovel, |d| {
+            d.px(px(14.0)).py(px(8.0)).gap(px(8.0))
+        })
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(8.0))
         .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
             if this.reader_layout == ReaderLayoutMode::ContinuousScroll {
                 this.sync_continuous_scroll_chars(true);
@@ -3432,6 +3713,9 @@ fn render_stage(
                 .h_full()
                 .flex()
                 .items_center()
+                .when(app.reader_layout == ReaderLayoutMode::VisualNovel, |d| {
+                    d.hidden()
+                })
                 .when(
                     app.reader_prefs.click_margins
                         && app.reader_layout != ReaderLayoutMode::ContinuousScroll
@@ -3471,11 +3755,17 @@ fn render_stage(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(sheet.with_animation(
-                    ("reader-turn", app.reader_turn_epoch),
-                    motion::snappy(reduce),
-                    move |el, t| el.opacity(t),
-                )),
+                .child(if app.reader_layout == ReaderLayoutMode::VisualNovel {
+                    sheet.into_any_element()
+                } else {
+                    sheet
+                        .with_animation(
+                            ("reader-turn", app.reader_turn_epoch),
+                            motion::snappy(reduce),
+                            move |el, t| el.opacity(t),
+                        )
+                        .into_any_element()
+                }),
         )
         .child(
             div()
@@ -3483,6 +3773,9 @@ fn render_stage(
                 .h_full()
                 .flex()
                 .items_center()
+                .when(app.reader_layout == ReaderLayoutMode::VisualNovel, |d| {
+                    d.hidden()
+                })
                 .when(
                     app.reader_prefs.click_margins
                         && app.reader_layout != ReaderLayoutMode::ContinuousScroll
@@ -3589,10 +3882,12 @@ fn ensure_vertical_glyphs_cached(
         underline: None,
         strikethrough: None,
     };
-    let shaped =
-        window
-            .text_system()
-            .shape_line(SharedString::from(batch.clone()), font_size, &[run], None);
+    let shaped = window.text_system().shape_line(
+        crate::typography::measurement_text(&SharedString::from(batch.clone())),
+        font_size,
+        &[run],
+        None,
+    );
     let ascent = f32::from(shaped.ascent);
     let descent = f32::from(shaped.descent);
 
@@ -6097,70 +6392,179 @@ fn render_aa_popover(
                     )
                     .child(
                         div()
+                            .text_size(px(12.0))
+                            .text_color(rth.subtle())
+                            .child("Text style"),
+                    )
+                    .child(
+                        r_track().children(
+                            [
+                                ("style-wisteria", "Wisteria", VnStyle::Wisteria),
+                                ("style-afterglow", "Afterglow", VnStyle::Afterglow),
+                                ("style-moon", "Moon Gate", VnStyle::MoonGate),
+                            ]
+                            .into_iter()
+                            .map(|(id, label, style)| {
+                                r_seg(id, label, vn.style == style).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.reader_prefs.vn.style = style;
+                                        this.save_reader_prefs();
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        ),
+                    )
+                    .when(vn.style == VnStyle::MoonGate && app.vn_art.movable(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rth.subtle())
+                                .child("Drag the image inside the circle to frame it."),
+                        )
+                    })
+                    .child(
+                        div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(12.0 / 16.0))
-                                    .text_color(rth.text())
-                                    .child("Per screen"),
+                            .text_size(px(12.0))
+                            .text_color(rth.subtle())
+                            .child("Background for this book")
+                            .child(r_step("vn-import", "Import image…").on_click(
+                                cx.listener(|this, _, _, cx| this.import_vn_background(cx)),
+                            )),
+                    )
+                    .child(
+                        r_track().child(
+                            r_seg(
+                                "vn-chapter",
+                                "Use chapter illustrations",
+                                app.vn_background() == "chapter",
                             )
-                            .child(
-                                r_track()
-                                    .w(app_th.sz(190.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.select_vn_background("chapter".into(), cx);
+                            })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rth.subtle())
+                            .child("Shows Moonlight until the first illustration."),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rth.text())
+                            .child("Solid background · Reader theme"),
+                    )
+                    .child(
+                        r_track().children(
+                            [
+                                ("page", "Paper", rth.page()),
+                                ("desk", "Margins", rth.desk()),
+                                ("bar", "Toolbar", rth.bar()),
+                            ]
+                            .into_iter()
+                            .map(|(id, label, color)| {
+                                r_seg(id, label, app.vn_background() == id)
+                                    .gap(px(5.0))
                                     .child(
-                                        r_seg("vn-g1", "1", vn.grouping == VnGrouping::OneSentence)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.reader_prefs.vn.grouping =
-                                                    VnGrouping::OneSentence;
-                                                this.update_vn_slicing(cx);
-                                            })),
+                                        div()
+                                            .size(px(14.0))
+                                            .flex_none()
+                                            .rounded_full()
+                                            .bg(color)
+                                            .border_1()
+                                            .border_color(rth.muted()),
                                     )
-                                    .child(
-                                        r_seg(
-                                            "vn-g2",
-                                            "2",
-                                            vn.grouping == VnGrouping::TwoSentences,
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_vn_background(id.into(), cx);
+                                    }))
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rth.text())
+                            .child("Background images"),
+                    )
+                    .child(
+                        div().flex().flex_wrap().gap(px(7.0)).children(
+                            app.vn_art
+                                .previews
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (key, label, art))| {
+                                    let active = key == app.vn_background();
+                                    let key = key.clone();
+                                    div()
+                                        .id(("vn-preview", i))
+                                        .w(gpui::relative(0.30))
+                                        .rounded(px(8.0))
+                                        .bg(rth.desk())
+                                        .border_2()
+                                        .border_color(if active {
+                                            rth.accent()
+                                        } else {
+                                            rth.border()
+                                        })
+                                        .overflow_hidden()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .child(
+                                            img(art.clone())
+                                                .h(px(47.0))
+                                                .w_full()
+                                                .object_fit(ObjectFit::Cover),
                                         )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.reader_prefs.vn.grouping =
-                                                    VnGrouping::TwoSentences;
-                                                this.update_vn_slicing(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        r_seg(
-                                            "vn-g3",
-                                            "3",
-                                            vn.grouping == VnGrouping::ThreeSentences,
+                                        .child(
+                                            div()
+                                                .py(px(3.0))
+                                                .text_center()
+                                                .text_color(if active {
+                                                    rth.accent()
+                                                } else {
+                                                    rth.subtle()
+                                                })
+                                                .text_size(px(11.0))
+                                                .child(label.clone()),
                                         )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.reader_prefs.vn.grouping =
-                                                    VnGrouping::ThreeSentences;
-                                                this.update_vn_slicing(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        r_seg(
-                                            "vn-gp",
-                                            "Para",
-                                            vn.grouping == VnGrouping::Paragraph,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.reader_prefs.vn.grouping =
-                                                    VnGrouping::Paragraph;
-                                                this.update_vn_slicing(cx);
-                                            }),
-                                        ),
-                                    ),
-                            ),
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select_vn_background(key.clone(), cx);
+                                        }))
+                                }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rth.text())
+                            .child("Text per slide"),
+                    )
+                    .children(
+                        [
+                            [
+                                ("vn-g1", "1 sentence", VnGrouping::OneSentence),
+                                ("vn-g2", "2 sentences", VnGrouping::TwoSentences),
+                            ],
+                            [
+                                ("vn-g3", "3 sentences", VnGrouping::ThreeSentences),
+                                ("vn-gp", "Whole paragraph", VnGrouping::Paragraph),
+                            ],
+                        ]
+                        .into_iter()
+                        .map(|row| {
+                            r_track().children(row.into_iter().map(|(id, label, grouping)| {
+                                r_seg(id, label, vn.grouping == grouping).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.reader_prefs.vn.grouping = grouping;
+                                        this.update_vn_slicing(cx);
+                                    },
+                                ))
+                            }))
+                        }),
                     )
                     .child(
                         div()
@@ -6171,7 +6575,7 @@ fn render_aa_popover(
                                 div()
                                     .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(rth.text())
-                                    .child("Keep quoted dialogue"),
+                                    .child("Keep quoted dialogue together"),
                             )
                             .child(vn_toggle("vn-keep-dlg", vn.keep_dialogue).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -6345,22 +6749,114 @@ fn render_aa_popover(
                     .child(
                         div()
                             .flex()
-                            .items_center()
                             .justify_between()
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(12.0 / 16.0))
-                                    .text_color(rth.text())
-                                    .child("Stage illustrations"),
-                            )
-                            .child(vn_toggle("vn-scene-img", vn.scene_illustrations).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.reader_prefs.vn.scene_illustrations =
-                                        !this.reader_prefs.vn.scene_illustrations;
+                            .items_center()
+                            .text_color(rth.text())
+                            .text_size(px(12.0))
+                            .child("Speaker nameplates")
+                            .child(vn_toggle("vn-names", vn.nameplates).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.reader_prefs.vn.nameplates =
+                                        !this.reader_prefs.vn.nameplates;
                                     this.save_reader_prefs();
                                     cx.notify();
-                                }),
-                            )),
+                                },
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .text_color(rth.text())
+                            .text_size(px(12.0))
+                            .child("Scene transitions")
+                            .child(vn_toggle("vn-fade", vn.transitions).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.reader_prefs.vn.transitions =
+                                        !this.reader_prefs.vn.transitions;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                },
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .text_color(rth.text())
+                            .text_size(px(12.0))
+                            .child("Auto-advance")
+                            .child(
+                                vn_toggle("vn-run", app.vn_auto.running).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.vn_auto.running {
+                                            this.stop_vn_auto();
+                                        } else {
+                                            this.vn_auto.running = true;
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        r_track().children(
+                            [
+                                ("vn-delay", "Reading delay", false),
+                                ("vn-speech", "After speech", true),
+                            ]
+                            .into_iter()
+                            .map(|(id, label, voice)| {
+                                r_seg(id, label, vn.auto_voice == voice).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        let running = this.vn_auto.running;
+                                        this.stop_vn_auto();
+                                        this.vn_auto.running = running;
+                                        this.reader_prefs.vn.auto_voice = voice;
+                                        this.save_reader_prefs();
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_color(rth.text())
+                            .text_size(px(12.0))
+                            .child(format!(
+                                "{} · {} s",
+                                if vn.auto_voice {
+                                    "Image delay"
+                                } else {
+                                    "Reading delay"
+                                },
+                                vn.auto_seconds.clamp(1, 30)
+                            ))
+                            .child(
+                                div().flex().gap(px(5.0)).children(
+                                    [("vn-slower", "−", -1i16), ("vn-faster", "+", 1)]
+                                        .into_iter()
+                                        .map(|(id, label, delta)| {
+                                            r_step(id, label).on_click(cx.listener(
+                                                move |this, _, _, cx| {
+                                                    this.reader_prefs.vn.auto_seconds = (i16::from(
+                                                        this.reader_prefs.vn.auto_seconds,
+                                                    ) + delta)
+                                                        .clamp(1, 30)
+                                                        as u8;
+                                                    this.save_reader_prefs();
+                                                    cx.notify();
+                                                },
+                                            ))
+                                        }),
+                                ),
+                            ),
                     )
                     .child(
                         div()

@@ -54,6 +54,7 @@ pub struct TypographyOpts {
     pub squeeze_punct: bool,
     pub latin_gap: bool,
     pub justify: bool,
+    pub centered: bool,
     pub ko_syllables: bool,
 }
 
@@ -64,6 +65,7 @@ impl TypographyOpts {
             | (u8::from(self.latin_gap) << 2)
             | (u8::from(self.justify) << 3)
             | (u8::from(self.ko_syllables) << 4)
+            | (u8::from(self.centered) << 5)
     }
 }
 
@@ -346,6 +348,17 @@ pub fn typeset_paragraph_cached(
     built
 }
 
+/// GPUI's single-line shaper rejects newlines. Use byte-for-byte placeholders
+/// only for measuring glyphs. The original atoms still drive hard breaks,
+/// selection and lookup, so all source offsets remain valid.
+pub fn measurement_text(text: &SharedString) -> SharedString {
+    if text.contains(['\n', '\r']) {
+        text.replace(['\n', '\r'], " ").into()
+    } else {
+        text.clone()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn typeset_paragraph(
     text: &SharedString,
@@ -379,7 +392,7 @@ fn typeset_paragraph(
     };
     let shaped = window
         .text_system()
-        .shape_line(text.clone(), font_size, &[run], None);
+        .shape_line(measurement_text(text), font_size, &[run], None);
     let ascent = shaped.ascent;
     let descent = shaped.descent;
 
@@ -627,7 +640,13 @@ fn typeset_paragraph(
             }
         }
 
-        let mut x = line_indent;
+        // Keep painting, highlights and hit testing in the same coordinate system.
+        let mut x = line_indent
+            + if opts.centered {
+                room.max(0.0) * 0.5
+            } else {
+                0.0
+            };
         let mut placed = Vec::with_capacity(line_atoms.len());
         for (i, a) in line_atoms.into_iter().enumerate() {
             x += -a.sq_l + if i == 0 { 0.0 } else { a.space };
@@ -1144,6 +1163,15 @@ pub fn split_vertical_ranges(chars: &[char], max_per_col: usize) -> Vec<Range<us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_epub_breaks_preserve_glyph_byte_offsets() {
+        let source = SharedString::from("上句。\r\n𠀀\n下句。");
+        let measured = measurement_text(&source);
+        assert_eq!(measured.as_ref(), "上句。  𠀀 下句。");
+        assert_eq!(source.find('下'), measured.find('下'));
+        assert_eq!(source.matches('\n').count(), 2);
+    }
 
     fn make_test_atoms(s: &str, em: f32) -> (Vec<Atom>, Vec<PunctClass>) {
         let mut atoms = Vec::new();

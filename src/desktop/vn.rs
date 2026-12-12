@@ -40,9 +40,28 @@ pub enum VnPlacement {
     Bottom,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VnStyle {
+    #[default]
+    Wisteria,
+    Afterglow,
+    MoonGate,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VnSettings {
+    pub style: VnStyle,
+    pub nameplates: bool,
+    pub transitions: bool,
+    pub auto_seconds: u8,
+    pub auto_voice: bool,
+    /// Stable asset ID, theme role, or a local import. Empty reads the legacy switch.
+    pub background: String,
+    /// Selection per library book. Only an asset ID is stored, never an external path.
+    pub book_backgrounds: std::collections::BTreeMap<String, String>,
+    /// Fraction of the image's excess width or height, keyed by book and artwork.
+    pub gate_positions: std::collections::BTreeMap<String, f32>,
     pub grouping: VnGrouping,
     /// Keep multi-sentence quoted Chinese/Japanese dialogue together on one slide.
     pub keep_dialogue: bool,
@@ -64,9 +83,17 @@ pub struct VnSettings {
 impl Default for VnSettings {
     fn default() -> Self {
         Self {
+            style: VnStyle::Wisteria,
+            nameplates: true,
+            transitions: true,
+            auto_seconds: 5,
+            auto_voice: false,
+            background: String::new(),
+            book_backgrounds: Default::default(),
+            gate_positions: Default::default(),
             grouping: VnGrouping::OneSentence,
             keep_dialogue: true,
-            placement: VnPlacement::Center,
+            placement: VnPlacement::Bottom,
             context_lines: 1,
             typewriter: true,
             reveal_cps: 50.0,
@@ -77,11 +104,32 @@ impl Default for VnSettings {
     }
 }
 
+impl VnSettings {
+    pub fn background_id(&self, book: &str) -> &str {
+        if let Some(id) = self.book_backgrounds.get(book) {
+            return id;
+        }
+        match self.background.as_str() {
+            "" if self.scene_illustrations => "chapter",
+            "" => "desk",
+            id => id,
+        }
+    }
+}
+
+/// One continuous source paragraph fragment, with byte offsets for search and lookup.
+#[derive(Clone, Debug)]
+pub struct VnFragment {
+    pub para: usize,
+    pub source_start: usize,
+    pub display: std::ops::Range<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub enum VnSlideKind {
     Text {
         text: String,
-        para_idx: usize,
+        fragments: Vec<VnFragment>,
         is_heading: bool,
         is_dialogue: bool,
         /// Attached DuChinese spoiler blocks: `(para_idx, spoiler_text)`.
@@ -113,11 +161,15 @@ impl VnSlide {
         }
     }
 
-    pub fn para_idx(&self) -> Option<usize> {
+    pub fn fragments(&self) -> &[VnFragment] {
         match &self.kind {
-            VnSlideKind::Text { para_idx, .. } => Some(*para_idx),
-            VnSlideKind::Image { .. } => None,
+            VnSlideKind::Text { fragments, .. } => fragments,
+            _ => &[],
         }
+    }
+
+    pub fn para_idx(&self) -> Option<usize> {
+        self.fragments().first().map(|f| f.para)
     }
 
     pub fn is_heading(&self) -> bool {
@@ -152,6 +204,88 @@ impl VnSlide {
             VnSlideKind::Text { text, .. } => text.trim().to_owned(),
             VnSlideKind::Image { .. } => "[Illustration]".to_owned(),
         }
+    }
+}
+
+/// Only accept an explicit name cue next to quoted speech. Keep the source
+/// unchanged so selections, lookups, narration and position offsets still agree.
+pub fn speaker(text: &str, previous: Option<&str>) -> Option<String> {
+    let (prefix, _) = text.trim().split_once(['“', '「', '『', '"', '‘'])?;
+    let cue = if prefix.trim().is_empty() {
+        previous?.trim()
+    } else {
+        prefix.trim()
+    };
+    let label = if let Some(name) = cue.strip_prefix('【').and_then(|v| v.strip_suffix('】')) {
+        name
+    } else {
+        let name = cue.strip_suffix(['：', ':'])?.trim();
+        [
+            "说道",
+            "问道",
+            "答道",
+            "笑道",
+            "低声说",
+            "回答",
+            "说",
+            "问",
+            "道",
+            "説",
+            "說",
+            "問",
+        ]
+        .iter()
+        .find_map(|s| name.strip_suffix(s))
+        .unwrap_or(name)
+    }
+    .trim();
+    let cjk = label.chars().all(|c| matches!(c,'一'..='鿿'|'가'..='힣'))
+        && (2..=4).contains(&label.chars().count());
+    let latin = !label.is_empty()
+        && label.len() <= 28
+        && label.split(' ').count() <= 2
+        && label.split(' ').all(|word| {
+            word.starts_with(|c: char| c.is_ascii_uppercase())
+                && word.chars().all(|c| c.is_ascii_alphabetic())
+        });
+    if !(cjk || latin)
+        || matches!(
+            label,
+            "有人"
+                | "众人"
+                | "男人"
+                | "女人"
+                | "老人"
+                | "旁白"
+                | "Narrator"
+                | "Chapter"
+                | "Voice"
+                | "He"
+                | "She"
+        )
+        || label.starts_with(['我', '你', '他', '她', '它', '谁'])
+    {
+        return None;
+    }
+    Some(label.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_speaker_cues_only() {
+    assert_eq!(
+        speaker("沈青问道：「还记得吗？」", None).as_deref(),
+        Some("沈青")
+    );
+    assert_eq!(speaker("“Hi.”", Some("Alice:")).as_deref(), Some("Alice"));
+    assert_eq!(speaker("【林雪】「好。」", None).as_deref(), Some("林雪"));
+    for line in [
+        "她说：「你好。」",
+        "「嗯。」",
+        "天黑了。",
+        "他走到她身边问道：「好？」",
+    ] {
+        assert!(speaker(line, None).is_none());
     }
 }
 
@@ -194,7 +328,7 @@ fn slice_paragraph(text: &str, settings: &VnSettings) -> Vec<(String, bool)> {
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let Some(group_n) = settings.grouping.count() else {
+    if settings.grouping == VnGrouping::Paragraph {
         return vec![(trimmed.to_owned(), looks_like_dialogue(trimmed))];
     };
 
@@ -297,41 +431,7 @@ fn slice_paragraph(text: &str, settings: &VnSettings) -> Vec<(String, bool)> {
     if units.is_empty() {
         return vec![(trimmed.to_owned(), looks_like_dialogue(trimmed))];
     }
-    if group_n <= 1 {
-        return units;
-    }
-
-    // Pass 2: group up to `group_n` consecutive sentences, without mixing dialogue and narration.
-    let mut grouped: Vec<(String, bool)> = Vec::new();
-    let mut idx = 0usize;
-    while idx < units.len() {
-        let is_dlg = units[idx].1;
-        if settings.keep_dialogue && is_dlg {
-            grouped.push(units[idx].clone());
-            idx += 1;
-            continue;
-        }
-        let mut combined = units[idx].0.clone();
-        let mut taken = 1usize;
-        while taken < group_n && idx + taken < units.len() {
-            if settings.keep_dialogue && units[idx + taken].1 != is_dlg {
-                break;
-            }
-            if !combined.ends_with(' ')
-                && combined
-                    .chars()
-                    .last()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '.')
-            {
-                combined.push(' ');
-            }
-            combined.push_str(&units[idx + taken].0);
-            taken += 1;
-        }
-        grouped.push((combined, is_dlg));
-        idx += taken;
-    }
-    grouped
+    units
 }
 
 fn slice_range<'a>(s: &'a str, chars: &[(usize, char)], a: usize, b: usize) -> &'a str {
@@ -347,6 +447,45 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
     let mut pending_scene_break = false;
     let mut scene_image: Option<String> = None;
 
+    let append_paragraph = |slides: &mut Vec<VnSlide>,
+                            chars_acc: &mut u64,
+                            pi: usize,
+                            uncounted: bool,
+                            mut scene_break: bool,
+                            image: &Option<String>| {
+        let para = &chapter.paragraphs[pi];
+        let mut cursor = 0;
+        for (text, is_dialogue) in slice_paragraph(para, settings) {
+            let start = cursor
+                + para[cursor..]
+                    .find(&text)
+                    .expect("sentence is a source slice");
+            cursor = start + text.len();
+            let count = if uncounted {
+                0
+            } else {
+                count_counted_chars(&text, korean)
+            };
+            slides.push(VnSlide {
+                kind: VnSlideKind::Text {
+                    fragments: vec![VnFragment {
+                        para: pi,
+                        source_start: start,
+                        display: 0..text.len(),
+                    }],
+                    text,
+                    is_heading: false,
+                    is_dialogue,
+                    spoilers: Vec::new(),
+                },
+                chars_before: *chars_acc,
+                chars_on_slide: count,
+                scene_break: std::mem::take(&mut scene_break),
+                scene_image: image.clone(),
+            });
+            *chars_acc += count;
+        }
+    };
     if !chapter.blocks.is_empty() {
         for block in &chapter.blocks {
             match block {
@@ -376,7 +515,7 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
                     slides.push(VnSlide {
                         kind: VnSlideKind::Text {
                             text: trimmed.to_owned(),
-                            para_idx: 0,
+                            fragments: vec![],
                             is_heading: true,
                             is_dialogue: false,
                             spoilers: Vec::new(),
@@ -413,7 +552,7 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
                         slides.push(VnSlide {
                             kind: VnSlideKind::Text {
                                 text: String::new(),
-                                para_idx: *para_idx,
+                                fragments: vec![],
                                 is_heading: false,
                                 is_dialogue: false,
                                 spoilers: vec![(*para_idx, trimmed.to_owned())],
@@ -426,50 +565,20 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
                         continue;
                     }
 
-                    let pieces = slice_paragraph(trimmed, settings);
-                    for (seg, is_dialogue) in pieces {
-                        let c = if *uncounted {
-                            0
-                        } else {
-                            count_counted_chars(&seg, korean)
-                        };
-                        slides.push(VnSlide {
-                            kind: VnSlideKind::Text {
-                                text: seg,
-                                para_idx: *para_idx,
-                                is_heading: false,
-                                is_dialogue,
-                                spoilers: Vec::new(),
-                            },
-                            chars_before: chars_acc,
-                            chars_on_slide: c,
-                            scene_break: std::mem::take(&mut pending_scene_break),
-                            scene_image: scene_image.clone(),
-                        });
-                        chars_acc += c;
-                    }
+                    append_paragraph(
+                        &mut slides,
+                        &mut chars_acc,
+                        *para_idx,
+                        *uncounted,
+                        std::mem::take(&mut pending_scene_break),
+                        &scene_image,
+                    );
                 }
             }
         }
     } else {
-        for (pi, para) in chapter.paragraphs.iter().enumerate() {
-            for (seg, is_dialogue) in slice_paragraph(para, settings) {
-                let c = count_counted_chars(&seg, korean);
-                slides.push(VnSlide {
-                    kind: VnSlideKind::Text {
-                        text: seg,
-                        para_idx: pi,
-                        is_heading: false,
-                        is_dialogue,
-                        spoilers: Vec::new(),
-                    },
-                    chars_before: chars_acc,
-                    chars_on_slide: c,
-                    scene_break: false,
-                    scene_image: None,
-                });
-                chars_acc += c;
-            }
+        for pi in 0..chapter.paragraphs.len() {
+            append_paragraph(&mut slides, &mut chars_acc, pi, false, false, &None);
         }
     }
 
@@ -477,7 +586,7 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
         slides.push(VnSlide {
             kind: VnSlideKind::Text {
                 text: chapter.label.clone(),
-                para_idx: 0,
+                fragments: vec![],
                 is_heading: true,
                 is_dialogue: false,
                 spoilers: Vec::new(),
@@ -489,14 +598,60 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
         });
     }
 
-    slides
+    let limit = settings.grouping.count().unwrap_or(1);
+    if limit <= 1 {
+        return slides;
+    }
+    // Count across paragraph boundaries. Never cross a scene boundary or detach a translation.
+    let mut grouped: Vec<VnSlide> = Vec::new();
+    let mut used = 0;
+    for slide in slides {
+        if used < limit
+            && !slide.scene_break
+            && let Some(prev) = grouped.last_mut()
+            && prev.spoilers().is_empty()
+            && let VnSlideKind::Text {
+                text,
+                fragments,
+                is_dialogue,
+                spoilers,
+                ..
+            } = &mut prev.kind
+            && let Some(last) = fragments.last_mut()
+            && let Some(part) = slide.fragments().first()
+            && (slide.spoilers().is_empty() || last.para == part.para)
+        {
+            if last.para == part.para {
+                let end = last.source_start + last.display.len();
+                text.push_str(&chapter.paragraphs[part.para][end..part.source_start]);
+                text.push_str(slide.text().unwrap());
+                last.display.end = text.len();
+            } else {
+                text.push('\n');
+                let start = text.len();
+                text.push_str(slide.text().unwrap());
+                fragments.push(VnFragment {
+                    display: start..text.len(),
+                    ..part.clone()
+                });
+            }
+            *is_dialogue |= slide.is_dialogue();
+            spoilers.extend_from_slice(slide.spoilers());
+            prev.chars_on_slide += slide.chars_on_slide;
+            used += 1;
+        } else {
+            used = 1;
+            grouped.push(slide);
+        }
+    }
+    grouped
 }
 
 /// Map a paragraph index to the first VN slide belonging to it.
 pub fn slide_for_para(slides: &[VnSlide], para_idx: usize) -> usize {
     slides
         .iter()
-        .position(|s| s.para_idx().is_some_and(|p| p >= para_idx))
+        .position(|s| s.fragments().last().is_some_and(|p| p.para >= para_idx))
         .unwrap_or(0)
 }
 
@@ -576,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_two_sentences_without_mixing_dialogue() {
+    fn groups_two_sentences_counting_a_quote_as_one_unit() {
         let ch = chapter_with(
             vec!["第一句。第二句。“对话一。对话二。”第三句。".to_owned()],
             vec![ChapterBlock::Paragraph {
@@ -591,10 +746,50 @@ mod tests {
             ..VnSettings::default()
         };
         let slides = build_vn_slides(&ch, false, &set);
-        assert_eq!(slides.len(), 3);
+        assert_eq!(slides.len(), 2);
         assert_eq!(slides[0].text(), Some("第一句。第二句。"));
-        assert_eq!(slides[1].text(), Some("“对话一。对话二。”"));
+        assert_eq!(slides[1].text(), Some("“对话一。对话二。”第三句。"));
         assert!(slides[1].is_dialogue());
-        assert_eq!(slides[2].text(), Some("第三句。"));
+    }
+
+    #[test]
+    fn groups_across_paragraphs_and_preserves_source_locations() {
+        let ch = chapter_with(
+            vec!["甲。".into(), " 乙。".into(), "丙。 丁。".into()],
+            vec![],
+        );
+        for (grouping, expected) in [
+            (
+                VnGrouping::OneSentence,
+                vec!["甲。", "乙。", "丙。", "丁。"],
+            ),
+            (VnGrouping::TwoSentences, vec!["甲。\n乙。", "丙。 丁。"]),
+            (VnGrouping::ThreeSentences, vec!["甲。\n乙。\n丙。", "丁。"]),
+            (VnGrouping::Paragraph, vec!["甲。", "乙。", "丙。 丁。"]),
+        ] {
+            let slides = build_vn_slides(
+                &ch,
+                false,
+                &VnSettings {
+                    grouping,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                slides.iter().filter_map(VnSlide::text).collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(slides.iter().map(|s| s.chars_on_slide).sum::<u64>(), 4);
+            let second = &slides[slide_for_para(&slides, 1)];
+            assert_eq!(
+                second
+                    .fragments()
+                    .iter()
+                    .find(|f| f.para == 1)
+                    .unwrap()
+                    .source_start,
+                1
+            );
+        }
     }
 }

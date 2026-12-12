@@ -48,6 +48,8 @@ mod typography;
 mod views;
 #[path = "desktop/vn.rs"]
 mod vn;
+#[path = "desktop/vn_art.rs"]
+mod vn_art;
 
 use crate::app::{Route, YeduApp};
 use crate::store::{MIN_WINDOW_H, MIN_WINDOW_W, load_window_geometry, persist_window_bounds};
