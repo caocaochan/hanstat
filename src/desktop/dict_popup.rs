@@ -152,6 +152,16 @@ impl Default for AnkiCardProfile {
     }
 }
 
+impl AnkiCardProfile {
+    pub fn configured(&self) -> bool {
+        !self.deck.trim().is_empty()
+            && self
+                .fields
+                .iter()
+                .any(|(name, template)| !name.trim().is_empty() && !template.trim().is_empty())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnkiCardSettings {
@@ -290,6 +300,33 @@ impl DictEntry {
         }
         parse_entry_glossaries(&self.raw_glossaries, None, headword).1
     }
+
+    /// Include folded details and dictionaries the reader never expanded.
+    pub fn export_text(&self, headword: &str, forms: &mut Vec<String>) -> String {
+        let parsed;
+        let lines = if self.raw_glossaries.is_empty() {
+            &self.lines
+        } else {
+            parsed = parse_full_glossaries(&self.raw_glossaries, None, headword);
+            for form in parsed.2 {
+                if !forms.contains(&form) {
+                    forms.push(form);
+                }
+            }
+            &parsed.0
+        };
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<String>()
+            })
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 /// Cached per-group display metadata computed once when a lookup opens
@@ -324,7 +361,7 @@ pub struct PopupGroup {
 pub struct ActiveLookup {
     pub chapter_idx: usize,
     pub para_idx: usize,
-    /// UTF-8 byte offset within the rendered paragraph string where the word begins.
+    /// UTF-8 byte offset in the full paragraph, including text on earlier pages.
     pub byte_start: usize,
     /// Highlighted UTF-8 byte ranges within the rendered paragraph string (usually 1 range, or 2 for separable verbs).
     pub highlight_byte_ranges: Vec<Range<usize>>,
@@ -1384,7 +1421,7 @@ pub fn check_anki_duplicates_blocking(
     items: &[(String, String)],
     korean: bool,
 ) -> Result<Vec<String>, String> {
-    if !cfg.enabled || items.is_empty() {
+    if !cfg.enabled || !cfg.profile(korean).configured() || items.is_empty() {
         return Ok(Vec::new());
     }
     let profile = cfg.profile(korean);
@@ -1698,7 +1735,19 @@ pub fn update_dict_blocking(
     }
 }
 
+const POPUP_LINE_LIMIT: usize = 140;
+
 fn parse_entry_glossaries(
+    raw_glossaries: &[String],
+    sheet: Option<&crate::gloss::Sheet>,
+    headword: &str,
+) -> (Vec<crate::gloss::GlossLine>, Vec<String>, Vec<String>) {
+    let mut parsed = parse_full_glossaries(raw_glossaries, sheet, headword);
+    parsed.0.truncate(POPUP_LINE_LIMIT);
+    parsed
+}
+
+fn parse_full_glossaries(
     raw_glossaries: &[String],
     sheet: Option<&crate::gloss::Sheet>,
     headword: &str,
@@ -1761,9 +1810,6 @@ fn parse_entry_glossaries(
             }
         }
         all_lines.extend(gl);
-    }
-    if all_lines.len() > 140 {
-        all_lines.truncate(140);
     }
     (all_lines, plain_defs, lifted_forms)
 }
@@ -1849,7 +1895,11 @@ fn build_popup_group(
                 dict_title,
                 collapsed: false,
                 definitions: plain_defs,
-                raw_glossaries: Vec::new(),
+                raw_glossaries: if all_lines.len() == POPUP_LINE_LIMIT {
+                    raw_glossaries
+                } else {
+                    Vec::new()
+                },
                 lines_loaded: true,
                 lines: all_lines,
             });

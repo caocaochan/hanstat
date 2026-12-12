@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.12.02] - 2026-12-12
+
+### Added
+
+- **Save dictionary words without Anki on desktop.** Use the bookmark button in the Reader dictionary popup to save a word and its sentence. Each spelling can be saved once across all books. The first save keeps its original book, chapter and dictionary entries.
+- **Export saved words from the book overview.** Choose **Export → Saved words CSV** for the current book or **Master word list CSV** for all local saves. Both include the word, pinyin or reading, sentence, source book, chapter, and separate columns for each dictionary and frequency list.
+
+### Changed
+
+- **Desktop Anki setup.** The popup uses AnkiConnect when you have chosen a deck and mapped at least one field for that language. If you relied on the automatic first deck or default fields, choose a deck and map a field in Settings to keep adding cards. Anki connection errors never trigger a local save. Both new CSV exports include only locally saved words.
+
 ## [2026.12.12.01] - 2026-12-12
 
 ### Added

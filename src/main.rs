@@ -28,6 +28,8 @@ mod motion;
 mod quote_export;
 #[path = "desktop/reader_state.rs"]
 mod reader_state;
+#[path = "desktop/saved_words.rs"]
+mod saved_words;
 #[path = "desktop/stats_engine.rs"]
 mod stats_engine;
 #[path = "desktop/store.rs"]

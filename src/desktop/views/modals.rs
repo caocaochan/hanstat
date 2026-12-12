@@ -3494,7 +3494,7 @@ fn render_settings_dictionary(
                                 .text_color(th.subtext1)
                                 .child(format!(
                                     "Deck: {} · Note type: {}",
-                                    if prof.deck.is_empty() { "Auto (first deck)" } else { &prof.deck },
+                                    if prof.deck.is_empty() { "Not chosen" } else { &prof.deck },
                                     if prof.model.is_empty() { "Not chosen" } else { &prof.model },
                                 )),
                         )
@@ -3526,6 +3526,10 @@ fn render_settings_dictionary(
                             )
                         }),
                 )
+                .when(!prof.configured(), |d| {
+                    d.child(div().text_size(th.sz(12.0)).text_color(th.muted)
+                        .child("Until you choose a deck and map a field, the dictionary saves each word once, in the first book you save it from. Export that book’s words or the master word list from the book overview."))
+                })
                 .when(!app.anki_decks_cache.is_empty(), |d| {
                     d.child(
                         div()

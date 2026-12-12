@@ -713,6 +713,8 @@ pub struct YeduApp {
     pub popup_unlisted_reading_input: Entity<TextInput>,
     pub popup_unlisted_def_input: Entity<TextInput>,
     pub popup_anki_dups: HashSet<(bool, String)>,
+    pub saved_words: HashSet<String>,
+    pub saving_words: HashSet<String>,
     pub popup_anki_checked: HashSet<(bool, String)>,
     pub popup_anki_adding: HashSet<(bool, String)>,
     pub popup_anki_added: HashSet<(bool, String)>,
@@ -1322,17 +1324,22 @@ impl YeduApp {
         // Load TTS config (Azure DPAPI key + Qwen model check) and saved bookmarks/passages
         // asynchronously off the UI thread so startup never blocks on Credential Manager or disk.
         cx.spawn(async move |this, cx| {
-            let (tts_cfg, bookmarks) = cx
+            let (tts_cfg, bookmarks, saved_words) = cx
                 .background_executor()
                 .spawn(async move {
                     (
                         crate::tts_engine::TtsConfig::load(),
                         crate::reader_state::BookmarksStore::load(),
+                        crate::saved_words::words(),
                     )
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.tts_pause_for_popup = tts_cfg.pause_for_popup;
+                match saved_words {
+                    Ok(words) => app.saved_words.extend(words),
+                    Err(e) => app.push_toast(format!("Could not load saved words: {e}"), cx),
+                }
                 let init_instruct = tts_cfg.local_instruct.clone();
                 app.tts.apply_loaded_config(tts_cfg);
                 app.local_instruct_input.update(cx, |inp, cx| {
@@ -1822,6 +1829,8 @@ impl YeduApp {
             popup_unlisted_reading_input,
             popup_unlisted_def_input,
             popup_anki_dups: HashSet::new(),
+            saved_words: HashSet::new(),
+            saving_words: HashSet::new(),
             popup_anki_checked: HashSet::new(),
             popup_anki_adding: HashSet::new(),
             popup_anki_added: HashSet::new(),
@@ -4993,6 +5002,67 @@ impl YeduApp {
         .detach();
     }
 
+    pub fn export_saved_words_csv(&mut self, master: bool, cx: &mut Context<Self>) {
+        let (id, default_name, empty) = if master {
+            (
+                None,
+                "master-word-list.csv".to_owned(),
+                "No dictionary words saved yet",
+            )
+        } else {
+            let Some(book) = &self.store.open_book else {
+                return;
+            };
+            let title = book
+                .title
+                .replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "_");
+            (
+                Some(book.id.clone()),
+                format!("{title}-saved-words.csv"),
+                "No dictionary words saved for this book yet",
+            )
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::saved_words::export(id.as_deref()) })
+                .await;
+            let csv = match result {
+                Ok(Some(csv)) => csv,
+                Ok(None) => {
+                    let _ = this.update(cx, |app, cx| app.push_toast(empty, cx));
+                    return;
+                }
+                Err(e) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.push_toast(format!("Export failed: {e}"), cx)
+                    });
+                    return;
+                }
+            };
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("CSV", &["csv"])
+                .save_file()
+                .await
+            else {
+                return;
+            };
+            let path = file.path().to_path_buf();
+            let disp = path.display().to_string();
+            let result = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(path, csv) })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(()) => app.push_toast(format!("Saved {disp}"), cx),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
     pub fn export_book_words_csv(&mut self, cx: &mut Context<Self>) {
         let Some(a) = &self.full_analysis else {
             return;
@@ -5549,6 +5619,64 @@ impl YeduApp {
         self.reader_timer.reset();
     }
 
+    pub fn save_popup_word(&mut self, level: usize, gi: usize, cx: &mut Context<Self>) {
+        let Some(book) = &self.store.open_book else {
+            return;
+        };
+        let lookup = if level == 0 {
+            self.active_lookup.as_ref()
+        } else {
+            self.popup_children.get(level - 1)
+        };
+        let Some(group) = lookup.and_then(|l| l.groups.get(gi)) else {
+            return;
+        };
+        let word = &group.book_word;
+        if self
+            .dict_engine
+            .config
+            .anki
+            .profile(book.korean)
+            .configured()
+            || self.saved_words.contains(word)
+            || self.saving_words.contains(word)
+        {
+            return;
+        }
+        let Some(fields) = crate::saved_words::capture(self, group) else {
+            self.push_toast("Could not locate the sentence in this book", cx);
+            return;
+        };
+        let word = word.clone();
+        let group = group.clone();
+        let book_id = book.id.clone();
+        self.saving_words.insert(word.clone());
+        self.notify_dict_popup(cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::saved_words::save(&book_id, group, fields) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.saving_words.remove(&word);
+                let message = match result {
+                    Ok(inserted) => {
+                        app.saved_words.insert(word.clone());
+                        if inserted {
+                            format!("Saved “{word}” to this book")
+                        } else {
+                            format!("“{word}” is already in the master word list")
+                        }
+                    }
+                    Err(e) => format!("Could not save “{word}”: {e}"),
+                };
+                app.notify_dict_popup(cx);
+                app.push_toast(message, cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn invalidate_popup_anki_cache(&mut self) {
         self.popup_anki_dups.clear();
         self.popup_anki_checked.clear();
@@ -5665,7 +5793,8 @@ impl YeduApp {
         korean: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.dict_engine.config.anki.enabled || items.is_empty() {
+        let anki = &self.dict_engine.config.anki;
+        if !anki.enabled || !anki.profile(korean).configured() || items.is_empty() {
             return;
         }
         let unchecked: Vec<(String, String)> = items
@@ -5968,6 +6097,7 @@ impl YeduApp {
         &mut self,
         chapter_idx: usize,
         para_idx: usize,
+        byte_offset: usize,
         byte_idx: usize,
         text: &str,
         fallback_bounds: gpui::Bounds<gpui::Pixels>,
@@ -5983,7 +6113,7 @@ impl YeduApp {
             if let Some(cur) = &self.active_lookup
                 && cur.chapter_idx == chapter_idx
                 && cur.para_idx == para_idx
-                && cur.byte_start == byte_idx
+                && cur.byte_start == byte_offset + byte_idx
             {
                 return;
             }
@@ -6000,6 +6130,7 @@ impl YeduApp {
                         app.trigger_reader_hover_lookup(
                             chapter_idx,
                             para_idx,
+                            byte_offset,
                             byte_idx,
                             &text_owned,
                             fallback_bounds,
@@ -6015,6 +6146,7 @@ impl YeduApp {
         self.trigger_reader_hover_lookup(
             chapter_idx,
             para_idx,
+            byte_offset,
             byte_idx,
             text,
             fallback_bounds,
@@ -6209,6 +6341,7 @@ impl YeduApp {
         &mut self,
         chapter_idx: usize,
         para_idx: usize,
+        byte_offset: usize,
         byte_idx: usize,
         text: &str,
         fallback_bounds: gpui::Bounds<gpui::Pixels>,
@@ -6224,7 +6357,7 @@ impl YeduApp {
         if let Some(cur) = &self.active_lookup
             && cur.chapter_idx == chapter_idx
             && cur.para_idx == para_idx
-            && cur.byte_start == byte_idx
+            && cur.byte_start == byte_offset + byte_idx
         {
             return;
         }
@@ -6248,7 +6381,7 @@ impl YeduApp {
                     ActiveLookup {
                         chapter_idx,
                         para_idx,
-                        byte_start: byte_idx,
+                        byte_start: byte_offset + byte_idx,
                         highlight_byte_ranges: ranges,
                         word_bounds,
                         groups,
@@ -6312,7 +6445,7 @@ impl YeduApp {
                         ActiveLookup {
                             chapter_idx,
                             para_idx,
-                            byte_start: byte_idx,
+                            byte_start: byte_offset + byte_idx,
                             highlight_byte_ranges: ranges,
                             word_bounds,
                             groups: (*groups_arc).clone(),

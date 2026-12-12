@@ -360,16 +360,14 @@ pub fn render_book(
                         "Export ▾",
                         Some(Icon::Export),
                         ButtonVariant::Secondary,
-                        full.is_none(),
+                        false,
                         &th,
                     )
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .when(full.is_some(), |b| {
-                        b.on_click(cx.listener(|this, _, _, cx| {
-                            this.book_export_open = !this.book_export_open;
-                            cx.notify();
-                        }))
-                    }),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.book_export_open = !this.book_export_open;
+                        cx.notify();
+                    })),
                 )
                 .child({
                     let id_del = open.id.clone();
@@ -398,8 +396,8 @@ pub fn render_book(
                 }),
         );
 
-    let export_menu = (app.book_export_open && full.is_some()).then(|| {
-        div()
+    let export_menu = app.book_export_open.then(|| {
+        let mut menu = div()
             .id("book-export-popover")
             .occlude()
             .absolute()
@@ -415,126 +413,83 @@ pub fn render_book(
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                button(
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let item = |id: &'static str,
+                    label: &'static str,
+                    icon: Icon,
+                    action: fn(&mut YeduApp, &mut Context<YeduApp>)| {
+            button(id, label, Some(icon), ButtonVariant::Ghost, false, &th)
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.book_export_open = false;
+                    action(this, cx);
+                }))
+        };
+        if full.is_some() {
+            menu = menu
+                .child(item(
                     "bexp-png",
                     "Report PNG…",
-                    Some(Icon::Download),
-                    ButtonVariant::Ghost,
-                    false,
-                    &th,
-                )
-                .w_full()
-                .justify_start()
-                .h(th.sz(30.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.book_export_open = false;
-                    this.export_book_report_png(cx);
-                })),
-            )
-            .child(
-                button(
+                    Icon::Download,
+                    YeduApp::export_book_report_png,
+                ))
+                .child(item(
                     "bexp-wcsv",
                     "Words CSV…",
-                    Some(Icon::Export),
-                    ButtonVariant::Ghost,
-                    false,
-                    &th,
-                )
-                .w_full()
-                .justify_start()
-                .h(th.sz(30.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.book_export_open = false;
-                    this.export_book_words_csv(cx);
-                })),
-            )
-            .child(
-                button(
+                    Icon::Export,
+                    YeduApp::export_book_words_csv,
+                ));
+        }
+        // Saved words remain available even if analysis has not finished.
+        menu = menu
+            .child(item(
+                "bexp-saved-words",
+                "Saved words CSV…",
+                Icon::BookBookmark,
+                |app, cx| app.export_saved_words_csv(false, cx),
+            ))
+            .child(item(
+                "bexp-master-words",
+                "Master word list CSV…",
+                Icon::Books,
+                |app, cx| app.export_saved_words_csv(true, cx),
+            ));
+        if full.is_some() {
+            menu = menu
+                .child(item(
                     "bexp-ccsv",
                     "Characters CSV…",
-                    Some(Icon::Export),
-                    ButtonVariant::Ghost,
-                    false,
-                    &th,
-                )
-                .w_full()
-                .justify_start()
-                .h(th.sz(30.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.book_export_open = false;
-                    this.export_book_chars_csv(cx);
-                })),
-            )
-            .child(
-                button(
+                    Icon::Export,
+                    YeduApp::export_book_chars_csv,
+                ))
+                .child(item(
                     "bexp-json",
                     "Full JSON…",
-                    Some(Icon::FloppyDisk),
-                    ButtonVariant::Ghost,
-                    false,
-                    &th,
-                )
-                .w_full()
-                .justify_start()
-                .h(th.sz(30.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.book_export_open = false;
-                    this.export_book_json(cx);
-                })),
-            )
-            .child(
-                button(
+                    Icon::FloppyDisk,
+                    YeduApp::export_book_json,
+                ))
+                .child(item(
                     "bexp-hbook",
                     "Audio Package (.hbook)…",
-                    Some(Icon::Play),
-                    ButtonVariant::Ghost,
-                    false,
-                    &th,
-                )
-                .w_full()
-                .justify_start()
-                .h(th.sz(30.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.book_export_open = false;
-                    this.export_book_hbook(true, cx);
-                })),
-            )
-            .child(
-                button(
+                    Icon::Play,
+                    |app, cx| app.export_book_hbook(true, cx),
+                ))
+                .child(item(
                     "bexp-unk",
                     "Unknown words TXT…",
-                    Some(Icon::ListChecks),
-                    ButtonVariant::Ghost,
-                    false,
-                    &th,
-                )
-                .w_full()
-                .justify_start()
-                .h(th.sz(30.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.book_export_open = false;
-                    this.export_book_unknown_txt(cx);
-                })),
-            )
-            .child(
-                button(
+                    Icon::ListChecks,
+                    YeduApp::export_book_unknown_txt,
+                ))
+                .child(item(
                     "bexp-cpy",
                     "Copy unique words",
-                    Some(Icon::Check),
-                    ButtonVariant::Ghost,
-                    false,
-                    &th,
-                )
-                .w_full()
-                .justify_start()
-                .h(th.sz(30.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.book_export_open = false;
-                    this.copy_book_unique_words(cx);
-                })),
-            )
+                    Icon::Check,
+                    YeduApp::copy_book_unique_words,
+                ));
+        }
+        menu
     });
 
     let words_count = full

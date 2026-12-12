@@ -55,6 +55,7 @@ enum ReaderHoverTarget {
         bounds: Bounds<Pixels>,
         chapter_idx: usize,
         para_idx: usize,
+        byte_offset: usize,
         text: SharedString,
         font_size: Pixels,
         line_height: Pixels,
@@ -112,6 +113,7 @@ impl ReaderModifierLookupTargets {
         bounds: Bounds<Pixels>,
         chapter_idx: usize,
         para_idx: usize,
+        byte_offset: usize,
         text: SharedString,
         font_size: Pixels,
         line_height: Pixels,
@@ -126,6 +128,7 @@ impl ReaderModifierLookupTargets {
             bounds,
             chapter_idx,
             para_idx,
+            byte_offset,
             text,
             font_size,
             line_height,
@@ -237,6 +240,7 @@ impl ReaderModifierLookupTargets {
                 bounds,
                 chapter_idx,
                 para_idx,
+                byte_offset,
                 text,
                 font_size,
                 line_height,
@@ -249,6 +253,7 @@ impl ReaderModifierLookupTargets {
                     app.trigger_reader_hover_lookup(
                         chapter_idx,
                         para_idx,
+                        byte_offset,
                         byte_idx,
                         &text,
                         Bounds::new(mouse_pos, size(font_size, line_height)),
@@ -288,6 +293,7 @@ impl ReaderModifierLookupTargets {
                     app.trigger_reader_hover_lookup(
                         chapter_idx,
                         cell.para_idx,
+                        0,
                         byte_idx,
                         &text,
                         cell_rect,
@@ -1871,6 +1877,7 @@ fn render_stage(
             entity: entity.clone(),
             chapter_idx: ch_idx,
             para_idx: idx,
+            byte_offset,
             text: rendered,
             font_family: reader_font.clone(),
             font_weight: reader_weight,
@@ -2391,6 +2398,7 @@ fn render_stage(
                                     entity: entity_c.clone(),
                                     chapter_idx: ch_idx,
                                     para_idx: p_idx,
+                                    byte_offset: 0,
                                     text: rendered,
                                     font_family: reader_font_c.clone(),
                                     font_weight: reader_weight,
@@ -3245,37 +3253,26 @@ fn render_stage(
                                     .child(displayed),
                             );
                         } else if !displayed.is_empty() {
-                            let slide_byte_offset = if active_search_hit
-                                .as_ref()
-                                .is_some_and(|(p, _)| *p == *para_idx)
-                            {
-                                let para_text = chapter
-                                    .paragraphs
-                                    .get(*para_idx)
-                                    .map(String::as_str)
-                                    .unwrap_or("");
-                                let mut cursor = 0usize;
-                                let mut found_off = 0usize;
-                                for (si, s) in slides.iter().enumerate() {
-                                    if s.para_idx() == Some(*para_idx)
-                                        && let Some(st) = s.text()
-                                    {
-                                        let off = para_text
-                                            .get(cursor..)
-                                            .and_then(|rest| rest.find(st))
-                                            .map(|d| cursor + d)
-                                            .unwrap_or(cursor);
-                                        if si == page_idx {
-                                            found_off = off;
-                                            break;
-                                        }
-                                        cursor = (off + st.len()).min(para_text.len());
-                                    }
+                            // Lookups and search hits both refer to the full paragraph.
+                            let para_text = chapter
+                                .paragraphs
+                                .get(*para_idx)
+                                .map(String::as_str)
+                                .unwrap_or("");
+                            let first = slides[..page_idx]
+                                .iter()
+                                .rposition(|s| s.para_idx() != Some(*para_idx) || s.is_heading())
+                                .map_or(0, |i| i + 1);
+                            let mut cursor = 0;
+                            for previous in &slides[first..page_idx] {
+                                if let Some(part) = previous.text()
+                                    && let Some(offset) = para_text[cursor..].find(part)
+                                {
+                                    cursor += offset + part.len();
                                 }
-                                found_off
-                            } else {
-                                0
-                            };
+                            }
+                            let slide_byte_offset =
+                                cursor + para_text[cursor..].find(text).unwrap_or(0);
                             card_body = card_body.child(make_para(
                                 *para_idx,
                                 &displayed,
@@ -3997,7 +3994,7 @@ impl Element for VerticalPageElement {
                     return;
                 };
                 this.schedule_or_trigger_reader_hover_lookup(
-                    ch_idx, p_idx, byte_idx, &text, cell_rect, None, cx,
+                    ch_idx, p_idx, 0, byte_idx, &text, cell_rect, None, cx,
                 );
             });
         });
@@ -4052,6 +4049,7 @@ struct ReaderParagraph {
     entity: Entity<YeduApp>,
     chapter_idx: usize,
     para_idx: usize,
+    byte_offset: usize,
     text: SharedString,
     font_family: SharedString,
     font_weight: FontWeight,
@@ -4268,6 +4266,7 @@ impl Element for ReaderParagraph {
         let text = self.text.clone();
         let chapter_idx = self.chapter_idx;
         let para_idx = self.para_idx;
+        let byte_offset = self.byte_offset;
         let line_height = self.line_height;
         let font_size = self.font_size;
         let modifier = self.modifier;
@@ -4330,6 +4329,7 @@ impl Element for ReaderParagraph {
                 app.schedule_or_trigger_reader_hover_lookup(
                     chapter_idx,
                     para_idx,
+                    byte_offset,
                     byte_idx,
                     &text,
                     Bounds::new(
@@ -4347,6 +4347,7 @@ impl Element for ReaderParagraph {
             bounds,
             chapter_idx,
             para_idx,
+            byte_offset,
             self.text.clone(),
             font_size,
             line_height,
@@ -8331,38 +8332,13 @@ fn render_popup_row(
             };
             let book_counts = app.book_word_counts.as_ref();
 
-            let word_for_anki = g.book_word.clone();
-            let is_unlisted = g.unlisted;
-            let reading_for_anki: String = g
-                .reading_tones
-                .iter()
-                .map(|(s, _)| s.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let per_dict_defs: Vec<String> = g
-                .entries
-                .iter()
-                .map(|e| {
-                    e.plain_definitions(&g.headword)
-                        .into_iter()
-                        .take(2)
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                })
-                .filter(|s| !s.is_empty())
-                .collect();
-            let first_gloss_for_anki = per_dict_defs.first().cloned().unwrap_or_default();
-            let gloss_for_anki = per_dict_defs.join("; ");
-            let freqs_for_anki = g.freq_badges.clone();
-            let sent_for_anki =
-                crate::dict_popup::extract_surrounding_sentence(&pctx.para_excerpt, &g.book_word);
-            let title_for_anki = pctx.book_title.clone();
             let known_state = app.word_known_state(&g.book_word, pctx.korean);
             let word_for_known = g.book_word.clone();
             let word_for_unknown = g.book_word.clone();
             let word_for_name = g.book_word.clone();
             let korean_for_word = pctx.korean;
             let pop_cfg = &app.dict_engine.config;
+            let configured = pop_cfg.anki.profile(korean_for_word).configured();
 
             let mut reading_row = div()
                 .flex()
@@ -8544,7 +8520,80 @@ fn render_popup_row(
                                 })
                                 .child(icon(Icon::User, 13.0, false, app_th.yellow_ink)),
                         )
-                        .when(pop_cfg.anki.enabled, |d| {
+                        .when(!configured, |d| {
+                            let saved = app.saved_words.contains(&g.book_word);
+                            let saving = app.saving_words.contains(&g.book_word);
+                            let app_c = pctx.app_ent.clone();
+                            let (label, color, ink) = if saved {
+                                (
+                                    "Already in the master word list",
+                                    app_th.green,
+                                    app_th.green_ink,
+                                )
+                            } else if saving {
+                                ("Saving word…", app_th.mauve, rth.muted())
+                            } else {
+                                (
+                                    "Save word to this book for CSV export",
+                                    app_th.mauve,
+                                    app_th.mauve_ink,
+                                )
+                            };
+                            d.child(
+                                div()
+                                    .id(("pop-save-word", id_base + gi))
+                                    .w(app_th.sz(26.0))
+                                    .h(app_th.sz(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(with_alpha(color, 0.16))
+                                    .border_1()
+                                    .border_color(with_alpha(color, 0.38))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(tip(label, app_th.dark))
+                                    .when(!saved && !saving, |b| {
+                                        b.cursor(CursorStyle::PointingHand).on_click(
+                                            move |_, _, cx| {
+                                                app_c.update(cx, |this, cx| {
+                                                    this.save_popup_word(level, gi, cx)
+                                                });
+                                            },
+                                        )
+                                    })
+                                    .child(icon(Icon::BookBookmark, 13.0, saved, ink)),
+                            )
+                        })
+                        .when(pop_cfg.anki.enabled && configured, |d| {
+                            let word_for_anki = g.book_word.clone();
+                            let is_unlisted = g.unlisted;
+                            let reading_for_anki: String = g
+                                .reading_tones
+                                .iter()
+                                .map(|(s, _)| s.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let per_dict_defs: Vec<String> = g
+                                .entries
+                                .iter()
+                                .map(|e| {
+                                    e.plain_definitions(&g.headword)
+                                        .into_iter()
+                                        .take(2)
+                                        .collect::<Vec<_>>()
+                                        .join("; ")
+                                })
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            let first_gloss_for_anki =
+                                per_dict_defs.first().cloned().unwrap_or_default();
+                            let gloss_for_anki = per_dict_defs.join("; ");
+                            let freqs_for_anki = g.freq_badges.clone();
+                            let sent_for_anki = crate::dict_popup::extract_surrounding_sentence(
+                                &pctx.para_excerpt,
+                                &g.book_word,
+                            );
+                            let title_for_anki = pctx.book_title.clone();
                             let anki_state =
                                 app.popup_anki_state(&word_for_anki, &g.headword, korean_for_word);
                             let w_browse = word_for_anki.clone();
