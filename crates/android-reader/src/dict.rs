@@ -551,10 +551,20 @@ impl LoadedDict {
 /// A reading as grouping compares it: no spaces or apostrophes, lower case
 /// (desktop `src/dict/lookup.rs` `reading_key`).
 /// Of two readings with the same key, whether `new` reads better than
-/// `old`: lowercase over capitalised (a surname's "Guō" vs "guō").
+/// `old`: lowercase over capitalised (a surname's "Guō" vs "guō"), and within
+/// the same case, more explicit syllable separators (spaces/apostrophes).
 fn prefer_reading(new: &str, old: &str) -> bool {
     let lower = |r: &str| !r.chars().any(char::is_uppercase);
-    lower(new) && !lower(old)
+    let seps = |r: &str| {
+        r.chars()
+            .filter(|&c| c.is_whitespace() || matches!(c, '\'' | '’' | '·' | '-'))
+            .count()
+    };
+    match (lower(new), lower(old)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => seps(new) > seps(old),
+    }
 }
 
 fn reading_key(r: &str) -> String {

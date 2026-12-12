@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.12.04] - 2026-12-12
+
+### Fixed
+
+- **Pinyin syllable splitting in dictionary popups & exports (Desktop & Android).** Replaced greedy `INITIALS × FINALS` matching with an exact Mandarin syllable table and minimum-penalty segmentation that enforces GB/T 16159 apostrophe / maximal-onset rules—preventing joined readings like `yínánzázhèng` (`疑难杂症`), `kěnéng` (`可能`), `bùnéng` (`不能`), `fǎngǎn` (`反感`), and `dàngāo` (`蛋糕`) from splitting as `yín án zá zhèng`, `kěn éng`, `bùn éng`, `fǎng ǎn`, or `dàng āo` in desktop popups, Anki/CSV exports, and Android tone coloring.
+- **Punctuated headword Pinyin coloring (Desktop).** Counted only Han characters when splitting readings and coloring headword characters on desktop (matching Android) and skipped comma separators so multi-clause idioms (e.g. `一言既出，驷马难追`) split and color properly.
+- **Dictionary reading merging (Desktop & Android).** Preferred readings with explicit syllable separators (spaces/apostrophes) over unspaced duplicates when merging same-key entries across dictionaries, and matched desktop reading-scoped frequency badges by normalized `reading_key`.
+
 ## [2026.12.12.03] - 2026-12-12
 
 ### Changed

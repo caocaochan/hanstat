@@ -8359,12 +8359,16 @@ fn render_popup_row(
                     .items_baseline()
                     .text_size(px(pctx.head_fs))
                     .font_weight(FontWeight::SEMIBOLD);
-                for (ci, ch) in g.headword.chars().enumerate() {
-                    let col = g
-                        .reading_tones
-                        .get(ci)
-                        .map(|(_, t)| resolve_tone_color(*t, pop_cfg, app_th))
-                        .unwrap_or_else(|| rth.text());
+                let mut tone_idx = 0usize;
+                for ch in g.headword.chars() {
+                    let col = if hanstat::chars::is_han(ch) {
+                        let tone = g.reading_tones.get(tone_idx).map(|(_, t)| *t);
+                        tone_idx += 1;
+                        tone.map(|t| resolve_tone_color(t, pop_cfg, app_th))
+                            .unwrap_or_else(|| rth.text())
+                    } else {
+                        rth.text()
+                    };
                     hw = hw.child(div().text_color(col).child(ch.to_string()));
                 }
                 hw

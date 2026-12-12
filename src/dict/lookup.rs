@@ -192,6 +192,24 @@ fn reading_key(r: &str) -> String {
         .collect()
 }
 
+/// Of two readings with the same key, whether `new` reads better than `old`:
+/// lowercase over capitalised (a surname's "Guō" vs "guō"), and within the
+/// same case, more explicit syllable separators (spaces/apostrophes) so
+/// authoritative syllable boundaries are preserved.
+fn prefer_reading(new: &str, old: &str) -> bool {
+    let lower = |x: &str| !x.chars().any(char::is_uppercase);
+    let seps = |x: &str| {
+        x.chars()
+            .filter(|&c| c.is_whitespace() || matches!(c, '\'' | '’' | '·' | '-'))
+            .count()
+    };
+    match (lower(new), lower(old)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => seps(new) > seps(old),
+    }
+}
+
 /// A loaded dictionary, as the popup shows it.
 #[derive(Clone, Debug)]
 pub struct DictInfo {
@@ -607,9 +625,9 @@ impl Engine {
                 members.push(Vec::new());
                 groups.len() - 1
             });
-            // "Guō" and "guō" are one group: show the lowercase form.
-            let lower = |x: &str| !x.chars().any(char::is_uppercase);
-            if lower(r.reading) && !lower(&groups[gi].reading) {
+            // "Guō" and "guō" (or "yínánzázhèng" and "yí nán zá zhèng") are
+            // one group: prefer lowercase, then explicit syllable separators.
+            if prefer_reading(r.reading, &groups[gi].reading) {
                 groups[gi].reading = r.reading.to_owned();
             }
             members[gi].push((si, t, r.order));
@@ -894,9 +912,14 @@ impl Engine {
         if !s.meta.has_freq() || s.korean != korean {
             return None;
         }
+        let target_key = reading_key(reading);
         let keep = |v: Vec<Freq>| -> Vec<Freq> {
             v.into_iter()
-                .filter(|f| f.reading.is_empty() || f.reading == reading)
+                .filter(|f| {
+                    f.reading.is_empty()
+                        || f.reading == reading
+                        || (!target_key.is_empty() && reading_key(&f.reading) == target_key)
+                })
                 .collect()
         };
         // Rank lists: lower is more frequent; occurrence counts: higher.

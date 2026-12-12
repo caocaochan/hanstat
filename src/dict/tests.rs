@@ -763,3 +763,62 @@ fn real_krdict_lookups() {
     assert!(bad.is_empty(), "{bad:#?}");
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn merged_readings_prefer_explicit_separators_and_match_freqs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let z = tmp.path().join("sep.zip");
+    let bank = format!(
+        "[{},{},{},{}]",
+        term("疑难杂症", "yínánzázhèng", r#"["dict 1"]"#),
+        term("疑难杂症", "yí nán zá zhèng", r#"["dict 2"]"#),
+        term("方案", "fāngàn", r#"["dict 1"]"#),
+        term("方案", "fāng'àn", r#"["dict 2"]"#),
+    );
+    let meta = r#"[["疑难杂症","freq",{"reading":"yínánzázhèng","frequency":42}]]"#;
+    make_zip(
+        &z,
+        &[
+            (
+                "index.json",
+                br#"{"title":"Sep","revision":"1","format":3}"#,
+            ),
+            ("term_bank_1.json", bank.as_bytes()),
+            ("term_meta_bank_1.json", meta.as_bytes()),
+        ],
+    );
+    let root = tmp.path().join("dicts");
+    let id = super::format::new_id();
+    import(
+        &z,
+        &manage::tmp_dir(&root, &id),
+        &Progress::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    manage::swap(&root, &id).unwrap();
+    Manifest {
+        dicts: vec![Entry {
+            id,
+            enabled: true,
+            check: None,
+            collapsed: false,
+        }],
+        ..Manifest::default()
+    }
+    .save(&root)
+    .unwrap();
+
+    let (mut e, errors) = Engine::load(&root, None);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let r = e.lookup("疑难杂症");
+    assert_eq!(r.groups.len(), 1);
+    assert_eq!(r.groups[0].reading, "yí nán zá zhèng");
+    assert_eq!(r.groups[0].freqs.len(), 1);
+    assert_eq!(r.groups[0].freqs[0].values[0].value, 42);
+
+    let r2 = e.lookup("方案");
+    assert_eq!(r2.groups.len(), 1);
+    assert_eq!(r2.groups[0].reading, "fāng'àn");
+}

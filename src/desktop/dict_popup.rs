@@ -1823,7 +1823,12 @@ fn build_popup_group(
     eager_parse: bool,
 ) -> PopupGroup {
     let book_word = g.book_word(slice);
-    let reading_tones = split_reading_with_tones(&g.reading, g.headword.chars().count());
+    let headword_han = g
+        .headword
+        .chars()
+        .filter(|&c| hanstat::chars::is_han(c))
+        .count();
+    let reading_tones = split_reading_with_tones(&g.reading, headword_han);
 
     let mut freq_badges = Vec::new();
     for fb in &g.freqs {
