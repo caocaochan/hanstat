@@ -465,6 +465,12 @@ pub struct SyncTombstones {
     /// Custom designed voice 32-hex id -> Unix ms when deleted across synced devices.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deleted_voices: BTreeMap<String, u64>,
+    /// Book SHA-256 id -> Unix ms when its read mark was taken away. A read mark
+    /// ([`ReadBookSync::read`], Unix seconds) at or before it is dropped wherever
+    /// it is met, so a device that still has the mark can't bring it back, even
+    /// for a book no longer in any Library. A later mark wins again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unmarked_read: BTreeMap<String, u64>,
 }
 
 pub fn is_voice_id(text: &str) -> bool {
@@ -481,6 +487,7 @@ impl SyncTombstones {
             && self.stats_reset_at == 0
             && self.deleted_saved_items.is_empty()
             && self.deleted_voices.is_empty()
+            && self.unmarked_read.is_empty()
     }
 
     /// Merge another device's tombstones using LWW maximum timestamps.
@@ -544,7 +551,34 @@ impl SyncTombstones {
                 changed = true;
             }
         }
+        for (book_id, &ts) in &other.unmarked_read {
+            if !is_book_id(book_id) || ts == 0 {
+                continue;
+            }
+            let entry = self.unmarked_read.entry(book_id.clone()).or_insert(0);
+            if ts > *entry {
+                *entry = ts;
+                changed = true;
+            }
+        }
         changed
+    }
+
+    /// Whether a read mark of `book_id` made at `read_secs` (Unix seconds) was
+    /// taken away afterwards.
+    pub fn is_read_unmarked(&self, book_id: &str, read_secs: u64) -> bool {
+        self.unmarked_read
+            .get(book_id)
+            .is_some_and(|&ts| ts > read_secs.saturating_mul(1000))
+    }
+
+    /// The time (Unix seconds) to give a new read mark of `book_id` made at
+    /// `now_secs`: after any earlier unmarking, so the new mark survives it.
+    pub fn read_mark_secs(&self, book_id: &str, now_secs: u64) -> u64 {
+        match self.unmarked_read.get(book_id) {
+            Some(&ts) if ts > 0 => now_secs.max(ts / 1000 + 1),
+            _ => now_secs,
+        }
     }
 
     /// Cutoff timestamp (Unix ms) at or before which sessions for `book_id` were reset.
@@ -584,12 +618,14 @@ pub fn validate_tombstones(t: &SyncTombstones) -> Result<(), &'static str> {
         || t.book_resets.len() > MAX_TOMBSTONES
         || t.deleted_saved_items.len() > MAX_TOMBSTONES
         || t.deleted_voices.len() > MAX_TOMBSTONES
+        || t.unmarked_read.len() > MAX_TOMBSTONES
     {
         return Err("Too many sync tombstones in this transfer.");
     }
     if t.deleted_books.keys().any(|id| !is_book_id(id))
         || t.book_resets.keys().any(|id| !is_book_id(id))
         || t.deleted_voices.keys().any(|id| !is_voice_id(id))
+        || t.unmarked_read.keys().any(|id| !is_book_id(id))
     {
         return Err("The peer sent an invalid book tombstone.");
     }

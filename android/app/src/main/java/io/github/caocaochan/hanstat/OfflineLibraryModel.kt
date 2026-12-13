@@ -775,7 +775,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val cleanPercent = percent.coerceIn(10, 100)
         val cleanMin = minCount.coerceIn(1, 50)
         val previous = vocabulary.readBooks.firstOrNull { it.bookId == book.id }
-        val markedAt = maxOf(System.currentTimeMillis(), ((previous?.markedAt ?: 0L) / 1000 + 1) * 1000)
+        // After any earlier unmarking (here or synced), so sync keeps this mark.
+        val synced = withContext(Dispatchers.IO) { tombstonesStore.load().synced }
+        val markedAt = synced.readMarkAtMs(
+            book.id,
+            maxOf(System.currentTimeMillis(), ((previous?.markedAt ?: 0L) / 1000 + 1) * 1000),
+        )
         if (previous != null && previous.minCount == cleanMin && previous.percent == cleanPercent && previous.noWords == noWords) {
             val record = previous.copy(started = started, finished = finished, markedAt = markedAt,
                 han = previous.han.takeIf { it > 0 } ?: shelfSummaries[book.id]?.totalCharacters?.toLong() ?: 0L)
@@ -847,21 +852,28 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         dropbox.notifyLocalChange()
     }
 
-    fun unmarkBookRead(book: ImportedBook) {
+    fun unmarkBookRead(book: ImportedBook) = unmarkReadBook(book.id, book.language == BookLanguage.Korean)
+
+    /**
+     * Takes back a read mark, also for a book no longer in the library (its mark outlives it). The
+     * unmarking is remembered for sync, so a device that still has the mark can't bring it back.
+     */
+    fun unmarkReadBook(bookId: String, korean: Boolean) {
         viewModelScope.launch {
-            readMarkMutex.withLock { removeReadMark(book) }
+            readMarkMutex.withLock { removeReadMark(bookId, korean) }
         }
     }
 
-    private suspend fun removeReadMark(book: ImportedBook) {
-        val isKorean = book.language == BookLanguage.Korean
+    private suspend fun removeReadMark(bookId: String, isKorean: Boolean) {
         val snap = anki.snapshot
         val currentBooks = books
+        val book = currentBooks.firstOrNull { it.id == bookId }
         val minCount = shelfPrefs.readMinCount
         val updated = withContext(Dispatchers.IO) {
-            val updatedBook = storage.updateShelf(book, read = false)
+            val updatedBook = book?.let { storage.updateShelf(it, read = false) }
+            tombstonesStore.recordReadUnmarked(bookId)
             val existingVocab = vocabStore.load()
-            val remainingRead = existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != book.id }
+            val remainingRead = existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != bookId }
             val booksById = currentBooks.associateBy { it.id }
             val profilePaths = remainingRead.mapNotNull { rb ->
                 booksById[rb.bookId]?.let { profileFileFor(it).takeIf(File::isFile)?.path }
@@ -879,15 +891,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             } else {
                 emptyList()
             }
-            val nextVocab = vocabStore.removeReadBook(book.id, isKorean, across)
+            val nextVocab = vocabStore.removeReadBook(bookId, isKorean, across)
             val nextMatcher = rebuildMatcher(nextVocab, snap)
             val nextSummaries = loadCachedSummariesInternal(
-                currentBooks.map { if (it.id == book.id) updatedBook else it },
+                currentBooks.map { if (it.id == bookId && updatedBook != null) updatedBook else it },
                 nextMatcher,
             )
             Triple(updatedBook, nextVocab, nextSummaries)
         }
-        books = books.map { if (it.id == book.id) updated.first else it }
+        updated.first?.let { updatedBook -> books = books.map { if (it.id == bookId) updatedBook else it } }
         vocabulary = updated.second
         shelfSummaries = updated.third
         vocabVersion++
@@ -2512,6 +2524,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val snap = anki.snapshot
         val currentBooks = withContext(Dispatchers.Main) { books }
         val minCount = shelfPrefs.readMinCount
+        val tombstones = withContext(Dispatchers.IO) { tombstonesStore.load().synced }
         val result = withContext(Dispatchers.IO) {
             stats.mergeLookups(v.lookups)
             val incoming = v.readBooks.map {
@@ -2528,17 +2541,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     han = it.han,
                     noWords = it.noWords,
                 )
-            }
+            }.filterNot { tombstones.isReadUnmarked(it.bookId, it.markedAt) }
             val booksById = currentBooks.associateBy { it.id }
-            val merged = vocabStore.mergeReadBooks(incoming, v.takenBackZh, v.takenBackKo) { read, korean, state ->
-                val withProfiles = read.filter { rb -> !rb.noWords && booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true }
-                if (withProfiles.size < 2) emptyList() else computeAcrossBooksLearned(
-                    profilePaths = withProfiles.map { profileFileFor(booksById.getValue(it.bookId)).path },
-                    takenWordsPerBook = withProfiles.map { it.words },
-                    minCount = minCount.toUInt(),
-                    foldChinese = !korean && state.matchScriptVariants,
-                )
-            } ?: return@withContext null
+            val merged = vocabStore.mergeReadBooks(incoming, v.takenBackZh, v.takenBackKo, readAcross(booksById, minCount))
+                ?: return@withContext null
             val readIds = merged.readBooks.map { it.bookId }.toSet()
             val updatedBooks = currentBooks.map { b ->
                 if (b.id in readIds && !b.read) storage.updateShelf(b, read = true) else b
@@ -2552,6 +2558,53 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             shelfSummaries = result.third
             vocabVersion++
             lookupsVersion++
+        }
+        // Local marks older than an unmarking that came with this sync.
+        pruneUnmarkedReadBooks(tombstones)
+    }
+
+    /** The across-books words of the read books of a language that have their profile here. */
+    private fun readAcross(
+        booksById: Map<String, ImportedBook>,
+        minCount: Int,
+    ): (List<ReadBookRecord>, Boolean, VocabularyState) -> List<String> = { read, korean, state ->
+        val withProfiles = read.filter { rb -> !rb.noWords && booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true }
+        if (withProfiles.size < 2) emptyList() else computeAcrossBooksLearned(
+            profilePaths = withProfiles.map { profileFileFor(booksById.getValue(it.bookId)).path },
+            takenWordsPerBook = withProfiles.map { it.words },
+            minCount = minCount.toUInt(),
+            foldChinese = !korean && state.matchScriptVariants,
+        )
+    }
+
+    /**
+     * Drops the read marks taken away on another device after they were made (in the library or
+     * not), and the ✓ of the books still here.
+     */
+    private suspend fun pruneUnmarkedReadBooks(tombstones: LanSyncTombstones) {
+        if (tombstones.unmarkedRead.isEmpty()) return
+        val snap = anki.snapshot
+        val currentBooks = withContext(Dispatchers.Main) { books }
+        val minCount = shelfPrefs.readMinCount
+        val result = withContext(Dispatchers.IO) {
+            val booksById = currentBooks.associateBy { it.id }
+            val pruned = vocabStore.pruneReadBooks(
+                superseded = { tombstones.isReadUnmarked(it.bookId, it.markedAt) },
+                across = readAcross(booksById, minCount),
+            ) ?: return@withContext null
+            val readIds = pruned.readBooks.mapTo(hashSetOf()) { it.bookId }
+            val unshelved = currentBooks
+                .filter { it.read && it.id !in readIds && it.id in tombstones.unmarkedRead }
+                .associate { it.id to storage.updateShelf(it, read = false) }
+            val updatedBooks = currentBooks.map { unshelved[it.id] ?: it }
+            val matcher = rebuildMatcher(pruned, snap)
+            Triple(pruned, unshelved, loadCachedSummariesInternal(updatedBooks, matcher))
+        } ?: return
+        withContext(Dispatchers.Main) {
+            vocabulary = result.first
+            if (result.second.isNotEmpty()) books = books.map { result.second[it.id] ?: it }
+            shelfSummaries = result.third
+            vocabVersion++
         }
     }
 
@@ -3432,6 +3485,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
             }
         }
+        // Read marks taken away on another device (also of books no longer in the library).
+        pruneUnmarkedReadBooks(merged.synced)
         return RemoteTombstoneOutcome(
             tombstones = merged,
             booksDeleted = deletedBooks.size,
@@ -3456,7 +3511,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun applyShelf(id: String, meta: LanShelfMeta): Boolean {
         val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == id } } ?: return false
-        val updated = storage.updateShelf(book, meta.title, meta.series, meta.seriesIndexTenths, meta.read)
+        // A shelf mark carries no time: one taken away anywhere stays away (a later mark arrives
+        // with its time among the read books).
+        val read = meta.read?.takeUnless { read ->
+            read && !book.read && id in withContext(Dispatchers.IO) { tombstonesStore.load().synced.unmarkedRead }
+        }
+        val updated = storage.updateShelf(book, meta.title, meta.series, meta.seriesIndexTenths, read)
         withContext(Dispatchers.Main) {
             books = books.map { if (it.id == id) updated else it }
         }

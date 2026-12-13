@@ -24,10 +24,14 @@ use gpui::{
     Context, CursorStyle, Div, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px,
 };
 use hanstat::anki::Difficulty;
-use hanstat::library_columns::{Field, FieldType, HistCol, Value as ColValue};
+use hanstat::library_columns::{DEFAULTS, FieldType, HistCol, Key, STATS, Value as ColValue};
 use hanstat::plan::{Mode as PlanMode, Objective as PlanObjective};
 use hanstat::reading_stats as rs;
 use hanstat::search::Query as SearchQuery;
+use std::rc::Rc;
+
+mod book_columns;
+use book_columns::{ColCtx, SeriesMap, Tone};
 
 const MONTHS_SHORT: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -257,22 +261,43 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
 /// Default, minimum, and maximum unscaled widths (in base pixels) for resizable
 /// Library Books table columns.
 fn lib_col_width_bounds(col: HistCol, custom_ty: Option<FieldType>) -> (f32, f32, f32) {
+    use HistCol::*;
     match col {
-        HistCol::Title => (200.0, 160.0, 1600.0),
-        HistCol::Chars => (94.0, 64.0, 260.0),
-        HistCol::Unique => (80.0, 60.0, 260.0),
-        HistCol::Progress => (84.0, 64.0, 260.0),
-        HistCol::TimeRead => (88.0, 68.0, 260.0),
-        HistCol::Known => (136.0, 90.0, 360.0),
-        HistCol::Difficulty => (116.0, 80.0, 280.0),
-        HistCol::Style => (72.0, 54.0, 220.0),
-        HistCol::Field(_) => match custom_ty {
+        Title => (200.0, 160.0, 1600.0),
+        Chars => (94.0, 64.0, 260.0),
+        Unique | Words | Sessions => (84.0, 60.0, 260.0),
+        Progress => (84.0, 64.0, 260.0),
+        TimeRead | Time | TimeLeft | Listened => (92.0, 68.0, 260.0),
+        Known => (136.0, 90.0, 360.0),
+        Difficulty => (116.0, 80.0, 280.0),
+        Style => (72.0, 54.0, 220.0),
+        Language => (104.0, 70.0, 220.0),
+        Format => (80.0, 56.0, 180.0),
+        Segmenter => (110.0, 70.0, 260.0),
+        Sections => (90.0, 64.0, 200.0),
+        Analysed | FirstRead | Finished => (104.0, 70.0, 260.0),
+        LastRead | DateRead => (106.0, 80.0, 260.0),
+        Speed => (92.0, 64.0, 220.0),
+        UniqueChars | Words98 | ReadChars | DaysRead | Unknown => (100.0, 64.0, 260.0),
+        KnownUnique | KnownChars | UnknownDensity => (110.0, 70.0, 260.0),
+        Series => (180.0, 90.0, 600.0),
+        Field(_) => match custom_ty {
             Some(FieldType::Text) => (156.0, 80.0, 600.0),
             _ => (124.0, 76.0, 360.0),
         },
-        HistCol::Time => (88.0, 68.0, 260.0),
-        HistCol::Read => (68.0, 48.0, 180.0),
-        _ => (116.0, 72.0, 360.0),
+        Read => (68.0, 48.0, 180.0),
+    }
+}
+
+/// Whether a column sorts ascending on its first click.
+fn sort_first_asc(col: HistCol, ty: Option<FieldType>) -> bool {
+    use HistCol::*;
+    match col {
+        // Shortest, easiest, quickest and plainest first.
+        Title | Chars | Difficulty | Style | Time | TimeLeft => true,
+        Language | Segmenter | Format | Series => true,
+        Field(_) => matches!(ty, Some(FieldType::Text | FieldType::Date)),
+        _ => false,
     }
 }
 
@@ -289,22 +314,41 @@ fn render_books_tab(
         .as_ref()
         .filter(|s| s.korean == app.library_korean);
     let style_on = app.store.settings.writing_style;
-
-    let effective_known = |b: &BookRow| -> Option<f64> {
-        vocab_stats
-            .and_then(|s| s.book_known_now.get(&b.id).copied())
-            .or(b.known_pct)
+    let columns = &app.store.columns;
+    let sort_col = match app.library_sort {
+        LibrarySort::Col(c) => Some(c),
+        LibrarySort::Recent => None,
     };
-    let effective_diff = |b: &BookRow| -> Option<Difficulty> {
-        let p = effective_known(b)?;
-        let offset = if style_on {
-            vocab_stats
-                .and_then(|s| s.style_offsets.get(&b.id).copied())
-                .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        Some(Difficulty::from_percent(p - offset))
+
+    // Series come from the titles, worked out only while the column is in use.
+    let need_series = columns.is_shown(HistCol::Series) || sort_col == Some(HistCol::Series);
+    type SeriesCacheKey = (u64, bool, usize);
+    thread_local! {
+        static SERIES_CACHE: std::cell::RefCell<Option<(SeriesCacheKey, Rc<SeriesMap>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let series = if need_series {
+        let key: SeriesCacheKey = (app.store.books_rev, app.library_korean, books.len());
+        SERIES_CACHE.with(|c| {
+            if let Some((k, m)) = c.borrow().as_ref()
+                && *k == key
+            {
+                return m.clone();
+            }
+            let m = Rc::new(book_columns::series_of(books));
+            *c.borrow_mut() = Some((key, m.clone()));
+            m
+        })
+    } else {
+        Rc::new(SeriesMap::new())
+    };
+    let ctx = ColCtx {
+        columns,
+        vocab: vocab_stats,
+        style_on,
+        series,
+        now: hanstat::history::now(),
+        today: rs::with(|s| rs::local_day(rs::now(), s.settings.day_start_hour)),
     };
 
     type LibFilterCacheKey = (
@@ -318,6 +362,7 @@ fn render_books_tab(
         bool,
         i32,
         usize,
+        u64,
         u64,
     );
     thread_local! {
@@ -334,8 +379,9 @@ fn render_books_tab(
         vocab_stats.map(|s| s as *const _ as usize).unwrap_or(0),
         app.store.settings.writing_style,
         (app.store.settings.style_weight * 100.0).round() as i32,
-        app.store.columns.fields.len(),
+        columns.fields.len(),
         app.store.columns_rev,
+        rs::revision(),
     );
     let filtered_indices: Vec<usize> = LIB_FILTER_CACHE.with(|c| {
         if let Some((k, v)) = c.borrow().as_ref()
@@ -349,130 +395,39 @@ fn render_books_tab(
             .enumerate()
             .filter_map(|(i, b)| {
                 if !query.is_empty()
-                    && !parsed_q.matches(
-                        std::iter::once(b.title.as_str()).chain(app.store.columns.texts(&b.id)),
-                    )
+                    && !parsed_q
+                        .matches(std::iter::once(b.title.as_str()).chain(columns.texts(&b.id)))
                 {
                     return None;
                 }
                 let ok = match app.library_diff_filter {
                     None => true,
-                    Some(d) => effective_diff(b) == Some(d),
+                    Some(d) => ctx.difficulty(b) == Some(d),
                 };
                 ok.then_some(i)
             })
             .collect();
 
-        let diff_rank = |d: Option<Difficulty>| -> u8 {
-            match d {
-                Some(Difficulty::Easy) => 1,
-                Some(Difficulty::Moderate) => 2,
-                Some(Difficulty::Challenging) => 3,
-                Some(Difficulty::Hard) => 4,
-                Some(Difficulty::VeryHard) => 5,
-                None => 0,
-            }
-        };
-        let custom_cmp = |a: &BookRow, b: &BookRow, fid: u32| -> std::cmp::Ordering {
-            let va = app.store.columns.value(&a.id, fid);
-            let vb = app.store.columns.value(&b.id, fid);
-            match (va, vb) {
-                (Some(ColValue::Number(x)), Some(ColValue::Number(y))) => x.total_cmp(y),
-                (Some(ColValue::Stars(x)), Some(ColValue::Stars(y))) => x.cmp(y),
-                (Some(ColValue::Yes(x)), Some(ColValue::Yes(y))) => x.cmp(y),
-                (Some(ColValue::Date(x)), Some(ColValue::Date(y))) => x.cmp(y),
-                (Some(ColValue::Text(x)), Some(ColValue::Text(y))) => {
-                    x.to_lowercase().cmp(&y.to_lowercase())
-                }
-                (Some(_), None) => std::cmp::Ordering::Greater,
-                (None, Some(_)) => std::cmp::Ordering::Less,
-                _ => std::cmp::Ordering::Equal,
-            }
-        };
         let asc = app.library_sort_asc;
         let apply_dir = |ord: std::cmp::Ordering| if asc { ord } else { ord.reverse() };
         match app.library_sort {
             LibrarySort::Recent => {
                 idxs.sort_by(|&ai, &bi| apply_dir(books[ai].analysed.cmp(&books[bi].analysed)));
             }
-            LibrarySort::Title => {
-                idxs.sort_by(|&ai, &bi| {
-                    apply_dir(
-                        books[ai]
-                            .title
-                            .to_lowercase()
-                            .cmp(&books[bi].title.to_lowercase()),
-                    )
-                });
+            LibrarySort::Col(HistCol::Title) => {
+                idxs.sort_by_cached_key(|&i| books[i].title.to_lowercase());
+                if !asc {
+                    idxs.reverse();
+                }
             }
-            LibrarySort::Length => {
-                idxs.sort_by(|&ai, &bi| apply_dir(books[ai].han_total.cmp(&books[bi].han_total)));
-            }
-            LibrarySort::UniqueWords => {
-                idxs.sort_by(|&ai, &bi| {
-                    apply_dir(books[ai].words_unique.cmp(&books[bi].words_unique))
-                });
-            }
-            LibrarySort::Progress => {
-                idxs.sort_by(|&ai, &bi| {
-                    let pa = if books[ai].is_completed() {
-                        1.0
-                    } else {
-                        books[ai].progress
-                    };
-                    let pb = if books[bi].is_completed() {
-                        1.0
-                    } else {
-                        books[bi].progress
-                    };
-                    apply_dir(pa.total_cmp(&pb))
-                });
-            }
-            LibrarySort::TimeRead => {
-                idxs.sort_by(|&ai, &bi| {
-                    apply_dir(books[ai].read_secs.total_cmp(&books[bi].read_secs))
-                });
-            }
-            LibrarySort::Known => {
-                idxs.sort_by(|&ai, &bi| {
-                    let ka = effective_known(&books[ai]).unwrap_or(-1.0);
-                    let kb = effective_known(&books[bi]).unwrap_or(-1.0);
-                    apply_dir(ka.total_cmp(&kb))
-                });
-            }
-            LibrarySort::Difficulty => {
-                idxs.sort_by(|&ai, &bi| {
-                    apply_dir(
-                        diff_rank(effective_diff(&books[ai]))
-                            .cmp(&diff_rank(effective_diff(&books[bi]))),
-                    )
-                });
-            }
-            LibrarySort::Style => {
-                idxs.sort_by(|&ai, &bi| {
-                    let sa = vocab_stats
-                        .and_then(|s| s.style_scores.get(&books[ai].id).copied())
-                        .unwrap_or(-1.0);
-                    let sb = vocab_stats
-                        .and_then(|s| s.style_scores.get(&books[bi].id).copied())
-                        .unwrap_or(-1.0);
-                    apply_dir(sa.total_cmp(&sb))
-                });
-            }
-            LibrarySort::EstTime => {
-                idxs.sort_by(|&ai, &bi| {
-                    apply_dir(
-                        books[ai]
-                            .est_minutes_left
-                            .total_cmp(&books[bi].est_minutes_left),
-                    )
-                });
-            }
-            LibrarySort::MarkedRead => {
+            LibrarySort::Col(HistCol::Read) => {
                 idxs.sort_by(|&ai, &bi| cmp_marked_read(&books[ai], &books[bi], asc));
             }
-            LibrarySort::Custom(fid) => {
-                idxs.sort_by(|&ai, &bi| apply_dir(custom_cmp(&books[ai], &books[bi], fid)));
+            LibrarySort::Col(col) => {
+                let mut keyed: Vec<(Key, usize)> =
+                    idxs.iter().map(|&i| (ctx.key(col, &books[i]), i)).collect();
+                keyed.sort_by(|a, b| apply_dir(a.0.cmp(&b.0)));
+                idxs = keyed.into_iter().map(|(_, i)| i).collect();
             }
         }
         *c.borrow_mut() = Some((filter_cache_key, idxs.clone()));
@@ -590,106 +545,197 @@ fn render_books_tab(
             ),
         );
 
-    let show_progress = app.store.columns.is_shown(HistCol::Progress);
-    let show_time_read = app.store.columns.is_shown(HistCol::TimeRead);
-    let show_unique = app.store.columns.is_shown(HistCol::Unique);
-    let active_fields: Vec<Field> = app
-        .store
-        .columns
-        .fields
-        .iter()
-        .filter(|f| app.store.columns.is_shown(HistCol::Field(f.id)))
-        .cloned()
-        .collect();
-
     let columns_drawer = if app.lib_columns_open {
         let new_col_input = app.lib_new_col_input.update(cx, |input, cx| {
             input.render_with_theme(th, window, cx).into_any_element()
         });
-        let toggle_col = |id: &'static str, lbl: &'static str, col: HistCol, on: bool| {
-            button(
-                id,
-                lbl,
-                if on { Some(Icon::Check) } else { None },
-                if on {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                false,
-                th,
-            )
-            .h(th.sz(26.0))
-            .px(th.sz(9.0))
-            .text_size(gpui::rems(11.5 / 16.0))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.store.columns.is_shown(col) {
-                    if col.is_stat() {
-                        this.store.columns.remove_stat(col);
-                    } else if let Some((_, shown)) =
-                        this.store.columns.order.iter_mut().find(|(c, _)| *c == col)
-                    {
-                        *shown = false;
+        let chip_text = gpui::rems(11.5 / 16.0);
+        let on_bg = with_alpha(th.mauve, if th.dark { 0.22 } else { 0.14 });
+        let on_border = with_alpha(th.mauve, 0.55);
+        let arrow_on = th.subtext1;
+        let arrow_off = with_alpha(th.muted, 0.35);
+        let hover_fill = th.hover_fill;
+
+        // Shown columns, in the table's order: click to hide, arrows to move.
+        let shown_list: Vec<HistCol> = columns.shown().collect();
+        let last_si = shown_list.len().saturating_sub(1);
+        let mut shown_chips = div().flex().items_center().flex_wrap().gap(px(6.0));
+        for (si, &col) in shown_list.iter().enumerate() {
+            let inactive = col == HistCol::Style && !style_on;
+            let tip_text = if inactive {
+                "Writing style rating is off, so this column is left out of the table. Turn it on in Settings → Analysis.".to_owned()
+            } else {
+                book_columns::header_tip(col, columns)
+            };
+            let can_left = si > 0;
+            let can_right = si < last_si;
+            let mut left = div()
+                .id(("col-left", si))
+                .pl(px(5.0))
+                .pr(px(2.0))
+                .py(px(5.0))
+                .flex()
+                .items_center()
+                .rounded_l(px(7.0))
+                .child(icon(
+                    Icon::CaretLeft,
+                    11.0,
+                    false,
+                    if can_left { arrow_on } else { arrow_off },
+                ));
+            if can_left {
+                left = left
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_fill))
+                    .tooltip(tip("Move left", th.dark))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.store.columns.move_shown(col, true) {
+                            let _ = this.store.columns.save();
+                            cx.notify();
+                        }
+                    }));
+            }
+            let mut right = div()
+                .id(("col-right", si))
+                .pl(px(2.0))
+                .pr(px(5.0))
+                .py(px(5.0))
+                .flex()
+                .items_center()
+                .rounded_r(px(7.0))
+                .child(icon(
+                    Icon::CaretRight,
+                    11.0,
+                    false,
+                    if can_right { arrow_on } else { arrow_off },
+                ));
+            if can_right {
+                right = right
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_fill))
+                    .tooltip(tip("Move right", th.dark))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.store.columns.move_shown(col, false) {
+                            let _ = this.store.columns.save();
+                            cx.notify();
+                        }
+                    }));
+            }
+            let label = div()
+                .id(("col-hide", si))
+                .px(px(4.0))
+                .py(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(hover_fill))
+                .text_size(chip_text)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if inactive { th.muted } else { th.mauve_ink })
+                .tooltip(tip(tip_text, th.dark))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.columns.set_shown(col, false);
+                    if this.library_sort == LibrarySort::Col(col) {
+                        this.library_sort = LibrarySort::Recent;
+                        this.library_sort_asc = false;
                     }
-                } else if col.is_stat() {
-                    this.store.columns.add_stat(col);
-                } else if let Some((_, shown)) =
-                    this.store.columns.order.iter_mut().find(|(c, _)| *c == col)
-                {
-                    *shown = true;
-                }
-                let _ = this.store.columns.save();
-                cx.notify();
-            }))
-        };
+                    let _ = this.store.columns.save();
+                    cx.notify();
+                }))
+                .child(icon(
+                    Icon::Check,
+                    11.0,
+                    true,
+                    if inactive { th.muted } else { th.mauve_ink },
+                ))
+                .child(columns.name(col));
+            shown_chips = shown_chips.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.0))
+                    .bg(if inactive { th.mantle } else { on_bg })
+                    .border_1()
+                    .border_color(if inactive { th.hairline } else { on_border })
+                    .child(left)
+                    .child(label)
+                    .child(right),
+            );
+        }
+        if shown_list.is_empty() {
+            shown_chips = shown_chips.child(
+                div()
+                    .text_size(chip_text)
+                    .text_color(th.muted)
+                    .child("Only Book and Read are shown. Pick columns below."),
+            );
+        }
+
+        // Every column not shown: the defaults, the stat columns, the user's own.
+        let mut hidden: Vec<HistCol> = DEFAULTS
+            .iter()
+            .chain(STATS.iter())
+            .copied()
+            .filter(|c| !columns.is_shown(*c))
+            .collect();
+        hidden.extend(
+            columns
+                .fields
+                .iter()
+                .map(|f| HistCol::Field(f.id))
+                .filter(|c| !columns.is_shown(*c)),
+        );
+        let mut hidden_chips = div().flex().items_center().flex_wrap().gap(px(6.0));
+        for (hi, &col) in hidden.iter().enumerate() {
+            hidden_chips = hidden_chips.child(
+                div()
+                    .id(("col-show", hi))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(7.0))
+                    .bg(th.mantle)
+                    .border_1()
+                    .border_color(th.hairline)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_fill))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(chip_text)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.subtext1)
+                    .tooltip(tip(book_columns::header_tip(col, columns), th.dark))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.columns.set_shown(col, true);
+                        let _ = this.store.columns.save();
+                        cx.notify();
+                    }))
+                    .child(div().text_color(th.muted).child("+"))
+                    .child(columns.name(col)),
+            );
+        }
 
         let mut custom_chips = div().flex().items_center().flex_wrap().gap(px(6.0));
-        for (fi, f) in app.store.columns.fields.iter().enumerate() {
+        for (fi, f) in columns.fields.iter().enumerate() {
             let fid = f.id;
-            let on = app.store.columns.is_shown(HistCol::Field(fid));
-            let fname = f.name.clone();
             custom_chips = custom_chips.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.0))
                     .rounded(px(7.0))
-                    .bg(if on {
-                        with_alpha(th.mauve, if th.dark { 0.22 } else { 0.14 })
-                    } else {
-                        th.mantle
-                    })
+                    .bg(th.mantle)
                     .border_1()
-                    .border_color(if on { th.mauve } else { th.hairline })
+                    .border_color(th.hairline)
                     .child(
                         div()
-                            .id(("col-cust-tog", fi))
-                            .px(px(8.0))
+                            .pl(px(8.0))
                             .py(px(4.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .text_size(gpui::rems(11.5 / 16.0))
-                            .font_weight(if on {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if on { th.mauve_ink } else { th.subtext1 })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some((_, shown)) = this
-                                    .store
-                                    .columns
-                                    .order
-                                    .iter_mut()
-                                    .find(|(c, _)| *c == HistCol::Field(fid))
-                                {
-                                    *shown = !*shown;
-                                } else {
-                                    this.store.columns.order.push((HistCol::Field(fid), true));
-                                }
-                                let _ = this.store.columns.save();
-                                cx.notify();
-                            }))
-                            .child(format!("{fname} ({})", f.ty.label())),
+                            .text_size(chip_text)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(th.subtext1)
+                            .child(format!("{} ({})", f.name, f.ty.label())),
                     )
                     .child(
                         div()
@@ -700,6 +746,7 @@ fn render_books_tab(
                             .text_size(gpui::rems(11.0 / 16.0))
                             .text_color(th.muted)
                             .hover(|s| s.text_color(th.red_ink))
+                            .tooltip(tip("Delete this column and its values", th.dark))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.store.columns.delete_field(fid);
                                 let _ = this.store.columns.save();
@@ -709,6 +756,10 @@ fn render_books_tab(
                                     .is_some_and(|(_, f)| *f == fid)
                                 {
                                     this.lib_editing_cell = None;
+                                }
+                                if this.library_sort == LibrarySort::Col(HistCol::Field(fid)) {
+                                    this.library_sort = LibrarySort::Recent;
+                                    this.library_sort_asc = false;
                                 }
                                 this.push_toast("Deleted custom column", cx);
                             }))
@@ -736,6 +787,20 @@ fn render_books_tab(
             );
         }
 
+        let section = |label: &'static str, hint: &'static str| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(8.0))
+                .child(kicker(label, th.muted))
+                .child(
+                    div()
+                        .text_size(gpui::rems(11.0 / 16.0))
+                        .text_color(with_alpha(th.muted, 0.8))
+                        .child(hint),
+                )
+        };
+
         Some(
             card(th)
                 .mb(px(12.0))
@@ -747,55 +812,72 @@ fn render_books_tab(
                     div()
                         .flex()
                         .items_center()
+                        .justify_between()
                         .flex_wrap()
                         .gap(px(8.0))
-                        .child(kicker(
-                            "STAT & CUSTOM COLUMNS (library-columns.json)",
-                            th.muted,
+                        .child(section(
+                            "SHOWN COLUMNS",
+                            "Click to hide · arrows move · Book and Read always show",
                         ))
-                        .child(toggle_col(
-                            "col-prog",
-                            "Progress %",
-                            HistCol::Progress,
-                            show_progress,
-                        ))
-                        .child(toggle_col(
-                            "col-uniq",
-                            "Unique words",
-                            HistCol::Unique,
-                            show_unique,
-                        ))
-                        .child(toggle_col(
-                            "col-tread",
-                            "Time read",
-                            HistCol::TimeRead,
-                            show_time_read,
-                        ))
-                        .when(!app.store.columns.widths.is_empty(), |d| {
-                            d.child(
-                                button(
-                                    "col-reset-widths",
-                                    "Reset widths",
-                                    Some(Icon::ArrowCounterClockwise),
-                                    ButtonVariant::Ghost,
-                                    false,
-                                    th,
-                                )
-                                .h(th.sz(26.0))
-                                .px(th.sz(9.0))
-                                .text_size(gpui::rems(11.5 / 16.0))
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.store.columns.widths.clear();
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(!columns.widths.is_empty(), |d| {
+                                    d.child(
+                                        button(
+                                            "col-reset-widths",
+                                            "Reset widths",
+                                            Some(Icon::ArrowCounterClockwise),
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(26.0))
+                                        .px(th.sz(9.0))
+                                        .text_size(gpui::rems(11.5 / 16.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.columns.widths.clear();
+                                            let _ = this.store.columns.save();
+                                            this.push_toast("Reset column widths to default", cx);
+                                        })),
+                                    )
+                                })
+                                .child(
+                                    button(
+                                        "col-reset-all",
+                                        "Reset columns",
+                                        Some(Icon::ArrowCounterClockwise),
+                                        ButtonVariant::Ghost,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(26.0))
+                                    .px(th.sz(9.0))
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .tooltip(tip(
+                                        "Show the default columns in their default order and widths. Your own columns keep their values.",
+                                        th.dark,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.store.columns.reset();
+                                        if let LibrarySort::Col(c) = this.library_sort
+                                            && !this.store.columns.is_shown(c)
+                                        {
+                                            this.library_sort = LibrarySort::Recent;
+                                            this.library_sort_asc = false;
+                                        }
                                         let _ = this.store.columns.save();
-                                        this.push_toast("Reset column widths to default", cx);
-                                    },
-                                )),
-                            )
-                        }),
+                                        this.push_toast("Reset columns to default", cx);
+                                    })),
+                                ),
+                        ),
                 )
-                .when(!app.store.columns.fields.is_empty(), |d| {
-                    d.child(custom_chips)
+                .child(shown_chips)
+                .when(!hidden.is_empty(), |d| {
+                    d.child(section("MORE COLUMNS", "Click to add to the end of the table"))
+                        .child(hidden_chips)
                 })
                 .child(
                     div()
@@ -803,49 +885,58 @@ fn render_books_tab(
                         .border_t_1()
                         .border_color(with_alpha(th.hairline, 0.5))
                         .flex()
-                        .items_center()
-                        .flex_wrap()
+                        .flex_col()
                         .gap(px(8.0))
+                        .child(section(
+                            "YOUR COLUMNS",
+                            "Columns you fill in yourself, kept in library-columns.json",
+                        ))
+                        .when(!columns.fields.is_empty(), |d| d.child(custom_chips))
                         .child(
                             div()
-                                .w(th.sz(260.0))
-                                .min_w(th.sz(220.0))
-                                .child(new_col_input),
-                        )
-                        .child(type_seg)
-                        .child(
-                            button(
-                                "col-add-custom",
-                                "+ Add column",
-                                None,
-                                ButtonVariant::Primary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(28.0))
-                            .px(th.sz(10.0))
-                            .text_size(gpui::rems(11.5 / 16.0))
-                            .on_click(cx.listener(
-                                |this, _, win, cx| {
-                                    let name =
-                                        this.lib_new_col_input.read(cx).value.trim().to_owned();
-                                    if name.is_empty() {
-                                        this.push_toast("Enter a column name first", cx);
-                                        return;
-                                    }
-                                    if !this.store.columns.name_free(&name, None) {
-                                        this.push_toast(
-                                            "A column with that name already exists",
-                                            cx,
-                                        );
-                                        return;
-                                    }
-                                    this.store.columns.add_field(&name, this.lib_new_col_type);
-                                    let _ = this.store.columns.save();
-                                    this.lib_new_col_input.update(cx, |i, cx| i.clear(win, cx));
-                                    this.push_toast(format!("Added custom column “{name}”"), cx);
-                                },
-                            )),
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w(th.sz(260.0))
+                                        .min_w(th.sz(220.0))
+                                        .child(new_col_input),
+                                )
+                                .child(type_seg)
+                                .child(
+                                    button(
+                                        "col-add-custom",
+                                        "+ Add column",
+                                        None,
+                                        ButtonVariant::Primary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(28.0))
+                                    .px(th.sz(10.0))
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .on_click(cx.listener(|this, _, win, cx| {
+                                        let name =
+                                            this.lib_new_col_input.read(cx).value.trim().to_owned();
+                                        if name.is_empty() {
+                                            this.push_toast("Enter a column name first", cx);
+                                            return;
+                                        }
+                                        if !this.store.columns.name_free(&name, None) {
+                                            this.push_toast(
+                                                "A column with that name already exists",
+                                                cx,
+                                            );
+                                            return;
+                                        }
+                                        this.store.columns.add_field(&name, this.lib_new_col_type);
+                                        let _ = this.store.columns.save();
+                                        this.lib_new_col_input.update(cx, |i, cx| i.clear(win, cx));
+                                        this.push_toast(format!("Added custom column “{name}”"), cx);
+                                    })),
+                                ),
                         ),
                 ),
         )
@@ -1003,26 +1094,25 @@ fn render_books_tab(
 
     let col_w = |col: HistCol, custom_ty: Option<FieldType>| -> f32 {
         let (def, min_w, max_w) = lib_col_width_bounds(col, custom_ty);
-        app.store
-            .columns
+        columns
             .widths
             .get(&col)
             .copied()
             .map(|w| w.clamp(min_w, max_w))
             .unwrap_or(def)
     };
-    let w_len = col_w(HistCol::Chars, None);
-    let w_uniq = col_w(HistCol::Unique, None);
-    let w_prog = col_w(HistCol::Progress, None);
-    let w_tread = col_w(HistCol::TimeRead, None);
-    let w_known = col_w(HistCol::Known, None);
-    let w_diff = col_w(HistCol::Difficulty, None);
-    let w_style = col_w(HistCol::Style, None);
-    let custom_ws: Vec<f32> = active_fields
-        .iter()
-        .map(|f| col_w(HistCol::Field(f.id), Some(f.ty)))
+    // The movable columns shown, in order: (column, width, user column type).
+    let specs: Vec<(HistCol, f32, Option<FieldType>)> = columns
+        .shown()
+        .filter(|c| *c != HistCol::Style || style_on)
+        .filter_map(|c| {
+            let ty = match c {
+                HistCol::Field(id) => Some(columns.field(id)?.ty),
+                _ => None,
+            };
+            Some((c, col_w(c, ty), ty))
+        })
         .collect();
-    let w_est = col_w(HistCol::Time, None);
     let w_read = col_w(HistCol::Read, None);
     let w_actions = if cfg!(feature = "lastingtales") {
         108.0_f32
@@ -1030,26 +1120,13 @@ fn render_books_tab(
         74.0_f32
     };
 
-    let other_cols_base = 28.0
-        + w_len
-        + if show_unique { w_uniq } else { 0.0 }
-        + if show_progress { w_prog } else { 0.0 }
-        + if show_time_read { w_tread } else { 0.0 }
-        + w_known
-        + w_diff
-        + if style_on { w_style } else { 0.0 }
-        + custom_ws.iter().sum::<f32>()
-        + w_est
-        + w_read
-        + w_actions;
+    let other_cols_base = 28.0 + specs.iter().map(|s| s.1).sum::<f32>() + w_read + w_actions;
 
     let scale = th.ui_scale.max(0.5);
     let viewport_w = f32::from(window.viewport_size().width);
     let inner_row_base = ((viewport_w - 56.0 - 2.0 - 32.0 * scale).max(0.0)) / scale;
     let auto_book_base = (inner_row_base - other_cols_base).max(200.0);
-    let explicit_book_base: Option<f32> = app
-        .store
-        .columns
+    let explicit_book_base: Option<f32> = columns
         .widths
         .get(&HistCol::Title)
         .copied()
@@ -1062,7 +1139,7 @@ fn render_books_tab(
 
     let dragging_divider = app.lib_col_resize_drag.map(|d| d.col);
     let active_divider = dragging_divider.or(app.lib_hovered_col_divider);
-    let title_has_explicit_w = app.store.columns.widths.contains_key(&HistCol::Title);
+    let title_has_explicit_w = columns.widths.contains_key(&HistCol::Title);
 
     let header_divider = |id: gpui::ElementId,
                           col: HistCol,
@@ -1162,6 +1239,7 @@ fn render_books_tab(
                            target: LibrarySort,
                            default_asc: bool,
                            right_align: bool,
+                           tip_text: Option<String>,
                            cx: &mut Context<YeduApp>| {
         let active = app.library_sort == target;
         let text = if active {
@@ -1190,6 +1268,9 @@ fn render_books_tab(
                 cx.notify();
             }))
             .child(div().min_w_0().truncate().child(text));
+        if let Some(t) = tip_text.filter(|t| !t.is_empty()) {
+            h = h.tooltip(tip(t, th.dark));
+        }
         if right_align {
             h = h.justify_end();
         }
@@ -1199,9 +1280,10 @@ fn render_books_tab(
     let mut book_header = sort_col_header(
         "lib-sort-book".into(),
         "BOOK".to_owned(),
-        LibrarySort::Title,
+        LibrarySort::Col(HistCol::Title),
         true,
         false,
+        None,
         cx,
     )
     .pr(th.sz(12.0));
@@ -1222,185 +1304,34 @@ fn render_books_tab(
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(th.muted)
         .child(div().w(th.sz(28.0)).flex_shrink_0())
-        .child(book_header)
-        .child(header_cell_with_divider(
-            w_len,
-            prev_col,
-            "lib-div-book".into(),
-            sort_col_header(
-                "lib-sort-length".into(),
-                "LENGTH".to_owned(),
-                LibrarySort::Length,
-                true,
-                true,
-                cx,
-            )
-            .flex_1()
-            .min_w_0()
-            .into_any_element(),
-            cx,
-        ));
-    prev_col = (HistCol::Chars, w_len, None);
-    if show_unique {
-        header_row = header_row.child(header_cell_with_divider(
-            w_uniq,
-            prev_col,
-            "lib-div-unique-l".into(),
-            sort_col_header(
-                "lib-sort-unique".into(),
-                "UNIQUE".to_owned(),
-                LibrarySort::UniqueWords,
-                false,
-                true,
-                cx,
-            )
-            .flex_1()
-            .min_w_0()
-            .into_any_element(),
-            cx,
-        ));
-        prev_col = (HistCol::Unique, w_uniq, None);
-    }
-    if show_progress {
-        header_row = header_row.child(header_cell_with_divider(
-            w_prog,
-            prev_col,
-            "lib-div-prog-l".into(),
-            sort_col_header(
-                "lib-sort-progress".into(),
-                "PROGRESS".to_owned(),
-                LibrarySort::Progress,
-                false,
-                true,
-                cx,
-            )
-            .flex_1()
-            .min_w_0()
-            .into_any_element(),
-            cx,
-        ));
-        prev_col = (HistCol::Progress, w_prog, None);
-    }
-    if show_time_read {
-        header_row = header_row.child(header_cell_with_divider(
-            w_tread,
-            prev_col,
-            "lib-div-tread-l".into(),
-            sort_col_header(
-                "lib-sort-read".into(),
-                "TIME READ".to_owned(),
-                LibrarySort::TimeRead,
-                false,
-                true,
-                cx,
-            )
-            .flex_1()
-            .min_w_0()
-            .into_any_element(),
-            cx,
-        ));
-        prev_col = (HistCol::TimeRead, w_tread, None);
-    }
-    header_row = header_row.child(header_cell_with_divider(
-        w_known,
-        prev_col,
-        "lib-div-known-l".into(),
-        sort_col_header(
-            "lib-sort-known".into(),
-            "KNOWN".to_owned(),
-            LibrarySort::Known,
-            false,
-            false,
+        .child(book_header);
+    for (ci, &(col, w, ty)) in specs.iter().enumerate() {
+        let right = book_columns::right_aligned(col);
+        let inner = sort_col_header(
+            ("lib-sort-col", ci).into(),
+            book_columns::header(col, columns),
+            LibrarySort::Col(col),
+            sort_first_asc(col, ty),
+            right,
+            Some(book_columns::header_tip(col, columns)),
             cx,
         )
         .flex_1()
-        .min_w_0()
-        .pl(th.sz(14.0))
-        .into_any_element(),
-        cx,
-    ));
-    prev_col = (HistCol::Known, w_known, None);
-    header_row = header_row.child(header_cell_with_divider(
-        w_diff,
-        prev_col,
-        "lib-div-diff-l".into(),
-        sort_col_header(
-            "lib-sort-diff".into(),
-            "DIFFICULTY".to_owned(),
-            LibrarySort::Difficulty,
-            true,
-            false,
-            cx,
-        )
-        .flex_1()
-        .min_w_0()
-        .pl(th.sz(6.0))
-        .into_any_element(),
-        cx,
-    ));
-    prev_col = (HistCol::Difficulty, w_diff, None);
-    if style_on {
+        .min_w_0();
+        let inner = if right {
+            inner.pl(th.sz(8.0))
+        } else {
+            inner.pl(th.sz(14.0)).pr(th.sz(6.0))
+        };
         header_row = header_row.child(header_cell_with_divider(
-            w_style,
+            w,
             prev_col,
-            "lib-div-style-l".into(),
-            sort_col_header(
-                "lib-sort-style".into(),
-                "STYLE".to_owned(),
-                LibrarySort::Style,
-                true,
-                true,
-                cx,
-            )
-            .flex_1()
-            .min_w_0()
-            .into_any_element(),
+            ("lib-div-col", ci).into(),
+            inner.into_any_element(),
             cx,
         ));
-        prev_col = (HistCol::Style, w_style, None);
+        prev_col = (col, w, ty);
     }
-    for (fi, f) in active_fields.iter().enumerate() {
-        let default_asc = matches!(f.ty, FieldType::Text | FieldType::Date);
-        let cw = custom_ws[fi];
-        header_row = header_row.child(header_cell_with_divider(
-            cw,
-            prev_col,
-            ("lib-div-cf-l", fi).into(),
-            sort_col_header(
-                ("lib-sort-cf", fi).into(),
-                f.name.to_uppercase(),
-                LibrarySort::Custom(f.id),
-                default_asc,
-                false,
-                cx,
-            )
-            .flex_1()
-            .min_w_0()
-            .pl(th.sz(14.0))
-            .pr(th.sz(6.0))
-            .into_any_element(),
-            cx,
-        ));
-        prev_col = (HistCol::Field(f.id), cw, Some(f.ty));
-    }
-    header_row = header_row.child(header_cell_with_divider(
-        w_est,
-        prev_col,
-        "lib-div-est-l".into(),
-        sort_col_header(
-            "lib-sort-est".into(),
-            "EST. TIME".to_owned(),
-            LibrarySort::EstTime,
-            true,
-            true,
-            cx,
-        )
-        .flex_1()
-        .min_w_0()
-        .into_any_element(),
-        cx,
-    ));
-    prev_col = (HistCol::Time, w_est, None);
     header_row = header_row.child(header_cell_with_divider(
         w_read,
         prev_col,
@@ -1408,16 +1339,16 @@ fn render_books_tab(
         sort_col_header(
             "lib-sort-marked-read".into(),
             "READ".to_owned(),
-            LibrarySort::MarkedRead,
+            LibrarySort::Col(HistCol::Read),
             false,
             false,
+            Some("Sort by marked-as-read status".to_owned()),
             cx,
         )
         .flex_1()
         .min_w_0()
         .pl(th.sz(10.0))
         .justify_center()
-        .tooltip(tip("Sort by marked-as-read status", th.dark))
         .into_any_element(),
         cx,
     ));
@@ -1467,7 +1398,6 @@ fn render_books_tab(
 
     let mut table = div().min_w_full().flex().flex_col().child(header_row);
     let limit = app.lib_books_limit.max(200);
-
     for (idx, book) in filtered.iter().take(limit).enumerate() {
         let id_open = book.id.clone();
         let id_read = book.id.clone();
@@ -1481,39 +1411,6 @@ fn render_books_tab(
         let cover_img = app.store.cover_for(&book.id).map(|c| c.image.clone());
         let accent = book_fallback_accent(&book.id, th);
         let hover_bg = with_alpha(th.surface0, if th.dark { 0.48 } else { 0.42 });
-        let known_p = effective_known(book);
-        let diff = effective_diff(book);
-        let style_score = vocab_stats.and_then(|s| s.style_scores.get(&book.id).copied());
-
-        let known_cell = if let Some(k) = known_p {
-            div()
-                .w(th.sz(w_known))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .pl(th.sz(14.0))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(gpui::rems(12.5 / 16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(th.text)
-                        .truncate()
-                        .child(format!("{k:.1}%")),
-                )
-                .child(progress_bar((k / 100.0) as f32, 4.0, th.blue, th.mauve, th))
-        } else {
-            div()
-                .w(th.sz(w_known))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .pl(th.sz(14.0))
-                .text_size(gpui::rems(12.5 / 16.0))
-                .text_color(th.muted)
-                .child("—")
-        };
-
         let mark_hover = if book.marked_read {
             with_alpha(th.green, 0.30)
         } else {
@@ -1693,104 +1590,86 @@ fn render_books_tab(
             }))
             .child(sel_box)
             .child(book_cell)
-            .when_some(row_guide(HistCol::Title), |r, g| r.child(g))
-            .child(
-                div()
-                    .w(th.sz(w_len))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .text_right()
-                    .text_size(gpui::rems(12.5 / 16.0))
-                    .text_color(th.subtext1)
-                    .truncate()
-                    .child(fmt_int(book.han_total)),
-            )
-            .when_some(row_guide(HistCol::Chars), |r, g| r.child(g));
-        if show_unique {
-            row = row
-                .child(
-                    div()
-                        .w(th.sz(w_uniq))
+            .when_some(row_guide(HistCol::Title), |r, g| r.child(g));
+        let cell_fg = |tone: Tone| match tone {
+            Tone::Normal => th.subtext1,
+            Tone::Muted => th.muted,
+            Tone::Good => th.green_ink,
+        };
+        for (ci, &(col, w, ty)) in specs.iter().enumerate() {
+            let cell_id = idx * 256 + ci;
+            let right = book_columns::right_aligned(col);
+            let cell: gpui::AnyElement = match col {
+                HistCol::Known => match ctx.known(book) {
+                    Some(k) => div()
+                        .w(th.sz(w))
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .text_right()
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .text_color(th.subtext1)
-                        .truncate()
-                        .child(fmt_int(book.words_unique)),
-                )
-                .when_some(row_guide(HistCol::Unique), |r, g| r.child(g));
-        }
-        if show_progress {
-            let completed = book.is_completed();
-            row = row
-                .child(
-                    div()
-                        .w(th.sz(w_prog))
+                        .pl(th.sz(14.0))
+                        .pr(th.sz(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(gpui::rems(12.5 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .truncate()
+                                .child(format!("{k:.1}%")),
+                        )
+                        .child(progress_bar((k / 100.0) as f32, 4.0, th.blue, th.mauve, th))
+                        .into_any_element(),
+                    None => div()
+                        .w(th.sz(w))
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .text_right()
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .text_color(if completed { th.green_ink } else { th.subtext1 })
-                        .truncate()
-                        .child(if completed {
-                            "100%".to_owned()
-                        } else if book.progress > 0.0 && book.progress < 0.01 {
-                            "<1%".to_owned()
-                        } else if book.progress > 0.0 {
-                            format!("{:.0}%", book.progress * 100.0)
-                        } else {
-                            "—".to_owned()
-                        }),
-                )
-                .when_some(row_guide(HistCol::Progress), |r, g| r.child(g));
-        }
-        if show_time_read {
-            row = row
-                .child(
-                    div()
-                        .w(th.sz(w_tread))
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .text_right()
-                        .text_size(gpui::rems(12.0 / 16.0))
+                        .pl(th.sz(14.0))
+                        .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.muted)
-                        .truncate()
-                        .child(if book.read_secs > 30.0 {
-                            fmt_duration(book.read_secs)
-                        } else {
-                            "—".to_owned()
-                        }),
-                )
-                .when_some(row_guide(HistCol::TimeRead), |r, g| r.child(g));
-        }
-        row = row
-            .child(known_cell)
-            .when_some(row_guide(HistCol::Known), |r, g| r.child(g))
-            .child(
-                div()
-                    .w(th.sz(w_diff))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .pl(th.sz(6.0))
-                    .flex()
-                    .items_center()
-                    .when_some(diff, |d, dval| d.child(difficulty_pill(dval, th))),
-            )
-            .when_some(row_guide(HistCol::Difficulty), |r, g| r.child(g));
-
-        if style_on {
-            row = row
-                .child(
+                        .child("—")
+                        .into_any_element(),
+                },
+                HistCol::Difficulty => {
+                    let diff = ctx.difficulty(book);
                     div()
-                        .id(("lib-style", idx))
-                        .w(th.sz(w_style))
+                        .id(("lib-diff", cell_id))
+                        .w(th.sz(w))
                         .flex_shrink_0()
                         .overflow_hidden()
+                        .pl(th.sz(14.0))
+                        .flex()
+                        .items_center()
+                        .when_some(diff, |d, dval| {
+                            d.tooltip(tip(
+                                format!("{} — {}", dval.label(), dval.description()),
+                                th.dark,
+                            ))
+                            .child(difficulty_pill(dval, th))
+                        })
+                        .when(diff.is_none(), |d| {
+                            d.text_size(gpui::rems(12.5 / 16.0))
+                                .text_color(th.muted)
+                                .child("—")
+                        })
+                        .into_any_element()
+                }
+                HistCol::Style => {
+                    let style_score = ctx.style(book);
+                    div()
+                        .id(("lib-style", cell_id))
+                        .w(th.sz(w))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .pl(th.sz(8.0))
                         .text_right()
                         .text_size(gpui::rems(12.5 / 16.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(th.subtext1)
+                        .text_color(if style_score.is_some() {
+                            th.subtext1
+                        } else {
+                            th.muted
+                        })
                         .truncate()
                         .tooltip(tip(
                             match style_score {
@@ -1805,104 +1684,130 @@ fn render_books_tab(
                             style_score
                                 .map(|s| format!("{s:.1}"))
                                 .unwrap_or_else(|| "—".to_owned()),
-                        ),
-                )
-                .when_some(row_guide(HistCol::Style), |r, g| r.child(g));
-        }
-
-        for (fi, f) in active_fields.iter().enumerate() {
-            let fid = f.id;
-            let bid = book.id.clone();
-            let val = app.store.columns.value(&book.id, fid).cloned();
-            let cell_id = idx * 64 + fi;
-            let is_editing = app
-                .lib_editing_cell
-                .as_ref()
-                .is_some_and(|(b, id)| b == &book.id && *id == fid);
-
-            let col_w = th.sz(custom_ws[fi]);
-            let cell: gpui::AnyElement = match f.ty {
-                FieldType::YesNo => {
-                    let yes = matches!(val, Some(ColValue::Yes(true)));
+                        )
+                        .into_any_element()
+                }
+                HistCol::Progress => {
+                    let completed = book.is_completed();
                     div()
-                        .id(("lib-cf-yn", cell_id))
-                        .w(col_w)
+                        .w(th.sz(w))
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .pl(th.sz(14.0))
-                        .pr(th.sz(6.0))
-                        .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let next = if yes { None } else { Some(ColValue::Yes(true)) };
-                            this.store.columns.set_value(&bid, fid, next);
-                            let _ = this.store.columns.save();
-                            cx.notify();
-                        }))
-                        .child(if yes {
-                            pill_badge("Yes", th.green, th.green_ink, th.dark)
+                        .pl(th.sz(8.0))
+                        .text_right()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(if completed {
+                            th.green_ink
+                        } else if book.progress > 0.0 {
+                            th.subtext1
                         } else {
-                            div()
-                                .text_size(gpui::rems(12.0 / 16.0))
-                                .text_color(th.muted)
-                                .child("—")
+                            th.muted
+                        })
+                        .truncate()
+                        .child(if completed {
+                            "100%".to_owned()
+                        } else if book.progress > 0.0 && book.progress < 0.01 {
+                            "<1%".to_owned()
+                        } else if book.progress > 0.0 {
+                            format!("{:.0}%", book.progress * 100.0)
+                        } else {
+                            "—".to_owned()
                         })
                         .into_any_element()
                 }
-                FieldType::Rating => {
-                    let stars = match val {
-                        Some(ColValue::Stars(s)) => s.min(5),
-                        _ => 0,
-                    };
-                    let txt = if stars == 0 {
-                        "☆☆☆☆☆".to_owned()
-                    } else {
-                        format!(
-                            "{}{}",
-                            "★".repeat(stars as usize),
-                            "☆".repeat((5 - stars) as usize)
-                        )
-                    };
-                    div()
-                        .id(("lib-cf-rat", cell_id))
-                        .w(col_w)
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .pl(th.sz(14.0))
-                        .pr(th.sz(6.0))
-                        .cursor(CursorStyle::PointingHand)
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .text_color(if stars > 0 { th.yellow_ink } else { th.muted })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let next = if stars >= 5 {
-                                None
-                            } else {
-                                Some(ColValue::Stars(stars + 1))
-                            };
-                            this.store.columns.set_value(&bid, fid, next);
-                            let _ = this.store.columns.save();
-                            cx.notify();
-                        }))
-                        .child(txt)
-                        .into_any_element()
-                }
-                FieldType::Text | FieldType::Number | FieldType::Date => {
-                    let display = match &val {
-                        Some(ColValue::Text(s)) if !s.is_empty() => s.clone(),
-                        Some(ColValue::Number(n)) => format!("{n}"),
-                        Some(ColValue::Date(d)) => {
-                            let (y, m, day) = rs::civil(i64::from(*d));
-                            format!("{y:04}-{m:02}-{day:02}")
+                HistCol::Field(fid) => {
+                    let fty = ty.unwrap_or(FieldType::Text);
+                    let bid = book.id.clone();
+                    let val = columns.value(&book.id, fid).cloned();
+                    let is_editing = app
+                        .lib_editing_cell
+                        .as_ref()
+                        .is_some_and(|(b, id)| b == &book.id && *id == fid);
+                    let col_w = th.sz(w);
+                    match fty {
+                        FieldType::YesNo => {
+                            let yes = matches!(val, Some(ColValue::Yes(true)));
+                            div()
+                                .id(("lib-cf-yn", cell_id))
+                                .w(col_w)
+                                .flex_shrink_0()
+                                .overflow_hidden()
+                                .pl(th.sz(14.0))
+                                .pr(th.sz(6.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let next = if yes { None } else { Some(ColValue::Yes(true)) };
+                                    this.store.columns.set_value(&bid, fid, next);
+                                    this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                    let _ = this.store.columns.save();
+                                    cx.notify();
+                                }))
+                                .child(if yes {
+                                    pill_badge("Yes", th.green, th.green_ink, th.dark)
+                                } else {
+                                    div()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .text_color(th.muted)
+                                        .child("—")
+                                })
+                                .into_any_element()
                         }
-                        _ => "—".to_owned(),
-                    };
-                    if is_editing {
-                        let ft = f.ty;
-                        let inp = app.lib_cell_input.update(cx, |i, cx| {
-                            i.render_with_theme(th, window, cx).into_any_element()
-                        });
-                        div()
+                        FieldType::Rating => {
+                            let stars = match val {
+                                Some(ColValue::Stars(s)) => s.min(5),
+                                _ => 0,
+                            };
+                            let txt = if stars == 0 {
+                                "☆☆☆☆☆".to_owned()
+                            } else {
+                                format!(
+                                    "{}{}",
+                                    "★".repeat(stars as usize),
+                                    "☆".repeat((5 - stars) as usize)
+                                )
+                            };
+                            div()
+                                .id(("lib-cf-rat", cell_id))
+                                .w(col_w)
+                                .flex_shrink_0()
+                                .overflow_hidden()
+                                .pl(th.sz(14.0))
+                                .pr(th.sz(6.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .text_color(if stars > 0 { th.yellow_ink } else { th.muted })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let next = if stars >= 5 {
+                                        None
+                                    } else {
+                                        Some(ColValue::Stars(stars + 1))
+                                    };
+                                    this.store.columns.set_value(&bid, fid, next);
+                                    this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                    let _ = this.store.columns.save();
+                                    cx.notify();
+                                }))
+                                .child(txt)
+                                .into_any_element()
+                        }
+                        FieldType::Text | FieldType::Number | FieldType::Date => {
+                            let display = match &val {
+                                Some(ColValue::Text(s)) if !s.is_empty() => s.clone(),
+                                Some(ColValue::Number(n)) => format!("{n}"),
+                                Some(ColValue::Date(d)) => {
+                                    let (y, m, day) = rs::civil(i64::from(*d));
+                                    format!("{y:04}-{m:02}-{day:02}")
+                                }
+                                _ => "—".to_owned(),
+                            };
+                            if is_editing {
+                                let ft = fty;
+                                let inp = app.lib_cell_input.update(cx, |i, cx| {
+                                    i.render_with_theme(th, window, cx).into_any_element()
+                                });
+                                div()
                             .id(("lib-cf-editing", cell_id))
                             .w(col_w)
                             .flex_shrink_0()
@@ -1970,60 +1875,68 @@ fn render_books_tab(
                                     .child("✓"),
                             )
                             .into_any_element()
-                    } else {
-                        let initial = if display == "—" {
-                            String::new()
-                        } else {
-                            display.clone()
-                        };
-                        div()
-                            .id(("lib-cf-edit", cell_id))
-                            .w(col_w)
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .pl(th.sz(14.0))
-                            .pr(th.sz(6.0))
-                            .py(th.sz(3.0))
-                            .rounded(px(5.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|s| s.bg(th.hover_fill))
-                            .text_size(gpui::rems(12.0 / 16.0))
-                            .text_color(if display == "—" {
-                                th.muted
                             } else {
-                                th.subtext1
-                            })
-                            .truncate()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.lib_editing_cell = Some((bid.clone(), fid));
-                                this.lib_cell_input
-                                    .update(cx, |i, _| i.value = initial.clone());
-                                cx.notify();
-                            }))
-                            .child(display)
-                            .into_any_element()
+                                let initial = if display == "—" {
+                                    String::new()
+                                } else {
+                                    display.clone()
+                                };
+                                div()
+                                    .id(("lib-cf-edit", cell_id))
+                                    .w(col_w)
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .pl(th.sz(14.0))
+                                    .pr(th.sz(6.0))
+                                    .py(th.sz(3.0))
+                                    .rounded(px(5.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|s| s.bg(th.hover_fill))
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .text_color(if display == "—" {
+                                        th.muted
+                                    } else {
+                                        th.subtext1
+                                    })
+                                    .truncate()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.lib_editing_cell = Some((bid.clone(), fid));
+                                        this.lib_cell_input
+                                            .update(cx, |i, _| i.value = initial.clone());
+                                        cx.notify();
+                                    }))
+                                    .child(display)
+                                    .into_any_element()
+                            }
+                        }
                     }
                 }
+                _ => {
+                    let c = ctx.cell(col, book);
+                    let mut d = div()
+                        .id(("lib-cell", cell_id))
+                        .w(th.sz(w))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .text_size(gpui::rems(12.5 / 16.0))
+                        .text_color(cell_fg(c.tone))
+                        .truncate();
+                    d = if right {
+                        d.pl(th.sz(8.0)).text_right()
+                    } else {
+                        d.pl(th.sz(14.0)).pr(th.sz(6.0))
+                    };
+                    if let Some(t) = c.tip {
+                        d = d.tooltip(tip(t, th.dark));
+                    }
+                    d.child(c.text).into_any_element()
+                }
             };
-            row = row
-                .child(cell)
-                .when_some(row_guide(HistCol::Field(fid)), |r, g| r.child(g));
+            row = row.child(cell).when_some(row_guide(col), |r, g| r.child(g));
         }
 
         row = row
-            .child(
-                div()
-                    .w(th.sz(w_est))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .text_right()
-                    .text_size(gpui::rems(12.5 / 16.0))
-                    .text_color(th.muted)
-                    .truncate()
-                    .child(fmt_duration(book.est_minutes_left * 60.0)),
-            )
-            .when_some(row_guide(HistCol::Time), |r, g| r.child(g))
             .child(
                 div()
                     .id(("lib-marked-cell", idx))
@@ -5188,6 +5101,7 @@ mod tests {
             marked_read_at,
             progress: 0.0,
             est_minutes_left: 0.0,
+            extra: Default::default(),
         }
     }
 

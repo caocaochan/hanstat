@@ -1757,6 +1757,14 @@ class ReaderNativeTest {
             assertEquals(listOf("渡船"), kept.words)
             assertEquals(20_000L, kept.started)
 
+            // 8b. A mark taken away on another device after it was made is dropped; an earlier one isn't.
+            val olderUnmark = LanSyncTombstones(unmarkedRead = mapOf(kept.bookId to kept.markedAt - 1000))
+            assertNull(store.pruneReadBooks({ olderUnmark.isReadUnmarked(it.bookId, it.markedAt) }, noAcross))
+            val laterUnmark = LanSyncTombstones(unmarkedRead = mapOf(kept.bookId to kept.markedAt + 500))
+            val pruned = store.pruneReadBooks({ laterUnmark.isReadUnmarked(it.bookId, it.markedAt) }, noAcross)!!
+            assertTrue(pruned.readBooks.none { it.bookId == kept.bookId })
+            assertTrue(store.load().readBooks.none { it.bookId == kept.bookId })
+
             // 9. Lookups merge per word: max count, earliest first, latest last; a repeat changes nothing.
             val lookupDb = "lan-lookups-test.db"
             val lookupStats = ReadingStatsStore(baseContext, lookupDb)
@@ -4805,6 +4813,7 @@ class ReaderNativeTest {
             bookResets = mapOf(bookB to 20_000L),
             statsResetAt = 15_000L,
             deletedSavedItems = mapOf(bookB to mapOf("bm-1" to 25_000L)),
+            unmarkedRead = mapOf(bookA to 10_500L),
         )
         val state = DeviceCloudState(
             deviceId = "android-test",
@@ -4832,6 +4841,18 @@ class ReaderNativeTest {
         assertEquals(5_000L, parsedState.books[bookB]?.addedAt)
         assertEquals(30_000L, parsedState.books[bookB]?.place?.updatedAt)
         assertEquals(30_000L, parsedState.books[bookB]?.savedItems?.single()?.updatedAt)
+
+        // 1b. Read-mark tombstones: a mark made before the unmarking (compared in whole seconds, as
+        // marks travel) is dropped; a new mark is dated after it; merging is LWW.
+        assertTrue(tomb.isReadUnmarked(bookA, 10_000L))
+        assertTrue(tomb.isReadUnmarked(bookA, 10_999L))
+        assertFalse(tomb.isReadUnmarked(bookA, 11_000L))
+        assertFalse(tomb.isReadUnmarked(bookB, 0L))
+        assertEquals(11_000L, tomb.readMarkAtMs(bookA, 10_200L))
+        assertEquals(10_200L, tomb.readMarkAtMs(bookB, 10_200L))
+        val laterUnmark = LanSyncTombstones(unmarkedRead = mapOf(bookA to 40_000L, "not-a-hash" to 1L))
+        assertEquals(mapOf(bookA to 40_000L), tomb.mergedWith(laterUnmark).unmarkedRead)
+        assertEquals(mapOf(bookA to 40_000L), laterUnmark.copy(unmarkedRead = mapOf(bookA to 40_000L)).mergedWith(tomb).unmarkedRead)
 
         // 2. Book deletion & local ignore suppression vs re-import resurrection.
         val localTomb = LocalSyncTombstones(

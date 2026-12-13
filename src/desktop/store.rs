@@ -189,6 +189,34 @@ pub struct BookRow {
     pub marked_read_at: Option<u64>,
     pub progress: f32,
     pub est_minutes_left: f64,
+    /// Figures only the Library's optional columns show.
+    pub extra: BookRowExtra,
+}
+
+/// A book's figures for the Library's optional columns.
+#[derive(Clone, Debug, Default)]
+pub struct BookRowExtra {
+    pub sections_included: usize,
+    pub sections_total: usize,
+    /// Share of the unique characters known at the last analysis.
+    pub unique_chars_known_pct: Option<f64>,
+    /// The whole book at the reader speed, in minutes.
+    pub est_minutes_total: f64,
+    /// Reading in the reader, with listening folded in when it counts.
+    pub time_read_secs: f64,
+    pub chars_read: u64,
+    pub listen_secs: f64,
+    /// Characters per minute, once there is enough reading.
+    pub speed: Option<f64>,
+    pub sessions: usize,
+    pub days_read: usize,
+    /// Unix times.
+    pub first_read: Option<u64>,
+    pub finished_at: Option<u64>,
+    /// Local day numbers.
+    pub last_read_day: Option<i32>,
+    /// The day it was finished, as given when marked read (else the day of the mark).
+    pub read_day: Option<i32>,
 }
 
 impl BookRow {
@@ -590,14 +618,19 @@ impl YeduStore {
         let left_out: HashSet<String> = plan_settings.left_out.iter().cloned().collect();
 
         let now = now_unix();
-        let (summary, book_stats_map, places_map) = rs::with(|st| {
+        let (summary, book_stats_map, places_map, tracker) = rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
             let sum = st.summary(today);
-            (sum, st.books.clone(), st.places.clone())
+            (
+                sum,
+                st.books.clone(),
+                st.places.clone(),
+                st.settings.clone(),
+            )
         });
 
-        let marked_read_map: HashMap<&str, u64> =
-            known.read.iter().map(|r| (r.id.as_str(), r.read)).collect();
+        let marked_read_map: HashMap<&str, &known::ReadBook> =
+            known.read.iter().map(|r| (r.id.as_str(), r)).collect();
         let mut books = Vec::new();
         for entry in history.entries.iter().chain(history.korean.iter()) {
             let bs = book_stats_map.get(&entry.id);
@@ -608,6 +641,7 @@ impl YeduStore {
                 place,
                 marked_read_map.get(entry.id.as_str()).copied(),
                 &settings,
+                &tracker,
             ));
         }
 
@@ -647,38 +681,20 @@ impl YeduStore {
 
     pub fn refresh_reading_summary(&mut self) {
         let now = now_unix();
-        let (summary, book_stats_map, places_map) = rs::with(|st| {
+        let (summary, book_stats_map, places_map, tracker) = rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
-            (st.summary(today), st.books.clone(), st.places.clone())
+            (
+                st.summary(today),
+                st.books.clone(),
+                st.places.clone(),
+                st.settings.clone(),
+            )
         });
         self.summary = summary;
         for row in &mut self.books {
             let bs = book_stats_map.get(&row.id);
             let place = places_map.get(&row.id);
-            let totals = bs.map(|b| b.totals()).unwrap_or_default();
-            row.read_secs = totals.read_secs;
-            row.read_chars = totals.read_chars;
-            row.last_read = bs
-                .and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read))
-                .max(place.map(|p| p.saved));
-            row.finished = bs.is_some_and(|b| b.finished.is_some());
-            let total_chars = bs
-                .map(|b| b.han_total)
-                .filter(|&n| n > 0)
-                .unwrap_or(row.han_total);
-            let completed = row.is_completed();
-            let counted_chars = totals.read_chars.saturating_add(totals.listen_chars);
-            row.progress = compute_book_progress(
-                completed,
-                place.and_then(|p| p.progress),
-                counted_chars,
-                total_chars,
-            );
-            let cpm = self
-                .settings
-                .effective_cpm(row.korean, rs::measured_now_of(row.korean));
-            let rem_chars = (total_chars as f64 * (1.0 - row.progress as f64)).max(0.0);
-            row.est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
+            apply_reading(row, bs, place, &self.settings, &tracker);
         }
     }
 
@@ -687,17 +703,18 @@ impl YeduStore {
     pub fn rebuild_books_from_history(&mut self) {
         self.books_rev = self.books_rev.wrapping_add(1);
         let now = now_unix();
-        let (summary, book_stats_map, places_map) = rs::with(|st| {
+        let (summary, book_stats_map, places_map, tracker) = rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
-            (st.summary(today), st.books.clone(), st.places.clone())
+            (
+                st.summary(today),
+                st.books.clone(),
+                st.places.clone(),
+                st.settings.clone(),
+            )
         });
         self.summary = summary;
-        let marked_read_map: HashMap<&str, u64> = self
-            .known
-            .read
-            .iter()
-            .map(|r| (r.id.as_str(), r.read))
-            .collect();
+        let marked_read_map: HashMap<&str, &known::ReadBook> =
+            self.known.read.iter().map(|r| (r.id.as_str(), r)).collect();
         let mut books = Vec::new();
         for entry in self
             .history
@@ -713,6 +730,7 @@ impl YeduStore {
                 place,
                 marked_read_map.get(entry.id.as_str()).copied(),
                 &self.settings,
+                &tracker,
             ));
         }
         self.books = books;
@@ -896,13 +914,23 @@ impl YeduStore {
         percent: u8,
         min_count: u32,
     ) -> Result<(), String> {
+        use hanstat::android_lan_core::tombstones::{LocalSyncTombstones, now_unix_ms};
         let mut next = self.known.clone();
         let now = now_unix();
+        let mut tombstones = LocalSyncTombstones::load();
+        let mut tombstones_dirty = false;
         for id in ids {
             let Some((started, finished)) = dates else {
-                next.unset_read(id);
+                // Remembered for sync, so a device that still has the mark (or
+                // has the book no longer in its Library) doesn't bring it back.
+                if next.unset_read(id) {
+                    tombstones.record_read_unmarked(id, now_unix_ms());
+                    tombstones_dirty = true;
+                }
                 continue;
             };
+            // After any earlier unmarking, so sync keeps this mark.
+            let now = tombstones.synced.read_mark_secs(id, now);
             if let Some(record) = next.read.iter_mut().find(|r| r.id == *id) {
                 record.started = started;
                 record.finished = Some(finished);
@@ -940,11 +968,17 @@ impl YeduStore {
             });
         }
         next.save()?;
+        if tombstones_dirty {
+            tombstones.save()?;
+        }
         self.known = next;
+        let day_start = rs::with(|st| st.settings.day_start_hour);
         for book in &mut self.books {
             if ids.contains(&book.id) {
-                book.marked_read_at = self.known.read_book(&book.id).map(|m| m.read);
+                let mark = self.known.read_book(&book.id);
+                book.marked_read_at = mark.map(|m| m.read);
                 book.marked_read = book.marked_read_at.is_some();
+                book.extra.read_day = mark.map(|m| mark_day(m, day_start));
             }
         }
         self.books_rev = self.books_rev.wrapping_add(1);
@@ -1086,38 +1120,18 @@ fn build_book_row(
     e: &Entry,
     bs: Option<&rs::BookStats>,
     place: Option<&rs::LeftAt>,
-    marked_read_at: Option<u64>,
+    mark: Option<&known::ReadBook>,
     settings: &Settings,
+    tracker: &rs::TrackerSettings,
 ) -> BookRow {
+    let marked_read_at = mark.map(|m| m.read);
     let marked_read = marked_read_at.is_some();
     let korean = e.stats.language.is_korean();
     let known = e.stats.known.as_ref();
     let known_pct = known.map(|k| k.running_words);
     let difficulty = known.map(|k| k.difficulty());
-    let totals = bs.map(|b| b.totals()).unwrap_or_default();
-    let read_secs = totals.read_secs;
-    let read_chars = totals.read_chars;
-    let last_read = bs
-        .and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read))
-        .max(place.map(|p| p.saved));
-    let finished = bs.is_some_and(|b| b.finished.is_some());
-    let completed = finished || marked_read;
-    let total_chars = bs
-        .map(|b| b.han_total)
-        .filter(|&n| n > 0)
-        .unwrap_or(e.stats.han_total);
-    let counted_chars = totals.read_chars.saturating_add(totals.listen_chars);
-    let progress = compute_book_progress(
-        completed,
-        place.and_then(|p| p.progress),
-        counted_chars,
-        total_chars,
-    );
-    let cpm = settings.effective_cpm(korean, rs::measured_now_of(korean));
-    let rem_chars = (total_chars as f64 * (1.0 - progress as f64)).max(0.0);
-    let est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
 
-    BookRow {
+    let mut row = BookRow {
         id: e.id.clone(),
         title: e.title.clone(),
         path: e.path.clone(),
@@ -1135,15 +1149,81 @@ fn build_book_row(
         unknown_words: known.map(|k| k.unknown_words),
         difficulty,
         analysed: e.analysed,
-        last_read,
-        read_secs,
-        read_chars,
-        finished,
+        last_read: None,
+        read_secs: 0.0,
+        read_chars: 0,
+        finished: false,
         marked_read,
         marked_read_at,
-        progress,
-        est_minutes_left,
-    }
+        progress: 0.0,
+        est_minutes_left: 0.0,
+        extra: BookRowExtra {
+            sections_included: e.stats.sections_included,
+            sections_total: e.stats.sections_total,
+            unique_chars_known_pct: known.map(|k| k.unique_chars),
+            read_day: mark.map(|m| mark_day(m, tracker.day_start_hour)),
+            ..BookRowExtra::default()
+        },
+    };
+    apply_reading(&mut row, bs, place, settings, tracker);
+    row
+}
+
+/// The day a marked-read book counts as finished: the one given by hand,
+/// else the day it was marked.
+fn mark_day(m: &known::ReadBook, day_start_hour: u32) -> i32 {
+    m.finished
+        .unwrap_or_else(|| rs::local_day(m.read as f64, day_start_hour))
+}
+
+/// Fill in a row's reading figures from the reading stats.
+fn apply_reading(
+    row: &mut BookRow,
+    bs: Option<&rs::BookStats>,
+    place: Option<&rs::LeftAt>,
+    settings: &Settings,
+    tracker: &rs::TrackerSettings,
+) {
+    let totals = bs.map(|b| b.totals()).unwrap_or_default();
+    row.read_secs = totals.read_secs;
+    row.read_chars = totals.read_chars;
+    row.last_read = bs
+        .and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read))
+        .max(place.map(|p| p.saved));
+    row.finished = bs.is_some_and(|b| b.finished.is_some());
+    let completed = row.is_completed();
+    let total_chars = bs
+        .map(|b| b.han_total)
+        .filter(|&n| n > 0)
+        .unwrap_or(row.han_total);
+    let counted_chars = totals.read_chars.saturating_add(totals.listen_chars);
+    row.progress = compute_book_progress(
+        completed,
+        place.and_then(|p| p.progress),
+        counted_chars,
+        total_chars,
+    );
+    let cpm = settings.effective_cpm(row.korean, rs::measured_now_of(row.korean));
+    let rem_chars = (total_chars as f64 * (1.0 - row.progress as f64)).max(0.0);
+    row.est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
+
+    let counted = tracker.goal_day(&totals);
+    let x = &mut row.extra;
+    x.est_minutes_total = total_chars as f64 / cpm;
+    x.time_read_secs = counted.read_secs;
+    x.chars_read = counted.read_chars;
+    x.listen_secs = totals.listen_secs;
+    x.speed = bs.and_then(|b| b.speed(tracker.speed_audio));
+    x.sessions = bs.map_or(0, |b| b.sessions.len());
+    x.days_read = bs.map_or(0, |b| {
+        b.days
+            .values()
+            .filter(|d| !tracker.goal_day(d).is_empty())
+            .count()
+    });
+    x.first_read = bs.and_then(|b| b.first_read);
+    x.finished_at = bs.and_then(|b| b.finished);
+    x.last_read_day = bs.and_then(|b| b.days.keys().next_back().copied());
 }
 
 /// Load an EPUB or TXT book off the UI thread in a single pass (`Epub::open_bounded`

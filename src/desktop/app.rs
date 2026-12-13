@@ -81,18 +81,10 @@ pub enum LibraryTab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibrarySort {
+    /// Most recently analysed.
     Recent,
-    Title,
-    Length,
-    UniqueWords,
-    Progress,
-    TimeRead,
-    Known,
-    Difficulty,
-    Style,
-    EstTime,
-    MarkedRead,
-    Custom(u32),
+    /// By a column of the Books table.
+    Col(HistCol),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4449,6 +4441,9 @@ impl YeduApp {
             merge_vocabulary_config(&mut self.store.known, vcfg);
             known_dirty = true;
         }
+        // Saved by the sync just before; read marks taken away anywhere stay away.
+        let sync_tombstones = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+        let unmarked = |id: &str| sync_tombstones.synced.unmarked_read.contains_key(id);
         let now_secs = crate::store::now_unix();
         for (id, meta) in outcome.applied_shelf {
             if let Some(mut entry) = self.store.history.find(&id).cloned() {
@@ -4463,7 +4458,7 @@ impl YeduApp {
                     let _ = self.store.history.record(entry.clone(), false);
                 }
                 if let Some(read) = meta.read {
-                    if read && self.store.known.read_book(&id).is_none() {
+                    if read && self.store.known.read_book(&id).is_none() && !unmarked(&id) {
                         self.store.known.set_read(hanstat::known::ReadBook {
                             id: id.clone(),
                             korean: entry.stats.language.is_korean(),
@@ -4479,6 +4474,7 @@ impl YeduApp {
                 }
             } else if let Some(true) = meta.read
                 && self.store.known.read_book(&id).is_none()
+                && !unmarked(&id)
             {
                 self.store.known.set_read(hanstat::known::ReadBook {
                     id: id.clone(),
@@ -4490,6 +4486,9 @@ impl YeduApp {
                 });
                 known_dirty = true;
             }
+        }
+        if sync_tombstones.prune_unmarked_read(&mut self.store.known) {
+            known_dirty = true;
         }
         if known_dirty {
             let _ = self.store.known.save();

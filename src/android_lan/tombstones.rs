@@ -195,6 +195,33 @@ impl LocalSyncTombstones {
         *entry = (*entry).max(now_ms);
     }
 
+    /// Record a book's read mark taken away, so a synced device that still has the
+    /// mark can't bring it back (in Library or not).
+    pub fn record_read_unmarked(&mut self, book_id: &str, now_ms: u64) {
+        if !lan::is_book_id(book_id) || now_ms == 0 {
+            return;
+        }
+        let entry = self
+            .synced
+            .unmarked_read
+            .entry(book_id.to_owned())
+            .or_insert(0);
+        *entry = (*entry).max(now_ms);
+    }
+
+    /// Drop the read marks in `known` taken away later on some device. True if
+    /// any was dropped.
+    pub fn prune_unmarked_read(&self, known: &mut crate::known::Settings) -> bool {
+        if self.synced.unmarked_read.is_empty() {
+            return false;
+        }
+        let n = known.read.len();
+        known
+            .read
+            .retain(|b| !self.synced.is_read_unmarked(&b.id, b.read));
+        known.read.len() != n
+    }
+
     /// Whether auto-sync should skip downloading `book_id` with the given remote `added_at`.
     pub fn is_auto_download_suppressed(&self, book_id: &str, remote_added_at: u64) -> bool {
         self.ignored_books.contains(book_id)
@@ -269,6 +296,45 @@ mod tests {
         assert!(a.synced.is_saved_item_deleted(&book, "bm-1", 0));
         assert!(a.synced.is_saved_item_deleted(&book, "bm-1", 4_000));
         assert!(!a.synced.is_saved_item_deleted(&book, "bm-1", 4_001));
+    }
+
+    #[test]
+    fn unmarked_read_drops_older_marks_and_a_later_mark_wins() {
+        let book = id('d');
+        let mark = |read: u64| crate::known::ReadBook {
+            id: book.clone(),
+            title: "Gone from the Library".into(),
+            read,
+            ..Default::default()
+        };
+        // Marked at 10 s, unmarked at 10.5 s (same second) on another device.
+        let mut phone = LocalSyncTombstones::default();
+        phone.record_read_unmarked(&book, 10_500);
+        let mut desktop = LocalSyncTombstones::default();
+        assert!(desktop.merge_remote(&phone.synced));
+        assert!(
+            !desktop.merge_remote(&phone.synced),
+            "merging again changes nothing"
+        );
+
+        let mut known = crate::known::Settings::default();
+        known.set_read(mark(10));
+        assert!(desktop.prune_unmarked_read(&mut known));
+        assert!(known.read.is_empty());
+        assert!(!desktop.prune_unmarked_read(&mut known));
+
+        // Marking it again, even within the same second, survives the tombstone.
+        let again = desktop.synced.read_mark_secs(&book, 10);
+        assert_eq!(again, 11);
+        known.set_read(mark(again));
+        assert!(!desktop.prune_unmarked_read(&mut known));
+        assert_eq!(known.read.len(), 1);
+        assert_eq!(desktop.synced.read_mark_secs(&id('e'), 10), 10);
+
+        // Invalid ids are never recorded.
+        desktop.record_read_unmarked("not-a-hash", 1);
+        assert!(!desktop.synced.unmarked_read.contains_key("not-a-hash"));
+        assert!(lan::validate_tombstones(&desktop.synced).is_ok());
     }
 
     #[test]

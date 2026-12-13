@@ -389,6 +389,37 @@ internal fun VocabularyScreen(
                             AnalysisSearch("Search learned words or books", query, { query = it })
                         }
                     }
+                    if (readBooksInLang.isNotEmpty()) {
+                        item(key = "readbooks-header") {
+                            Text(
+                                "Books marked read (${readBooksInLang.size})",
+                                color = p.muted,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                        // Every mark, also of books no longer in the library, so it can still be taken back.
+                        val inLibrary = offlineLibrary.books.mapTo(hashSetOf()) { it.id }
+                        items(readBooksInLang, key = { "readbook/${it.bookId}" }) { rb ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(rb.title.ifBlank { "Untitled book" }, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        buildString {
+                                            if (rb.noWords) append("No words counted")
+                                            else append("${rb.percent}% of words appearing ≥${rb.minCount}× · ${formatCount(rb.words.size)} words learned")
+                                            if (rb.bookId !in inLibrary) append(" · Not in library")
+                                        },
+                                        color = p.muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                TextButton(onClick = { offlineLibrary.unmarkReadBook(rb.bookId, rb.korean) }) {
+                                    Text("Unmark")
+                                }
+                            }
+                            HorizontalDivider(color = p.border)
+                        }
+                    }
                     if (learnedRows.isEmpty()) {
                         item(key = "learned-empty") {
                             Text(

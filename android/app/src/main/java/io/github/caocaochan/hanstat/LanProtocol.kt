@@ -418,10 +418,16 @@ internal data class LanSyncTombstones(
     val statsResetAt: Long = 0L,
     val deletedSavedItems: Map<String, Map<String, Long>> = emptyMap(),
     val deletedVoices: Map<String, Long> = emptyMap(),
+    /**
+     * Book SHA-256 ID -> Unix ms when its read mark was taken away (desktop `unmarked_read`). A read
+     * mark made at or before it is dropped wherever it is met, even for a book no longer in any
+     * library; a later mark wins again.
+     */
+    val unmarkedRead: Map<String, Long> = emptyMap(),
 ) {
     val isEmpty: Boolean
         get() = deletedBooks.isEmpty() && bookResets.isEmpty() && statsResetAt == 0L &&
-            deletedSavedItems.isEmpty() && deletedVoices.isEmpty()
+            deletedSavedItems.isEmpty() && deletedVoices.isEmpty() && unmarkedRead.isEmpty()
 
     fun mergedWith(other: LanSyncTombstones): LanSyncTombstones {
         if (other.isEmpty) return this
@@ -455,13 +461,35 @@ internal data class LanSyncTombstones(
                 nextVoices[id] = maxOf(nextVoices[id] ?: 0L, ts)
             }
         }
+        val nextUnmarked = unmarkedRead.toMutableMap()
+        for ((id, ts) in other.unmarkedRead) {
+            if (Digest.matches(id) && ts > 0L) {
+                nextUnmarked[id] = maxOf(nextUnmarked[id] ?: 0L, ts)
+            }
+        }
         return LanSyncTombstones(
             deletedBooks = nextDelBooks,
             bookResets = nextResets,
             statsResetAt = nextStatsReset,
             deletedSavedItems = nextSaved.mapValues { it.value.toMap() },
             deletedVoices = nextVoices,
+            unmarkedRead = nextUnmarked,
         )
+    }
+
+    /**
+     * Whether a read mark of [bookId] made at [markedAtMs] was taken away afterwards. Compared in
+     * whole seconds, as the mark travels (desktop `is_read_unmarked`).
+     */
+    fun isReadUnmarked(bookId: String, markedAtMs: Long): Boolean {
+        val ts = unmarkedRead[bookId] ?: return false
+        return ts > (markedAtMs / 1000) * 1000
+    }
+
+    /** When to date a new read mark of [bookId] made at [nowMs], so that it outlives any earlier unmarking. */
+    fun readMarkAtMs(bookId: String, nowMs: Long): Long {
+        val ts = unmarkedRead[bookId]?.takeIf { it > 0L } ?: return nowMs
+        return maxOf(nowMs, (ts / 1000 + 1) * 1000)
     }
 
     fun sessionCutoffMs(bookId: String): Long = maxOf(statsResetAt, bookResets[bookId] ?: 0L)
@@ -504,6 +532,11 @@ internal data class LanSyncTombstones(
         if (deletedVoices.isNotEmpty()) {
             put("deleted_voices", JSONObject().apply {
                 deletedVoices.forEach { (id, ts) -> if (ts > 0L) put(id, ts) }
+            })
+        }
+        if (unmarkedRead.isNotEmpty()) {
+            put("unmarked_read", JSONObject().apply {
+                unmarkedRead.forEach { (id, ts) -> if (ts > 0L) put(id, ts) }
             })
         }
     }
@@ -931,7 +964,18 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
             if (ts > 0L) deletedVoices[id] = ts
         }
     }
-    return LanSyncTombstones(deletedBooks, bookResets, statsResetAt, deletedSaved, deletedVoices)
+    val unmarkedRead = LinkedHashMap<String, Long>()
+    optJSONObject("unmarked_read")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            if (unmarkedRead.size >= MaxLanTombstones) throw IOException("Too many read-mark tombstones.")
+            val id = keys.next()
+            if (!Digest.matches(id)) throw IOException("Invalid read-mark tombstone.")
+            val ts = obj.optLong(id, 0L)
+            if (ts > 0L) unmarkedRead[id] = ts
+        }
+    }
+    return LanSyncTombstones(deletedBooks, bookResets, statsResetAt, deletedSaved, deletedVoices, unmarkedRead)
 }
 
 internal fun JSONObject.offers(): List<LanOffer> {

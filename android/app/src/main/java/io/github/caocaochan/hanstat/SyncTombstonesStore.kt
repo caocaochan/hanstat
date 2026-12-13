@@ -137,6 +137,18 @@ internal class SyncTombstonesStore(context: Context) {
         next
     }
 
+    /** A book's read mark taken away, so a synced device that still has it can't bring it back. */
+    fun recordReadUnmarked(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
+        synchronized(storeLock) {
+            if (!isBookDigest(bookId) || nowMs <= 0L) return loadUnlocked()
+            val cur = loadUnlocked()
+            val nextUnmarked = cur.synced.unmarkedRead.toMutableMap()
+            nextUnmarked[bookId] = maxOf(nextUnmarked[bookId] ?: 0L, nowMs)
+            val next = cur.copy(synced = cur.synced.copy(unmarkedRead = nextUnmarked))
+            saveUnlocked(next)
+            next
+        }
+
     fun mergeRemote(incoming: LanSyncTombstones): TombstoneMergeResult = synchronized(storeLock) {
         val prev = loadUnlocked()
         if (incoming.isEmpty) return TombstoneMergeResult(prev, prev, false)

@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.13.02] - 2026-12-13
+
+### Added
+
+- **Desktop library columns.** Open **Library → Books → Columns** to show, hide or reorder columns. Compare books by time left, characters read, listening time, reading sessions, days read, date read or unique unknown words per 1,000 characters. Click a heading to sort.
+- **Books marked read on Android.** Open **Vocabulary → Words → Learned** to see which books contributed words and how many each contributed. Choose **Unmark** to remove a read mark even after the book has left your library.
+
+### Fixed
+
+- **Read marks across devices.** Sync now remembers when you unmark a book so an older copy on another device cannot restore the mark. You can still mark the book as read again. Update both devices to use this fix.
+
 ## [2026.12.13.01] - 2026-12-13
 
 ### Added

@@ -47,6 +47,13 @@ pub enum HistCol {
     LastRead,
     Finished,
     Series,
+    TimeLeft,
+    ReadChars,
+    Listened,
+    Sessions,
+    DaysRead,
+    DateRead,
+    UnknownDensity,
     /// The user's own column of this id.
     Field(u32),
 }
@@ -65,19 +72,26 @@ pub const DEFAULTS: [HistCol; 9] = [
 ];
 
 /// The stat columns, in the Add menu's order.
-pub const STATS: [HistCol; 15] = [
+pub const STATS: [HistCol; 22] = [
     HistCol::Progress,
+    HistCol::TimeLeft,
     HistCol::Series,
     HistCol::UniqueChars,
     HistCol::Words98,
     HistCol::KnownUnique,
     HistCol::Unknown,
+    HistCol::UnknownDensity,
     HistCol::KnownChars,
     HistCol::TimeRead,
+    HistCol::ReadChars,
+    HistCol::Listened,
     HistCol::Speed,
+    HistCol::Sessions,
+    HistCol::DaysRead,
     HistCol::FirstRead,
     HistCol::LastRead,
     HistCol::Finished,
+    HistCol::DateRead,
     HistCol::Segmenter,
     HistCol::Format,
     HistCol::Sections,
@@ -141,7 +155,7 @@ impl HistCol {
         match self {
             Title | Series => FilterKind::Text,
             Language | Difficulty | Segmenter | Format => FilterKind::Choice,
-            Analysed | Read | FirstRead | LastRead | Finished => FilterKind::Age,
+            Analysed | Read | FirstRead | LastRead | Finished | DateRead => FilterKind::Age,
             Field(id) => match field_type(fields, id) {
                 Some(FieldType::Text) | None => FilterKind::Text,
                 Some(FieldType::YesNo) => FilterKind::Choice,
@@ -624,6 +638,52 @@ impl Columns {
         }
     }
 
+    /// Show or hide any movable column: a stat column is added or removed,
+    /// a default or user column is ticked. A column being shown goes to the
+    /// end, so it turns up as the table's last movable column.
+    pub fn set_shown(&mut self, c: HistCol, shown: bool) {
+        match c {
+            HistCol::Title | HistCol::Read => {}
+            HistCol::Field(id) if self.field(id).is_none() => {}
+            c if shown => {
+                if self.is_shown(c) {
+                    return;
+                }
+                self.order.retain(|(o, _)| *o != c);
+                self.order.push((c, true));
+            }
+            c if c.is_stat() => self.remove_stat(c),
+            c => {
+                if let Some((_, s)) = self.order.iter_mut().find(|(o, _)| *o == c) {
+                    *s = false;
+                }
+            }
+        }
+    }
+
+    /// Swap a shown column with the shown column before it (`left`) or
+    /// after it; hidden columns between them keep their places.
+    pub fn move_shown(&mut self, c: HistCol, left: bool) -> bool {
+        let Some(i) = self.order.iter().position(|(o, s)| *o == c && *s) else {
+            return false;
+        };
+        let j = if left {
+            self.order[..i].iter().rposition(|(_, s)| *s)
+        } else {
+            self.order[i + 1..]
+                .iter()
+                .position(|(_, s)| *s)
+                .map(|k| i + 1 + k)
+        };
+        match j {
+            Some(j) => {
+                self.order.swap(i, j);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A new user column, shown, at the end; its id.
     pub fn add_field(&mut self, name: &str, ty: FieldType) -> u32 {
         let id = self.next_id;
@@ -897,6 +957,13 @@ pub fn name(c: HistCol) -> &'static str {
         LastRead => "Last read",
         Finished => "Finished",
         Series => "Series",
+        TimeLeft => "Time left",
+        ReadChars => "Characters read",
+        Listened => "Time listened",
+        Sessions => "Reading sessions",
+        DaysRead => "Days read",
+        DateRead => "Date read",
+        UnknownDensity => "Unknown words per 1,000 characters",
         Field(_) => "",
     }
 }
@@ -920,7 +987,7 @@ pub fn hover(c: HistCol) -> &'static str {
             "How hard the prose is when you know its words, rated by a local model. The percentage compares it with the Library's rated books (50% is their median). The label is the model's own judgment."
         }
         Time => {
-            "Estimated reading time at your measured reader speed or the default speed in Settings"
+            "Estimated time to read the whole book at your measured reader speed or the default speed in Settings"
         }
         Analysed => "When the book was last analysed",
         Read => {
@@ -949,7 +1016,20 @@ pub fn hover(c: HistCol) -> &'static str {
         LastRead => "The last day the book was read in the reader",
         Finished => "When the book was finished in the reader",
         Series => {
-            "The series and volume: from the book's metadata (as calibre writes it) or else its title, when another book of the Library is in it"
+            "The series and volume, from the title, when another book of the Library is in the same series"
+        }
+        TimeLeft => {
+            "Estimated time to finish the book from where you are, at your measured reader speed or the default speed in Settings"
+        }
+        ReadChars => "Characters read in the reader, including listening when it counts as reading",
+        Listened => "Time spent listening to the book with read aloud",
+        Sessions => "How many reading sessions the book has had in the reader",
+        DaysRead => "How many different days the book was read in the reader",
+        DateRead => {
+            "When you finished the book, as given when marking it read (or the day it was marked)"
+        }
+        UnknownDensity => {
+            "Unknown unique words for every 1,000 characters of the book: how often a new word turns up. Your setting for words that appear only once applies."
         }
         Field(_) => "",
     }
@@ -1237,6 +1317,39 @@ mod tests {
         let mut want: Vec<(HistCol, bool)> = DEFAULTS.iter().map(|d| (*d, true)).collect();
         want.push((HistCol::Field(id), false));
         assert_eq!(c.order, want);
+    }
+
+    #[test]
+    fn set_shown_and_move_shown() {
+        let mut c = Columns::default();
+        let id = c.add_field("Author", FieldType::Text);
+        // Hiding a default keeps its place; showing it again moves it to the end.
+        c.set_shown(HistCol::Language, false);
+        assert!(!c.is_shown(HistCol::Language));
+        assert!(c.order.contains(&(HistCol::Language, false)));
+        c.set_shown(HistCol::Language, true);
+        assert_eq!(c.order.last(), Some(&(HistCol::Language, true)));
+        // A stat column is added at the end and removed when hidden.
+        c.set_shown(HistCol::Speed, true);
+        assert_eq!(c.order.last(), Some(&(HistCol::Speed, true)));
+        c.set_shown(HistCol::Speed, false);
+        assert!(!c.order.iter().any(|(o, _)| *o == HistCol::Speed));
+        // User columns are ticked; unknown ones and the pinned ones ignored.
+        c.set_shown(HistCol::Field(id), false);
+        assert!(c.order.contains(&(HistCol::Field(id), false)));
+        c.set_shown(HistCol::Field(99), true);
+        c.set_shown(HistCol::Title, false);
+        assert!(!c.order.iter().any(|(o, _)| *o == HistCol::Field(99)));
+        // Moving skips hidden columns.
+        c.set_shown(HistCol::Words, false);
+        let shown: Vec<HistCol> = c.shown().collect();
+        assert_eq!(&shown[..2], &[HistCol::Chars, HistCol::Unique]);
+        assert!(c.move_shown(HistCol::Unique, true));
+        let shown: Vec<HistCol> = c.shown().collect();
+        assert_eq!(&shown[..2], &[HistCol::Unique, HistCol::Chars]);
+        assert!(!c.move_shown(HistCol::Unique, true));
+        let last = *c.shown().collect::<Vec<_>>().last().unwrap();
+        assert!(!c.move_shown(last, false));
     }
 
     #[test]

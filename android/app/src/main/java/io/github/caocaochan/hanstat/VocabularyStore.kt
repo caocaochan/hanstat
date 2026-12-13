@@ -355,6 +355,30 @@ internal class VocabularyStore(context: Context) {
     }
 
     /**
+     * Drops the read books [superseded] picks (read marks taken away on another device, see
+     * [LanSyncTombstones.isReadUnmarked]); [across] recomputes the across-books words of each language
+     * that lost one. Returns null when nothing was dropped.
+     */
+    fun pruneReadBooks(
+        superseded: (ReadBookRecord) -> Boolean,
+        across: (List<ReadBookRecord>, Boolean, VocabularyState) -> List<String>,
+    ): VocabularyState? = synchronized(lock) {
+        val cur = load()
+        val dropped = cur.readBooks.filter(superseded)
+        if (dropped.isEmpty()) return null
+        val books = cur.readBooks - dropped.toSet()
+        var updated = cur.copy(readBooks = books)
+        if (dropped.any { !it.korean }) {
+            updated = updated.copy(acrossZh = across(books.filter { !it.korean }, false, updated).distinct())
+        }
+        if (dropped.any { it.korean }) {
+            updated = updated.copy(acrossKo = across(books.filter { it.korean }, true, updated).distinct())
+        }
+        save(updated)
+        updated
+    }
+
+    /**
      * Read books and taken-back words from another device (desktop `lan::ReadBookSync::merge`): a book
      * not here is added; for one marked on both the later mark wins, keeping the other's reading dates
      * if it has none. Taken-back words are a union. [across] recomputes the across-books words for the

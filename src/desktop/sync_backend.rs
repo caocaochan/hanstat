@@ -1177,7 +1177,12 @@ fn apply_lan_transfer(
                 }
             }
             if let Some(read) = meta.read {
-                if read && store.known.read_book(&id).is_none() {
+                // Shelf marks carry no time: one taken away anywhere stays away
+                // (a later mark arrives with its time in the vocabulary).
+                if read
+                    && store.known.read_book(&id).is_none()
+                    && !tombstones.synced.unmarked_read.contains_key(&id)
+                {
                     store.known.set_read(hanstat::known::ReadBook {
                         id: id.clone(),
                         korean: entry.stats.language.is_korean(),
@@ -1195,6 +1200,7 @@ fn apply_lan_transfer(
             }
         } else if let Some(true) = meta.read
             && store.known.read_book(&id).is_none()
+            && !tombstones.synced.unmarked_read.contains_key(&id)
         {
             // Newly uploaded book awaiting background analysis: still record its read state now.
             store.known.set_read(hanstat::known::ReadBook {
@@ -1286,6 +1292,10 @@ fn apply_lan_transfer(
         desktop.settings.vocabulary = true;
     }
 
+    // Read marks taken away on any device stay away, whichever source brought them.
+    if tombstones.prune_unmarked_read(&mut store.known) {
+        known_dirty = true;
+    }
     if known_dirty {
         let _ = store.known.save();
         out.need_recompute = true;
@@ -2709,6 +2719,11 @@ pub fn sync_dropbox_now_blocking(
     for remote in &remotes {
         tombstones.merge_remote(&remote.tombstones);
     }
+    // Read marks taken away on any device (the window drops them from its own
+    // copy when it applies this outcome).
+    if tombstones.prune_unmarked_read(&mut input.known) {
+        outcome.need_recompute = true;
+    }
 
     // Apply incoming book resets & global reading-stats reset before merging remote sessions/places.
     let mut stats_pruned = false;
@@ -3077,6 +3092,7 @@ pub fn sync_dropbox_now_blocking(
             && let Some(ref vcfg) = rset.vocabulary
         {
             merge_vocabulary_config(&mut input.known, vcfg);
+            tombstones.prune_unmarked_read(&mut input.known);
             let lookups: Vec<_> = vcfg
                 .lookups
                 .iter()
