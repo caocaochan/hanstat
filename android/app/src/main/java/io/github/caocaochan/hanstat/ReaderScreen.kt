@@ -400,21 +400,22 @@ internal fun ReaderScreen(
     var searchHitIndex by rememberSaveable { mutableIntStateOf(-1) }
     val goalSound = remember(context) { GoalSound(context) }
     DisposableEffect(goalSound) { onDispose { goalSound.stop() } }
-    // Daily goal met while reading (once per day and goal; supports time and/or character goals + listening).
+    // Celebrate once per day and goal when every enabled target has been reached.
     var goalSeen by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var glowStart by remember { mutableStateOf<Long?>(null) }
     var mascotCheerVisible by remember { mutableStateOf(false) }
     val effTodaySecs = todaySummary.effectiveSeconds(trackerSettings.goalListening)
     val effTodayChars = todaySummary.effectiveChars(trackerSettings.goalListening)
+    val goalProgress = dailyGoalProgress(
+        effTodaySecs, effTodayChars, trackerSettings.dailyGoalMinutes, trackerSettings.dailyGoalChars,
+    )
     LaunchedEffect(effTodaySecs, effTodayChars, trackerSettings.dailyGoalMinutes, trackerSettings.dailyGoalChars, trackerSettings.dayStartHour) {
         val goalMinutes = trackerSettings.dailyGoalMinutes
         val goalChars = trackerSettings.dailyGoalChars
         if (goalMinutes <= 0 && goalChars <= 0) return@LaunchedEffect
         val day = localReadingDayEpoch(trackerSettings.dayStartHour)
         val key = "$day|$goalMinutes|$goalChars"
-        val timeMet = goalMinutes > 0 && effTodaySecs >= goalMinutes * 60
-        val charsMet = goalChars > 0 && effTodayChars >= goalChars
-        val met = timeMet || charsMet
+        val met = goalProgress >= 1f
         val was = goalSeen?.takeIf { it.first == key }?.second
         if (was == false && met) {
             android.widget.Toast.makeText(context, "Daily reading goal met", android.widget.Toast.LENGTH_SHORT).show()
@@ -1838,15 +1839,8 @@ internal fun ReaderScreen(
                         onOpenSession = { panel = ReaderPanel.Session },
                     )
                     if (bottomBarSettings.goalBar && (trackerSettings.dailyGoalMinutes > 0 || trackerSettings.dailyGoalChars > 0)) {
-                        val timeGoalProg = if (trackerSettings.dailyGoalMinutes > 0) {
-                            (effTodaySecs.toFloat() / (trackerSettings.dailyGoalMinutes * 60f)).coerceIn(0f, 1f)
-                        } else 0f
-                        val charGoalProg = if (trackerSettings.dailyGoalChars > 0) {
-                            (effTodayChars.toFloat() / trackerSettings.dailyGoalChars.toFloat()).coerceIn(0f, 1f)
-                        } else 0f
-                        val goalFrac = maxOf(timeGoalProg, charGoalProg)
                         Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
-                            Box(Modifier.fillMaxWidth(goalFrac).height(2.dp).background(p.teal))
+                            Box(Modifier.fillMaxWidth(goalProgress).height(2.dp).background(p.teal))
                         }
                     }
                 }

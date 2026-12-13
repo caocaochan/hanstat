@@ -42,6 +42,7 @@ pub fn render_modal_overlay(
             crate::views::vocab_modal::render_vocab_modal(app, &th, window, cx)
         }
         ActiveModal::GoalEditor => render_goal_modal(app, &th, cx),
+        ActiveModal::BookReport => crate::views::extra_modals::render_report_modal(app, &th, cx),
         ActiveModal::QuoteCard => {
             crate::views::extra_modals::render_quote_modal(app, &th, window, cx)
         }
@@ -56,6 +57,7 @@ pub fn render_modal_overlay(
         ActiveModal::VoiceDesigner => {
             crate::views::extra_modals::render_voice_designer_modal(app, &th, window, cx)
         }
+        ActiveModal::ReadingDates => render_reading_dates(app, &th, window, cx),
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
         #[cfg(feature = "lastingtales")]
         ActiveModal::LastingTales => {
@@ -82,6 +84,7 @@ pub fn render_modal_overlay(
                 this.active_modal = None;
                 this.reset_stats_armed = false;
                 this.reset_book_confirm = None;
+                this.reading_dates = None;
                 this.capturing_shortcut = None;
                 this.chinese_ui_font_dropdown_open = false;
                 this.anki_marker_picker_idx = None;
@@ -102,6 +105,84 @@ pub fn render_modal_overlay(
                     ),
             ),
     )
+}
+
+pub(crate) fn parse_reading_dates(
+    start: &str,
+    end: &str,
+    today: i32,
+) -> Result<(Option<i32>, i32), String> {
+    let parse = |s: &str| {
+        let d = s
+            .trim()
+            .parse::<jiff::civil::Date>()
+            .map_err(|_| "Enter a valid date in YYYY-MM-DD format.")?;
+        let day = rs::days_from_civil(d.year() as i64, d.month() as i64, d.day() as i64) as i32;
+        if d.year() < 1900 || day > today || rs::date(day) != s.trim() {
+            return Err("Use YYYY-MM-DD between 1900-01-01 and the current reading day.");
+        }
+        Ok(day)
+    };
+    let end = parse(end)?;
+    let start = (!start.trim().is_empty())
+        .then(|| parse(start))
+        .transpose()?;
+    if start.is_some_and(|d| d > end) {
+        return Err("The start date must be on or before the finish date.".into());
+    }
+    Ok((start, end))
+}
+
+fn render_reading_dates(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let Some(form) = &app.reading_dates else {
+        return div();
+    };
+    let heading = if form.editing {
+        "Edit reading dates"
+    } else {
+        "Mark as read"
+    };
+    div().w(th.sz(460.0)).max_w_full().p(px(22.0)).rounded(px(14.0)).bg(th.base)
+        .border_1().border_color(th.hairline).shadow(th.popover_shadow())
+        .flex().flex_col().gap(px(14.0)).text_color(th.text)
+        .child(div().text_size(th.sz(17.0)).font_weight(FontWeight::SEMIBOLD).child(heading))
+        .child(div().truncate().child(form.title.clone()))
+        .child(div().flex().gap(px(12.0))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.0))
+                .child("Started (optional)").child(text_input(&form.start,th,window,cx)))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.0))
+                .child("Finished").child(text_input(&form.end,th,window,cx))))
+        .child(div().text_size(th.sz(13.0)).text_color(th.subtext1)
+            .child("Use YYYY-MM-DD. Untracked characters are spread across these dates. Leave Started blank to count them on the finish date."))
+        .when_some(form.error.clone(),|d,e| d.child(div().text_color(th.red_ink).child(e)))
+        .child(div().flex().flex_wrap().gap(px(8.0)).justify_end()
+            .when(form.editing,|d| d.child(button("dates-unmark","Unmark read",None,ButtonVariant::Danger,false,th)
+                .on_click(cx.listener(|this,_,_,cx|this.save_reading_dates(true,cx)))))
+            .child(button("dates-cancel","Cancel",None,ButtonVariant::Ghost,false,th)
+                .on_click(cx.listener(|this,_,_,cx|{this.active_modal=None;this.reading_dates=None;cx.notify();})))
+            .child(button("dates-save",if form.editing {"Save"} else {"Mark read"},None,ButtonVariant::Primary,false,th)
+                .on_click(cx.listener(|this,_,_,cx|this.save_reading_dates(false,cx)))))
+}
+
+#[test]
+fn validate_reading_dates() {
+    let today = rs::days_from_civil(2024, 3, 1) as i32;
+    assert_eq!(
+        parse_reading_dates("2024-02-29", "2024-03-01", today),
+        Ok((Some(today - 1), today))
+    );
+    assert_eq!(
+        parse_reading_dates("", "2024-03-01", today),
+        Ok((None, today))
+    );
+    assert!(parse_reading_dates("2023-02-29", "2024-03-01", today).is_err());
+    assert!(parse_reading_dates("2024-03-01", "2024-02-29", today).is_err());
+    assert!(parse_reading_dates("", "2024-03-02", today).is_err());
 }
 
 fn render_reset_book_confirm_modal(
@@ -172,6 +253,13 @@ fn render_reset_book_confirm_modal(
             info.title
         )
     };
+    let body = if app.store.known.read_book(&info.id).is_some() {
+        format!(
+            "{body} The read mark stays. Unmark the book separately to remove its backfilled characters."
+        )
+    } else {
+        body
+    };
     let sync_note = match (info.in_library, app.is_sync_active()) {
         (true, true) => {
             if info.from_stats_delete {
@@ -182,7 +270,7 @@ fn render_reset_book_confirm_modal(
         }
         (true, false) => "The book stays in your Library.",
         (false, true) => "This will also remove its reading stats on synced devices.",
-        (false, false) => "This permanently removes it from your reading history.",
+        (false, false) => "This permanently removes the reader sessions.",
     };
 
     div()

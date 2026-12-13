@@ -354,10 +354,14 @@ internal fun CollectionPreview(
     val analyzing = offlineLibrary.analysisProgress
     var showTopUnknown by rememberSaveable(group) { mutableStateOf(false) }
     var showAllLengths by rememberSaveable(group) { mutableStateOf(false) }
-    val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, isKorean) {
+    val dayStartHour = offlineLibrary.trackerSettings.dayStartHour
+    val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, isKorean, dayStartHour) {
         offlineLibrary.vocabulary.readBooks
             .filter { it.korean == isKorean }
-            .sortedByDescending { it.finished ?: it.started ?: (it.markedAt / 86_400_000L) }
+            .map { b ->
+                if (b.finished == null && b.markedAt > 0L) b.copy(finished = localReadingDayEpoch(dayStartHour, b.markedAt)) else b
+            }
+            .sortedByDescending { it.finished ?: it.started }
     }
     val booksById = remember(books) { books.associateBy { it.id } }
 

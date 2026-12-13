@@ -283,6 +283,16 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    fun updateReadingDates(record: ReadBookRecord): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val next = cur.copy(readBooks = cur.readBooks.map {
+            if (it.bookId == record.bookId) it.copy(started = record.started, finished = record.finished,
+                markedAt = record.markedAt, han = record.han) else it
+        })
+        save(next)
+        next
+    }
+
     fun recordReadBook(
         record: ReadBookRecord,
         acrossWords: List<String>,

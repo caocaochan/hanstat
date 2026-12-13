@@ -371,24 +371,14 @@ fn render_hero_card(
                                     )
                                     .tooltip(tip(
                                         if is_marked {
-                                            "Unmark as read — removes words learned from this book"
+                                            "Edit reading dates or unmark as read"
                                         } else {
                                             "Mark as read — adds this book's frequent words to your known vocabulary"
                                         },
                                         th.dark,
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some((t, st)) = this.toggle_book_read(&book_id_mark) {
-                                            this.trigger_library_recompute(cx);
-                                            this.push_toast(
-                                                if st {
-                                                    format!("Marked “{t}” read")
-                                                } else {
-                                                    format!("Unmarked “{t}”")
-                                                },
-                                                cx,
-                                            );
-                                        }
+                                        this.edit_reading_dates(&book_id_mark, cx);
                                     })),
                                 )
                                 .child(
@@ -958,10 +948,19 @@ fn render_recent_shelf(
 }
 
 fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let totals = app.store.summary.totals;
-    let total_time = fmt_duration(totals.read_secs + totals.listen_secs);
-    let total_chars = fmt_int(totals.read_chars + totals.listen_chars);
-    let finished = app.store.summary.books_finished;
+    let activity = super::library::reading_activity(app);
+    let summary = &activity.summary;
+    let totals = summary.totals;
+    let counted = summary.goal_day(&totals);
+    let total_time = fmt_duration(counted.read_secs);
+    let total_chars = fmt_int(counted.read_chars);
+    let finished = summary.books_finished;
+    let heatmap = crate::store::build_heatmap_range(
+        summary,
+        &activity.day_books,
+        summary.today - 251,
+        summary.today + 1,
+    );
     let known_n = fmt_int(app.store.known_words_total as u64);
 
     let kpi = |id: &'static str,
@@ -1046,7 +1045,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 )
                 .child(activity_heatmap_interactive(
                     "home-hm",
-                    &app.store.heatmap_days,
+                    &heatmap,
                     12.0,
                     3.5,
                     th,
@@ -1062,7 +1061,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 .flex_col()
                 .justify_between()
                 .gap(px(12.0))
-                .child(kicker("LIFETIME TOTALS", th.subtext1))
+                .child(kicker(if app.library_korean { "LIFETIME TOTALS · KOREAN" } else { "LIFETIME TOTALS · CHINESE" }, th.subtext1))
                 .child(
                     div()
                         .flex()
@@ -1079,7 +1078,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                         fmt_duration(totals.read_secs),
                                         fmt_duration(totals.listen_secs)
                                     ),
-                                    format!("{} active days recorded", app.store.summary.days_read),
+                                    format!("{} active days recorded", summary.days_read),
                                 ],
                                 "Click to open Reading Activity stats",
                             )
@@ -1094,7 +1093,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         .child(
                             kpi(
                                 "tot-chars",
-                                "Characters",
+                                if app.library_korean { "Syllables" } else { "Characters" },
                                 total_chars,
                                 th.mauve_ink,
                                 vec![format!(
@@ -1123,7 +1122,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                 "Books finished",
                                 finished.to_string(),
                                 th.green_ink,
-                                vec![format!("Out of {} books in your Library", app.store.books.len())],
+                                vec![format!("Out of {} books with activity", summary.books.len())],
                                 "Click to open Library",
                             )
                             .on_click(cx.listener(|this, _, _, cx| {

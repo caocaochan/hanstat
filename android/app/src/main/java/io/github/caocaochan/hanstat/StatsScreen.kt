@@ -53,7 +53,8 @@ internal fun StatsScreen(
                 onOpenBookInReaderById = { id ->
                     books.firstOrNull { it.id == id }?.let { onOpenReader(it); true } ?: false
                 },
-                readBooks = offlineLibrary.vocabulary.readBooks,
+                dayStartHour = offlineLibrary.trackerSettings.dayStartHour,
+                readBooks = offlineLibrary.readBooksWithLengths(),
                 charGoal = offlineLibrary.trackerSettings.dailyGoalChars,
                 goalListening = offlineLibrary.trackerSettings.goalListening,
                 speedAudio = offlineLibrary.trackerSettings.speedAudio,

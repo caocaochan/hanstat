@@ -3,7 +3,6 @@
 //!    `Vertical 640×1024`) styled in any of the 11 Reader Themes.
 //! 2. Book Analysis Summary Reports (implemented in `crate::book_report_export`).
 
-pub use crate::book_report_export::{BookReportData, save_book_report_png};
 use crate::theme::ReaderTheme;
 use ab_glyph::{Font, FontArc, FontRef, GlyphId, PxScale, ScaleFont};
 use gpui::RenderImage;

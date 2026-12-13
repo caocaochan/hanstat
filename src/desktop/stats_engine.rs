@@ -532,7 +532,9 @@ pub fn compute_library_stats_and_plan(
 
         let targets = [0.80_f64, 0.90, 0.95, 0.98];
         let mut acc: u64 = 0;
-        let denom = total_running.max(1) as f64;
+        // The frequency list includes names. The running-known percentage
+        // excludes them, so its denominator would let the curve exceed 100%.
+        let denom = by_freq.iter().map(|(_, _, n)| n).sum::<u64>().max(1) as f64;
         let total_distinct = by_freq.len().max(1);
         let step = (total_distinct / 36).max(1);
         stats.coverage_curve.push((0.0, 0.0));
@@ -565,7 +567,14 @@ pub fn compute_library_stats_and_plan(
             };
             buckets[bi] += 1;
         }
-        let labels = ["1 book", "2 books", "3 books", "4–5", "6–10", "11+"];
+        let labels = [
+            "1 book",
+            "2 books",
+            "3 books",
+            "4–5 books",
+            "6–10 books",
+            "11+ books",
+        ];
         stats.spread_bars = labels
             .iter()
             .zip(buckets)

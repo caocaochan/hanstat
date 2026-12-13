@@ -1310,7 +1310,7 @@ fn civil_to_day(y: i32, m: i32, d: i32) -> i32 {
     (era * 146_097 + doe as i64 - 719_468) as i32
 }
 
-/// Pack book spans `start_day..=end_day` into up to 6 non-overlapping rows for the
+/// Pack inclusive book spans into non-overlapping rows for the
 /// bottom "Books" timeline strip (matching pre-GPUI `charts::span_rows`).
 fn pack_span_rows(books: &[RunningTotalBook]) -> Vec<Vec<usize>> {
     let mut order: Vec<usize> = (0..books.len()).collect();
@@ -1321,22 +1321,34 @@ fn pack_span_rows(books: &[RunningTotalBook]) -> Vec<Vec<usize>> {
     for idx in order {
         let s = books[idx].start_day;
         let e = books[idx].end_day;
-        // Allow 1-day touch when one book starts on the day the previous finished.
-        if let Some(r) = row_ends.iter().position(|&end| s >= end) {
+        if let Some(r) = row_ends.iter().position(|&end| s > end) {
             rows[r].push(idx);
             row_ends[r] = e;
-        } else if rows.len() < 6 {
+        } else {
             rows.push(vec![idx]);
             row_ends.push(e);
-        } else {
-            // Overflow into the row with the earliest end day.
-            if let Some((r, _)) = row_ends.iter().enumerate().min_by_key(|&(_, &end)| end) {
-                rows[r].push(idx);
-                row_ends[r] = row_ends[r].max(e);
-            }
         }
     }
     rows
+}
+
+#[test]
+fn shared_finish_day_requires_a_separate_timeline_row() {
+    let book = |start_day, end_day| RunningTotalBook {
+        start_day,
+        end_day,
+        id: String::new(),
+        title: String::new(),
+        label: String::new(),
+        half_day: start_day,
+        chars_in_period: 1,
+        hover_lines: vec![],
+        clickable: false,
+    };
+    assert_eq!(
+        pack_span_rows(&[book(1, 3), book(3, 3), book(4, 5)]),
+        vec![vec![0, 2], vec![1]]
+    );
 }
 
 /// Full-width "Characters read over time" graph ported from pre-GPUI `charts::running_total`:

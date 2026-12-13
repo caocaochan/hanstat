@@ -274,6 +274,19 @@ private fun YeduApp(
     LaunchedEffect(offlineLibrary.lastingTales.openSettingsTick) {
         if (offlineLibrary.lastingTales.openSettingsTick > 0) detail = DetailScreen.LastingTales
     }
+    var marking by remember { mutableStateOf<List<ImportedBook>>(emptyList()) }
+    if (marking.isNotEmpty()) {
+        QuickReadDialog(
+            title = marking.singleOrNull()?.title ?: "Apply the same dates to ${marking.size} books",
+            today = localReadingDayEpoch(offlineLibrary.trackerSettings.dayStartHour),
+            loadStart = { marking.singleOrNull()?.let { offlineLibrary.loadBookTotals(it.id).firstDayEpoch } },
+            onMark = { start, end ->
+                val prefs = offlineLibrary.shelfPrefs
+                marking.forEach { offlineLibrary.markBookRead(it, prefs.readPercent, prefs.readMinCount, start, end) }
+            },
+            dismiss = { marking = emptyList() },
+        )
+    }
     var lastingTalesModal by remember { mutableStateOf<LastingTalesModalTarget?>(null) }
     // Release builds look for a newer GitHub release once per start and ask.
     val appContext = androidx.compose.ui.platform.LocalContext.current
@@ -521,13 +534,7 @@ private fun YeduApp(
                     isBookRead = imported?.read ?: false,
                     onMarkBookRead = imported?.let { target ->
                         {
-                            offlineLibrary.markBookRead(
-                                target,
-                                offlineLibrary.shelfPrefs.readPercent,
-                                offlineLibrary.shelfPrefs.readMinCount,
-                                null,
-                                null,
-                            )
+                            marking = listOf(target)
                         }
                     },
                     lastingTalesSummary = imported?.let { offlineLibrary.lastingTales.bookSummary(it.id) },
@@ -667,6 +674,7 @@ private fun YeduApp(
                                         onAnalysis = { detail = DetailScreen.Analysis },
                                         onRead = { openReader(selectedBook) },
                                         onOptions = { editingBook = selectedBook.id },
+                                        dayStartHour = offlineLibrary.trackerSettings.dayStartHour,
                                         existingReadRecord = imported?.let { book ->
                                             offlineLibrary.vocabulary.readBooks.firstOrNull { it.bookId == book.id }
                                         },
@@ -859,6 +867,7 @@ private fun YeduApp(
                                             { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
                                             trackerSettings = offlineLibrary.trackerSettings,
                                             allTimeTotals = offlineLibrary.allTimeTotals,
+                                            readBooks = offlineLibrary.readBooksWithLengths(),
                                             places = offlineLibrary.places,
                                             hiddenRecentIds = offlineLibrary.hiddenRecentIds,
                                             shelfSummaries = offlineLibrary.shelfSummaries,
@@ -868,13 +877,7 @@ private fun YeduApp(
                                             loadCombinedDailyTotals = offlineLibrary::loadCombinedDailyTotals,
                                             onToggleRead = { book ->
                                                 if (book.read) offlineLibrary.unmarkBookRead(book)
-                                                else offlineLibrary.markBookRead(
-                                                    book,
-                                                    offlineLibrary.shelfPrefs.readPercent,
-                                                    offlineLibrary.shelfPrefs.readMinCount,
-                                                    null,
-                                                    null,
-                                                )
+                                                else marking = listOf(book)
                                             },
                                             onHideRecent = offlineLibrary::hideFromRecent,
                                             onResetBookData = offlineLibrary::resetBookReadingData,
@@ -906,19 +909,8 @@ private fun YeduApp(
                                             onBook = openBook,
                                             onImport = pickBook,
                                             onBulkMarkRead = { targets, markRead ->
-                                                targets.forEach { book ->
-                                                    if (markRead) {
-                                                        offlineLibrary.markBookRead(
-                                                            book,
-                                                            offlineLibrary.shelfPrefs.readPercent,
-                                                            offlineLibrary.shelfPrefs.readMinCount,
-                                                            null,
-                                                            null,
-                                                        )
-                                                    } else {
-                                                        offlineLibrary.unmarkBookRead(book)
-                                                    }
-                                                }
+                                                if (markRead) marking = targets
+                                                else targets.forEach(offlineLibrary::unmarkBookRead)
                                             },
                                             onBulkResetStats = offlineLibrary::resetBooksReadingData,
                                             onBulkDelete = offlineLibrary::deleteBooksWithUndo,

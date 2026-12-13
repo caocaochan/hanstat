@@ -1,4 +1,5 @@
 //! Additional studio modals:
+//! - Book analysis PNG export (general or personal, with live preview)
 //! - Quote Card PNG Export (live offscreen preview + 11 themes + 3 aspects)
 //! - Android LAN QR Pairing & Dropbox Cloud Sync
 //! - Online Catalogues (DuChinese, JJWXC, Slow Chinese, Duru) & `.hbook` Audio Packages
@@ -20,6 +21,196 @@ use gpui::{
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::collections::HashSet;
+
+pub fn render_report_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    use crate::book_report_export::{PRINT_SCALE, THEMES, WIDTH};
+    let Some(dialog) = &app.report_dialog else {
+        return div();
+    };
+    let personal = dialog.personal;
+    let ready = dialog.preview.is_some();
+    let mut preview = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(th.mantle)
+        .p(th.sz(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(th.subtext1);
+    if let Some(image) = &dialog.preview {
+        preview = preview.child(
+            img(image.clone())
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain),
+        );
+    } else if let Some(error) = dialog.error() {
+        preview = preview.child(
+            div()
+                .text_color(th.red_ink)
+                .child(format!("Couldn’t prepare the report. {error}")),
+        );
+    } else {
+        preview = preview.child(if personal {
+            "Preparing personal report…"
+        } else {
+            "Preparing book statistics…"
+        });
+    }
+    let mut editions = segmented_track(th);
+    for (mode, label) in [(false, "General"), (true, "Personal")] {
+        editions = editions.child(
+            segmented_item(("report-mode", mode as usize), label, personal == mode, th)
+                .flex_1()
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(dialog) = &mut app.report_dialog
+                        && dialog.personal != mode
+                    {
+                        dialog.personal = mode;
+                        app.refresh_report_preview(cx);
+                    }
+                })),
+        );
+    }
+    let mut themes = div().flex().flex_col().gap(th.sz(7.));
+    for (i, id) in THEMES.into_iter().enumerate() {
+        let t = crate::theme::reader_theme_by_id(id);
+        let selected = dialog.theme == id;
+        let mut row = div()
+            .id(("report-color", i))
+            .w_full()
+            .h(th.sz(44.))
+            .flex_none()
+            .rounded(th.sz(9.))
+            .bg(t.page())
+            .border_2()
+            .border_color(if selected { t.accent() } else { th.hairline })
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |el| el.border_color(t.accent()))
+            .flex()
+            .items_center()
+            .gap(th.sz(7.))
+            .px(th.sz(13.))
+            .text_color(t.ink())
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(t.name.trim_start_matches("Catppuccin ")),
+            );
+        if selected {
+            row = row.child(icon(Icon::Check, 15., false, t.ink()));
+        }
+        for color in [t.accent, t.cyan, t.orange, t.red] {
+            row = row.child(div().size(th.sz(11.)).rounded_full().bg(gpui::rgb(color)));
+        }
+        themes = themes.child(row.on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(dialog) = &mut app.report_dialog
+                && dialog.theme != id
+            {
+                dialog.theme = id;
+                app.refresh_report_preview(cx);
+            }
+        })));
+    }
+    let info = if personal {
+        "Includes your reading speed and estimated time. When available, it also shows your vocabulary sources, coverage, difficulty and unknown words."
+    } else {
+        "Book statistics for the selected sections. Excludes reading speed, time estimates and vocabulary data. Counts can differ because personal dictionaries are ignored."
+    };
+    let dimensions = dialog.data().map_or_else(String::new, |data| {
+        format!(
+            "{} × {} px",
+            WIDTH * PRINT_SCALE,
+            data.height() * PRINT_SCALE
+        )
+    });
+    let controls = div()
+        .w(th.sz(328.))
+        .max_w(gpui::relative(0.52))
+        .h_full()
+        .flex_none()
+        .border_l_1()
+        .border_color(th.hairline)
+        .flex()
+        .flex_col()
+        .text_size(gpui::rems(13. / 16.))
+        .text_color(th.subtext1)
+        .child(
+            div()
+                .id("report-options")
+                .min_h_0()
+                .flex_1()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(th.sz(12.))
+                        .p(th.sz(22.))
+                        .child(kicker("REPORT", th.muted))
+                        .child(editions)
+                        .child(div().line_height(th.sz(19.)).child(info))
+                        .child(
+                            div()
+                                .mt(th.sz(8.))
+                                .child(kicker("CATPPUCCIN THEME", th.muted)),
+                        )
+                        .child(themes),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(th.hairline)
+                .p(th.sz(18.))
+                .flex()
+                .flex_col()
+                .gap(th.sz(10.))
+                .items_center()
+                .child(dimensions)
+                .child(
+                    button(
+                        "report-save",
+                        if personal {
+                            "Save personal PNG…"
+                        } else {
+                            "Save general PNG…"
+                        },
+                        Some(Icon::Download),
+                        ButtonVariant::Primary,
+                        !ready,
+                        th,
+                    )
+                    .w_full()
+                    .on_click(cx.listener(|app, _, _, cx| app.save_book_report_png(cx))),
+                ),
+        );
+    div()
+        .w(th.sz(934.))
+        .max_w_full()
+        .h(th.sz(746.))
+        .max_h_full()
+        .rounded(px(16.))
+        .bg(th.base)
+        .border_1()
+        .border_color(th.hairline)
+        .shadow(th.popover_shadow())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(modal_header("Export report PNG", th, cx).flex_none())
+        .child(
+            div()
+                .min_h_0()
+                .flex_1()
+                .flex()
+                .child(preview)
+                .child(controls),
+        )
+}
 
 /// Live Quote Card PNG Export modal (Horizontal & Vertical `vertical-rl`, editable metadata, built-in & custom themes).
 pub fn render_quote_modal(

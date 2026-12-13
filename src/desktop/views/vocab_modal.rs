@@ -350,7 +350,7 @@ fn render_overview(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yed
                         .id(("ov-rb-del", i))
                         .cursor(CursorStyle::PointingHand)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_book_read(&rid);
+                            this.unmark_book_read(&rid);
                             this.trigger_library_recompute(cx);
                         }))
                         .child(icon(Icon::X, 11.0, false, th.muted)),
@@ -1821,7 +1821,7 @@ fn render_learned(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yedu
                         .px(px(8.0))
                         .text_size(th.sz(11.5))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_book_read(&rid);
+                            this.unmark_book_read(&rid);
                             this.trigger_library_recompute(cx);
                         })),
                     ),

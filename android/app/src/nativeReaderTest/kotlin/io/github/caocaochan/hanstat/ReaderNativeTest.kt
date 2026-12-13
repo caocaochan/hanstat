@@ -68,6 +68,45 @@ class ReaderNativeTest {
     private val cacheDir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
 
     @Test
+    fun readingDatesBackfillAndTimedTotals() {
+        val today = localReadingDayEpoch(4)
+        val day = today - 4
+        val mark = ReadBookRecord("a", "Book", false, 1, 50, emptyList(), System.currentTimeMillis(), han = 101)
+        val timed = mapOf(day to DailyReading(day, 120, 30,
+            books = listOf(BookDayReading("a", "Book", 120, 30, 60, 10)), listenSeconds = 60, listenChars = 10))
+        val legacy = withDatedBooks(timed, listOf(mark))
+        assertEquals(71, legacy.getValue(today).manualChars)
+        val dated = mark.copy(started = day, finished = day + 2)
+        val joined = withDatedBooks(timed, listOf(dated, dated))
+        assertEquals(101, joined.values.sumOf { it.chars })
+        assertEquals(24, joined.getValue(day).manualChars)
+        assertEquals(23, joined.getValue(day + 2).chars)
+        assertEquals(120, joined.values.sumOf { it.seconds })
+        assertFalse(dailyGoalMet(joined[day], 0, 40))
+        val listened = withDatedBooks(timed, listOf(dated), goalListening = true)
+        assertEquals(101, listened.values.sumOf { it.chars + it.listenChars })
+        assertEquals(timed, withDatedBooks(timed, listOf(dated.copy(han = 20))))
+        assertTrue(validReadingDates(null, today, today))
+        assertFalse(validReadingDates(today, day, today))
+        assertFalse(validReadingDates(null, today + 1, today))
+
+        val root = File(cacheDir, "reading-dates-${UUID.randomUUID()}").apply { mkdirs() }
+        val isolated = object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
+            override fun getFilesDir(): File = root
+        }
+        try {
+            val store = VocabularyStore(isolated)
+            store.recordReadBook(mark.copy(words = listOf("花园")), listOf("渡口"))
+            store.updateReadingDates(dated)
+            val saved = VocabularyStore(isolated).load()
+            assertEquals(dated.copy(words = listOf("花园")), saved.readBooks.single())
+            assertEquals(listOf("渡口"), saved.acrossZh)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun epubPositionsRoundTripFromSharedChapterTree() {
         val file = File.createTempFile("reader-position-", ".epub", cacheDir)
         try {
@@ -3065,6 +3104,24 @@ class ReaderNativeTest {
         } finally {
             epubFile.delete()
         }
+    }
+
+    @Test
+    fun dailyGoalRequiresEveryEnabledTarget() {
+        val day = DailyReading(dayEpoch = 20_000L, seconds = 1800, chars = 5000)
+        assertTrue(dailyGoalMet(day, 30, 5000))
+        assertTrue(dailyGoalMet(day.copy(seconds = 2100, chars = 6000), 30, 5000))
+        assertFalse(dailyGoalMet(day.copy(chars = 4999), 30, 5000))
+        assertFalse(dailyGoalMet(day.copy(seconds = 1799), 30, 5000))
+        assertFalse(dailyGoalMet(day.copy(seconds = 1200, chars = 3000), 30, 5000))
+        assertEquals(0.6f, dailyGoalProgress(2100, 3000, 30, 5000), 0.0001f)
+        assertEquals(2f / 3f, dailyGoalProgress(1200, 6000, 30, 5000), 0.0001f)
+        assertEquals(1f, dailyGoalProgress(2100, 6000, 30, 5000), 0f)
+
+        val listening = day.copy(seconds = 1500, chars = 4500, listenSeconds = 300, listenChars = 500)
+        assertFalse(dailyGoalMet(listening, 30, 5000))
+        assertTrue(dailyGoalMet(listening, 30, 5000, goalListening = true))
+        assertFalse(dailyGoalMet(listening.copy(manualChars = 1), 30, 5000, goalListening = true))
     }
 
     @Test

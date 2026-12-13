@@ -891,20 +891,16 @@ fn render_books_tab(
                             .px(th.sz(10.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let ids: Vec<String> =
-                                    this.lib_selected_ids.iter().cloned().collect();
-                                let mut n = 0usize;
-                                for id in ids {
-                                    if let Some(b) = this.store.books.iter().find(|b| b.id == id)
-                                        && !b.marked_read
-                                    {
-                                        this.toggle_book_read(&id);
-                                        n += 1;
-                                    }
-                                }
-                                this.lib_selected_ids.clear();
-                                this.trigger_library_recompute(cx);
-                                this.push_toast(format!("Marked {n} book(s) read"), cx);
+                                let ids = this
+                                    .store
+                                    .books
+                                    .iter()
+                                    .filter(|b| {
+                                        !b.marked_read && this.lib_selected_ids.contains(&b.id)
+                                    })
+                                    .map(|b| b.id.clone())
+                                    .collect();
+                                this.open_reading_dates(ids, true, false, cx);
                             })),
                         )
                         .child(
@@ -920,16 +916,19 @@ fn render_books_tab(
                             .px(th.sz(10.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let ids: Vec<String> =
-                                    this.lib_selected_ids.iter().cloned().collect();
-                                let mut n = 0usize;
-                                for id in ids {
-                                    if let Some(b) = this.store.books.iter().find(|b| b.id == id)
-                                        && b.marked_read
-                                    {
-                                        this.toggle_book_read(&id);
-                                        n += 1;
-                                    }
+                                let ids: Vec<_> = this
+                                    .store
+                                    .books
+                                    .iter()
+                                    .filter(|b| {
+                                        b.marked_read && this.lib_selected_ids.contains(&b.id)
+                                    })
+                                    .map(|b| b.id.clone())
+                                    .collect();
+                                let n = ids.len();
+                                if let Err(e) = this.store.save_read_marks(&ids, None, 0, 0) {
+                                    this.push_toast(e, cx);
+                                    return;
                                 }
                                 this.lib_selected_ids.clear();
                                 this.trigger_library_recompute(cx);
@@ -1544,7 +1543,7 @@ fn render_books_tab(
             .hover(move |s| s.bg(mark_hover))
             .tooltip(tip(
                 if book.marked_read {
-                    "Marked as read — click to unmark"
+                    "Edit reading dates or unmark as read"
                 } else {
                     "Mark as read — adds this book's frequent words to known vocabulary"
                 },
@@ -1552,17 +1551,7 @@ fn render_books_tab(
             ))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                if let Some((title, now_read)) = this.toggle_book_read(&id_mark) {
-                    this.trigger_library_recompute(cx);
-                    this.push_toast(
-                        if now_read {
-                            format!("Marked “{title}” as read")
-                        } else {
-                            format!("Unmarked “{title}”")
-                        },
-                        cx,
-                    );
-                }
+                this.edit_reading_dates(&id_mark, cx);
             }))
             .child(icon(
                 Icon::Check,
@@ -2874,10 +2863,7 @@ fn render_path_tab(
                             th.dark,
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some((t, _)) = this.toggle_book_read(&id_mark) {
-                                this.trigger_library_recompute(cx);
-                                this.push_toast(format!("Marked “{t}” read"), cx);
-                            }
+                            this.edit_reading_dates(&id_mark, cx);
                         })),
                     )
                     .child(
@@ -3432,24 +3418,22 @@ fn period_bounds(unit: ReadingUnit, anchor: i32) -> Option<(i32, i32, String)> {
     }
 }
 
-fn render_reading_activity_stats(
-    app: &YeduApp,
-    books: &[BookRow],
-    th: &YeduTheme,
-    cx: &mut Context<YeduApp>,
-) -> Div {
+mod activity;
+use activity::Activity;
+
+pub(super) fn reading_activity(app: &YeduApp) -> std::sync::Arc<Activity> {
     let korean = app.library_korean;
     let now = crate::store::now_unix();
     let rs_rev = rs::revision();
     let minute_bucket = now / 60;
-    type ActivityCacheKey = (bool, u64, u64);
-    type ActivityCacheVal = std::sync::Arc<(rs::Summary, rs::TrackerSettings)>;
+    type ActivityCacheKey = (bool, u64, u64, u64);
+    type ActivityCacheVal = std::sync::Arc<Activity>;
     thread_local! {
         static READING_ACTIVITY_CACHE: std::cell::RefCell<Option<(ActivityCacheKey, ActivityCacheVal)>> =
             const { std::cell::RefCell::new(None) };
     }
-    let activity_arc = READING_ACTIVITY_CACHE.with(|c| {
-        let key = (korean, rs_rev, minute_bucket);
+    READING_ACTIVITY_CACHE.with(|c| {
+        let key = (korean, rs_rev, minute_bucket, app.store.books_rev);
         if let Some((k, v)) = c.borrow().as_ref()
             && *k == key
         {
@@ -3457,12 +3441,28 @@ fn render_reading_activity_stats(
         }
         let built = std::sync::Arc::new(rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
-            (st.summary_for(today, Some(korean)), st.settings.clone())
+            Activity::new(
+                st.summary_for(today, Some(korean)),
+                st.settings.clone(),
+                app.store.known.read.iter().filter(|m| m.korean == korean),
+                &app.store.books,
+            )
         }));
         *c.borrow_mut() = Some((key, std::sync::Arc::clone(&built)));
         built
-    });
-    let (summary, tracker_settings) = (&activity_arc.0, &activity_arc.1);
+    })
+}
+
+fn render_reading_activity_stats(
+    app: &YeduApp,
+    books: &[BookRow],
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let korean = app.library_korean;
+    let activity = reading_activity(app);
+    let summary = &activity.summary;
+    let tracker_settings = &activity.settings;
 
     let anchor = app.reading_anchor_day.unwrap_or(summary.today);
     let unit = app.reading_unit;
@@ -3488,11 +3488,16 @@ fn render_reading_activity_stats(
         }
     }
     let counted_period = tracker_settings.goal_day(&period_day);
+    let manual_chars = activity.manual_in(None, &bounds);
+    let measured = rs::Day {
+        read_chars: period_day.read_chars.saturating_sub(manual_chars),
+        ..period_day
+    };
 
     // Period-aware reading speed (a single day needs 1 min; longer spans need 10 min)
     let period_speed = match unit {
-        ReadingUnit::Day => period_day.speed_over(tracker_settings.speed_audio, 60.0),
-        _ => period_day.speed_over(tracker_settings.speed_audio, rs::MIN_SPEED_SECS),
+        ReadingUnit::Day => measured.speed_over(tracker_settings.speed_audio, 60.0),
+        _ => measured.speed_over(tracker_settings.speed_audio, rs::MIN_SPEED_SECS),
     };
     let (speed_str, speed_sub) = match (period_speed, unit) {
         (Some(v), ReadingUnit::All) => (
@@ -3507,7 +3512,7 @@ fn render_reading_activity_stats(
     };
     // Optional reading vs read-aloud speed split when `speed_audio` is enabled
     let speed_split_sub = if tracker_settings.speed_audio {
-        let r_spd = period_day.speed_over(false, 60.0);
+        let r_spd = measured.speed_over(false, 60.0);
         let a_day = rs::Day {
             read_secs: period_day.audio_secs,
             read_chars: period_day.audio_chars,
@@ -3553,19 +3558,17 @@ fn render_reading_activity_stats(
     };
 
     // Books finished in the selected period (or all time)
-    let books_finished = match &bounds {
-        None => summary.books_finished,
-        Some((s, e, _)) => summary
-            .books
-            .iter()
-            .filter(|(_, b)| {
-                b.finished.is_some_and(|f| {
-                    let fd = rs::day_of(f, tracker_settings);
-                    fd >= *s && fd < *e
-                })
+    let books_finished = summary
+        .books
+        .iter()
+        .filter(|(id, b)| {
+            activity.finish_day(id, b).is_some_and(|d| {
+                bounds
+                    .as_ref()
+                    .is_none_or(|(s, e, _)| (*s..*e).contains(&d))
             })
-            .count(),
-    };
+        })
+        .count();
 
     // Build period bar chart
     let bar_val = |d: &rs::Day| {
@@ -3770,14 +3773,7 @@ fn render_reading_activity_stats(
     let y_start = month_start_day(cal_year, 1);
     let y_end = month_start_day(cal_year + 1, 1);
     let year_cells =
-        crate::store::build_heatmap_range(summary, &app.store.day_books, y_start, y_end);
-
-    // Most-read books ranking
-    let mut top_books: Vec<&BookRow> = books
-        .iter()
-        .filter(|b| b.read_secs >= 1.0 || b.read_chars > 0)
-        .collect();
-    top_books.sort_by(|a, b| b.read_secs.total_cmp(&a.read_secs));
+        crate::store::build_heatmap_range(summary, &activity.day_books, y_start, y_end);
 
     let period_controls = div()
         .flex()
@@ -3931,87 +3927,15 @@ fn render_reading_activity_stats(
     // Build the full "Characters read over time" graph (combining reader sessions
     // AND books marked read with start/end dates, matching pre-GPUI `library_reading.rs`).
     let running_total: Option<(RunningTotalData, String)> = if unit != ReadingUnit::Day {
-        struct RunBookAcc {
-            id: String,
-            title: String,
-            days: std::collections::BTreeMap<i32, (f64, f64)>, // (timed, hand_spread)
-            finished: Option<u64>,
-            by_hand: Option<(i32, i32)>,
-        }
-
-        let listening = tracker_settings.goal_listening;
-        let day_start_hour = tracker_settings.day_start_hour;
-        let mut all_run_books: Vec<RunBookAcc> = rs::with(|st| {
-            st.books
-                .iter()
-                .filter(|(_, b)| b.korean == korean)
-                .map(|(id, b)| RunBookAcc {
-                    id: id.clone(),
-                    title: b.title.clone(),
-                    days: b
-                        .days
-                        .iter()
-                        .filter_map(|(&k, d)| {
-                            let gd = rs::goal_day(d, listening);
-                            (gd.read_chars > 0).then_some((k, (gd.read_chars as f64, 0.0)))
-                        })
-                        .collect(),
-                    finished: b.finished,
-                    by_hand: None,
-                })
-                .collect()
-        });
-
-        // Merge books marked read with start/end dates from `known.json`.
-        for m in app
-            .store
-            .known
-            .read
-            .iter()
-            .filter(|m| m.korean == korean && (m.started.is_some() || m.finished.is_some()))
-        {
-            let han = if m.han > 0 {
-                m.han
-            } else if let Some(row) = app.store.books.iter().find(|b| b.id == m.id) {
-                row.han_total
-            } else {
-                continue;
-            };
-            let Some(a) = m.started.or(m.finished) else {
-                continue;
-            };
-            let marked = rs::local_day(m.read as f64, day_start_hour);
-            let b_end = m.finished.unwrap_or(marked).max(a);
-
-            let idx = match all_run_books.iter().position(|x| x.id == m.id) {
-                Some(i) => i,
-                None => {
-                    all_run_books.push(RunBookAcc {
-                        id: m.id.clone(),
-                        title: m.title.clone(),
-                        days: std::collections::BTreeMap::new(),
-                        finished: None,
-                        by_hand: None,
-                    });
-                    all_run_books.len() - 1
-                }
-            };
-            let rb = &mut all_run_books[idx];
-            let timed: f64 = rb.days.values().map(|d| d.0).sum();
-            let left = (han as f64 - timed).max(0.0);
-            let n = (b_end - a + 1).max(1);
-            for d in a..a + n {
-                rb.days.entry(d).or_default().1 += left / n as f64;
-            }
-            rb.by_hand = Some((a, b_end));
-            if rb.title.trim().is_empty() {
-                rb.title = m.title.clone();
-            }
-        }
-
+        let all_run_books = &summary.books;
         let first_read = all_run_books
             .iter()
-            .filter_map(|b| b.days.keys().next())
+            .filter_map(|(_, b)| {
+                b.days
+                    .iter()
+                    .find(|(_, d)| summary.goal_day(d).read_chars > 0)
+                    .map(|(k, _)| k)
+            })
             .min()
             .copied();
 
@@ -4023,13 +3947,12 @@ fn render_reading_activity_stats(
             Some((s, e, _)) => (*s, (*e).min(summary.today + 1).max(*s + 1)),
         };
 
-        let mut by_day: std::collections::BTreeMap<i32, f64> = std::collections::BTreeMap::new();
-        for b in &all_run_books {
-            for (&d, &(r, h)) in b.days.range(rt_first..rt_end) {
-                *by_day.entry(d).or_default() += r + h;
-            }
-        }
-        let steps: Vec<(i32, f64)> = by_day.into_iter().filter(|s| s.1 > 0.0).collect();
+        let steps: Vec<(i32, f64)> = summary
+            .days
+            .range(rt_first..rt_end)
+            .map(|(&day, d)| (day, summary.goal_day(d).read_chars as f64))
+            .filter(|s| s.1 > 0.0)
+            .collect();
         let total: u64 = steps.iter().map(|s| s.1).sum::<f64>().round() as u64;
 
         if total > 0 {
@@ -4051,11 +3974,11 @@ fn render_reading_activity_stats(
 
             let mut rt_books: Vec<RunningTotalBook> = all_run_books
                 .iter()
-                .filter_map(|b| {
+                .filter_map(|(id, b)| {
                     let days: Vec<(i32, f64)> = b
                         .days
                         .range(rt_first..rt_end)
-                        .map(|(&k, &(r, h))| (k, r + h))
+                        .map(|(&k, d)| (k, summary.goal_day(d).read_chars as f64))
                         .filter(|d| d.1 > 0.0)
                         .collect();
                     let n: f64 = days.iter().map(|d| d.1).sum();
@@ -4081,8 +4004,9 @@ fn render_reading_activity_stats(
                         "{} {unit_word} read {when}",
                         fmt_int(n.round() as u64)
                     )];
-                    if let Some((from, to)) = b.by_hand {
-                        let timed_note = if b.days.values().any(|d| d.0 > 0.0) {
+                    if let Some(mark) = activity.marks.get(id) {
+                        let (from, to) = (mark.start, mark.end);
+                        let timed_note = if summary.goal_day(&b.totals).read_chars > mark.extra {
                             ", less what the reader timed"
                         } else {
                             ""
@@ -4113,10 +4037,10 @@ fn render_reading_activity_stats(
                     } else {
                         short
                     };
-                    let clickable = app.store.books.iter().any(|row| row.id == b.id);
+                    let clickable = app.store.books.iter().any(|row| row.id == *id);
 
                     Some(RunningTotalBook {
-                        id: b.id.clone(),
+                        id: id.clone(),
                         title: clean_title.to_owned(),
                         label,
                         half_day: half,
@@ -4150,22 +4074,25 @@ fn render_reading_activity_stats(
     // Build reading speed over time curve (actual ch/min)
     let mut speed_pts: Vec<(f32, f32)> = Vec::new();
     let mut max_speed_cpm = 100.0_f64;
-    if !summary.days.is_empty() {
-        let mut sorted_days: Vec<(i32, rs::Day)> =
-            summary.days.iter().map(|(&k, &v)| (k, v)).collect();
-        sorted_days.sort_by_key(|(k, _)| *k);
-        let mut raw_speeds: Vec<(usize, f64)> = Vec::new();
-        for (idx, (_, d)) in sorted_days.iter().enumerate() {
-            if let Some(spd) = d.speed_over(tracker_settings.speed_audio, 120.0) {
-                raw_speeds.push((idx, spd));
-            }
-        }
-        if raw_speeds.len() >= 2 {
-            max_speed_cpm = raw_speeds.iter().map(|(_, s)| *s).fold(100.0_f64, f64::max);
-            let sn = raw_speeds.len().saturating_sub(1).max(1) as f32;
-            for (i, (_, spd)) in raw_speeds.iter().enumerate() {
-                speed_pts.push((i as f32 / sn, (*spd / max_speed_cpm) as f32));
-            }
+    let speeds: Vec<_> = activity
+        .timed_days
+        .iter()
+        .filter(|(day, _)| {
+            bounds
+                .as_ref()
+                .is_none_or(|(s, e, _)| (*s..*e).contains(day))
+        })
+        .filter_map(|(&day, d)| {
+            d.speed_over(tracker_settings.speed_audio, 120.0)
+                .map(|v| (day, v))
+        })
+        .collect();
+    if speeds.len() >= 2 {
+        max_speed_cpm = speeds.iter().map(|(_, v)| *v).fold(100.0_f64, f64::max);
+        let first = speeds[0].0;
+        let span = (speeds.last().unwrap().0 - first) as f32;
+        for (day, v) in speeds {
+            speed_pts.push(((day - first) as f32 / span, (v / max_speed_cpm) as f32));
         }
     }
 
@@ -4200,7 +4127,9 @@ fn render_reading_activity_stats(
                 "CHARACTERS READ"
             },
             fmt_int(counted_period.read_chars),
-            if tracker_settings.goal_listening && period_day.listen_chars > 0 {
+            if manual_chars > 0 {
+                format!("{} from marked books", fmt_int(manual_chars))
+            } else if tracker_settings.goal_listening && period_day.listen_chars > 0 {
                 "paged past + listened".to_owned()
             } else {
                 "text paged past".to_owned()
@@ -4330,7 +4259,7 @@ fn render_reading_activity_stats(
         "BOOKS FINISHED",
         fmt_int(books_finished as u64),
         match unit {
-            ReadingUnit::All => format!("of {} read in reader", summary.books.len()),
+            ReadingUnit::All => format!("of {} books", summary.books.len()),
             _ => period_label.clone(),
         },
         th.teal_ink,
@@ -4367,7 +4296,11 @@ fn render_reading_activity_stats(
                 .child(kicker(
                     format!(
                         "{} · {}",
-                        period_label.to_uppercase(),
+                        if unit == ReadingUnit::All {
+                            "LAST 16 DAYS".to_owned()
+                        } else {
+                            period_label.to_uppercase()
+                        },
                         match measure {
                             ReadingMeasure::Time => "MINUTES",
                             ReadingMeasure::Chars =>
@@ -4477,12 +4410,20 @@ fn render_reading_activity_stats(
         );
 
     if unit == ReadingUnit::Day {
-        let day_list = app
-            .store
-            .day_books
-            .get(&anchor)
-            .cloned()
-            .unwrap_or_default();
+        let mut day_list: Vec<_> = summary
+            .books
+            .iter()
+            .filter_map(|(id, b)| {
+                let d = summary.goal_day(b.days.get(&anchor)?);
+                (d.read_secs >= 1.0 || d.read_chars > 0).then_some((
+                    id,
+                    b.title.clone(),
+                    d.read_secs,
+                    d.read_chars,
+                ))
+            })
+            .collect();
+        day_list.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
         let mut day_card = card(th)
             .p(px(20.0))
             .flex()
@@ -4500,12 +4441,10 @@ fn render_reading_activity_stats(
                     .child("No reading sessions recorded on this day."),
             );
         } else {
-            let max_s = day_list[0].1.max(1.0);
-            for (di, (btitle, bsecs, bchars)) in day_list.into_iter().enumerate() {
-                let maybe_id = books
-                    .iter()
-                    .find(|b| b.title == btitle)
-                    .map(|b| b.id.clone());
+            let max_s = day_list[0].2.max(1.0);
+            let max_chars = day_list.iter().map(|b| b.3).max().unwrap_or(1).max(1);
+            for (di, (id, btitle, bsecs, bchars)) in day_list.into_iter().enumerate() {
+                let maybe_id = books.iter().any(|b| b.id == *id).then(|| id.clone());
                 let mut row = div()
                     .id(("day-book-row", di))
                     .flex()
@@ -4530,7 +4469,11 @@ fn render_reading_activity_stats(
                             .child(btitle),
                     )
                     .child(div().w(th.sz(140.0)).flex_shrink_0().child(progress_bar(
-                        (bsecs / max_s) as f32,
+                        if measure == ReadingMeasure::Chars {
+                            bchars as f32 / max_chars as f32
+                        } else {
+                            (bsecs / max_s) as f32
+                        },
                         5.0,
                         th.mauve,
                         th.lavender,
@@ -4588,19 +4531,28 @@ fn render_reading_activity_stats(
                 Some((s, e, _)) => rs::sum_range(&br.days, *s, *e),
             };
             let counted = tracker_settings.goal_day(&day_tot);
-            if counted.read_secs < 1.0 && counted.read_chars == 0 && br.finished.is_none() {
+            if counted.read_secs < 1.0
+                && counted.read_chars == 0
+                && !activity.finish_day(id, br).is_some_and(|d| {
+                    bounds
+                        .as_ref()
+                        .is_none_or(|(s, e, _)| (*s..*e).contains(&d))
+                })
+            {
                 return None;
             }
-            if bounds.is_some() && counted.read_secs < 1.0 && counted.read_chars == 0 {
-                return None;
-            }
-            let spd = day_tot.speed_over(tracker_settings.speed_audio, 60.0);
+            let measured = rs::Day {
+                read_chars: day_tot
+                    .read_chars
+                    .saturating_sub(activity.manual_in(Some(id), &bounds)),
+                ..day_tot
+            };
+            let spd = measured.speed_over(tracker_settings.speed_audio, 60.0);
             Some((id.clone(), br, counted, spd))
         })
         .collect();
     reader_rows.sort_by(|a, b| b.2.read_secs.total_cmp(&a.2.read_secs));
 
-    let _ = &top_books;
     if !reader_rows.is_empty() {
         let fmt_short_ts = |ts: u64| -> String {
             let dn = rs::day_of(ts, tracker_settings);
@@ -4663,12 +4615,12 @@ fn render_reading_activity_stats(
                         .child("READ"),
                 ),
         );
-        for (i, (id, br, counted, spd)) in reader_rows.iter().take(40).enumerate() {
+        for (i, (id, br, counted, spd)) in reader_rows.iter().enumerate() {
             let lib_book = book_map.get(id.as_str()).copied();
             let id_open = id.clone();
             let id_ctx = id.clone();
             let in_library = lib_book.is_some();
-            let completed = br.finished.is_some() || lib_book.is_some_and(|lb| lb.marked_read);
+            let completed = activity.finish_day(id, br).is_some();
             let pct_text = if completed {
                 "100%".to_owned()
             } else if let Some(lb) = lib_book
@@ -4685,13 +4637,15 @@ fn render_reading_activity_stats(
             let title_display = lib_book
                 .map(|b| b.title.clone())
                 .unwrap_or_else(|| br.title.clone());
-            let started_str = br
-                .first_read
-                .map(&fmt_short_ts)
+            let started_str = activity
+                .marks
+                .get(id)
+                .map(|m| rs::date(m.start))
+                .or_else(|| br.first_read.map(&fmt_short_ts))
                 .unwrap_or_else(|| "—".to_owned());
-            let finished_str = br
-                .finished
-                .map(&fmt_short_ts)
+            let finished_str = activity
+                .finish_day(id, br)
+                .map(rs::date)
                 .unwrap_or_else(|| "—".to_owned());
             let speed_cell = spd
                 .map(|v| format!("{v:.0}/m"))
@@ -4792,11 +4746,7 @@ fn render_reading_activity_stats(
                         .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(11.5 / 16.0))
-                        .text_color(if br.finished.is_some() {
-                            th.green_ink
-                        } else {
-                            th.muted
-                        })
+                        .text_color(if completed { th.green_ink } else { th.muted })
                         .truncate()
                         .child(finished_str),
                 )
@@ -4823,7 +4773,7 @@ fn render_reading_activity_stats(
                         this.open_book_in_reader(&id_open, cx);
                     }));
             } else {
-                row = row.tooltip(tip("Right-click to delete reading stats", th.dark));
+                row = row.tooltip(tip("Right-click for options", th.dark));
             }
             rows = rows.child(row);
         }
@@ -4834,7 +4784,7 @@ fn render_reading_activity_stats(
                 .flex_col()
                 .gap(px(10.0))
                 .child(kicker(
-                    format!("BOOKS READ IN THE READER · {}", period_label.to_uppercase()),
+                    format!("BOOKS READ · {}", period_label.to_uppercase()),
                     th.subtext1,
                 ))
                 .child(
@@ -4884,7 +4834,7 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
             label: SharedString::from(lbl.clone()),
             value: *count as f32,
             color: th.blue,
-            tooltip_title: Some(format!("Appears in {lbl} book(s)")),
+            tooltip_title: Some(format!("Appears in {lbl}")),
             tooltip_detail: Some(format!("{} unique words", fmt_int(*count))),
             book_id: None,
             drill_day: None,
@@ -5239,6 +5189,46 @@ mod tests {
             progress: 0.0,
             est_minutes_left: 0.0,
         }
+    }
+
+    #[test]
+    fn legacy_mark_uses_library_length_and_keeps_real_finish_separate() {
+        use hanstat::{known::ReadBook, reading_stats as rs};
+        let book = sample_book("Read", true, Some(1));
+        let m = ReadBook {
+            id: book.id.clone(),
+            started: Some(2),
+            finished: Some(3),
+            ..Default::default()
+        };
+        let mut summary = rs::Summary {
+            today: 10,
+            ..Default::default()
+        };
+        let d = rs::Day {
+            read_chars: 200,
+            listen_chars: 100,
+            ..Default::default()
+        };
+        summary.books.push((
+            book.id.clone(),
+            rs::BookRow {
+                totals: d,
+                finished: Some(1),
+                ..Default::default()
+            },
+        ));
+        let settings = rs::TrackerSettings {
+            goal_listening: true,
+            ..Default::default()
+        };
+        let activity = super::Activity::new(summary, settings, std::iter::once(&m), &[book]);
+        assert_eq!(activity.summary.books_finished, 1);
+        assert_eq!(activity.manual_in(None, &None), 700);
+        assert_eq!(
+            activity.finish_day("Read", &activity.summary.books[0].1),
+            Some(3)
+        );
     }
 
     #[test]

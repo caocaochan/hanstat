@@ -53,6 +53,8 @@ internal data class BookDayReading(
     val bookTitle: String,
     val seconds: Int,
     val chars: Int,
+    val listenSeconds: Int = 0,
+    val listenChars: Int = 0,
 )
 
 internal data class DailyReading(
@@ -65,6 +67,7 @@ internal data class DailyReading(
     val listenChars: Int = 0,
     val audioSeconds: Double = 0.0,
     val audioChars: Int = 0,
+    val manualChars: Int = 0,
 ) {
     val minutes: Int get() = seconds / 60
 }
@@ -653,7 +656,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         }
     }
 
-    fun dailyTotals(korean: Boolean, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> {
+    fun dailyTotals(korean: Boolean?, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> {
         val result = LinkedHashMap<Long, DailyReading>()
         val booksByDay = HashMap<Long, MutableList<BookDayReading>>()
         readableDatabase.rawQuery(
@@ -661,11 +664,12 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             SELECT day_epoch, book_id, MAX(book_title), SUM(seconds), SUM(chars), SUM(page_turns),
                    SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars)
             FROM sessions
-            WHERE korean = ? AND day_epoch >= ? AND day_epoch <= ?
+            WHERE ${if (korean == null) "" else "korean = ? AND "}day_epoch >= ? AND day_epoch <= ?
             GROUP BY day_epoch, book_id
             ORDER BY day_epoch ASC, SUM(seconds) DESC
             """.trimIndent(),
-            arrayOf(if (korean) "1" else "0", startEpoch.toString(), endEpoch.toString()),
+            if (korean == null) arrayOf(startEpoch.toString(), endEpoch.toString())
+            else arrayOf(if (korean) "1" else "0", startEpoch.toString(), endEpoch.toString()),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val day = cursor.getLong(0)
@@ -678,7 +682,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                 val listenChars = cursor.getInt(7)
                 val audioSecs = cursor.getDouble(8)
                 val audioChars = cursor.getInt(9)
-                booksByDay.getOrPut(day, ::mutableListOf).add(BookDayReading(bookId, title, secs, chars))
+                booksByDay.getOrPut(day, ::mutableListOf).add(BookDayReading(bookId, title, secs, chars, listenSecs, listenChars))
                 val prev = result[day] ?: DailyReading(day)
                 result[day] = prev.copy(
                     seconds = prev.seconds + secs,
@@ -698,35 +702,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     }
 
     /** Combined daily totals across all languages (Chinese + Korean), for the Home year heatmap. */
-    fun combinedDailyTotals(startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> {
-        val result = LinkedHashMap<Long, DailyReading>()
-        readableDatabase.rawQuery(
-            """
-            SELECT day_epoch, SUM(seconds), SUM(chars), SUM(page_turns),
-                   SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars)
-            FROM sessions
-            WHERE day_epoch >= ? AND day_epoch <= ?
-            GROUP BY day_epoch
-            ORDER BY day_epoch ASC
-            """.trimIndent(),
-            arrayOf(startEpoch.toString(), endEpoch.toString()),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                val day = cursor.getLong(0)
-                result[day] = DailyReading(
-                    dayEpoch = day,
-                    seconds = cursor.getInt(1),
-                    chars = cursor.getInt(2),
-                    pageTurns = cursor.getInt(3),
-                    listenSeconds = cursor.getInt(4),
-                    listenChars = cursor.getInt(5),
-                    audioSeconds = cursor.getDouble(6),
-                    audioChars = cursor.getInt(7),
-                )
-            }
-        }
-        return result
-    }
+    fun combinedDailyTotals(startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
+        dailyTotals(null, startEpoch, endEpoch)
 
     fun bookTotals(bookId: String): BookReadingTotals {
         readableDatabase.rawQuery(

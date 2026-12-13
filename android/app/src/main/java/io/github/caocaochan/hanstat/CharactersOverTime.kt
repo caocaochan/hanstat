@@ -39,8 +39,8 @@ private data class RunBook(val id: String, val title: String, val chars: Long, v
  */
 @Composable
 internal fun CharactersOverTime(
-    timed: Map<Long, DailyReading>,
-    dated: List<ReadBookRecord>,
+    all: Map<Long, DailyReading>,
+    goalListening: Boolean,
     korean: Boolean,
     today: LocalDate,
     locale: Locale,
@@ -48,8 +48,12 @@ internal fun CharactersOverTime(
 ) {
     val p = LocalYedu.current
     val end = today.toEpochDay()
-    val all = remember(timed, dated, korean) { withDatedBooks(timed, dated.filter { it.korean == korean }) }
-    val read = all.filterValues { it.chars > 0 }
+    val read = remember(all, goalListening, end) {
+        all.mapValues { (_, d) ->
+            if (!goalListening) d else d.copy(chars = d.chars + d.listenChars,
+                books = d.books.map { b -> b.copy(chars = b.chars + b.listenChars) })
+        }.filter { (day, rec) -> day <= end && rec.chars > 0 }
+    }
     if (read.isEmpty()) return
     val first = minOf(read.keys.min(), end - 6)
     val running = remember(read, first, end) {
@@ -82,9 +86,10 @@ internal fun CharactersOverTime(
     // Title boxes of the last drawing, for taps.
     val hits = remember { ArrayList<Pair<Rect, String>>() }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionHeading("Characters read over time")
+        val unit = if (korean) "syllables" else "characters"
+        SectionHeading(if (korean) "Syllables read over time" else "Characters read over time")
         Text(
-            "${number.format(total)} characters since ${LocalDate.ofEpochDay(first).format(DateTimeFormatter.ofPattern("d MMM yyyy", locale))}",
+            "All time · ${number.format(total)} $unit since ${LocalDate.ofEpochDay(read.keys.min()).format(DateTimeFormatter.ofPattern("d MMM yyyy", locale))}",
             color = p.muted,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -173,7 +178,7 @@ internal fun CharactersOverTime(
 
 /**
  * Desktop's book strip under the chart: a bar per book from its first to its last day,
- * packed into up to 6 rows first come first (one shared day is no overlap), shades
+ * packed into rows without overlapping inclusive date ranges, shades
  * alternating along a row; a bar opens its book.
  */
 @Composable
@@ -182,9 +187,10 @@ private fun BookStrip(books: List<RunBook>, first: Long, end: Long, onOpenBookBy
     val rows = remember(books) {
         val ends = ArrayList<Long>()
         books.sortedBy { it.firstDay }.map { b ->
-            var k = ends.indexOfFirst { it <= b.firstDay }
+            var k = ends.indexOfFirst { it < b.firstDay }
             if (k < 0) {
-                if (ends.size < 6) { ends += Long.MIN_VALUE; k = ends.lastIndex } else k = ends.indices.minBy { ends[it] }
+                ends += Long.MIN_VALUE
+                k = ends.lastIndex
             }
             ends[k] = maxOf(ends[k], b.lastDay)
             b to k
@@ -195,7 +201,7 @@ private fun BookStrip(books: List<RunBook>, first: Long, end: Long, onOpenBookBy
     Canvas(
         Modifier.fillMaxWidth().height((count * 12).dp).pointerInput(onOpenBookById, books) {
             detectTapGestures { at ->
-                hits.firstOrNull { it.first.inflate(6.dp.toPx()).contains(at) }?.let { onOpenBookById?.invoke(it.second) }
+                (hits.firstOrNull { it.first.contains(at) } ?: hits.firstOrNull { it.first.inflate(6.dp.toPx()).contains(at) })?.let { onOpenBookById?.invoke(it.second) }
             }
         },
     ) {
@@ -231,15 +237,26 @@ private fun clearOfCurve(r: Rect, plot: Rect, span: Float, running: LongArray, y
  * didn't time (its characters when marked, less those timed) evenly over its days. A start
  * alone runs to the day it was marked; a finish alone is one day.
  */
-internal fun withDatedBooks(timed: Map<Long, DailyReading>, dated: List<ReadBookRecord>): Map<Long, DailyReading> {
-    val books = dated.filter { (it.started != null || it.finished != null) && it.han > 0 }
-    if (books.isEmpty()) return timed
+internal fun withDatedBooks(
+    timed: Map<Long, DailyReading>,
+    dated: List<ReadBookRecord>,
+    dayStartHour: Int = 4,
+    goalListening: Boolean = false,
+    today: Long = localReadingDayEpoch(dayStartHour),
+): Map<Long, DailyReading> {
+    if (dated.isEmpty()) return timed
+    val totals = HashMap<String, Long>()
+    for (day in timed.values) for (book in day.books) {
+        val counted = book.chars.toLong() + if (goalListening) book.listenChars else 0
+        totals[book.bookId] = (totals[book.bookId] ?: 0L) + counted
+    }
     val out = timed.toMutableMap()
-    for (b in books) {
-        val markedDay = b.markedAt / 86_400_000L
-        val first = b.started ?: b.finished!!
-        val last = maxOf(first, b.finished ?: markedDay)
-        val alreadyTimed = timed.values.sumOf { day -> day.books.filter { it.bookId == b.bookId }.sumOf { it.chars.toLong() } }
+    for (b in dated.distinctBy { it.bookId }) {
+        if (b.han !in 1L..Int.MAX_VALUE.toLong() || (b.finished == null && b.markedAt <= 0L)) continue
+        val last = b.finished ?: localReadingDayEpoch(dayStartHour, b.markedAt)
+        val first = b.started ?: last
+        if (first < LocalDate.of(1900, 1, 1).toEpochDay() || last > today || first > last) continue
+        val alreadyTimed = totals[b.bookId] ?: 0L
         val rest = b.han - alreadyTimed
         if (rest <= 0) continue
         val days = (last - first + 1).toInt()
@@ -253,7 +270,7 @@ internal fun withDatedBooks(timed: Map<Long, DailyReading>, dated: List<ReadBook
             val at = list.indexOfFirst { it.bookId == b.bookId }
             if (at >= 0) list[at] = list[at].copy(chars = list[at].chars + share)
             else list += BookDayReading(b.bookId, b.title, 0, share)
-            out[day] = prev.copy(chars = prev.chars + share, books = list)
+            out[day] = prev.copy(chars = prev.chars + share, manualChars = prev.manualChars + share, books = list)
         }
     }
     return out

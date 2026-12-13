@@ -75,12 +75,6 @@ private enum class ActivityChartMetric(val label: String) {
     Characters("Characters"),
 }
 
-internal fun dailyGoalProgress(seconds: Int, chars: Int, goalMinutes: Int, goalChars: Int = 0): Float {
-    val timeProg = if (goalMinutes > 0) (seconds.toFloat() / (goalMinutes * 60f)).coerceIn(0f, 1f) else 0f
-    val charProg = if (goalChars > 0) (chars.toFloat() / goalChars.toFloat()).coerceIn(0f, 1f) else 0f
-    return maxOf(timeProg, charProg)
-}
-
 internal fun dailyGoalMet(
     record: DailyReading?,
     goalMinutes: Int,
@@ -90,9 +84,7 @@ internal fun dailyGoalMet(
     if (record == null) return false
     val secs = if (goalListening) record.seconds + record.listenSeconds else record.seconds
     val chars = if (goalListening) record.chars + record.listenChars else record.chars
-    val timeMet = goalMinutes > 0 && secs >= goalMinutes * 60
-    val charMet = goalChars > 0 && chars >= goalChars
-    return timeMet || charMet
+    return dailyGoalProgress(secs, chars - record.manualChars, goalMinutes, goalChars) >= 1f
 }
 
 internal data class DailySpeedPoint(
@@ -125,6 +117,7 @@ internal fun ActivityPreview(
     onOpenBookById: ((String) -> Boolean)? = null,
     onOpenBookInReaderById: ((String) -> Boolean)? = null,
     readBooks: List<ReadBookRecord> = emptyList(),
+    dayStartHour: Int = 4,
     charGoal: Int = 0,
     goalListening: Boolean = false,
     speedAudio: Boolean = false,
@@ -135,7 +128,7 @@ internal fun ActivityPreview(
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
-    val today = LocalDate.now()
+    val today = LocalDate.ofEpochDay(localReadingDayEpoch(dayStartHour))
     var group by rememberSaveable { mutableStateOf("Chinese") }
     var period by rememberSaveable { mutableStateOf(ActivityPeriod.Week) }
     var metric by rememberSaveable { mutableStateOf(ActivityChartMetric.Time) }
@@ -164,26 +157,20 @@ internal fun ActivityPreview(
         selectedDay = minOf(next, today).toEpochDay()
     }
     val korean = group == "Korean"
-    val allTime by produceState(emptyMap<Long, DailyReading>(), korean, statsVersion) {
+    val allTime by produceState(emptyMap<Long, DailyReading>(), korean, statsVersion, today) {
         value = loadDailyTotals(korean, 0L, today.toEpochDay())
+    }
+    // Subtract the entire book's timed history before selecting a period.
+    val totals = remember(allTime, readBooks, korean, dayStartHour, goalListening, today) {
+        withDatedBooks(allTime, readBooks.filter { it.korean == korean }, dayStartHour, goalListening, today.toEpochDay())
     }
     val days = when (period) {
         ActivityPeriod.Day -> listOf(day)
         ActivityPeriod.Week -> (0L..6L).map(monday::plusDays)
         ActivityPeriod.Month -> (1..month.lengthOfMonth()).map(month::atDay)
         ActivityPeriod.Year -> List(day.lengthOfYear()) { LocalDate.ofYearDay(day.year, it + 1) }
-        ActivityPeriod.AllTime -> {
-            val firstEpoch = allTime.keys.minOrNull() ?: today.toEpochDay()
-            val spanDays = (today.toEpochDay() - firstEpoch).coerceIn(0L, 3650L)
-            (0L..spanDays).map { LocalDate.ofEpochDay(firstEpoch + it) }
-        }
+        ActivityPeriod.AllTime -> totals.keys.sorted().map(LocalDate::ofEpochDay)
     }
-    val startEpoch = days.first().toEpochDay()
-    val endEpoch = days.last().toEpochDay()
-    val periodTotals by produceState(emptyMap<Long, DailyReading>(), korean, period, startEpoch, endEpoch, statsVersion) {
-        value = if (period == ActivityPeriod.AllTime) emptyMap() else loadDailyTotals(korean, startEpoch, endEpoch)
-    }
-    val totals = if (period == ActivityPeriod.AllTime) allTime else periodTotals
     val minutesOf: (LocalDate) -> Int = { d ->
         val r = totals[d.toEpochDay()]
         if (r == null) 0 else (if (goalListening) r.seconds + r.listenSeconds else r.seconds) / 60
@@ -199,12 +186,13 @@ internal fun ActivityPreview(
     }
     val totalReadSeconds = days.sumOf { totals[it.toEpochDay()]?.seconds ?: 0 }
     val totalListenSeconds = days.sumOf { totals[it.toEpochDay()]?.listenSeconds ?: 0 }
-    val totalReadChars = days.sumOf { totals[it.toEpochDay()]?.chars ?: 0 }
+    val manualChars = days.sumOf { totals[it.toEpochDay()]?.manualChars ?: 0 }
+    val totalReadChars = days.sumOf { allTime[it.toEpochDay()]?.chars ?: 0 }
     val totalListenChars = days.sumOf { totals[it.toEpochDay()]?.listenChars ?: 0 }
     val totalAudioSeconds = days.sumOf { totals[it.toEpochDay()]?.audioSeconds ?: 0.0 }
     val totalAudioChars = days.sumOf { totals[it.toEpochDay()]?.audioChars ?: 0 }
     val total = totalSeconds / 60
-    val totalChars = if (goalListening) totalReadChars + totalListenChars else totalReadChars
+    val totalChars = manualChars + totalReadChars + (if (goalListening) totalListenChars else 0)
     val numberFormat = NumberFormat.getIntegerInstance(locale)
     val timeLabel = when {
         totalSeconds in 1..59 -> "${totalSeconds} s"
@@ -269,6 +257,10 @@ internal fun ActivityPreview(
                 )
             }
         }
+        if (manualChars > 0) {
+            Text("${numberFormat.format(manualChars)} from marked books. Time, speed and goals use reader sessions.",
+                color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
         if (totalListenSeconds > 0 || totalAudioSeconds >= 1.0) {
             ListeningVsReadingCard(
                 readSeconds = totalReadSeconds,
@@ -320,7 +312,7 @@ internal fun ActivityPreview(
                 }
             }
             ActivityPeriod.AllTime -> {
-                val activeDays = allTime.values.count { heatLevel(it, goalListening) > 0 }
+                val activeDays = totals.values.count { heatLevel(it, goalListening) > 0 }
                 Text(
                     "$activeDays active reading day${if (activeDays == 1) "" else "s"} recorded",
                     color = p.muted,
@@ -354,11 +346,13 @@ internal fun ActivityPreview(
             }
             Text(summaryText, color = p.muted)
             if (dayHasGoal) {
-                ProgressLine(dailyGoalProgress(seconds, chars, dayGoal, dayCharGoal), p.teal, Modifier.fillMaxWidth())
+                ProgressLine(dailyGoalProgress(seconds, chars - (dayRecord?.manualChars ?: 0), dayGoal, dayCharGoal), p.teal, Modifier.fillMaxWidth())
             }
             dayRecord?.books?.forEach { entry ->
-                val entryTime = if (entry.seconds < 60) "${entry.seconds} s" else "${entry.seconds / 60} min"
-                val detail = "$entryTime · ${numberFormat.format(entry.chars)} characters"
+                val secs = entry.seconds + if (goalListening) entry.listenSeconds else 0
+                val count = entry.chars + if (goalListening) entry.listenChars else 0
+                val entryTime = if (secs < 60) "$secs s" else "${secs / 60} min"
+                val detail = "$entryTime · ${numberFormat.format(count)} characters"
                 val inLibrary = libraryBookIds == null || entry.bookId in libraryBookIds
                 val canOpen = onOpenBookById != null && inLibrary
                 ActionRow(
@@ -369,7 +363,7 @@ internal fun ActivityPreview(
                 )
             }
         }
-        CharactersOverTime(allTime, readBooks, korean, today, locale, onOpenBookById)
+        CharactersOverTime(totals, goalListening, korean, today, locale, onOpenBookById)
         val speedPoints = remember(allTime, speedAudio) { computeDailySpeedPoints(allTime, speedAudio) }
         if (speedPoints.isNotEmpty()) {
             ReadingSpeedOverTime(speedPoints, locale)
@@ -464,7 +458,10 @@ internal fun ActivityPreview(
                 if (inLibrary) {
                     append("The book stays in your library and its saved page resets to the start.")
                 } else {
-                    append("This permanently removes it from your reading history.")
+                    append("This permanently removes its reader sessions.")
+                }
+                if (readBooks.any { it.bookId == target.bookId }) {
+                    append(" The read mark stays. Unmark the book separately to remove its backfilled characters.")
                 }
                 if (syncActive) {
                     append(" This will also remove its reading stats on synced devices.")
@@ -604,10 +601,10 @@ private fun ReadingSpeedOverTime(
                 val y = padY + usableH * (1f - (recent[0].cpm / maxY).coerceIn(0f, 1f))
                 drawCircle(p.teal, radius = 4.dp.toPx(), center = Offset(size.width / 2f, y))
             } else {
-                val stepX = size.width / (recent.size - 1).coerceAtLeast(1)
+                val span = (recent.last().dayEpoch - recent.first().dayEpoch).coerceAtLeast(1)
                 var prev: Offset? = null
-                recent.forEachIndexed { idx, pt ->
-                    val x = idx * stepX
+                recent.forEach { pt ->
+                    val x = (pt.dayEpoch - recent.first().dayEpoch).toFloat() / span * size.width
                     val y = padY + usableH * (1f - (pt.cpm / maxY).coerceIn(0f, 1f))
                     val cur = Offset(x, y)
                     prev?.let { from ->

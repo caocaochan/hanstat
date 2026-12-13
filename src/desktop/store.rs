@@ -570,11 +570,9 @@ pub struct YeduStore {
     pub columns: hanstat::library_columns::Columns,
     pub columns_rev: u64,
     pub summary: Summary,
-    pub day_books: std::collections::BTreeMap<i32, Vec<(String, f64, u64)>>,
     pub books: Vec<BookRow>,
     pub books_rev: u64,
     pub covers: HashMap<String, CoverAsset>,
-    pub heatmap_days: Vec<HeatmapDay>,
     pub open_book: Option<OpenBook>,
     pub known_words_total: usize,
     pub left_out: HashSet<String>,
@@ -617,8 +615,6 @@ impl YeduStore {
         // so startup doesn't stall ~400 ms decoding 48 JPEGs on the UI thread.
         let covers = HashMap::new();
 
-        let day_books = collect_day_books();
-        let heatmap_days = build_heatmap(&summary, &day_books, 36);
         let known_words_total = estimate_known_total(&known);
         let load_warning = hist_warn.or(known_warn).or(plan_warn);
 
@@ -630,11 +626,9 @@ impl YeduStore {
             columns,
             columns_rev: 0,
             summary,
-            day_books,
             books,
             books_rev: 0,
             covers,
-            heatmap_days,
             open_book: None,
             known_words_total,
             left_out,
@@ -686,8 +680,6 @@ impl YeduStore {
             let rem_chars = (total_chars as f64 * (1.0 - row.progress as f64)).max(0.0);
             row.est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
         }
-        self.day_books = collect_day_books();
-        self.heatmap_days = build_heatmap(&self.summary, &self.day_books, 36);
     }
 
     /// Rebuild `self.books` from `self.history` + `reading_stats` + `known.read`
@@ -724,8 +716,6 @@ impl YeduStore {
             ));
         }
         self.books = books;
-        self.day_books = collect_day_books();
-        self.heatmap_days = build_heatmap(&self.summary, &self.day_books, 36);
     }
 
     /// Return `(book_id, file_path, spine, offset)` for books that have a saved
@@ -898,25 +888,33 @@ impl YeduStore {
         self.set_daily_goal(cur_mins, chars);
     }
 
-    pub fn toggle_book_read(
+    /// Apply marks atomically to known.json. Editing dates never re-selects words.
+    pub fn save_read_marks(
         &mut self,
-        id: &str,
-        read_percent: u8,
-        read_min_count: u32,
-    ) -> Option<(String, bool)> {
-        let idx = self.books.iter().position(|b| b.id == id)?;
-        let title = self.books[idx].title.clone();
-        let korean = self.books[idx].korean;
-        let han_total = self.books[idx].han_total;
-        let new_state = !self.books[idx].marked_read;
-        self.books[idx].marked_read = new_state;
-        self.books_rev = self.books_rev.wrapping_add(1);
-
-        if new_state {
-            let read_ts = now_unix();
-            self.books[idx].marked_read_at = Some(read_ts);
-            let percent = read_percent;
-            let min_count = read_min_count;
+        ids: &[String],
+        dates: Option<(Option<i32>, i32)>,
+        percent: u8,
+        min_count: u32,
+    ) -> Result<(), String> {
+        let mut next = self.known.clone();
+        let now = now_unix();
+        for id in ids {
+            let Some((started, finished)) = dates else {
+                next.unset_read(id);
+                continue;
+            };
+            if let Some(record) = next.read.iter_mut().find(|r| r.id == *id) {
+                record.started = started;
+                record.finished = Some(finished);
+                // LAN sync uses the mark timestamp as its version, in whole seconds.
+                record.read = now.max(record.read.saturating_add(1));
+                continue;
+            }
+            let book = self
+                .books
+                .iter()
+                .find(|b| b.id == *id)
+                .ok_or("Book no longer in library")?;
             let profile_path = hanstat::profile::path_in(&History::path(), id);
             let words: Vec<String> = hanstat::profile::Profile::load(&profile_path)
                 .map(|p| {
@@ -926,30 +924,33 @@ impl YeduStore {
                         .collect()
                 })
                 .unwrap_or_default();
-            let added = words.len();
-            self.known.read.retain(|r| r.id != id);
-            self.known.read.push(known::ReadBook {
-                id: id.to_owned(),
-                korean,
-                title: title.clone(),
-                read: read_ts,
+            next.set_read(known::ReadBook {
+                id: id.clone(),
+                korean: book.korean,
+                title: book.title.clone(),
+                read: now,
                 percent,
                 min_count,
+                added: words.len(),
                 words,
                 no_words: false,
-                added,
-                started: None,
-                finished: None,
-                han: han_total,
+                started,
+                finished: Some(finished),
+                han: book.han_total,
             });
-        } else {
-            self.books[idx].marked_read_at = None;
-            self.known.read.retain(|r| r.id != id);
         }
-        let _ = self.known.save();
+        next.save()?;
+        self.known = next;
+        for book in &mut self.books {
+            if ids.contains(&book.id) {
+                book.marked_read_at = self.known.read_book(&book.id).map(|m| m.read);
+                book.marked_read = book.marked_read_at.is_some();
+            }
+        }
+        self.books_rev = self.books_rev.wrapping_add(1);
         self.known_words_total = estimate_known_total(&self.known);
         self.refresh_reading_summary();
-        Some((title, new_state))
+        Ok(())
     }
 
     pub fn save_theme(&mut self, dark: bool) {
@@ -1890,47 +1891,6 @@ fn extract_dominant_aura(rgba: &image::RgbaImage) -> Hsla {
     .into()
 }
 
-/// Aggregate per-day book reading totals (`day -> [(title, secs, chars)]`, longest first).
-pub fn collect_day_books() -> std::collections::BTreeMap<i32, Vec<(String, f64, u64)>> {
-    let mut by_day: std::collections::BTreeMap<i32, HashMap<String, (f64, u64)>> =
-        std::collections::BTreeMap::new();
-    rs::with(|st| {
-        for bs in st.books.values() {
-            let title = if bs.title.trim().is_empty() {
-                "Untitled book".to_owned()
-            } else {
-                bs.title.clone()
-            };
-            for sess in &bs.sessions {
-                let secs = sess.totals.read_secs + sess.totals.listen_secs;
-                let chars = sess.totals.read_chars + sess.totals.listen_chars;
-                if secs < 1.0 && chars == 0 {
-                    continue;
-                }
-                let day = rs::day_of(sess.start, &st.settings);
-                let entry = by_day
-                    .entry(day)
-                    .or_default()
-                    .entry(title.clone())
-                    .or_insert((0.0, 0));
-                entry.0 += secs;
-                entry.1 += chars;
-            }
-        }
-    });
-    by_day
-        .into_iter()
-        .map(|(day, map)| {
-            let mut list: Vec<(String, f64, u64)> = map
-                .into_iter()
-                .map(|(title, (secs, chars))| (title, secs, chars))
-                .collect();
-            list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
-            (day, list)
-        })
-        .collect()
-}
-
 pub fn build_heatmap_range(
     summary: &Summary,
     day_books: &std::collections::BTreeMap<i32, Vec<(String, f64, u64)>>,
@@ -1940,9 +1900,10 @@ pub fn build_heatmap_range(
     let mut out = Vec::with_capacity((end_day - start_day).max(0) as usize);
     for day_num in start_day..end_day {
         let day = summary.days.get(&day_num).copied().unwrap_or_default();
-        let secs = day.read_secs + day.listen_secs;
-        let chars = day.read_chars + day.listen_chars;
-        let level = if secs < 60.0 {
+        let counted = summary.goal_day(&day);
+        let secs = counted.read_secs;
+        let chars = counted.read_chars;
+        let level = if secs < 60.0 && chars == 0 {
             0
         } else if secs < 15.0 * 60.0 {
             1
@@ -1966,16 +1927,6 @@ pub fn build_heatmap_range(
         });
     }
     out
-}
-
-fn build_heatmap(
-    summary: &Summary,
-    day_books: &std::collections::BTreeMap<i32, Vec<(String, f64, u64)>>,
-    weeks: usize,
-) -> Vec<HeatmapDay> {
-    let total_days = weeks * 7;
-    let start_day = summary.today - (total_days as i32 - 1);
-    build_heatmap_range(summary, day_books, start_day, summary.today + 1)
 }
 
 fn estimate_known_total(k: &known::Settings) -> usize {

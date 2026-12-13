@@ -2,6 +2,7 @@
 //! placement), dropdown menus, bottom status bar, toast notifications, and
 //! route/modal dispatch.
 
+use crate::book_report_export::{self, BookReportData, Personal, THEMES};
 use crate::catalogues_backend::{
     DuEntry, DuruEdition, JjwxcDownloadOutcome, JjwxcNovelPreview, SlowEpisode,
     check_jjwxc_session, download_duru_edition, download_jjwxc_chapters,
@@ -25,9 +26,7 @@ use crate::mascot::{
     load_custom_lines, play_goal_met_voice,
 };
 use crate::motion;
-use crate::quote_export::{
-    BookReportData, QuoteAspect, QuoteOptions, save_book_report_png, save_quote_card_png,
-};
+use crate::quote_export::{QuoteAspect, QuoteOptions, rgba_to_render_image, save_quote_card_png};
 use crate::reader_state::{
     BookmarksStore, BottomBarConfig, ContentsTab, PageSlice, ReaderSessionTimer, SearchHit,
     WordHighlightMode, paginate_chapter,
@@ -190,20 +189,83 @@ fn update_notes_preview(notes: &str) -> String {
     }
 }
 
+enum ReportState {
+    Idle,
+    Preparing,
+    Ready(Arc<BookReportData>),
+    Failed(String),
+}
+
+pub struct ReportDialog {
+    analysis: FullBookAnalysis,
+    title: String,
+    pub theme: &'static str,
+    pub personal: bool,
+    general_data: ReportState,
+    personal_data: ReportState,
+    pub preview: Option<Arc<RenderImage>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ReportDialog {
+    fn state(&self) -> &ReportState {
+        if self.personal {
+            &self.personal_data
+        } else {
+            &self.general_data
+        }
+    }
+
+    pub fn data(&self) -> Option<&Arc<BookReportData>> {
+        match self.state() {
+            ReportState::Ready(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        match self.state() {
+            ReportState::Failed(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for ReportDialog {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveModal {
     Settings,
     Vocabulary,
     GoalEditor,
     QuoteCard,
+    BookReport,
     Sync,
     Catalogues,
     WhatsNew,
     CustomThemeEditor,
     VoiceDesigner,
     ResetBookConfirm,
+    ReadingDates,
     #[cfg(feature = "lastingtales")]
     LastingTales,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadingDates {
+    pub ids: Vec<String>,
+    pub title: String,
+    pub editing: bool,
+    pub finishing: bool,
+    pub bulk: bool,
+    pub start: Entity<TextInput>,
+    pub end: Entity<TextInput>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -575,6 +637,7 @@ pub struct YeduApp {
     pub home_cover_menu: Option<HomeCoverMenu>,
     pub stats_book_menu: Option<StatsBookMenu>,
     pub reset_book_confirm: Option<ResetBookConfirm>,
+    pub reading_dates: Option<ReadingDates>,
     pub pending_book_undo: Option<PendingBookUndo>,
 
     // Library state
@@ -863,6 +926,7 @@ pub struct YeduApp {
     pub quote_aspect: QuoteAspect,
     pub quote_preview: Option<(Arc<RenderImage>, f32, f32)>,
     pub quote_preview_key: String,
+    pub report_dialog: Option<ReportDialog>,
 
     // Mascot & Goal Celebration state
     pub mascot_view: Entity<MascotOverlayView>,
@@ -1707,6 +1771,7 @@ impl YeduApp {
             home_cover_menu: None,
             stats_book_menu: None,
             reset_book_confirm: None,
+            reading_dates: None,
             pending_book_undo: None,
             library_tab: LibraryTab::Books,
             library_stats_sub: LibraryStatsSub::Collection,
@@ -1988,6 +2053,7 @@ impl YeduApp {
             quote_aspect: QuoteAspect::Square,
             quote_preview: None,
             quote_preview_key: String::new(),
+            report_dialog: None,
             mascot_view,
             mascot_custom_lines,
             mascot_line_input,
@@ -2959,12 +3025,135 @@ impl YeduApp {
         cx.notify();
     }
 
-    pub fn toggle_book_read(&mut self, id: &str) -> Option<(String, bool)> {
-        self.store.toggle_book_read(
-            id,
-            self.plan_settings.read_percent,
-            self.plan_settings.read_min_count,
-        )
+    pub fn edit_reading_dates(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open_reading_dates(vec![id.to_owned()], false, false, cx);
+    }
+
+    pub fn open_reading_dates(
+        &mut self,
+        ids: Vec<String>,
+        bulk: bool,
+        finishing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = ids.first() else {
+            self.push_toast("No unread books selected".to_owned(), cx);
+            return;
+        };
+        let existing = self.store.known.read_book(id);
+        let title = if ids.len() > 1 {
+            format!("Apply the same dates to {} books", ids.len())
+        } else if let Some(m) = existing {
+            m.title.clone()
+        } else if let Some(b) = self.store.books.iter().find(|b| b.id == *id) {
+            b.title.clone()
+        } else {
+            return;
+        };
+        let (start, end) = rs::with(|st| {
+            let today = rs::day_of(crate::store::now_unix(), &st.settings);
+            if let Some(m) = existing {
+                (
+                    m.started,
+                    m.finished.unwrap_or_else(|| {
+                        if m.read == 0 {
+                            today
+                        } else {
+                            rs::day_of(m.read, &st.settings)
+                        }
+                    }),
+                )
+            } else {
+                let first = (ids.len() == 1)
+                    .then(|| st.books.get(id)?.days.keys().next().copied())
+                    .flatten();
+                (first, today)
+            }
+        });
+        let input = |day: Option<i32>, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut field = TextInput::new("YYYY-MM-DD", None, cx);
+                field.set_value(day.map(rs::date).unwrap_or_default());
+                field
+            })
+        };
+        self.reading_dates = Some(ReadingDates {
+            ids,
+            title,
+            editing: existing.is_some(),
+            finishing,
+            bulk,
+            start: input(start, cx),
+            end: input(Some(end), cx),
+            error: None,
+        });
+        self.active_modal = Some(ActiveModal::ReadingDates);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn save_reading_dates(&mut self, unmark: bool, cx: &mut Context<Self>) {
+        let Some(form) = self.reading_dates.as_mut() else {
+            return;
+        };
+        let result = if unmark {
+            Ok(None)
+        } else {
+            modals::parse_reading_dates(
+                &form.start.read(cx).value,
+                &form.end.read(cx).value,
+                rs::with(|st| rs::day_of(crate::store::now_unix(), &st.settings)),
+            )
+            .map(Some)
+        };
+        let result = result.and_then(|dates| {
+            self.store.save_read_marks(
+                &form.ids,
+                dates,
+                self.plan_settings.read_percent,
+                self.plan_settings.read_min_count,
+            )
+        });
+        if let Err(message) = result {
+            form.error = Some(message);
+            cx.notify();
+            return;
+        }
+        if form.finishing && !unmark {
+            let id = &form.ids[0];
+            if let Some(book) = self.store.books.iter().find(|b| b.id == *id) {
+                rs::edit(|st| {
+                    let b = st.books.entry(id.clone()).or_default();
+                    b.title.clone_from(&book.title);
+                    b.korean = book.korean;
+                    b.finished = Some(crate::store::now_unix());
+                });
+                rs::book_changed(id);
+                let _ = rs::save();
+                self.store.refresh_reading_summary();
+            }
+        }
+        if form.bulk {
+            self.lib_selected_ids.clear();
+        }
+        let message = if unmark {
+            "Unmarked as read"
+        } else if form.editing {
+            "Reading dates saved"
+        } else {
+            "Marked as read"
+        };
+        self.reading_dates = None;
+        self.active_modal = None;
+        self.trigger_library_recompute(cx);
+        if self.route == Route::Book {
+            self.trigger_book_analysis(cx);
+        }
+        self.push_toast(message.to_owned(), cx);
+    }
+
+    pub fn unmark_book_read(&mut self, id: &str) {
+        let _ = self.store.save_read_marks(&[id.to_owned()], None, 0, 0);
     }
 
     pub fn save_left_out(&mut self) {
@@ -3066,169 +3255,160 @@ impl YeduApp {
     }
 
     pub fn export_book_report_png(&mut self, cx: &mut Context<Self>) {
-        let Some(a) = &self.full_analysis else {
+        let Some(analysis) = self.full_analysis.clone() else {
             return;
         };
-        let r = &a.report;
-        let title = r
+        let title = analysis
+            .report
             .title
             .clone()
             .or_else(|| self.store.open_book.as_ref().map(|b| b.title.clone()))
-            .unwrap_or_else(|| "Book Analysis".to_owned());
-        let default_name = format!("{title}-analysis.png");
-
-        let korean = a.book.korean;
-        let cpm = self
-            .store
-            .settings
-            .effective_cpm(korean, rs::measured_now_of(korean));
-        let est_reading_secs = (r.han_total as f64 / cpm) * 60.0;
-
-        let cov = r.anki.as_ref();
-        let known_pct = cov.map(|k| k.running_words.percent());
-        let style_score = a.style_score;
-        let style_label = style_score.map(|sc| {
-            if korean {
-                "Korean prose".to_owned()
-            } else {
-                hanstat::style::label(sc).to_owned()
-            }
-        });
-        let style_offset = if self.store.settings.writing_style && !korean {
-            style_score
-                .map(|sc| hanstat::style::target_offset(sc, self.store.settings.style_weight))
-                .unwrap_or(0.0)
+            .unwrap_or_else(|| "Untitled book".to_owned());
+        self.close_all_popups();
+        let theme = if self.theme().dark {
+            THEMES[0]
         } else {
-            0.0
+            THEMES[3]
         };
-        let difficulty =
-            known_pct.map(|p| hanstat::anki::Difficulty::from_percent(p - style_offset));
-        let style_adjusted = style_offset.abs() > 0.05 && difficulty.is_some();
-
-        let vocab_source = cov.and_then(|k| {
-            let mut parts = Vec::new();
-            if k.from_anki {
-                parts.push("Anki".to_owned());
-            }
-            if !k.listed.source.trim().is_empty() {
-                parts.push(k.listed.source.trim().to_owned());
-            }
-            (!parts.is_empty()).then(|| parts.join(" + "))
-        });
-
-        let char_milestones: Vec<(u32, u64)> = r
-            .char_coverage
-            .iter()
-            .filter_map(|c| {
-                let p = c.percent.round() as u32;
-                (p == 95 || p == 98).then_some((p, c.items as u64))
-            })
-            .collect();
-
-        let sections_total = a.book.sections.len();
-        let sections_included = if a.included.len() == sections_total && sections_total > 0 {
-            a.included.iter().filter(|&&b| b).count()
-        } else {
-            sections_total
-        };
-
-        let date_label = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
-
-        let mut report_data = BookReportData {
-            book_id: a.id.clone(),
+        self.report_dialog = Some(ReportDialog {
+            analysis,
             title,
-            korean,
-            format: r.format.to_owned(),
-            segmenter: format!("{:?}", r.segmenter),
-            script_variant: format!("{:?}", r.variant),
-            date_label,
-            cover_bytes: a.book.cover.clone(),
-            han_total: r.han_total,
-            han_unique: r.han_unique as u64,
-            han_hapax: r.han_hapax as u64,
-            nonspace_total: r.nonspace_total,
-            words_total: r.words_total,
-            words_unique: r.words_unique as u64,
-            words_hapax: r.words_hapax as u64,
-            avg_word_len: r.avg_word_len,
-            sentences: r.sentences,
-            avg_sentence_han: r.avg_sentence_han,
-            paragraphs: r.paragraphs,
-            avg_paragraph_han: r.avg_paragraph_han,
-            sections_included,
-            sections_total,
-            hanja_total: r.hanja,
-            eojeol_total: r.eojeol,
-            cpm,
-            est_reading_secs,
-            style_score,
-            style_label,
-            style_adjusted,
-            has_knowledge: cov.is_some(),
-            difficulty,
-            running_words_known_pct: known_pct,
-            running_chars_known_pct: cov.map(|k| k.running_chars.percent()),
-            unique_words_known: cov.map(|k| (k.unique_words.known, k.unique_words.total)),
-            unique_chars_known: cov.map(|k| (k.unique_chars.known, k.unique_chars.total)),
-            status_counts: a.overview.status_counts,
-            name_tokens_excluded: cov.map(|k| k.name_tokens).unwrap_or(0),
-            hapax_excluded: self.store.settings.skip_hapax,
-            vocab_source,
-            folded_scripts: r.chars_folded,
-            word_milestones: a.overview.milestones,
-            char_milestones,
-            curve_pts: a.overview.curve_pts.clone(),
-            word_length_tokens: r.word_length_tokens,
-            top_unknown_words: cov
-                .map(|k| k.top_unknown_words.iter().take(12).cloned().collect())
-                .unwrap_or_default(),
-            top_frequent_words: r.word_freq.iter().take(12).cloned().collect(),
-            proper_names: r
-                .proper_names
-                .iter()
-                .take(6)
-                .map(|(w, _)| w.clone())
-                .collect(),
-            proper_names_total: r.proper_names.len(),
+            theme,
+            personal: false,
+            general_data: ReportState::Idle,
+            personal_data: ReportState::Idle,
+            preview: None,
+            cancel: Arc::default(),
+        });
+        self.active_modal = Some(ActiveModal::BookReport);
+        self.modal_epoch += 1;
+        self.refresh_report_preview(cx);
+    }
+
+    pub fn refresh_report_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.report_dialog else {
+            return;
         };
-
-        let th = self.theme();
-
+        dialog.preview = None;
+        cx.notify();
+        let epoch = self.modal_epoch;
+        let theme = dialog.theme;
+        let personal = dialog.personal;
+        if let Some(data) = dialog.data().cloned() {
+            cx.spawn(async move |this, cx| {
+                let preview = cx
+                    .background_executor()
+                    .spawn(async move {
+                        rgba_to_render_image(book_report_export::render(&data, theme, 1))
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(dialog) = &mut app.report_dialog
+                        && app.modal_epoch == epoch
+                        && dialog.personal == personal
+                        && dialog.theme == theme
+                    {
+                        dialog.preview = Some(preview);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        // Segmentation is independent of the selected palette. Prepare each
+        // edition only once, including when switching while a job is pending.
+        if !matches!(dialog.state(), ReportState::Idle) {
+            return;
+        }
+        if personal {
+            dialog.personal_data = ReportState::Preparing;
+        } else {
+            dialog.general_data = ReportState::Preparing;
+        }
+        let analysis = dialog.analysis.clone();
+        let title = dialog.title.clone();
+        let cancel = dialog.cancel.clone();
+        let settings = &self.store.settings;
+        let reader = personal.then(|| {
+            let ko = analysis.book.korean;
+            let style_offset = if settings.writing_style && !ko {
+                analysis.style_score.map_or(0., |score| {
+                    hanstat::style::target_offset(score, settings.style_weight)
+                })
+            } else {
+                0.
+            };
+            Personal {
+                cpm: settings.effective_cpm(ko, rs::measured_now_of(ko)),
+                style_offset,
+                status_counts: analysis.overview.status_counts,
+            }
+        });
         cx.spawn(async move |this, cx| {
-            let picked = rfd::AsyncFileDialog::new()
+            let result = cx
+                .background_executor()
+                .spawn(async move { BookReportData::prepare(&analysis, title, reader, &cancel) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.active_modal != Some(ActiveModal::BookReport) || epoch != app.modal_epoch {
+                    return;
+                }
+                let Some(dialog) = &mut app.report_dialog else {
+                    return;
+                };
+                let state = match result {
+                    Ok(data) => ReportState::Ready(Arc::new(data)),
+                    Err(e) => ReportState::Failed(e),
+                };
+                if personal {
+                    dialog.personal_data = state;
+                } else {
+                    dialog.general_data = state;
+                }
+                if dialog.personal == personal {
+                    app.refresh_report_preview(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_book_report_png(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.report_dialog.as_ref().filter(|d| d.preview.is_some()) else {
+            return;
+        };
+        let Some(data) = dialog.data().cloned() else {
+            return;
+        };
+        let theme = dialog.theme;
+        let mode = if dialog.personal {
+            "personal"
+        } else {
+            "general"
+        };
+        let default_name = format!("{}-{mode}.png", data.title);
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
                 .set_file_name(&default_name)
                 .add_filter("PNG Image", &["png"])
                 .save_file()
-                .await;
-            let Some(handle) = picked else {
+                .await
+            else {
                 return;
             };
             let path = handle.path().to_path_buf();
             let disp = path.display().to_string();
-            let res = cx
+            let result = cx
                 .background_executor()
                 .spawn(async move {
-                    // Load cached cover image from disk if not embedded on `Book`
-                    if report_data.cover_bytes.is_none() {
-                        let large = hanstat::history::large_cover_path(&report_data.book_id);
-                        let small = hanstat::history::cover_path(&report_data.book_id);
-                        let cover_path = if large.is_file() {
-                            Some(large)
-                        } else if small.is_file() {
-                            Some(small)
-                        } else {
-                            None
-                        };
-                        if let Some(cp) = cover_path {
-                            report_data.cover_bytes = std::fs::read(cp).ok();
-                        }
-                    }
-                    save_book_report_png(&path, &report_data, &th)
+                    book_report_export::render(&data, theme, book_report_export::PRINT_SCALE)
+                        .save_with_format(path, image::ImageFormat::Png)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(()) => app.push_toast(format!("Saved PNG report to {disp}"), cx),
-                Err(e) => app.push_toast(e, cx),
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(()) => app.push_toast(format!("Saved {mode} report to {disp}"), cx),
+                Err(e) => app.push_toast(format!("PNG save failed: {e}"), cx),
             });
         })
         .detach();
@@ -8529,30 +8709,9 @@ impl YeduApp {
     }
 
     pub fn finish_open_book(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = self.store.open_book.clone() else {
-            return;
-        };
-        let now = crate::store::now_unix();
-        rs::edit(|st| {
-            let b = st.books.entry(open.id.clone()).or_default();
-            if b.title.is_empty() {
-                b.title = open.title.clone();
-            }
-            b.finished = Some(now);
-        });
-        rs::book_changed(&open.id);
-        let _ = rs::save();
-        if !self
-            .store
-            .books
-            .iter()
-            .any(|b| b.id == open.id && b.marked_read)
-        {
-            self.toggle_book_read(&open.id);
+        if let Some(open) = &self.store.open_book {
+            self.open_reading_dates(vec![open.id.clone()], false, true, cx);
         }
-        self.store.refresh_reading_summary();
-        self.trigger_library_recompute(cx);
-        self.push_toast(format!("Finished “{}” — marked read!", open.title), cx);
     }
 
     pub fn toggle_reader_tts(&mut self, cx: &mut Context<Self>) {
@@ -11102,6 +11261,7 @@ impl YeduApp {
             } else if self.active_modal.is_some() {
                 self.stop_voice_preview();
                 self.active_modal = None;
+                self.reading_dates = None;
                 self.focus_handle.focus(window);
                 cx.notify();
             } else if self.home_cover_menu.is_some() {
@@ -12743,7 +12903,7 @@ impl YeduApp {
             menu_row(
                 "hc-mark",
                 if marked_read {
-                    "Unmark as read"
+                    "Edit reading dates…"
                 } else {
                     "Mark as read"
                 },
@@ -12757,17 +12917,7 @@ impl YeduApp {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.home_cover_menu = None;
-                if let Some((t, st)) = this.toggle_book_read(&id_mark) {
-                    this.trigger_library_recompute(cx);
-                    this.push_toast(
-                        if st {
-                            format!("Marked “{t}” read")
-                        } else {
-                            format!("Unmarked “{t}”")
-                        },
-                        cx,
-                    );
-                }
+                this.edit_reading_dates(&id_mark, cx);
             })),
         );
 
@@ -12869,7 +13019,14 @@ impl YeduApp {
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
         let menu_w = 228.0_f32 * th.ui_scale;
-        let menu_h = if menu.in_library { 126.0 } else { 52.0 } * th.ui_scale;
+        let marked = self.store.known.read_book(&book_id).is_some();
+        let has_sessions = rs::with(|st| {
+            st.books
+                .get(&book_id)
+                .is_some_and(|b| !b.days.is_empty() || b.finished.is_some())
+        });
+        let menu_h = (if menu.in_library { 126.0 } else { 52.0 } + if marked { 36.0 } else { 0.0 })
+            * th.ui_scale;
         let min_top = 52.0_f32 * th.ui_scale;
         let left_px = f32::from(menu.position.x)
             .min((vp_w - menu_w - 14.0).max(14.0))
@@ -12900,28 +13057,46 @@ impl YeduApp {
                 )
                 .child(divider_h(&th));
         }
-        let id_del = book_id;
-        pop = pop.child(
-            div()
-                .id("sb-delete-stats")
-                .w_full()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(7.0))
-                .cursor(CursorStyle::PointingHand)
-                .hover(move |s| s.bg(with_alpha(th.red, 0.14)))
-                .flex()
-                .items_center()
-                .gap(px(9.0))
-                .text_size(th.sz(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(th.red_ink)
+        if marked {
+            let edit_id = book_id.clone();
+            pop = pop.child(
+                menu_row(
+                    "sb-edit-dates",
+                    "Edit reading dates…",
+                    Some(Icon::Check),
+                    None,
+                    &th,
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_delete_book_stats_modal(&id_del, cx);
-                }))
-                .child(icon(Icon::Trash, 14.5, false, th.red_ink))
-                .child("Delete reading stats…"),
-        );
+                    this.stats_book_menu = None;
+                    this.edit_reading_dates(&edit_id, cx);
+                })),
+            );
+        }
+        let id_del = book_id;
+        if !marked || has_sessions {
+            pop = pop.child(
+                div()
+                    .id("sb-delete-stats")
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(7.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(with_alpha(th.red, 0.14)))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .text_size(th.sz(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.red_ink)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_delete_book_stats_modal(&id_del, cx);
+                    }))
+                    .child(icon(Icon::Trash, 14.5, false, th.red_ink))
+                    .child("Delete reading stats…"),
+            );
+        }
 
         Some(
             div()
@@ -13417,6 +13592,9 @@ impl Focusable for YeduApp {
 impl Render for YeduApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = self.theme();
+        if self.active_modal != Some(ActiveModal::BookReport) {
+            self.report_dialog = None;
+        }
         window.set_rem_size(px(16.0 * th.ui_scale));
         let in_reader = self.route == Route::Reader;
         self.reader_hover_targets.clear_reader();

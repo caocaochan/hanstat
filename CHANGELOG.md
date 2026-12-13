@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.13.01] - 2026-12-13
+
+### Added
+
+- **Shareable book reports on desktop.** Preview a 3,600-pixel-wide PNG in Catppuccin Latte, Frappé, Macchiato or Mocha. The new design pairs the cover and an illustrated landscape with text statistics, coverage targets, word lengths and ranked words.
+- **General and Personal reports.** General opens by default and counts the selected sections without personal dictionaries, known-word lists or script folding. Personal adds reading speed and estimated time, plus vocabulary sources, coverage, difficulty and unknown words when available.
+- **Reading dates on desktop and Android.** Set start and finish dates when marking books as read, including multiple books at once. Edit the dates later or remove the read mark. Activity charts spread untracked characters across the selected dates without adding reading time or changing measured speed and daily goals.
+
+### Fixed
+
+- **Reading activity.** Books that share a day now occupy separate timeline rows. Activity totals distinguish characters from marked books from those recorded in reader sessions.
+- **Android daily goals.** The progress bar and celebration now require every enabled reading target to be met.
+- **Desktop vocabulary statistics.** The library coverage curve now counts names consistently so it stays within 100%.
+
 ## [2026.12.13.00] - 2026-12-13
 
 ### Added

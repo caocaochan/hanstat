@@ -87,6 +87,7 @@ internal fun HomeScreen(
     onImport: () -> Unit,
     trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(dailyGoalMinutes = readingGoal),
     allTimeTotals: AllTimeReadingTotals = AllTimeReadingTotals(),
+    readBooks: List<ReadBookRecord> = emptyList(),
     places: Map<String, ImportedPlace> = emptyMap(),
     hiddenRecentIds: Set<String> = emptySet(),
     shelfSummaries: Map<String, ShelfBookSummary> = emptyMap(),
@@ -104,18 +105,13 @@ internal fun HomeScreen(
 ) {
     var confirmResetBook by remember { mutableStateOf<ImportedBook?>(null) }
     var confirmDeleteBook by remember { mutableStateOf<ImportedBook?>(null) }
-    val todayDate = remember { LocalDate.now() }
+    val todayDate = LocalDate.ofEpochDay(localReadingDayEpoch(trackerSettings.dayStartHour))
     val yearDays = remember(todayDate.year) {
         List(todayDate.lengthOfYear()) { LocalDate.ofYearDay(todayDate.year, it + 1) }
     }
-    val cachedYearTotals = remember(statsVersion) {
-        lastHomeYearTotals?.takeIf { it.first == statsVersion }?.second
-    }
-    val combinedYearTotals by produceState(cachedYearTotals ?: emptyMap(), statsVersion, loadCombinedDailyTotals) {
-        if (cachedYearTotals != null && value === cachedYearTotals) return@produceState
-        val loaded = loadCombinedDailyTotals?.invoke(yearDays.first().toEpochDay(), yearDays.last().toEpochDay()) ?: emptyMap()
-        lastHomeYearTotals = statsVersion to loaded
-        value = loaded
+    val combinedTotals by produceState(emptyMap<Long, DailyReading>(), statsVersion, readBooks, trackerSettings, todayDate) {
+        val timed = loadCombinedDailyTotals?.invoke(0L, todayDate.toEpochDay()) ?: emptyMap()
+        value = withDatedBooks(timed, readBooks, trackerSettings.dayStartHour, trackerSettings.goalListening, todayDate.toEpochDay())
     }
     fun effectiveCpmFor(book: LibraryBook): Int {
         val isKo = book.language == BookLanguage.Korean
@@ -283,19 +279,19 @@ internal fun HomeScreen(
             }
             val finishedCount = library.books.count { it.imported?.read == true }
             val effSecs = allTimeTotals.effectiveSeconds(trackerSettings.goalListening)
-            val effChars = allTimeTotals.effectiveChars(trackerSettings.goalListening)
+            val effChars = allTimeTotals.effectiveChars(trackerSettings.goalListening) + combinedTotals.values.sumOf { it.manualChars }
             if (effSecs > 0 || effChars > 0 || finishedCount > 0) {
                 item {
                     AllTimeCard(
                         seconds = effSecs,
                         chars = effChars,
                         booksFinished = finishedCount,
-                        readingDays = allTimeTotals.readingDays,
+                        readingDays = if (combinedTotals.isEmpty()) allTimeTotals.readingDays else combinedTotals.values.count { heatLevel(it, trackerSettings.goalListening) > 0 },
                         onActivity = onActivity,
                     )
                 }
             }
-            if (loadCombinedDailyTotals != null && (combinedYearTotals.isNotEmpty() || effSecs > 0)) {
+            if (loadCombinedDailyTotals != null && (combinedTotals.isNotEmpty() || effSecs > 0)) {
                 item {
                     HomeYearHeatmapCard(
                         days = yearDays,
@@ -304,7 +300,7 @@ internal fun HomeScreen(
                         charGoal = trackerSettings.dailyGoalChars,
                         goalListening = trackerSettings.goalListening,
                         goalForDay = trackerSettings::goalForDay,
-                        totals = combinedYearTotals,
+                        totals = combinedTotals,
                         onActivity = onActivity,
                     )
                 }
@@ -712,9 +708,7 @@ private fun TodayCard(
     val charsSub = if (charGoal > 0) "of ${nf.format(charGoal)}" else "characters"
     val streakLabel = if (stats.streakDays == 1) "1 day" else "${stats.streakDays} days"
     val streakSub = if (stats.longestStreakDays > stats.streakDays) "best ${stats.longestStreakDays} d" else "streak"
-    val timeProg = if (timeGoal > 0) (effSecs.toFloat() / (timeGoal * 60f)).coerceIn(0f, 1f) else 0f
-    val charProg = if (charGoal > 0) (effChars.toFloat() / charGoal.toFloat()).coerceIn(0f, 1f) else 0f
-    val progress = maxOf(timeProg, charProg)
+    val progress = dailyGoalProgress(effSecs, effChars, timeGoal, charGoal)
     Column(modifier.fillMaxWidth().clip(shape).background(p.mantle).border(1.dp, p.border.copy(alpha = 0.65f), shape).padding(horizontal = 16.dp, vertical = 10.dp)) {
         SectionHeading("Today", "Activity", onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1159,7 +1153,6 @@ internal fun LibraryScreen(
     }
 }
 
-private var lastHomeYearTotals: Pair<Int, Map<Long, DailyReading>>? = null
 private var lastShelfFilterMatch: Pair<ShelfFilter, List<LibraryBook>>? = null
 
 internal data class ShelfFilter(
@@ -1250,6 +1243,7 @@ internal fun BookScreen(
     onRead: () -> Unit,
     onOptions: () -> Unit,
     existingReadRecord: ReadBookRecord? = null,
+    dayStartHour: Int = 4,
     loadBookReadingTotals: (suspend () -> BookReadingTotals)? = null,
     onPreviewMarkRead: (suspend (Int, Int) -> MarkReadPreview?)? = null,
     onPreviewMarkReadFull: (suspend (Int, Int) -> MarkReadFullPreview?)? = null,
@@ -1279,19 +1273,15 @@ internal fun BookScreen(
     var readStarted by rememberSaveable(book.id) { mutableStateOf<Long?>(existingReadRecord?.started) }
     var readFinished by rememberSaveable(book.id) { mutableStateOf<Long?>(existingReadRecord?.finished) }
     var startedTouched by rememberSaveable(book.id) { mutableStateOf(false) }
-    var finishedTouched by rememberSaveable(book.id) { mutableStateOf(false) }
+    val today = localReadingDayEpoch(dayStartHour)
     val readerBookTotals by produceState<BookReadingTotals?>(null, book.id, markReadOpen) {
         value = if (markReadOpen && loadBookReadingTotals != null) loadBookReadingTotals() else null
     }
     LaunchedEffect(markReadOpen, readerBookTotals) {
-        if (markReadOpen && readerBookTotals != null) {
+        if (markReadOpen && existingReadRecord == null && readerBookTotals != null) {
             if (!startedTouched && readStarted == null) {
                 readStarted = readerBookTotals?.firstDayEpoch
                 startedTouched = true
-            }
-            if (!finishedTouched && readFinished == null) {
-                readFinished = readerBookTotals?.lastDayEpoch
-                finishedTouched = true
             }
         }
     }
@@ -1300,9 +1290,9 @@ internal fun BookScreen(
         readPercent = existingReadRecord?.percent ?: defaultReadPercent
         readNoWords = existingReadRecord?.noWords ?: false
         readStarted = existingReadRecord?.started
-        readFinished = existingReadRecord?.finished
+        readFinished = existingReadRecord?.finished ?: existingReadRecord?.markedAt?.takeIf { it > 0 }
+            ?.let { localReadingDayEpoch(dayStartHour, it) } ?: today
         startedTouched = false
-        finishedTouched = false
         markReadOpen = true
     }
     val isMarkedRead = book.imported?.read == true
@@ -1358,7 +1348,7 @@ internal fun BookScreen(
                                 onClick = ::openMarkReadDialog,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp),
-                            ) { Text("Edit read mark") }
+                            ) { Text("Edit dates and words") }
                             OutlinedButton(
                                 onClick = onUnmarkRead,
                                 modifier = Modifier.weight(1f),
@@ -1578,14 +1568,20 @@ internal fun BookScreen(
                     ?: onPreviewMarkRead?.invoke(readPercent, readMinCount)?.let { MarkReadFullPreview(it) }
             }
         }
+        val datesValid = validReadingDates(readStarted, readFinished, today)
+        val datesOnly = existingReadRecord != null && existingReadRecord.percent == readPercent &&
+            existingReadRecord.minCount == readMinCount && existingReadRecord.noWords == readNoWords
         AlertDialog(
             onDismissRequest = { markReadOpen = false },
-            title = { Text(if (isMarkedRead) "Edit read mark" else "Mark “${book.title}” as read") },
+            title = { Text(if (isMarkedRead) "Edit dates and words" else "Mark “${book.title}” as read") },
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    ReadingDateFields(readStarted, readFinished, today,
+                        onStart = { startedTouched = true; readStarted = it },
+                        onEnd = { readFinished = it })
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1664,32 +1660,14 @@ internal fun BookScreen(
                             }
                         }
                     }
-                    Text("Reading dates (optional, auto-filled from reader sessions)", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DayButton("Started", readStarted, Modifier.weight(1f)) {
-                            startedTouched = true
-                            readStarted = it
-                        }
-                        DayButton("Finished", readFinished, Modifier.weight(1f)) {
-                            finishedTouched = true
-                            readFinished = it
-                        }
-                    }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = readNoWords || fullPreview != null,
+                    enabled = datesValid && (datesOnly || readNoWords || fullPreview != null),
                     onClick = {
                         markReadOpen = false
-                        val (s, f) = readStarted to readFinished
-                        onMarkRead(
-                            readPercent,
-                            readMinCount,
-                            if (s != null && f != null) minOf(s, f) else s,
-                            if (s != null && f != null) maxOf(s, f) else f,
-                            readNoWords,
-                        )
+                        onMarkRead(readPercent, readMinCount, readStarted, readFinished, readNoWords)
                     },
                 ) { Text(if (isMarkedRead) "Save" else "Mark read") }
             },
@@ -1712,10 +1690,63 @@ internal fun BookScreen(
     }
 }
 
+internal fun validReadingDates(start: Long?, end: Long?, today: Long): Boolean =
+    end != null && end <= today && (start == null || start <= end)
+
+@Composable
+private fun ReadingDateFields(start: Long?, end: Long?, today: Long, onStart: (Long?) -> Unit, onEnd: (Long?) -> Unit) {
+    Text("Reading dates", style = MaterialTheme.typography.labelMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DayButton("Started", start, today, Modifier.weight(1f), onStart)
+        DayButton("Finished", end, today, Modifier.weight(1f), onEnd)
+    }
+    if (validReadingDates(start, end, today)) {
+        Text("Untracked characters are spread across these dates. Leave Started blank to count them on the finish date.",
+            style = MaterialTheme.typography.bodySmall, color = LocalYedu.current.muted)
+    } else {
+        Text("Choose a finish date on or after the start and no later than the current reading day.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+internal fun QuickReadDialog(
+    title: String,
+    today: Long,
+    loadStart: suspend () -> Long?,
+    onMark: (Long?, Long?) -> Unit,
+    dismiss: () -> Unit,
+) {
+    var start by rememberSaveable { mutableStateOf<Long?>(null) }
+    var touched by rememberSaveable { mutableStateOf(false) }
+    var end by rememberSaveable { mutableStateOf<Long?>(today) }
+    LaunchedEffect(Unit) {
+        val first = loadStart()
+        if (!touched) start = first
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Mark as read") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(title)
+                ReadingDateFields(start, end, today, { touched = true; start = it }, { end = it })
+            }
+        },
+        confirmButton = {
+            Button(enabled = validReadingDates(start, end, today), onClick = {
+                onMark(start, end)
+                dismiss()
+            }) { Text("Mark read") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
+}
+
 /** A day chooser button: "Started: 3 Dec 2026" or "Started: set", with clear in the picker. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun DayButton(label: String, day: Long?, modifier: Modifier = Modifier, onDay: (Long?) -> Unit) {
+private fun DayButton(label: String, day: Long?, today: Long, modifier: Modifier, onDay: (Long?) -> Unit) {
     val p = LocalYedu.current
     var open by remember { mutableStateOf(false) }
     val fmt = remember { java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy") }
@@ -1735,7 +1766,6 @@ private fun DayButton(label: String, day: Long?, modifier: Modifier = Modifier, 
         }
     }
     if (open) {
-        val today = java.time.LocalDate.now().toEpochDay()
         val state = androidx.compose.material3.rememberDatePickerState(
             initialSelectedDateMillis = (day ?: today) * 86_400_000L,
             selectableDates = object : androidx.compose.material3.SelectableDates {

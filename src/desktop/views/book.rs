@@ -292,25 +292,14 @@ pub fn render_book(
                     )
                     .tooltip(tip(
                         if is_marked {
-                            "Marked as read — click to unmark"
+                            "Edit reading dates or unmark as read"
                         } else {
                             "Mark as read — adds this book's frequent words to known vocabulary"
                         },
                         th.dark,
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some((title, now_read)) = this.toggle_book_read(&mark_id) {
-                            this.trigger_library_recompute(cx);
-                            this.trigger_book_analysis(cx);
-                            this.push_toast(
-                                if now_read {
-                                    format!("Marked “{title}” as read")
-                                } else {
-                                    format!("Unmarked “{title}”")
-                                },
-                                cx,
-                            );
-                        }
+                        this.edit_reading_dates(&mark_id, cx);
                     }))
                 })
                 .child(

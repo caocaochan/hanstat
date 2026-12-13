@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import kotlinx.coroutines.sync.withLock
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -750,6 +751,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return MarkReadFullPreview(base = base, newlyLearnedWords = newlyLearned, acrossNewWords = acrossNew)
     }
 
+    // Each mark reads and then replaces the same vocabulary and shelf snapshots.
+    private val readMarkMutex = kotlinx.coroutines.sync.Mutex()
+
     fun markBookRead(
         book: ImportedBook,
         percent: Int,
@@ -759,112 +763,136 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         noWords: Boolean = false,
     ) {
         viewModelScope.launch {
-            val cleanPercent = percent.coerceIn(10, 100)
-            val cleanMin = minCount.coerceIn(1, 50)
-            shelfPrefs = shelfPrefs.copy(readMinCount = cleanMin, readPercent = cleanPercent)
-            val selectedWords = if (noWords) {
-                emptyList()
-            } else {
-                (previewMarkBookRead(book, cleanPercent, cleanMin) ?: return@launch).selectedWords
+            readMarkMutex.withLock {
+                saveReadMark(book, percent, minCount, started, finished, noWords)
             }
-            val isKorean = book.language == BookLanguage.Korean
-            val snap = anki.snapshot
-            val currentBooks = books
-            val updated = withContext(Dispatchers.IO) {
-                libraryMetaStore.saveReadRule(cleanMin, cleanPercent)
-                val updatedBook = storage.updateShelf(book, read = true)
-                val record = ReadBookRecord(
-                    bookId = book.id,
-                    title = book.title,
-                    korean = isKorean,
-                    minCount = cleanMin,
-                    percent = cleanPercent,
-                    words = selectedWords,
-                    markedAt = System.currentTimeMillis(),
-                    started = started,
-                    finished = finished,
-                    han = shelfSummaries[book.id]?.totalCharacters?.toLong() ?: 0L,
-                    noWords = noWords,
-                )
-                val existingVocab = vocabStore.load()
-                val allReadInLang = (existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != book.id } + record)
-                    .filterNot { it.noWords }
-                val booksById = currentBooks.associateBy { it.id }
-                val profilePaths = allReadInLang.mapNotNull { rb ->
-                    booksById[rb.bookId]?.let { profileFileFor(it).takeIf(File::isFile)?.path }
-                }
-                val takenPerBook = allReadInLang.mapNotNull { rb ->
-                    if (booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true) rb.words else null
-                }
-                val across = if (profilePaths.size >= 2) {
-                    computeAcrossBooksLearned(
-                        profilePaths = profilePaths,
-                        takenWordsPerBook = takenPerBook,
-                        minCount = cleanMin.toUInt(),
-                        foldChinese = !isKorean && existingVocab.matchScriptVariants,
-                    )
-                } else {
-                    emptyList()
-                }
-                val nextVocab = vocabStore.recordReadBook(record, across)
-                val nextMatcher = rebuildMatcher(nextVocab, snap)
-                val nextSummaries = loadCachedSummariesInternal(
-                    currentBooks.map { if (it.id == book.id) updatedBook else it },
-                    nextMatcher,
-                )
-                Triple(updatedBook, nextVocab, nextSummaries)
-            }
-            books = books.map { if (it.id == book.id) updated.first else it }
-            vocabulary = updated.second
-            shelfSummaries = updated.third
+        }
+    }
+
+    private suspend fun saveReadMark(
+        book: ImportedBook, percent: Int, minCount: Int, started: Long?, finished: Long?, noWords: Boolean,
+    ) {
+        val cleanPercent = percent.coerceIn(10, 100)
+        val cleanMin = minCount.coerceIn(1, 50)
+        val previous = vocabulary.readBooks.firstOrNull { it.bookId == book.id }
+        val markedAt = maxOf(System.currentTimeMillis(), ((previous?.markedAt ?: 0L) / 1000 + 1) * 1000)
+        if (previous != null && previous.minCount == cleanMin && previous.percent == cleanPercent && previous.noWords == noWords) {
+            val record = previous.copy(started = started, finished = finished, markedAt = markedAt,
+                han = previous.han.takeIf { it > 0 } ?: shelfSummaries[book.id]?.totalCharacters?.toLong() ?: 0L)
+            vocabulary = withContext(Dispatchers.IO) { vocabStore.updateReadingDates(record) }
             vocabVersion++
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
+            return
         }
+        shelfPrefs = shelfPrefs.copy(readMinCount = cleanMin, readPercent = cleanPercent)
+        val selectedWords = if (noWords) {
+            if (shelfSummaries[book.id] == null) ensureBookProfile(book)
+            emptyList()
+        } else {
+            (previewMarkBookRead(book, cleanPercent, cleanMin) ?: return).selectedWords
+        }
+        val isKorean = book.language == BookLanguage.Korean
+        val snap = anki.snapshot
+        val currentBooks = books
+        val updated = withContext(Dispatchers.IO) {
+            libraryMetaStore.saveReadRule(cleanMin, cleanPercent)
+            val updatedBook = storage.updateShelf(book, read = true)
+            val record = ReadBookRecord(
+                bookId = book.id,
+                title = book.title,
+                korean = isKorean,
+                minCount = cleanMin,
+                percent = cleanPercent,
+                words = selectedWords,
+                markedAt = markedAt,
+                started = started,
+                finished = finished,
+                han = shelfSummaries[book.id]?.totalCharacters?.toLong() ?: 0L,
+                noWords = noWords,
+            )
+            val existingVocab = vocabStore.load()
+            val allReadInLang = (existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != book.id } + record)
+                .filterNot { it.noWords }
+            val booksById = currentBooks.associateBy { it.id }
+            val profilePaths = allReadInLang.mapNotNull { rb ->
+                booksById[rb.bookId]?.let { profileFileFor(it).takeIf(File::isFile)?.path }
+            }
+            val takenPerBook = allReadInLang.mapNotNull { rb ->
+                if (booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true) rb.words else null
+            }
+            val across = if (profilePaths.size >= 2) {
+                computeAcrossBooksLearned(
+                    profilePaths = profilePaths,
+                    takenWordsPerBook = takenPerBook,
+                    minCount = cleanMin.toUInt(),
+                    foldChinese = !isKorean && existingVocab.matchScriptVariants,
+                )
+            } else {
+                emptyList()
+            }
+            val nextVocab = vocabStore.recordReadBook(record, across)
+            val nextMatcher = rebuildMatcher(nextVocab, snap)
+            val nextSummaries = loadCachedSummariesInternal(
+                currentBooks.map { if (it.id == book.id) updatedBook else it },
+                nextMatcher,
+            )
+            Triple(updatedBook, nextVocab, nextSummaries)
+        }
+        books = books.map { if (it.id == book.id) updated.first else it }
+        vocabulary = updated.second
+        shelfSummaries = updated.third
+        vocabVersion++
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
     }
 
     fun unmarkBookRead(book: ImportedBook) {
         viewModelScope.launch {
-            val isKorean = book.language == BookLanguage.Korean
-            val snap = anki.snapshot
-            val currentBooks = books
-            val minCount = shelfPrefs.readMinCount
-            val updated = withContext(Dispatchers.IO) {
-                val updatedBook = storage.updateShelf(book, read = false)
-                val existingVocab = vocabStore.load()
-                val remainingRead = existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != book.id }
-                val booksById = currentBooks.associateBy { it.id }
-                val profilePaths = remainingRead.mapNotNull { rb ->
-                    booksById[rb.bookId]?.let { profileFileFor(it).takeIf(File::isFile)?.path }
-                }
-                val takenPerBook = remainingRead.mapNotNull { rb ->
-                    if (booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true) rb.words else null
-                }
-                val across = if (profilePaths.size >= 2) {
-                    computeAcrossBooksLearned(
-                        profilePaths = profilePaths,
-                        takenWordsPerBook = takenPerBook,
-                        minCount = minCount.toUInt(),
-                        foldChinese = !isKorean && existingVocab.matchScriptVariants,
-                    )
-                } else {
-                    emptyList()
-                }
-                val nextVocab = vocabStore.removeReadBook(book.id, isKorean, across)
-                val nextMatcher = rebuildMatcher(nextVocab, snap)
-                val nextSummaries = loadCachedSummariesInternal(
-                    currentBooks.map { if (it.id == book.id) updatedBook else it },
-                    nextMatcher,
-                )
-                Triple(updatedBook, nextVocab, nextSummaries)
-            }
-            books = books.map { if (it.id == book.id) updated.first else it }
-            vocabulary = updated.second
-            shelfSummaries = updated.third
-            vocabVersion++
-            lan.notifyLocalChange()
-            dropbox.notifyLocalChange()
+            readMarkMutex.withLock { removeReadMark(book) }
         }
+    }
+
+    private suspend fun removeReadMark(book: ImportedBook) {
+        val isKorean = book.language == BookLanguage.Korean
+        val snap = anki.snapshot
+        val currentBooks = books
+        val minCount = shelfPrefs.readMinCount
+        val updated = withContext(Dispatchers.IO) {
+            val updatedBook = storage.updateShelf(book, read = false)
+            val existingVocab = vocabStore.load()
+            val remainingRead = existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != book.id }
+            val booksById = currentBooks.associateBy { it.id }
+            val profilePaths = remainingRead.mapNotNull { rb ->
+                booksById[rb.bookId]?.let { profileFileFor(it).takeIf(File::isFile)?.path }
+            }
+            val takenPerBook = remainingRead.mapNotNull { rb ->
+                if (booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true) rb.words else null
+            }
+            val across = if (profilePaths.size >= 2) {
+                computeAcrossBooksLearned(
+                    profilePaths = profilePaths,
+                    takenWordsPerBook = takenPerBook,
+                    minCount = minCount.toUInt(),
+                    foldChinese = !isKorean && existingVocab.matchScriptVariants,
+                )
+            } else {
+                emptyList()
+            }
+            val nextVocab = vocabStore.removeReadBook(book.id, isKorean, across)
+            val nextMatcher = rebuildMatcher(nextVocab, snap)
+            val nextSummaries = loadCachedSummariesInternal(
+                currentBooks.map { if (it.id == book.id) updatedBook else it },
+                nextMatcher,
+            )
+            Triple(updatedBook, nextVocab, nextSummaries)
+        }
+        books = books.map { if (it.id == book.id) updated.first else it }
+        vocabulary = updated.second
+        shelfSummaries = updated.third
+        vocabVersion++
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
     }
 
     fun setLearnedWordTakenBack(word: String, korean: Boolean, takenBack: Boolean) {
@@ -3012,6 +3040,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun loadDailyTotals(korean: Boolean, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
         withContext(Dispatchers.IO) { stats.dailyTotals(korean, startEpoch, endEpoch) }
+
+    fun readBooksWithLengths(): List<ReadBookRecord> = vocabulary.readBooks.map { b ->
+        if (b.han > 0) b else b.copy(han = shelfSummaries[b.bookId]?.totalCharacters?.toLong() ?: 0L)
+    }
 
     suspend fun loadCombinedDailyTotals(startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
         withContext(Dispatchers.IO) { stats.combinedDailyTotals(startEpoch, endEpoch) }

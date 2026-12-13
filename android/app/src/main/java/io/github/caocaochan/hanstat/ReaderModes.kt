@@ -425,9 +425,9 @@ internal fun ReaderSessionStats(
     val hasTimeGoal = trackerSettings.dailyGoalMinutes > 0
     val hasCharGoal = trackerSettings.dailyGoalChars > 0
     if (hasTimeGoal || hasCharGoal) {
-        val timeProg = if (hasTimeGoal) (todayEffSecs.toFloat() / (trackerSettings.dailyGoalMinutes * 60f)).coerceIn(0f, 1f) else 0f
-        val charProg = if (hasCharGoal) (todayEffChars.toFloat() / trackerSettings.dailyGoalChars.toFloat()).coerceIn(0f, 1f) else 0f
-        val progress = maxOf(timeProg, charProg)
+        val progress = dailyGoalProgress(
+            todayEffSecs, todayEffChars, trackerSettings.dailyGoalMinutes, trackerSettings.dailyGoalChars,
+        )
         val goalDesc = buildList {
             if (hasTimeGoal) add("${todayEffSecs / 60} / ${trackerSettings.dailyGoalMinutes} min")
             if (hasCharGoal) add("${nf.format(todayEffChars)} / ${nf.format(trackerSettings.dailyGoalChars)} $unit")

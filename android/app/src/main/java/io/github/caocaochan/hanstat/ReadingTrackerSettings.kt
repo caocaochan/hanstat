@@ -7,6 +7,14 @@ import java.time.ZoneId
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** As on desktop, all enabled targets must be reached. A disabled goal never earns a goal day. */
+internal fun dailyGoalProgress(seconds: Int, chars: Int, goalMinutes: Int, goalChars: Int = 0): Float {
+    if (goalMinutes <= 0 && goalChars <= 0) return 0f
+    val time = if (goalMinutes > 0) seconds / (goalMinutes * 60f) else 1f
+    val characters = if (goalChars > 0) chars.toFloat() / goalChars else 1f
+    return minOf(time, characters).coerceIn(0f, 1f)
+}
+
 /** A dated daily goal change so past days keep the goal that was active on that date. */
 internal data class GoalHistoryEntry(
     val fromDay: Long,
