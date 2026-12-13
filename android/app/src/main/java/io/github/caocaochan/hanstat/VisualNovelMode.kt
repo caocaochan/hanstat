@@ -1249,10 +1249,9 @@ internal fun VnSettingsPanel(
             var cps by remember(settings.revealCps) { mutableFloatStateOf(settings.revealCps) }
             Text("Reveal speed · ${cps.roundToInt()} chars/sec", style = MaterialTheme.typography.labelMedium, color = p.muted)
             Slider(
-                value = cps,
+                state = rememberSyncedSliderState(cps, 15f..120f),
                 onValueChange = { cps = (kotlin.math.round(it / 5f) * 5f).coerceIn(15f, 120f) },
                 onValueChangeFinished = { onChange(settings.copy(revealCps = cps)) },
-                valueRange = 15f..120f,
             )
         }
     }

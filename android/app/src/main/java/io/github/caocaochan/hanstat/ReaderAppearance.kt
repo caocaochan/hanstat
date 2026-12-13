@@ -1004,10 +1004,9 @@ internal fun ReadingAppearancePanel(
                 },
             )
             Slider(
-                value = lineDraft,
+                state = rememberSyncedSliderState(lineDraft, 1.2f..2.6f),
                 onValueChange = { lineDraft = (kotlin.math.round(it * 20f) / 20f).coerceIn(1.2f, 2.6f) },
                 onValueChangeFinished = { onLayout(layout.copy(lineSpacing = lineDraft)) },
-                valueRange = 1.2f..2.6f,
             )
 
             ReaderSwitch(
@@ -1035,10 +1034,9 @@ internal fun ReadingAppearancePanel(
                     },
                 )
                 Slider(
-                    value = paraDraft,
+                    state = rememberSyncedSliderState(paraDraft, 0f..2.0f),
                     onValueChange = { paraDraft = (kotlin.math.round(it * 20f) / 20f).coerceIn(0f, 2.0f) },
                     onValueChangeFinished = { onLayout(layout.copy(paragraphSpacing = paraDraft)) },
-                    valueRange = 0f..2.0f,
                 )
             }
 
@@ -1059,10 +1057,9 @@ internal fun ReadingAppearancePanel(
                 },
             )
             Slider(
-                value = mhDraft,
+                state = rememberSyncedSliderState(mhDraft, 4f..64f),
                 onValueChange = { mhDraft = kotlin.math.round(it).coerceIn(4f, 64f) },
                 onValueChangeFinished = { onLayout(layout.copy(marginH = mhDraft.toInt())) },
-                valueRange = 4f..64f,
             )
 
             var mvDraft by remember(layout.effectiveMarginV) { mutableStateOf(layout.effectiveMarginV.toFloat()) }
@@ -1082,10 +1079,9 @@ internal fun ReadingAppearancePanel(
                 },
             )
             Slider(
-                value = mvDraft,
+                state = rememberSyncedSliderState(mvDraft, 4f..48f),
                 onValueChange = { mvDraft = kotlin.math.round(it).coerceIn(4f, 48f) },
                 onValueChangeFinished = { onLayout(layout.copy(marginV = mvDraft.toInt())) },
-                valueRange = 4f..48f,
             )
 
             var maxWDraft by remember(layout.effectiveMaxLineWidthDp) {
@@ -1109,13 +1105,12 @@ internal fun ReadingAppearancePanel(
                 },
             )
             Slider(
-                value = maxWDraft,
+                state = rememberSyncedSliderState(maxWDraft, 320f..960f),
                 onValueChange = { maxWDraft = (kotlin.math.round(it / 20f) * 20f).coerceIn(320f, 960f) },
                 onValueChangeFinished = {
                     val v = if (maxWDraft <= 340f) 0 else maxWDraft.toInt()
                     onLayout(layout.copy(maxLineWidthDp = v))
                 },
-                valueRange = 320f..960f,
             )
         }
     }
@@ -1364,17 +1359,17 @@ private fun CustomColorRoleRow(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("R", style = MaterialTheme.typography.labelSmall, color = p.muted)
-                Slider(r, { r = it; emit() }, valueRange = 0f..255f, modifier = Modifier.weight(1f))
+                Slider(state = rememberSyncedSliderState(r, 0f..255f), onValueChange = { r = it; emit() }, modifier = Modifier.weight(1f))
                 Text(r.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("G", style = MaterialTheme.typography.labelSmall, color = p.muted)
-                Slider(g, { g = it; emit() }, valueRange = 0f..255f, modifier = Modifier.weight(1f))
+                Slider(state = rememberSyncedSliderState(g, 0f..255f), onValueChange = { g = it; emit() }, modifier = Modifier.weight(1f))
                 Text(g.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("B", style = MaterialTheme.typography.labelSmall, color = p.muted)
-                Slider(b, { b = it; emit() }, valueRange = 0f..255f, modifier = Modifier.weight(1f))
+                Slider(state = rememberSyncedSliderState(b, 0f..255f), onValueChange = { b = it; emit() }, modifier = Modifier.weight(1f))
                 Text(b.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
             }
             AnalysisSearch("Hex (#RRGGBB)", hex, onChange)

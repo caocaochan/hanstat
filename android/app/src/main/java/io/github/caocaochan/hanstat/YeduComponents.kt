@@ -30,6 +30,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.ui.text.TextStyle
@@ -101,6 +102,18 @@ internal fun Symbol(glyph: Glyph, color: Color, size: Int = 22, filled: Boolean 
         ),
         modifier = Modifier.clearAndSetSemantics {},
     )
+}
+
+/**
+ * State for `Slider(state = …)` that follows [value] the way Material's deprecated `Slider(value = …)` did:
+ * one state per [steps]/[valueRange] pair, re-synced to [value] on every recomposition, so the thumb tracks
+ * values changed elsewhere (reset buttons, typed entries, sync). The caller's `onValueChange` must update [value].
+ */
+@Composable
+internal fun rememberSyncedSliderState(value: Float, valueRange: ClosedFloatingPointRange<Float>, steps: Int = 0): SliderState {
+    val state = remember(steps, valueRange) { SliderState(value, steps, valueRange) }
+    state.value = value
+    return state
 }
 
 @Composable

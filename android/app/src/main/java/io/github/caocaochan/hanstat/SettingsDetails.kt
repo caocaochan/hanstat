@@ -991,12 +991,11 @@ private fun VoiceSettingsScreen(
         onCommit = { v -> onUpdate { it.copy(playbackSpeed = v.coerceIn(0.50f, 2.50f)) } },
     )
     androidx.compose.material3.Slider(
-        value = config.playbackSpeed.coerceIn(0.50f, 2.50f),
+        state = rememberSyncedSliderState(config.playbackSpeed.coerceIn(0.50f, 2.50f), 0.50f..2.50f),
         onValueChange = { v ->
             val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
             onUpdate { it.copy(playbackSpeed = snapped) }
         },
-        valueRange = 0.50f..2.50f,
     )
     NumericSliderHeader(
         label = "Korean playback speed",
@@ -1010,12 +1009,11 @@ private fun VoiceSettingsScreen(
         onCommit = { v -> onUpdate { it.copy(playbackSpeedKo = v.coerceIn(0.50f, 2.50f)) } },
     )
     androidx.compose.material3.Slider(
-        value = config.playbackSpeedKo.coerceIn(0.50f, 2.50f),
+        state = rememberSyncedSliderState(config.playbackSpeedKo.coerceIn(0.50f, 2.50f), 0.50f..2.50f),
         onValueChange = { v ->
             val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
             onUpdate { it.copy(playbackSpeedKo = snapped) }
         },
-        valueRange = 0.50f..2.50f,
     )
     AnalysisCheckRow(
         "Prefer DuChinese / EPUB chapter audio",
@@ -1144,12 +1142,11 @@ private fun VoiceSettingsScreen(
         onCommit = { v -> onUpdate { it.copy(azureRate = v.roundToInt().coerceIn(-50, 100)) } },
     )
     androidx.compose.material3.Slider(
-        value = config.azureRate.toFloat().coerceIn(-50f, 100f),
+        state = rememberSyncedSliderState(config.azureRate.toFloat().coerceIn(-50f, 100f), -50f..100f),
         onValueChange = { v ->
             val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
             onUpdate { it.copy(azureRate = snapped) }
         },
-        valueRange = -50f..100f,
     )
     NumericSliderHeader(
         label = "Korean Azure synthesis rate",
@@ -1163,12 +1160,11 @@ private fun VoiceSettingsScreen(
         onCommit = { v -> onUpdate { it.copy(azureRateKo = v.roundToInt().coerceIn(-50, 100)) } },
     )
     androidx.compose.material3.Slider(
-        value = config.azureRateKo.toFloat().coerceIn(-50f, 100f),
+        state = rememberSyncedSliderState(config.azureRateKo.toFloat().coerceIn(-50f, 100f), -50f..100f),
         onValueChange = { v ->
             val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
             onUpdate { it.copy(azureRateKo = snapped) }
         },
-        valueRange = -50f..100f,
     )
 }
 
@@ -1494,10 +1490,8 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         Text("${m.scaleStep}×", color = p.accentText, style = MaterialTheme.typography.labelLarge)
     }
     androidx.compose.material3.Slider(
-        value = m.scaleStep.toFloat(),
+        state = rememberSyncedSliderState(m.scaleStep.toFloat(), MASCOT_SCALE_MIN.toFloat()..MASCOT_SCALE_MAX.toFloat(), steps = MASCOT_SCALE_MAX - MASCOT_SCALE_MIN - 1),
         onValueChange = { save(m.copy(scaleStep = it.roundToInt().coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX))) },
-        valueRange = MASCOT_SCALE_MIN.toFloat()..MASCOT_SCALE_MAX.toFloat(),
-        steps = MASCOT_SCALE_MAX - MASCOT_SCALE_MIN - 1,
     )
     Text("Design", style = MaterialTheme.typography.titleSmall)
     androidx.compose.foundation.layout.FlowRow(
@@ -1535,10 +1529,9 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         var step by remember { mutableStateOf(shuffleStep(m.every).toFloat()) }
         Text(shuffleLabel(shuffleMinutes(step.toInt())), color = p.muted, style = MaterialTheme.typography.bodySmall)
         androidx.compose.material3.Slider(
-            value = step,
+            state = rememberSyncedSliderState(step, 0f..(SHUFFLE_STEPS - 1).toFloat()),
             onValueChange = { step = it.roundToInt().toFloat() },
             onValueChangeFinished = { save(m.copy(every = shuffleMinutes(step.toInt()))) },
-            valueRange = 0f..(SHUFFLE_STEPS - 1).toFloat(),
         )
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -1137,9 +1137,8 @@ private fun ReadingSpeedAndProgressCard(
             onCommit = { onCpmChange(it.roundToInt().coerceIn(50, 800)) },
         )
         Slider(
-            value = activeCpm.toFloat(),
+            state = rememberSyncedSliderState(activeCpm.toFloat(), 50f..800f),
             onValueChange = { onCpmChange((it / 10f).roundToInt() * 10) },
-            valueRange = 50f..800f,
         )
     }
 }

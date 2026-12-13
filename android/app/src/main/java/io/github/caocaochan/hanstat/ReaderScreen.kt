@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -1315,6 +1316,12 @@ internal fun ReaderScreen(
     }
 
     val toggleControls = { onFullscreen(!fullscreen) }
+    val toggleTracking = {
+        timerPaused = !timerPaused
+        if (!timerPaused) {
+            timerEngine.resumeClock(SystemClock.elapsedRealtime())
+        }
+    }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
@@ -1454,6 +1461,7 @@ internal fun ReaderScreen(
                             modifier = Modifier.semantics { contentDescription = "Reading appearance" },
                         ) { Text("Aa") }
                         GlyphButton(Glyph.More, "Reading tools") { panel = ReaderPanel.Actions }
+                        TrackingToggle(tracking = !timerPaused, onClick = toggleTracking)
                     }
                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
                     if (peek != null) {
@@ -1861,6 +1869,17 @@ internal fun ReaderScreen(
             }
         }
 
+        if (fullscreen) {
+            // The tracking switch stays reachable while the reading controls are hidden.
+            Box(
+                Modifier.align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                    .padding(end = 3.dp)
+                    .graphicsLayer { alpha = slide.value },
+            ) {
+                TrackingToggle(tracking = !timerPaused, onClick = toggleTracking)
+            }
+        }
         ReaderLookupOverlay(
             prepared = lookupPrepared,
             state = lookupState,
@@ -2506,12 +2525,7 @@ internal fun ReaderScreen(
                         trackerSettings = trackerSettings,
                         bottomBarSettings = bottomBarSettings,
                         timerPaused = timerPaused,
-                        onTogglePause = {
-                            timerPaused = !timerPaused
-                            if (!timerPaused) {
-                                timerEngine.resumeClock(SystemClock.elapsedRealtime())
-                            }
-                        },
+                        onTogglePause = toggleTracking,
                         onDiscardSession = {
                             val oldId = sessionId
                             hud.readingSeconds = 0
@@ -2542,6 +2556,20 @@ internal fun ReaderScreen(
         }
         EInkFullRefreshOverlay(einkRefresh.flashNonce)
     }
+    }
+}
+
+/** Reading tracking start/stop: Pause while tracking, Play while paused. */
+@Composable
+private fun TrackingToggle(tracking: Boolean, onClick: () -> Unit) {
+    val p = LocalYedu.current
+    androidx.compose.material3.IconButton(
+        onClick,
+        modifier = Modifier.semantics {
+            contentDescription = if (tracking) "Pause reading tracking" else "Start reading tracking"
+        },
+    ) {
+        Symbol(if (tracking) Glyph.Pause else Glyph.Play, p.text)
     }
 }
 

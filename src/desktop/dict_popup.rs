@@ -218,6 +218,8 @@ pub struct PopupConfig {
     pub custom_tone_colors: Option<[[u8; 3]; 4]>,
     pub show_lookups: bool,
     pub show_counts: bool,
+    /// HSK / TOCFL / NIKL level pills under the headword.
+    pub show_levels: bool,
     pub check_updates: bool,
     pub auto_install: bool,
     pub popup_size: Option<[f32; 2]>,
@@ -245,6 +247,7 @@ impl Default for PopupConfig {
             custom_tone_colors: None,
             show_lookups: true,
             show_counts: true,
+            show_levels: true,
             check_updates: true,
             auto_install: false,
             popup_size: None,
@@ -2857,6 +2860,20 @@ mod lookup_key_close_tests {
     fn popup_config_dismiss_on_lookup_key_defaults_true() {
         let cfg: PopupConfig = serde_json::from_str("{}").unwrap();
         assert!(cfg.dismiss_on_lookup_key);
+    }
+
+    #[test]
+    fn popup_config_show_levels_defaults_true_and_round_trips_off() {
+        let cfg: PopupConfig = serde_json::from_str(r#"{"show_counts":false}"#).unwrap();
+        assert!(
+            cfg.show_levels,
+            "configs saved before the toggle keep levels on"
+        );
+        let mut cfg = cfg;
+        cfg.show_levels = false;
+        let restored: PopupConfig =
+            serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+        assert!(!restored.show_levels);
     }
 
     #[test]

@@ -507,6 +507,18 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         default_combo: "K",
     },
     ShortcutSpec {
+        id: "tts-prev-sentence",
+        group: "DICTIONARY, TRANSLATION & READ ALOUD",
+        label: "Read aloud: previous sentence",
+        default_combo: "Shift+Left",
+    },
+    ShortcutSpec {
+        id: "tts-next-sentence",
+        group: "DICTIONARY, TRANSLATION & READ ALOUD",
+        label: "Read aloud: next sentence",
+        default_combo: "Shift+Right",
+    },
+    ShortcutSpec {
         id: "translate",
         group: "DICTIONARY, TRANSLATION & READ ALOUD",
         label: "Translate current passage (Hy-MT3)",
@@ -11465,7 +11477,13 @@ impl YeduApp {
         if self.route == Route::Reader && self.active_modal.is_none() && !self.reader_search_open {
             let vertical = self.reader_layout == ReaderLayoutMode::Vertical;
             let in_vn = self.reader_layout == ReaderLayoutMode::VisualNovel;
-            if matches_action(self, "prev-page") {
+            // Sentence keys act only while Read aloud is running; otherwise the key falls
+            // through so a rebind onto a reader key (e.g. Left) keeps its usual meaning.
+            if self.tts.is_active() && matches_action(self, "tts-prev-sentence") {
+                self.tts.step_sentence(-1);
+            } else if self.tts.is_active() && matches_action(self, "tts-next-sentence") {
+                self.tts.step_sentence(1);
+            } else if matches_action(self, "prev-page") {
                 if in_vn {
                     self.vn_card_hidden = false;
                     self.step_reader_page(-1, cx);
@@ -13980,5 +13998,25 @@ mod update_ui_tests {
         let preview = update_notes_preview(&long_cjk);
         assert!(preview.ends_with('…'));
         assert_eq!(preview.chars().count(), 601);
+    }
+}
+
+#[cfg(test)]
+mod shortcut_spec_tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_ids_and_default_combos_are_unique() {
+        let mut ids = std::collections::HashSet::new();
+        let mut combos = std::collections::HashSet::new();
+        for spec in SHORTCUT_SPECS {
+            assert!(ids.insert(spec.id), "duplicate shortcut id {}", spec.id);
+            assert!(
+                combos.insert(spec.default_combo.to_ascii_lowercase()),
+                "default combo {} reused by {}",
+                spec.default_combo,
+                spec.id
+            );
+        }
     }
 }

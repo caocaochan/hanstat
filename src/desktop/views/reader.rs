@@ -9373,7 +9373,9 @@ fn render_popup_row(
 
             let mut badges = div().flex().flex_wrap().items_center().gap(px(5.0));
             let mut any_badge = false;
-            if pctx.korean {
+            if !pop_cfg.show_levels {
+                // Level pills turned off in the popup settings.
+            } else if pctx.korean {
                 if let Some(lvl) = hanstat::korean::curriculum_level(&g.headword) {
                     badges = badges.child(
                         div()

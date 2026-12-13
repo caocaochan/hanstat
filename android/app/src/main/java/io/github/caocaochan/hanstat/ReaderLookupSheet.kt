@@ -807,7 +807,9 @@ private fun LookupTerm(
     onAnkiLongPress: () -> Unit,
 ) {
     val palette = LocalYedu.current
-    val levels = remember(group.term, korean) { cachedWordLevelBadges(group.term, korean) }
+    val levels = remember(group.term, korean, popupSettings.showLevels) {
+        if (popupSettings.showLevels) cachedWordLevelBadges(group.term, korean) else emptyList()
+    }
     val statusBadge = when (status) {
         WordKnowledgeStatus.ANKI_MATURE -> "Anki Mature"
         WordKnowledgeStatus.ANKI_YOUNG -> "Anki Young"

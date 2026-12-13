@@ -2997,6 +2997,19 @@ fn render_settings_dictionary(
                     th,
                 ))
                 .child(setting_row(
+                    "Show vocabulary levels",
+                    "Show level pills such as “HSK 5”, “TOCFL Level 1” or “NIKL 2” under the headword",
+                    toggle_switch("dict-show-lvl", cfg.show_levels, th).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.dict_engine.config.show_levels =
+                                !this.dict_engine.config.show_levels;
+                            this.dict_engine.save_config();
+                            cx.notify();
+                        },
+                    )),
+                    th,
+                ))
+                .child(setting_row(
                     "Show how often the word occurs",
                     "Show “N× in this book · M× in B books” under the headword",
                     toggle_switch("dict-show-cnt", cfg.show_counts, th).on_click(cx.listener(

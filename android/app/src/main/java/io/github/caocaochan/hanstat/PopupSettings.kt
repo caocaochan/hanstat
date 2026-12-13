@@ -55,6 +55,8 @@ import kotlin.math.roundToInt
 internal data class PopupSettings(
     val showCounts: Boolean = true,
     val showLookups: Boolean = true,
+    /** HSK / TOCFL / NIKL level badges under the headword. */
+    val showLevels: Boolean = true,
     val showDictNames: Boolean = true,
     val showFreq: Boolean = true,
     val harmonicFreq: Boolean = false,
@@ -149,6 +151,7 @@ internal class PopupSettingsStore(context: Context) {
         return PopupSettings(
             showCounts = prefs.getBoolean("show_counts", true),
             showLookups = prefs.getBoolean("show_lookups", true),
+            showLevels = prefs.getBoolean("show_levels", true),
             showDictNames = prefs.getBoolean("show_dict_names", true),
             showFreq = prefs.getBoolean("show_freq", true),
             harmonicFreq = prefs.getBoolean("harmonic_freq", false),
@@ -166,6 +169,7 @@ internal class PopupSettingsStore(context: Context) {
         prefs.edit {
             putBoolean("show_counts", settings.showCounts)
             putBoolean("show_lookups", settings.showLookups)
+            putBoolean("show_levels", settings.showLevels)
             putBoolean("show_dict_names", settings.showDictNames)
             putBoolean("show_freq", settings.showFreq)
             putBoolean("harmonic_freq", settings.harmonicFreq)
@@ -377,14 +381,17 @@ internal fun PopupDictionarySettingsSection(
             }
         }
         Slider(
-            value = settings.popupFontSizeSp ?: 14f,
+            state = rememberSyncedSliderState(settings.popupFontSizeSp ?: 14f, 11f..22f, steps = 10),
             onValueChange = { value -> onUpdate { it.copy(popupFontSizeSp = value.roundToInt().toFloat()) } },
-            valueRange = 11f..22f,
-            steps = 10,
         )
     }
 
     SectionHeading("Popup header")
+    AnalysisCheckRow(
+        "Show vocabulary levels",
+        "Level badges such as \"HSK 5\", \"TOCFL Level 1\" or \"NIKL 2\" under the headword",
+        settings.showLevels,
+    ) { on -> onUpdate { it.copy(showLevels = on) } }
     AnalysisCheckRow(
         "Show how often books use the word",
         "\"12× in this book · 340× in 25 books\", from the Library's analysis",
@@ -551,11 +558,11 @@ private fun ToneColorPickerDialog(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text("Red · ${r.roundToInt()}", style = MaterialTheme.typography.labelSmall)
-                Slider(value = r, onValueChange = { r = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) }, valueRange = 0f..255f)
+                Slider(state = rememberSyncedSliderState(r, 0f..255f), onValueChange = { r = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
                 Text("Green · ${g.roundToInt()}", style = MaterialTheme.typography.labelSmall)
-                Slider(value = g, onValueChange = { g = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) }, valueRange = 0f..255f)
+                Slider(state = rememberSyncedSliderState(g, 0f..255f), onValueChange = { g = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
                 Text("Blue · ${b.roundToInt()}", style = MaterialTheme.typography.labelSmall)
-                Slider(value = b, onValueChange = { b = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) }, valueRange = 0f..255f)
+                Slider(state = rememberSyncedSliderState(b, 0f..255f), onValueChange = { b = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
                 OutlinedTextField(
                     value = hex,
                     onValueChange = { next ->

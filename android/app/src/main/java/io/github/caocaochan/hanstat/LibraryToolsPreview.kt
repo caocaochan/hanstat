@@ -750,12 +750,11 @@ internal fun ReadingPathPreview(
                             },
                         )
                         Slider(
-                            value = fixedDraft.coerceIn(50f, 1000f),
+                            state = rememberSyncedSliderState(fixedDraft.coerceIn(50f, 1000f), 50f..1000f),
                             onValueChange = { fixedDraft = (kotlin.math.round(it / 25f) * 25f).coerceIn(50f, 1000f) },
                             onValueChangeFinished = {
                                 offlineLibrary.updateReadingPathPlan { it.copy(fixedWordsCount = fixedDraft.roundToInt().coerceIn(10, 5000)) }
                             },
-                            valueRange = 50f..1000f,
                         )
                     } else {
                         var targetDraft by remember(plan.targetPercent) { mutableFloatStateOf(plan.targetPercent) }
@@ -774,12 +773,11 @@ internal fun ReadingPathPreview(
                             },
                         )
                         Slider(
-                            value = targetDraft.coerceIn(50f, 100f),
+                            state = rememberSyncedSliderState(targetDraft.coerceIn(50f, 100f), 50f..100f),
                             onValueChange = { targetDraft = kotlin.math.round(it).coerceIn(50f, 100f) },
                             onValueChangeFinished = {
                                 offlineLibrary.updateReadingPathPlan { it.copy(targetPercent = targetDraft.coerceIn(50f, 100f)) }
                             },
-                            valueRange = 50f..100f,
                         )
                     }
                 } else if (allUnreadInLang.isNotEmpty()) {
@@ -803,12 +801,11 @@ internal fun ReadingPathPreview(
                         },
                     )
                     Slider(
-                        value = retDraft.coerceIn(10f, 100f),
+                        state = rememberSyncedSliderState(retDraft.coerceIn(10f, 100f), 10f..100f),
                         onValueChange = { retDraft = (kotlin.math.round(it / 5f) * 5f).coerceIn(10f, 100f) },
                         onValueChangeFinished = {
                             offlineLibrary.updateReadingPathPlan { it.copy(retentionPercent = retDraft.roundToInt().coerceIn(10, 100)) }
                         },
-                        valueRange = 10f..100f,
                     )
                 }
 
@@ -872,12 +869,11 @@ internal fun ReadingPathPreview(
                                 },
                             )
                             Slider(
-                                value = laDraft.coerceIn(0f, 100f),
+                                state = rememberSyncedSliderState(laDraft.coerceIn(0f, 100f), 0f..100f),
                                 onValueChange = { laDraft = (kotlin.math.round(it / 5f) * 5f).coerceIn(0f, 100f) },
                                 onValueChangeFinished = {
                                     offlineLibrary.updateReadingPathPlan { it.copy(lookahead = (laDraft / 100f).coerceIn(0f, 1f)) }
                                 },
-                                valueRange = 0f..100f,
                             )
                         }
                     }

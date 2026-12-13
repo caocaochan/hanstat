@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.13.04] - 2026-12-13
+
+### Added
+
+- **Reading tracking button on Android.** The top-right corner of the reader shows ⏸ while your reading time is tracked and ▶ while it is paused. Tap it to switch. The button stays in the corner when the reading controls are hidden.
+- **Hide vocabulary levels.** Turn off **Show vocabulary levels** under **Settings → Dictionary** on desktop or **Settings → Dictionaries → Popup header** on Android to hide level badges such as "HSK 5", "TOCFL Level 1" or "NIKL 2" under the headword.
+- **Sentence keys for desktop Read aloud.** While Read aloud is playing, press **Shift+←** or **Shift+→** to go to the previous or next sentence. Change the keys under **Settings → Shortcuts**.
+
 ## [2026.12.13.03] - 2026-12-13
 
 ### Added

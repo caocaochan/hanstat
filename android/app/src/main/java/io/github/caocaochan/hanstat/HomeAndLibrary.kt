@@ -1611,9 +1611,8 @@ internal fun BookScreen(
                             onCommit = { v -> readMinCount = v.roundToInt().coerceIn(1, 50) },
                         )
                         Slider(
-                            value = readMinCount.toFloat(),
+                            state = rememberSyncedSliderState(readMinCount.toFloat(), 1f..50f),
                             onValueChange = { readMinCount = it.roundToInt().coerceIn(1, 50) },
-                            valueRange = 1f..50f,
                         )
                         NumericSliderHeader(
                             label = "Share retained",
@@ -1628,9 +1627,8 @@ internal fun BookScreen(
                             onCommit = { v -> readPercent = v.roundToInt().coerceIn(10, 100) },
                         )
                         Slider(
-                            value = readPercent.toFloat(),
+                            state = rememberSyncedSliderState(readPercent.toFloat(), 10f..100f),
                             onValueChange = { readPercent = it.roundToInt().coerceIn(10, 100) },
-                            valueRange = 10f..100f,
                         )
                         val fp = fullPreview
                         if (fp == null) {
