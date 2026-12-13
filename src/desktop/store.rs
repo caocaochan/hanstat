@@ -2111,7 +2111,7 @@ pub fn greeting_and_date() -> (String, String) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         ChapterBlock, OpenBook, TocItem, compute_book_progress, direct_toc_label,
         enclosing_toc_label, leading_paragraph_matches_label, load_open_book_blocking,
@@ -2248,13 +2248,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn multi_spine_epub_continuation_never_synthesizes_chapter_number_header() {
-        let dir = std::env::temp_dir().join(format!(
-            "hanstat_multi_spine_toc_test_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::create_dir_all(&dir);
+    pub(crate) fn multi_spine_epub(dir: &std::path::Path) -> OpenBook {
         let epub_path = dir.join("novel.epub");
 
         // Build a 14-spine EPUB (> 8 so lazy stubs + hydration run too) where Chapter 3
@@ -2332,9 +2326,15 @@ mod tests {
         }
         zip.finish().unwrap();
 
-        let (mut open, _) =
-            load_open_book_blocking(&epub_path, Some("test-multi-spine-epub"), None, false)
-                .unwrap();
+        load_open_book_blocking(&epub_path, Some("test-multi-spine-epub"), None, false)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn multi_spine_epub_continuation_never_synthesizes_chapter_number_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut open = multi_spine_epub(dir.path());
 
         // Even before hydration, spine 12 inherits "第三章 雨停的憧憬" instead of "Chapter 13".
         assert_eq!(open.chapters[12].label, "第三章 雨停的憧憬");
@@ -2359,7 +2359,5 @@ mod tests {
 
         assert_eq!(open.active_toc_index(12), Some(2));
         assert_eq!(open.toc[2].label, "第三章 雨停的憧憬");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

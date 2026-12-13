@@ -2898,6 +2898,33 @@ mod lookup_key_close_tests {
     }
 
     #[test]
+    fn anki_destination_survives_settings_round_trip_for_each_language() {
+        let mut cfg = PopupConfig::default();
+        let destinations = [(false, "Study::中文::课本"), (true, "Study::한국어")];
+        for (korean, deck) in destinations {
+            let profile = cfg.anki.profile_mut(korean);
+            profile.deck = deck.into();
+            profile.model = "Basic".into();
+            profile.fields = vec![("Front".into(), "{expression}".into())];
+        }
+        let saved = serde_json::to_vec(&cfg).unwrap();
+        let restored: PopupConfig = serde_json::from_slice(&saved).unwrap();
+        let client = AnkiClient::new("http://127.0.0.1:0", None);
+        for (korean, deck) in destinations {
+            let data = AnkiCardData {
+                korean,
+                headword: "test".into(),
+                ..Default::default()
+            };
+            let profile = restored.anki.profile(data.korean);
+            assert!(profile.configured());
+            let note = build_note_from_profile(profile, &client, &data, &AnkiCardAudio::default())
+                .unwrap();
+            assert_eq!(note.deck, deck);
+        }
+    }
+
+    #[test]
     fn default_anki_field_templates_cover_lapis_and_sentence_audio() {
         assert_eq!(
             default_anki_field_template("SentenceAudio", false),

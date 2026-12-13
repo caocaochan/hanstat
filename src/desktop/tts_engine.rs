@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Orderin
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[path = "chapter_audio.rs"]
+pub mod chapters;
+
 const AZURE_SLOT: Slot = Slot {
     what: "key",
     target: "Yedu/AzureSpeech",
@@ -526,6 +529,23 @@ impl TtsConfig {
         }
     }
 
+    fn local_settings(&self, korean: bool) -> hanstat::tts_core::local::LocalSettings {
+        hanstat::tts_core::local::LocalSettings {
+            speaker: self.local_speaker.clone(),
+            designed: self.local_designed.clone(),
+            instruct: self.local_instruct.clone(),
+            temperature: self.local_temperature,
+            top_k: self.local_top_k,
+            top_p: self.local_top_p,
+            repetition_penalty: self.local_repetition_penalty,
+            chunk_chars: self.local_chunk_chars,
+            parallel: self.local_parallel,
+            seed: self.local_seed,
+            korean,
+            ..Default::default()
+        }
+    }
+
     pub fn active_local_voice_name(&self) -> String {
         if let Some(did) = &self.local_designed
             && let Some(v) = self.saved_local_voices.iter().find(|v| &v.id == did)
@@ -626,7 +646,7 @@ fn walk_dir_size(dir: &std::path::Path, bytes: &mut u64, files: &mut usize) {
 }
 
 /// Live progress handle for batch chapter/book audio pre-generation.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct BatchGenProgress {
     pub label: String,
     pub done: Arc<AtomicUsize>,
@@ -637,11 +657,23 @@ pub struct BatchGenProgress {
 }
 
 impl BatchGenProgress {
+    fn finish(&self, result: Result<(), String>) {
+        if let Ok(mut error) = self.error.lock() {
+            *error = result.err().or_else(|| {
+                self.cancel
+                    .load(Ordering::Relaxed)
+                    .then(|| "Generation cancelled".to_owned())
+            });
+        }
+        self.finished.store(true, Ordering::Release);
+    }
+
     pub fn snapshot(&self) -> (usize, usize, bool, Option<String>) {
+        let finished = self.finished.load(Ordering::Acquire);
         (
             self.done.load(Ordering::Relaxed),
             self.total.load(Ordering::Relaxed),
-            self.finished.load(Ordering::Relaxed),
+            finished,
             self.error.lock().ok().and_then(|g| g.clone()),
         )
     }
@@ -891,146 +923,31 @@ impl TtsController {
 
     pub fn start_batch_pregenerate(
         &mut self,
-        label: String,
-        book_id: String,
-        paragraphs: Vec<String>,
-        korean: bool,
-        traditional: bool,
+        open: crate::store::OpenBook,
+        selected: Vec<chapters::ChapterChoice>,
     ) {
         self.cancel_batch();
-        let slot = if korean {
-            VoiceLangSlot::Korean
-        } else if traditional {
-            VoiceLangSlot::Traditional
-        } else {
-            VoiceLangSlot::Simplified
+        let label = match selected.as_slice() {
+            [chapter] => chapter.label.clone(),
+            _ => format!("{} chapters", selected.len()),
         };
-        let cfg = TtsConfig::load_for_slot(slot);
-        let sentences: Vec<String> = paragraphs
-            .iter()
-            .flat_map(|p| {
-                split_spoken_sentences(p, korean)
-                    .into_iter()
-                    .map(|(_, s)| s)
-            })
-            .collect();
-        let total_n = sentences.len();
         let handle = BatchGenProgress {
             label,
-            done: Arc::new(AtomicUsize::new(0)),
-            total: Arc::new(AtomicUsize::new(total_n)),
-            cancel: Arc::new(AtomicBool::new(false)),
-            finished: Arc::new(AtomicBool::new(false)),
-            error: Arc::new(Mutex::new(None)),
+            ..Default::default()
         };
-        let h_clone = handle.clone();
-        self.batch = Some(handle);
-
-        std::thread::Builder::new()
+        let progress = handle.clone();
+        let cfg = self.config.clone();
+        let worker = std::thread::Builder::new()
             .name("yedu-tts-batch".into())
             .spawn(move || {
-                let book_cache = book_audio_cache_dir(&book_id);
-                let _ = std::fs::create_dir_all(&book_cache);
-                if cfg.source == TtsSource::Local {
-                    if !hanstat::tts_core::local::downloaded() {
-                        if let Ok(mut g) = h_clone.error.lock() {
-                            *g = Some("Local Qwen3-TTS models not downloaded".to_owned());
-                        }
-                        h_clone.finished.store(true, Ordering::SeqCst);
-                        return;
-                    }
-                    let local_s = hanstat::tts_core::local::LocalSettings {
-                        speaker: cfg.local_speaker.clone(),
-                        designed: cfg.local_designed.clone(),
-                        instruct: cfg.local_instruct.clone(),
-                        temperature: cfg.local_temperature,
-                        top_k: cfg.local_top_k,
-                        top_p: cfg.local_top_p,
-                        repetition_penalty: cfg.local_repetition_penalty,
-                        chunk_chars: cfg.local_chunk_chars,
-                        parallel: cfg.local_parallel,
-                        seed: cfg.local_seed,
-                        korean,
-                        ..Default::default()
-                    };
-                    let key_prefix = local_s.key_text();
-                    save_local_speech_profile(&book_cache, &local_s);
-                    for text in sentences {
-                        if h_clone.cancel.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let opus_path = local_clip_path(&book_cache, &key_prefix, &text);
-                        if !opus_path.is_file() {
-                            if let Some(legacy) =
-                                legacy_local_clip_path(&book_cache, &key_prefix, &text)
-                                    .filter(|p| p.is_file())
-                            {
-                                let _ = std::fs::copy(&legacy, &opus_path);
-                            } else {
-                                match hanstat::tts_core::local::make_chunk(
-                                    &[text],
-                                    &[0],
-                                    None,
-                                    &local_s,
-                                ) {
-                                    Ok(mut clips) => {
-                                        let pcm = clips.pop().unwrap_or_default();
-                                        if let Ok(enc) = hanstat::tts_core::opus::encode(&pcm) {
-                                            let _ = std::fs::write(&opus_path, enc);
-                                        }
-                                    }
-                                    Err(e) => {
-                                        if let Ok(mut g) = h_clone.error.lock() {
-                                            *g = Some(e.to_string());
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        h_clone.done.fetch_add(1, Ordering::Relaxed);
-                    }
-                } else {
-                    let key = match AZURE_SLOT.load() {
-                        Ok(Some(k)) => k,
-                        _ => {
-                            if let Ok(mut g) = h_clone.error.lock() {
-                                *g = Some("No Azure Speech key configured".to_owned());
-                            }
-                            h_clone.finished.store(true, Ordering::SeqCst);
-                            return;
-                        }
-                    };
-                    let agent: ureq::Agent = ureq::Agent::config_builder()
-                        .timeout_global(Some(Duration::from_secs(25)))
-                        .http_status_as_error(false)
-                        .build()
-                        .into();
-                    let voice = cfg.active_azure_voice().to_owned();
-                    for text in sentences {
-                        if h_clone.cancel.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if let Err(e) = fetch_or_cache_mp3(
-                            &agent,
-                            &book_cache,
-                            &cfg.region,
-                            &key,
-                            &voice,
-                            cfg.azure_rate,
-                            &text,
-                        ) {
-                            if let Ok(mut g) = h_clone.error.lock() {
-                                *g = Some(e);
-                            }
-                            break;
-                        }
-                        h_clone.done.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-                h_clone.finished.store(true, Ordering::SeqCst);
-            })
-            .ok();
+                let dir = book_audio_cache_dir(&open.id);
+                let result = chapters::generate(&open, selected, &cfg, &progress, &dir);
+                progress.finish(result);
+            });
+        if let Err(e) = worker {
+            handle.finish(Err(e.to_string()));
+        }
+        self.batch = Some(handle);
     }
 
     pub fn set_popup_pause(&mut self, popup_open: bool) {
@@ -1225,21 +1142,7 @@ impl TtsController {
                 let book_cache = book_audio_cache_dir(&book_id);
                 let _ = std::fs::create_dir_all(&book_cache);
 
-                let local_s =
-                    (source == TtsSource::Local).then(|| hanstat::tts_core::local::LocalSettings {
-                        speaker: cfg.local_speaker.clone(),
-                        designed: cfg.local_designed.clone(),
-                        instruct: cfg.local_instruct.clone(),
-                        temperature: cfg.local_temperature,
-                        top_k: cfg.local_top_k,
-                        top_p: cfg.local_top_p,
-                        repetition_penalty: cfg.local_repetition_penalty,
-                        chunk_chars: cfg.local_chunk_chars,
-                        parallel: cfg.local_parallel,
-                        seed: cfg.local_seed,
-                        korean,
-                        ..Default::default()
-                    });
+                let local_s = (source == TtsSource::Local).then(|| cfg.local_settings(korean));
                 let key_prefix = local_s.as_ref().map(|s| s.key_text()).unwrap_or_default();
                 let azure_agent: ureq::Agent = ureq::Agent::config_builder()
                     .timeout_global(Some(Duration::from_secs(25)))
@@ -1442,20 +1345,7 @@ pub fn voice_preview_request_for_config(cfg: &TtsConfig) -> VoicePreviewRequest 
     match cfg.source {
         TtsSource::Local => {
             let slot = cfg.active_slot;
-            let ls = hanstat::tts_core::local::LocalSettings {
-                speaker: cfg.local_speaker.clone(),
-                designed: cfg.local_designed.clone(),
-                instruct: cfg.local_instruct.clone(),
-                temperature: cfg.local_temperature,
-                top_k: cfg.local_top_k,
-                top_p: cfg.local_top_p,
-                repetition_penalty: cfg.local_repetition_penalty,
-                chunk_chars: cfg.local_chunk_chars,
-                parallel: cfg.local_parallel,
-                seed: cfg.local_seed,
-                korean: slot == VoiceLangSlot::Korean,
-                ..Default::default()
-            };
+            let ls = cfg.local_settings(slot == VoiceLangSlot::Korean);
             let id = match &ls.designed {
                 Some(did) => format!("local:designed:{did}"),
                 None => format!("local:speaker:{}", ls.speaker),
@@ -1818,8 +1708,21 @@ fn local_clip_path(dir: &std::path::Path, key_prefix: &str, text: &str) -> PathB
 }
 
 fn legacy_local_clip_path(dir: &std::path::Path, key_prefix: &str, text: &str) -> Option<PathBuf> {
-    let h = hanstat_reading_core::xxh64::xxh64(format!("{key_prefix}|{text}").as_bytes(), 0);
+    let h = legacy_local_clip_hash(key_prefix, text);
     Some(dir.join(format!("{h:016x}.opus")))
+}
+
+fn legacy_local_clip_hash(key_prefix: &str, text: &str) -> u64 {
+    hanstat_reading_core::xxh64::xxh64(format!("{key_prefix}|{text}").as_bytes(), 0)
+}
+
+fn legacy_azure_clip_hash(voice: &str, rate_pct: i32, text: &str) -> u64 {
+    let input = if rate_pct == 0 {
+        format!("{voice}|{text}")
+    } else {
+        format!("{voice}|{rate_pct}|{text}")
+    };
+    hanstat_reading_core::xxh64::xxh64(input.as_bytes(), 0)
 }
 
 fn save_azure_speech_profile(dir: &std::path::Path, voice: &str, rate_pct: i32) {
@@ -2174,12 +2077,7 @@ fn fetch_or_cache_mp3(
         return Ok(bytes);
     }
     // Check legacy desktop `|`-hashed filename and migrate on hit so synced devices can share it.
-    let legacy_input = if rate_pct == 0 {
-        format!("{voice}|{text}")
-    } else {
-        format!("{voice}|{rate_pct}|{text}")
-    };
-    let legacy_h = hanstat_reading_core::xxh64::xxh64(legacy_input.as_bytes(), 0);
+    let legacy_h = legacy_azure_clip_hash(voice, rate_pct, text);
     let legacy_file = dir.join(format!("{legacy_h:016x}.mp3"));
     if let Ok(bytes) = std::fs::read(&legacy_file)
         && !bytes.is_empty()
@@ -3619,12 +3517,7 @@ pub fn resolve_card_tts_audio(
                 }));
             }
             if is_sentence {
-                let legacy_input = if rate == 0 {
-                    format!("{voice}|{clean}")
-                } else {
-                    format!("{voice}|{rate}|{clean}")
-                };
-                let legacy_h = hanstat_reading_core::xxh64::xxh64(legacy_input.as_bytes(), 0);
+                let legacy_h = legacy_azure_clip_hash(voice, rate, clean);
                 let legacy_file = cache_dir.join(format!("{legacy_h:016x}.mp3"));
                 if let Ok(bytes) = std::fs::read(&legacy_file)
                     && !bytes.is_empty()
@@ -3658,20 +3551,7 @@ pub fn resolve_card_tts_audio(
             }))
         }
         TtsSource::Local => {
-            let ls = hanstat::tts_core::local::LocalSettings {
-                speaker: tts_cfg.local_speaker.clone(),
-                designed: tts_cfg.local_designed.clone(),
-                instruct: tts_cfg.local_instruct.clone(),
-                temperature: tts_cfg.local_temperature,
-                top_k: tts_cfg.local_top_k,
-                top_p: tts_cfg.local_top_p,
-                repetition_penalty: tts_cfg.local_repetition_penalty,
-                chunk_chars: tts_cfg.local_chunk_chars,
-                parallel: tts_cfg.local_parallel,
-                seed: tts_cfg.local_seed,
-                korean: want_slot == VoiceLangSlot::Korean,
-                ..Default::default()
-            };
+            let ls = tts_cfg.local_settings(want_slot == VoiceLangSlot::Korean);
             let key_prefix = ls.key_text();
             let h = local_clip_hash(&key_prefix, clean);
             let file = local_clip_path(&cache_dir, &key_prefix, clean);

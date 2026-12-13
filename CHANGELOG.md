@@ -1,5 +1,14 @@
 # Changelog
 
+## [2026.12.13.03] - 2026-12-13
+
+### Added
+
+- **Desktop Read Aloud.** Open **Read aloud → Select chapters** to pre-generate any combination of chapters. The current chapter starts checked. Use **All** or **None** to change the whole selection.
+- **Chapter audio in Contents.** A speaker and voice name appear beside the character count for chapters with complete audio. Hover to see all available voices. The chapter picker shows the same indicators.
+- **Desktop Anki settings.** Search destination decks and note types by name when configuring cards.
+- **Developer tools.** The source repository now includes scripts to train, pause and resume a Chinese character conversion model locally. Reader conversion is unchanged.
+
 ## [2026.12.13.02] - 2026-12-13
 
 ### Added

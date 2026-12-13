@@ -1,3 +1,4 @@
+pub mod anki_picker;
 pub mod book;
 pub mod extra_modals;
 pub mod home;

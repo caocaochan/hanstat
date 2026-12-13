@@ -1213,10 +1213,7 @@ fn render_reader_bar(
                         app_th.dark,
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let next = !this.reader_contents_open;
-                        this.close_reader_overlays();
-                        this.reader_contents_open = next;
-                        cx.notify();
+                        this.toggle_reader_contents(cx);
                     })),
                 )
                 .child(
@@ -4748,6 +4745,30 @@ impl Element for ReaderParagraph {
     }
 }
 
+fn chapter_audio_badge(
+    index: usize,
+    audio: &crate::tts_engine::chapters::ChapterAudio,
+    color: Hsla,
+    dark: bool,
+) -> impl IntoElement {
+    div()
+        .id(("chapter-audio", index))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .text_size(gpui::rems(11.0 / 16.0))
+        .text_color(color)
+        .tooltip(tip(audio.detail.clone(), dark))
+        .child(icon(Icon::SpeakerHigh, 13.0, true, color))
+        .child(
+            div()
+                .max_w(gpui::rems(6.5))
+                .truncate()
+                .child(audio.label.clone()),
+        )
+}
+
 fn render_contents_drawer(
     app: &YeduApp,
     open: &crate::store::OpenBook,
@@ -4763,6 +4784,8 @@ fn render_contents_drawer(
     let list: AnyElement = if tab == ContentsTab::Chapters {
         // Virtualized TOC: renders only visible rows even for 3,000-chapter web novels.
         let toc_arc = Arc::clone(&open.toc);
+        let audio = app.chapter_audio.clone();
+        let dark = app_th.dark;
         let chapters_arc = Arc::clone(&open.chapters);
         let toc_len = toc_arc.len();
         let active_toc_idx = open.active_toc_index(active_ch);
@@ -4832,6 +4855,9 @@ fn render_contents_drawer(
                                     .truncate()
                                     .child(toc_item.label.clone()),
                             )
+                            .when_some(audio.get(target_ch).and_then(Option::as_ref), |d, a| {
+                                d.child(chapter_audio_badge(i, a, accent, dark))
+                            })
                             .when(ch_chars > 0, |d| {
                                 d.child(
                                     div()
@@ -7684,7 +7710,7 @@ fn render_tts_popover(
             .child(lbl.to_owned())
     };
 
-    div()
+    let panel = div()
         .id("reader-tts-popover")
         .occlude()
         .absolute()
@@ -7703,7 +7729,172 @@ fn render_tts_popover(
         .flex_col()
         .gap(px(12.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+
+    if let Some(choices) = &app.tts_picker {
+        let count = choices.iter().filter(|c| c.checked).count();
+        let voice = match src {
+            crate::tts_engine::TtsSource::Local => {
+                format!("Qwen3 · {}", app.tts.config.active_local_voice_name())
+            }
+            crate::tts_engine::TtsSource::Azure => app.tts.config.active_azure_voice().to_owned(),
+        };
+        let ent = cx.entity();
+        let accent = rth.accent();
+        let text = rth.text();
+        let muted = rth.muted();
+        let dark = app_th.dark;
+        let hover = with_alpha(muted, 0.12);
+        let list = gpui::uniform_list("tts-chapters", choices.len(), move |range, _, cx| {
+            let app = ent.read(cx);
+            let Some(chapters) = &app.tts_picker else {
+                return Vec::new();
+            };
+            range
+                .map(|i| {
+                    let chapter = &chapters[i];
+                    let checked = chapter.checked;
+                    let ent = ent.clone();
+                    div()
+                        .id(("tts-choice", i))
+                        .w_full()
+                        .h(gpui::rems(32.0 / 16.0))
+                        .px(px(6.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |_, _, cx| {
+                            ent.update(cx, |app, cx| {
+                                if let Some(c) = app.tts_picker.as_mut().and_then(|v| v.get_mut(i))
+                                {
+                                    c.checked = !c.checked;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(gpui::rems(15.0 / 16.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(if checked { accent } else { muted })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(checked, |d| {
+                                    d.bg(with_alpha(accent, 0.16)).child(icon(
+                                        Icon::Check,
+                                        12.0,
+                                        true,
+                                        accent,
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(("tts-label", i))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(gpui::rems(13.0 / 16.0))
+                                .text_color(text)
+                                .tooltip(tip(chapter.label.clone(), dark))
+                                .child(chapter.label.clone()),
+                        )
+                        .when_some(
+                            app.chapter_audio
+                                .get(chapter.range.start)
+                                .and_then(Option::as_ref),
+                            |d, a| d.child(chapter_audio_badge(i, a, accent, dark)),
+                        )
+                })
+                .collect()
+        })
+        .track_scroll(app.nested_list_scroll("tts-chapters"))
+        .flex_1()
+        .min_h_0()
+        .w_full();
+
+        let mut actions = div().flex().gap(px(6.0));
+        for (id, label, checked) in [("tts-all", "All", true), ("tts-none", "None", false)] {
+            actions = actions.child(r_btn(id, label, false).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(choices) = &mut this.tts_picker {
+                        for c in choices {
+                            c.checked = checked;
+                        }
+                        cx.notify();
+                    }
+                },
+            )));
+        }
+        return panel
+            .w(app_th.sz(400.0))
+            .h(app_th.sz(392.0))
+            .max_h(gpui::relative(0.75))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(13.5 / 16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .child("Pre-generate chapters"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .text_color(accent)
+                                    .truncate()
+                                    .child(voice),
+                            ),
+                    )
+                    .child(actions),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(r_btn("tts-back", "Back", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.tts_picker = None;
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        r_btn(
+                            "tts-generate",
+                            &format!("Generate selected ({count})"),
+                            true,
+                        )
+                        .flex_1()
+                        .when(count == 0, |d| d.opacity(0.45).cursor(CursorStyle::Arrow))
+                        .when(count > 0, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| this.pregenerate_selected(cx)))
+                        }),
+                    ),
+            )
+            .with_animation("tts-pop", motion::snappy(reduce), |el, t| el.opacity(t))
+            .into_any_element();
+    }
+
+    panel
         .child(
             div()
                 .flex()
@@ -7921,17 +8112,17 @@ fn render_tts_popover(
                         .flex()
                         .gap(px(6.0))
                         .child(
-                            r_btn("rtts-gen-ch", "Gen chapter", false)
+                            r_btn("rtts-select", "Select chapters…", false)
                                 .flex_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pregenerate_tts_chapter(cx);
-                                })),
+                                .when(batch_snap.as_ref().is_some_and(|(_, s)| !s.2), |d| {
+                                    d.opacity(0.45).cursor(CursorStyle::Arrow)
+                                })
+                                .when(batch_snap.as_ref().is_none_or(|(_, s)| s.2), |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| {
+                                        this.pick_tts_chapters(cx);
+                                    }))
+                                }),
                         )
-                        .child(r_btn("rtts-gen-bk", "Gen book", false).flex_1().on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.pregenerate_tts_book(cx);
-                            }),
-                        ))
                         .child(r_btn("rtts-exp-hb", ".hbook…", false).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.export_book_hbook(true, cx);
@@ -7965,6 +8156,8 @@ fn render_tts_popover(
                                         e
                                     } else if finished {
                                         format!("{lbl}: ready ({done}/{total} sentences)")
+                                    } else if total == 0 {
+                                        "Preparing selected chapters…".to_owned()
                                     } else {
                                         format!("Generating {lbl}: {done}/{total}…")
                                     }),
@@ -7984,6 +8177,7 @@ fn render_tts_popover(
                 }),
         )
         .with_animation("tts-pop", motion::snappy(reduce), |el, t| el.opacity(t))
+        .into_any_element()
 }
 
 fn sentence_and_context_at(paragraph: &str, byte_idx: Option<usize>) -> (String, Option<String>) {

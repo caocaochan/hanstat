@@ -3,6 +3,7 @@
 //! Characters + Listening), plus routing to the 9-page Vocabulary Manager
 //! (`vocab_modal.rs`) and extra modals (`extra_modals.rs`).
 
+use super::anki_picker::{AnkiSchema, Choice};
 use crate::app::{ActiveModal, ReaderLayoutMode, SettingsPage, SyncTab, YeduApp};
 use crate::components::{
     ButtonVariant, button, card, kicker, pill_badge, segmented_item, segmented_track, text_input,
@@ -608,6 +609,7 @@ fn render_settings_modal(
     };
 
     div()
+        .relative()
         .w(th.sz(940.0))
         .max_w_full()
         .h(th.sz(660.0))
@@ -678,6 +680,9 @@ fn render_settings_modal(
                         .child(content.w_full().min_w_0()),
                 ),
         )
+        .when_some(app.anki_picker.as_ref(), |d, picker| {
+            d.child(picker.render(app, th, window, cx))
+        })
 }
 
 fn render_settings_appearance(
@@ -3267,87 +3272,11 @@ fn render_settings_anki(
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(render_anki_collection(app, th, window, cx))
         .child({
             let ko = app.anki_card_korean;
             let anki = &app.dict_engine.config.anki;
-            let prof = anki.profile(ko).clone();
-            let mut deck_row = div().flex().flex_wrap().gap(px(5.0));
-            for (di, d) in app.anki_decks_cache.iter().enumerate() {
-                let d_sel = d.clone();
-                let active = prof.deck == *d;
-                deck_row = deck_row.child(
-                    button(
-                        ("ac-deck", di),
-                        d.clone(),
-                        None,
-                        if active { ButtonVariant::Primary } else { ButtonVariant::Secondary },
-                        false,
-                        th,
-                    )
-                    .h(th.sz(23.0))
-                    .px(px(8.0))
-                    .text_size(th.sz(11.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dict_engine.config.anki.profile_mut(ko).deck = d_sel.clone();
-                        this.dict_engine.save_config();
-                        this.invalidate_popup_anki_cache();
-                        cx.notify();
-                    })),
-                );
-            }
-            let deck_picker = if app.anki_decks_cache.len() > 12 {
-                div()
-                    .id("ac-deck-scroll")
-                    .max_h(px(180.0))
-                    .overflow_y_scroll()
-                    .p(px(6.0))
-                    .rounded(px(8.0))
-                    .bg(th.mantle)
-                    .border_1()
-                    .border_color(with_alpha(th.hairline, 0.5))
-                    .child(deck_row)
-                    .into_any_element()
-            } else {
-                deck_row.into_any_element()
-            };
-            let mut model_row = div().flex().flex_wrap().gap(px(5.0));
-            for (mi, m) in app.anki_models_cache.iter().enumerate() {
-                let m_sel = m.clone();
-                let active = prof.model == *m;
-                model_row = model_row.child(
-                    button(
-                        ("ac-mod", mi),
-                        m.clone(),
-                        None,
-                        if active { ButtonVariant::Primary } else { ButtonVariant::Secondary },
-                        false,
-                        th,
-                    )
-                    .h(th.sz(23.0))
-                    .px(px(8.0))
-                    .text_size(th.sz(11.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_anki_card_model(m_sel.clone(), cx);
-                    })),
-                );
-            }
-            let model_picker = if app.anki_models_cache.len() > 12 {
-                div()
-                    .id("ac-model-scroll")
-                    .max_h(px(180.0))
-                    .overflow_y_scroll()
-                    .p(px(6.0))
-                    .rounded(px(8.0))
-                    .bg(th.mantle)
-                    .border_1()
-                    .border_color(with_alpha(th.hairline, 0.5))
-                    .child(model_row)
-                    .into_any_element()
-            } else {
-                model_row.into_any_element()
-            };
-
+            let prof = anki.profile(ko);
+            let loading = matches!(app.anki_schema, AnkiSchema::Loading);
             let all_markers = app.dict_engine.all_anki_markers();
             let mapped_n = prof.fields.iter().filter(|(_, t)| !t.trim().is_empty()).count();
             let total_n = prof.fields.len();
@@ -3365,7 +3294,7 @@ fn render_settings_anki(
                     div()
                         .text_size(th.sz(12.0))
                         .text_color(th.muted)
-                        .child("Click Load from Anki above and pick a Note type to configure its fields."),
+                        .child("Choose a note type to load its fields."),
                 );
             } else {
                 for (fi, (fname, ent)) in app.anki_field_inputs.iter().enumerate() {
@@ -3535,7 +3464,7 @@ fn render_settings_anki(
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
-                        .child(kicker("ANKI CARD SETUP (ANKICONNECT)", th.mauve_ink))
+                        .child(kicker("ANKI CARDS", th.mauve_ink))
                         .child(
                             div()
                                 .flex()
@@ -3570,16 +3499,16 @@ fn render_settings_anki(
                                 .child(
                                     button(
                                         "ac-fetch",
-                                        "Load from Anki",
+                                        if loading { "Loading…" } else { "Refresh" },
                                         Some(Icon::ArrowClockwise),
-                                        ButtonVariant::Secondary,
-                                        false,
+                                        ButtonVariant::Ghost,
+                                        loading,
                                         th,
                                     )
                                     .h(th.sz(26.0))
                                     .px(px(9.0))
                                     .text_size(th.sz(11.0))
-                                    .tooltip(tip("Ask running AnkiConnect for your decks and note types", th.dark))
+                                    .tooltip(tip("Refresh decks and note types from AnkiConnect", th.dark))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.fetch_anki_connect_lists(cx);
                                     })),
@@ -3600,21 +3529,16 @@ fn render_settings_anki(
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(th.sz(12.0))
-                                .text_color(th.subtext1)
-                                .child(format!(
-                                    "Deck: {} · Note type: {}",
-                                    if prof.deck.is_empty() { "Not chosen" } else { &prof.deck },
-                                    if prof.model.is_empty() { "Not chosen" } else { &prof.model },
-                                )),
-                        )
-                        .when(prof.model.is_empty() && other_has_model, |d| {
+                        .gap(px(12.0))
+                        .child(Choice::Deck.field(app, th, cx))
+                        .child(Choice::Model.field(app, th, cx)),
+                )
+                .when(!prof.configured(), |d| {
+                    d.child(
+                        div().flex().flex_wrap().items_center().justify_between().gap(px(6.0))
+                            .text_size(th.sz(12.0)).text_color(th.muted)
+                            .child("Words save to the book until you choose a deck and map a field.")
+                            .when(prof.model.is_empty() && other_has_model && app.anki_pending_model[ko as usize].is_none(), |d| {
                             d.child(
                                 button(
                                     "ac-copy-other",
@@ -3641,35 +3565,6 @@ fn render_settings_anki(
                                 })),
                             )
                         }),
-                )
-                .when(!prof.configured(), |d| {
-                    d.child(div().text_size(th.sz(12.0)).text_color(th.muted)
-                        .child("Until you choose a deck and map a field, the dictionary saves each word once, in the first book you save it from. Export that book’s words or the master word list from the book overview."))
-                })
-                .when(!app.anki_decks_cache.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(kicker(
-                                format!("DECK ({})", app.anki_decks_cache.len()),
-                                th.muted,
-                            ))
-                            .child(deck_picker),
-                    )
-                })
-                .when(!app.anki_models_cache.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(kicker(
-                                format!("NOTE TYPE ({})", app.anki_models_cache.len()),
-                                th.muted,
-                            ))
-                            .child(model_picker),
                     )
                 })
                 // Tags & Duplicates row
@@ -3700,7 +3595,7 @@ fn render_settings_anki(
                                     div()
                                         .text_size(th.sz(12.0))
                                         .text_color(th.subtext1)
-                                        .child("Check duplicates across all note types"),
+                                        .child("Check all note types for duplicates"),
                                 )
                                 .child(
                                     toggle_switch("ac-dup-all", prof.check_all_models, th)
@@ -3796,7 +3691,7 @@ fn render_settings_anki(
                                     cx.notify();
                                 }))
                                 .child(if app.anki_markers_open { "▾" } else { "▸" })
-                                .child("Markers reference (Yomitan handlebars)"),
+                                .child("Marker reference"),
                         )
                         .when(app.anki_markers_open, |d| d.child(markers_ref)),
                 )
@@ -3825,7 +3720,7 @@ fn render_settings_anki(
                                     cx.notify();
                                 }))
                                 .child(if app.anki_conn_open { "▾" } else { "▸" })
-                                .child("Connection (AnkiConnect URL & API key)"),
+                                .child("AnkiConnect settings"),
                         )
                         .when(app.anki_conn_open, |d| {
                             d.child(
@@ -3855,6 +3750,7 @@ fn render_settings_anki(
                         }),
                 )
         })
+        .child(render_anki_collection(app, th, window, cx))
 }
 
 fn render_anki_collection(
@@ -3898,9 +3794,10 @@ fn render_anki_collection(
             .text_color(th.red_ink)
             .child(format!("Could not open collection: {err}"))
     } else if !anki_s.enabled {
-        div().text_size(th.sz(12.0)).text_color(th.muted).child(
-            "Anki collection tracking is off. AnkiConnect card setup has its own switch below.",
-        )
+        div()
+            .text_size(th.sz(12.0))
+            .text_color(th.muted)
+            .child("Collection tracking is off.")
     } else if let Some(info) = &app.anki_info {
         div()
             .text_size(th.sz(12.0))
@@ -3941,13 +3838,13 @@ fn render_anki_collection(
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .child(kicker("ANKI COLLECTION (OPTIONAL)", th.muted))
+                        .child(kicker("VOCABULARY TRACKING", th.muted))
                         .child(
                             div()
                                 .w_full()
                                 .text_size(th.sz(12.0))
                                 .text_color(th.subtext1)
-                                .child("Optional — 夜读 is fully usable without Anki. Point to a custom or portable folder if Anki is not in the default location."),
+                                .child("Count words from your Anki collection as known."),
                         ),
                 )
                 .child(
@@ -4053,7 +3950,7 @@ fn render_anki_collection(
                 .child(
                     button(
                         "set-anki-open-vocab",
-                        "Configure decks & note types…",
+                        "Choose what to track…",
                         Some(Icon::ListChecks),
                         ButtonVariant::Secondary,
                         false,

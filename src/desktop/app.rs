@@ -47,6 +47,7 @@ use crate::sync_backend::{
 use crate::text_input::TextInput;
 use crate::theme::{YeduTheme, hex, with_alpha};
 use crate::tts_engine::{PlaybackScope, TtsController};
+use crate::views::anki_picker::{AnkiPicker, AnkiSchema};
 use crate::views::{book, home, library, modals, reader};
 use gpui::{
     AnimationExt, AnyElement, Context, CursorStyle, Decorations, Div, Entity, ExternalPaths,
@@ -703,6 +704,9 @@ pub struct YeduApp {
     pub reader_scroll_list: Option<((String, usize, usize), gpui::ListState)>,
     pub reader_stats_open: bool,
     pub reader_tts_open: bool,
+    pub tts_picker: Option<Vec<crate::tts_engine::chapters::ChapterChoice>>,
+    pub chapter_audio: Arc<Vec<Option<crate::tts_engine::chapters::ChapterAudio>>>,
+    chapter_audio_scan: Option<gpui::Task<()>>,
     pub reader_word_highlights: WordHighlightMode,
     pub reader_peek_return: Option<ReaderPeekReturn>,
     pub reader_tts_playing: bool,
@@ -783,8 +787,9 @@ pub struct YeduApp {
     pub popup_anki_added: HashSet<(bool, String)>,
     pub popup_anki_dup_seq: u64,
     pub anki_card_korean: bool,
-    pub anki_decks_cache: Vec<String>,
-    pub anki_models_cache: Vec<String>,
+    pub anki_schema: AnkiSchema,
+    pub anki_picker: Option<AnkiPicker>,
+    pub anki_pending_model: [Option<String>; 2],
     pub anki_fields_open: bool,
     pub anki_markers_open: bool,
     pub anki_conn_open: bool,
@@ -1063,6 +1068,7 @@ impl YeduApp {
                     let s = v.to_owned();
                     let _ = parent_for_aurl.update(cx, |app, cx| {
                         app.dict_engine.config.anki.url = s;
+                        app.reset_anki_connection();
                         app.dict_engine.save_config();
                         app.invalidate_popup_anki_cache();
                         cx.notify();
@@ -1079,6 +1085,7 @@ impl YeduApp {
                     let s = v.to_owned();
                     let _ = parent_for_akey.update(cx, |app, cx| {
                         app.dict_engine.config.anki.key = s;
+                        app.reset_anki_connection();
                         app.dict_engine.save_config();
                         app.invalidate_popup_anki_cache();
                         cx.notify();
@@ -1467,6 +1474,7 @@ impl YeduApp {
         // Background 8 Hz reader/TTS/LAN/timer ticker.
         cx.spawn(async move |this, cx| {
             let mut subtick: u8 = 0;
+            let mut last_batch = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(125))
@@ -1490,6 +1498,20 @@ impl YeduApp {
                             app.tick_vn_auto(cx);
                         }
                         if app.route == Route::Reader {
+                            if subtick.is_multiple_of(4)
+                                && let Some(batch) = &app.tts.batch
+                            {
+                                let snapshot = batch.snapshot();
+                                if last_batch.as_ref() != Some(&snapshot) {
+                                    if snapshot.2
+                                        && (app.reader_contents_open || app.tts_picker.is_some())
+                                    {
+                                        app.refresh_chapter_audio(cx);
+                                    }
+                                    last_batch = Some(snapshot);
+                                    changed |= app.reader_tts_open;
+                                }
+                            }
                             let active = app.tts.is_playing();
                             if active != app.reader_tts_playing || active {
                                 app.reader_tts_playing = active;
@@ -1831,6 +1853,9 @@ impl YeduApp {
             reader_scroll_list: None,
             reader_stats_open: false,
             reader_tts_open: false,
+            tts_picker: None,
+            chapter_audio: Arc::default(),
+            chapter_audio_scan: None,
             reader_word_highlights,
             reader_peek_return: None,
             reader_tts_playing: false,
@@ -1908,8 +1933,9 @@ impl YeduApp {
             popup_anki_added: HashSet::new(),
             popup_anki_dup_seq: 0,
             anki_card_korean: false,
-            anki_decks_cache: Vec::new(),
-            anki_models_cache: Vec::new(),
+            anki_schema: AnkiSchema::Empty,
+            anki_picker: None,
+            anki_pending_model: [None, None],
             anki_fields_open: false,
             anki_markers_open: false,
             anki_conn_open: false,
@@ -6080,23 +6106,50 @@ impl YeduApp {
         .detach();
     }
 
+    fn reset_anki_connection(&mut self) {
+        self.anki_schema = AnkiSchema::Empty;
+        self.anki_pending_model = [None, None];
+    }
+
     pub fn fetch_anki_connect_lists(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.anki_schema, AnkiSchema::Loading) {
+            return;
+        }
         let url = self.dict_engine.config.anki.url.clone();
         let key = self.dict_engine.config.anki.key.clone();
-        self.push_toast("Fetching decks & note types from AnkiConnect…", cx);
+        self.anki_schema = AnkiSchema::Loading;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = cx
+            let (res, url, key) = cx
                 .background_executor()
-                .spawn(async move { fetch_anki_connect_schema(&url, &key) })
+                .spawn(async move { (fetch_anki_connect_schema(&url, &key), url, key) })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok((decks, models)) => {
-                    let msg = format!("Loaded {} decks & {} note types", decks.len(), models.len());
-                    app.anki_decks_cache = decks;
-                    app.anki_models_cache = models;
-                    app.push_toast(msg, cx);
+            let _ = this.update(cx, |app, cx| {
+                let cfg = &app.dict_engine.config.anki;
+                if cfg.url != url || cfg.key != key {
+                    return;
                 }
-                Err(e) => app.push_toast(format!("AnkiConnect: {e}"), cx),
+                app.anki_schema = match res {
+                    Ok((decks, models)) => AnkiSchema::Ready { decks, models },
+                    Err(e) => AnkiSchema::Failed(e),
+                };
+                if let Some(picker) = &mut app.anki_picker {
+                    picker.refresh(&app.anki_schema, cfg.profile(app.anki_card_korean), cx);
+                } else {
+                    match &app.anki_schema {
+                        AnkiSchema::Ready { decks, models } => app.push_toast(
+                            format!(
+                                "Loaded {} decks and {} note types",
+                                decks.len(),
+                                models.len()
+                            ),
+                            cx,
+                        ),
+                        AnkiSchema::Failed(e) => app.push_toast(format!("AnkiConnect: {e}"), cx),
+                        _ => {}
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -6178,38 +6231,45 @@ impl YeduApp {
         let ko = self.anki_card_korean;
         let url = self.dict_engine.config.anki.url.clone();
         let key = self.dict_engine.config.anki.key.clone();
-        self.dict_engine.config.anki.profile_mut(ko).model = model.clone();
-        self.dict_engine.save_config();
-        self.invalidate_popup_anki_cache();
+        // Keep the previous note type and its mappings together until the new fields arrive.
+        self.anki_pending_model[ko as usize] = Some(model.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = cx
+            let (res, model) = cx
                 .background_executor()
-                .spawn(async move { fetch_anki_model_fields(&url, &key, &model) })
+                .spawn(async move { (fetch_anki_model_fields(&url, &key, &model), model) })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(fields) => {
-                    let prof = app.dict_engine.config.anki.profile_mut(ko);
-                    let existing: std::collections::HashMap<String, String> =
-                        prof.fields.iter().cloned().collect();
-                    prof.fields = fields
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, f)| {
-                            let tpl = existing.get(&f).cloned().unwrap_or_else(|| {
-                                crate::dict_popup::default_anki_field_template(&f, i == 0)
-                                    .to_owned()
-                            });
-                            (f, tpl)
-                        })
-                        .collect();
-                    app.dict_engine.save_config();
-                    app.invalidate_popup_anki_cache();
+            let _ = this.update(cx, |app, cx| {
+                let pending = &mut app.anki_pending_model[ko as usize];
+                if pending.as_ref() != Some(&model) {
+                    return;
+                }
+                *pending = None;
+                let fields = match res {
+                    Ok(fields) => fields,
+                    Err(e) => return app.push_toast(format!("AnkiConnect: {e}"), cx),
+                };
+                let prof = app.dict_engine.config.anki.profile_mut(ko);
+                prof.model = model;
+                let existing: std::collections::HashMap<String, String> =
+                    prof.fields.iter().cloned().collect();
+                prof.fields = fields
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        let tpl = existing.get(&f).cloned().unwrap_or_else(|| {
+                            crate::dict_popup::default_anki_field_template(&f, i == 0).to_owned()
+                        });
+                        (f, tpl)
+                    })
+                    .collect();
+                app.dict_engine.save_config();
+                app.invalidate_popup_anki_cache();
+                if ko == app.anki_card_korean {
                     app.sync_anki_card_inputs(cx);
                     app.anki_fields_open = true;
-                    app.push_toast("Loaded note type fields", cx);
                 }
-                Err(e) => app.push_toast(format!("AnkiConnect: {e}"), cx),
+                cx.notify();
             });
         })
         .detach();
@@ -9259,45 +9319,64 @@ impl YeduApp {
         .detach();
     }
 
-    pub fn pregenerate_tts_chapter(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = self.store.open_book.clone() else {
-            return;
-        };
-        let ch_idx = open
-            .current_chapter
-            .min(open.chapters.len().saturating_sub(1));
-        let paras = open.chapters[ch_idx].speakable_paragraphs(open.korean);
-        let traditional =
-            self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
-        self.tts.start_batch_pregenerate(
-            format!("Chapter {}", ch_idx + 1),
-            open.id,
-            paras,
-            open.korean,
-            traditional,
-        );
-        self.push_toast("Pre-generating chapter audio in background…", cx);
+    pub fn toggle_reader_contents(&mut self, cx: &mut Context<Self>) {
+        let next = !self.reader_contents_open;
+        self.close_reader_overlays();
+        self.reader_contents_open = next;
+        if next {
+            self.refresh_chapter_audio(cx);
+        }
+        cx.notify();
     }
 
-    pub fn pregenerate_tts_book(&mut self, cx: &mut Context<Self>) {
+    fn refresh_chapter_audio(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.store.open_book.clone() else {
             return;
         };
-        let paras: Vec<String> = open
-            .chapters
-            .iter()
-            .flat_map(|c| c.speakable_paragraphs(open.korean))
-            .collect();
-        let traditional =
-            self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
-        self.tts.start_batch_pregenerate(
-            open.title.clone(),
-            open.id,
-            paras,
-            open.korean,
-            traditional,
-        );
-        self.push_toast("Pre-generating full book audio in background…", cx);
+        let cfg = self.tts.config.clone();
+        let id = open.id.clone();
+        self.chapter_audio_scan = Some(cx.spawn(async move |this, cx| {
+            let audio = cx
+                .background_executor()
+                .spawn(async move { crate::tts_engine::chapters::scan(&open, &cfg) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.store.open_book.as_ref().is_some_and(|b| b.id == id) {
+                    app.chapter_audio = Arc::new(audio);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub fn pick_tts_chapters(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let choices = crate::tts_engine::chapters::choices(open);
+        self.sync_tts_slot_for_book(open.korean, cx);
+        if let Some(active) = choices.iter().position(|c| c.checked) {
+            self.nested_list_scroll("tts-chapters")
+                .scroll_to_item(active, gpui::ScrollStrategy::Center);
+        }
+        self.tts_picker = Some(choices);
+        self.refresh_chapter_audio(cx);
+        cx.notify();
+    }
+
+    pub fn pregenerate_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.store.open_book.clone() else {
+            return;
+        };
+        let Some(mut selected) = self.tts_picker.take() else {
+            return;
+        };
+        selected.retain(|c| c.checked);
+        if selected.is_empty() {
+            return;
+        }
+        self.tts.start_batch_pregenerate(open, selected);
+        self.push_toast("Pre-generating selected audio in background…", cx);
     }
 
     pub fn set_reader_font(
@@ -9413,6 +9492,9 @@ impl YeduApp {
         self.reader_search_open = false;
         self.reader_stats_open = false;
         self.reader_tts_open = false;
+        self.tts_picker = None;
+        self.chapter_audio_scan = None;
+        self.chapter_audio = Arc::default();
         self.vn_backlog_open = false;
         self.reader_context_menu = None;
         self.close_all_popups();
@@ -11172,6 +11254,7 @@ impl YeduApp {
 
     pub fn open_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.open_menu = None;
+        self.anki_picker = None;
         self.settings_page = page;
         self.settings_scroll
             .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
@@ -11409,10 +11492,7 @@ impl YeduApp {
             } else if matches_action(self, "tts") {
                 self.toggle_reader_tts(cx);
             } else if matches_action(self, "contents") {
-                let next = !self.reader_contents_open;
-                self.close_reader_overlays();
-                self.reader_contents_open = next;
-                cx.notify();
+                self.toggle_reader_contents(cx);
             } else if matches_action(self, "bookmark") {
                 if let Some(open) = &self.store.open_book {
                     let bid = open.id.clone();
