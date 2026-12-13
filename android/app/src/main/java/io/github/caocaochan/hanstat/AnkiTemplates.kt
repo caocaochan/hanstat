@@ -2,7 +2,6 @@ package io.github.caocaochan.hanstat
 
 import io.github.caocaochan.hanstat.readerbridge.foldChineseT2s
 import io.github.caocaochan.hanstat.readerbridge.lookupVariants
-import kotlin.math.floor
 
 internal data class AnkiMarkerInfo(val marker: String, val description: String)
 
@@ -268,15 +267,7 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
                 "<ul style=\"text-align: left;\">$items</ul>"
             }
         }
-        "frequency-harmonic-rank" -> {
-            val byDict = group?.freqs.orEmpty().groupBy { it.dictionaryTitle }
-            val ranks = byDict.values.mapNotNull { list -> list.firstOrNull { it.value > 0 }?.value?.toDouble() }
-            if (ranks.isEmpty()) "9999999"
-            else {
-                val h = ranks.size.toDouble() / ranks.sumOf { 1.0 / it }
-                floor(h).toLong().toString()
-            }
-        }
+        "frequency-harmonic-rank" -> (group?.freqs?.harmonicRank() ?: 9_999_999).toString()
         else -> {
             if (!name.startsWith(SINGLE_FREQ_PREFIX)) null
             else {

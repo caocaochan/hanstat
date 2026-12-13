@@ -210,7 +210,9 @@ pub struct PopupConfig {
     pub auto_hide: bool,
     pub hide_delay_ms: u32,
     pub freq_sort: Option<String>,
+    pub show_dict_names: bool,
     pub show_freq: bool,
+    pub harmonic_freq: bool,
     pub tone_colors: bool,
     pub tone_colors_word: bool,
     pub custom_tone_colors: Option<[[u8; 3]; 4]>,
@@ -235,7 +237,9 @@ impl Default for PopupConfig {
             auto_hide: false,
             hide_delay_ms: 0,
             freq_sort: None,
+            show_dict_names: true,
             show_freq: true,
+            harmonic_freq: false,
             tone_colors: true,
             tone_colors_word: false,
             custom_tone_colors: None,
@@ -253,6 +257,46 @@ impl Default for PopupConfig {
 }
 
 impl PopupConfig {
+    /// Keep the colour tied to the installed list even when some lists miss this word.
+    pub fn frequency_badges(
+        &self,
+        freqs: &[AnkiFreqEntry],
+        installed: &[String],
+    ) -> Vec<(String, Option<usize>)> {
+        if !self.show_freq {
+            return Vec::new();
+        }
+        if self.harmonic_freq {
+            let ranks = freqs
+                .iter()
+                .filter_map(|entry| entry.values.iter().find(|(_, v)| *v > 0).map(|(_, v)| *v));
+            return harmonic_rank(ranks)
+                .map(|rank| (format!("Harmonic mean: {rank}"), None))
+                .into_iter()
+                .collect();
+        }
+        freqs
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let title = &entry.dict_title;
+                let slot = installed.iter().position(|t| t == title).unwrap_or(i);
+                let mut label = String::new();
+                if self.show_dict_names && !title.is_empty() {
+                    label.push_str(title);
+                    label.push_str(": ");
+                }
+                for (j, (display, _)) in entry.values.iter().enumerate() {
+                    if j > 0 {
+                        label.push_str(", ");
+                    }
+                    label.push_str(display);
+                }
+                (label, Some(slot))
+            })
+            .collect()
+    }
+
     pub fn path() -> std::path::PathBuf {
         hanstat::models::app_dir().join("popup_dictionary.json")
     }
@@ -346,6 +390,21 @@ pub struct AnkiFreqEntry {
     pub values: Vec<(String, i64)>,
 }
 
+fn harmonic_rank(ranks: impl Iterator<Item = i64>) -> Option<i64> {
+    let mut count = 0;
+    let mut reciprocal_sum = 0.0;
+    for rank in ranks.filter(|&v| v > 0) {
+        count += 1;
+        reciprocal_sum += 1.0 / rank as f64;
+    }
+    if count == 0 {
+        return None;
+    }
+    let mean = count as f64 / reciprocal_sum;
+    // Account for accumulated reciprocal roundoff before flooring (e.g. 93, 93).
+    Some((mean + mean * f64::EPSILON * count as f64).floor() as i64)
+}
+
 /// One rendered headword group inside the Yomitan popup.
 #[derive(Clone, Debug)]
 pub struct PopupGroup {
@@ -365,7 +424,6 @@ pub struct PopupGroup {
     /// Korean deinflection trace (e.g. `-아/어요`, `-았/었-`).
     pub trace: Vec<String>,
     pub reading_tones: Vec<(String, u8)>,
-    pub freq_badges: Vec<(String, String)>,
     pub freqs_full: Vec<AnkiFreqEntry>,
     pub entries: Vec<DictEntry>,
 }
@@ -1003,7 +1061,6 @@ fn lookup_slice_locked(
                 pron: Vec::new(),
                 trace: Vec::new(),
                 reading_tones: Vec::new(),
-                freq_badges: Vec::new(),
                 freqs_full: Vec::new(),
                 entries: Vec::new(),
             }]);
@@ -1717,25 +1774,13 @@ fn resolve_anki_marker(name: &str, data: &AnkiCardData, audio: &AnkiCardAudio) -
                 format!(r#"<ul style="text-align: left;">{}</ul>"#, items.concat())
             }
         }
-        "frequency-harmonic-rank" => {
-            let ranks: Vec<f64> = data
-                .freqs
+        "frequency-harmonic-rank" => harmonic_rank(
+            data.freqs
                 .iter()
-                .filter_map(|b| b.values.first())
-                .filter(|(_, v)| *v > 0)
-                .map(|(_, v)| *v as f64)
-                .collect();
-            if ranks.is_empty() {
-                "9999999".to_owned()
-            } else {
-                let sum_inv: f64 = ranks.iter().map(|r| 1.0 / r).sum();
-                if sum_inv > 0.0 {
-                    ((ranks.len() as f64 / sum_inv).floor() as i64).to_string()
-                } else {
-                    "9999999".to_owned()
-                }
-            }
-        }
+                .filter_map(|b| b.values.first().map(|(_, v)| *v)),
+        )
+        .unwrap_or(9_999_999)
+        .to_string(),
         "audio" => audio.word.clone(),
         "sentence-audio" => audio.sentence.clone(),
         "screenshot" | "popup-selection-text" => String::new(),
@@ -2381,7 +2426,6 @@ fn build_popup_group(
         .count();
     let reading_tones = split_reading_with_tones(&g.reading, headword_han);
 
-    let mut freq_badges = Vec::new();
     let mut freqs_full = Vec::new();
     for fb in &g.freqs {
         let title = engine
@@ -2389,14 +2433,6 @@ fn build_popup_group(
             .get(fb.dict)
             .map(|d| d.title.clone())
             .unwrap_or_default();
-        if let Some(first) = fb.values.first() {
-            let val = if !first.display.is_empty() {
-                first.display.clone()
-            } else {
-                first.value.to_string()
-            };
-            freq_badges.push((title.clone(), val));
-        }
         let values: Vec<(String, i64)> = fb
             .values
             .iter()
@@ -2515,7 +2551,6 @@ fn build_popup_group(
         pron: g.pron.clone(),
         trace: g.trace.iter().map(|&s| s.to_owned()).collect(),
         reading_tones,
-        freq_badges,
         freqs_full,
         entries,
     }
@@ -2822,6 +2857,44 @@ mod lookup_key_close_tests {
     fn popup_config_dismiss_on_lookup_key_defaults_true() {
         let cfg: PopupConfig = serde_json::from_str("{}").unwrap();
         assert!(cfg.dismiss_on_lookup_key);
+    }
+
+    #[test]
+    fn popup_frequency_badges_use_all_lists_and_keep_their_colours() {
+        let mut cfg: PopupConfig = serde_json::from_str("{}").unwrap();
+        let installed: Vec<String> = (0..7).map(|i| format!("List {i}")).collect();
+        let mut freqs: Vec<_> = [100, 100, 100, 100, 200, -1]
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| AnkiFreqEntry {
+                dict_title: installed[i + 1].clone(),
+                values: vec![(format!("#{v}"), v)],
+            })
+            .collect();
+        freqs[0].values.insert(0, ("?".into(), 0));
+        freqs[0].values.push(("1".into(), 1));
+        let badges = cfg.frequency_badges(&freqs, &installed);
+        assert_eq!(badges.len(), 6);
+        assert_eq!(badges[4], ("List 5: #200".into(), Some(5)));
+        cfg.show_dict_names = false;
+        assert_eq!(
+            cfg.frequency_badges(&freqs, &installed)[4],
+            ("#200".into(), Some(5))
+        );
+        cfg.harmonic_freq = true;
+        let mut cfg: PopupConfig =
+            serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+        assert!(!cfg.show_dict_names);
+        assert_eq!(
+            cfg.frequency_badges(&freqs, &installed),
+            [("Harmonic mean: 111".into(), None)]
+        );
+        assert!(cfg.frequency_badges(&freqs[5..], &installed).is_empty());
+        for count in [1, 2, 7, 100] {
+            assert_eq!(harmonic_rank(std::iter::repeat_n(93, count)), Some(93));
+        }
+        cfg.show_freq = false;
+        assert!(cfg.frequency_badges(&freqs, &installed).is_empty());
     }
 
     #[test]

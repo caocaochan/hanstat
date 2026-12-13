@@ -468,6 +468,31 @@ impl ReaderTheme {
     pub fn accent(&self) -> Hsla {
         hex(self.accent)
     }
+    pub fn frequency_badge_colors(&self, slot: Option<usize>) -> (Hsla, Hsla) {
+        // Space list hues by the golden angle, starting at the theme's "new word"
+        // colour. Reserve the popup accent for the combined rank.
+        let tint = match slot {
+            None => self.accent(),
+            Some(i) => {
+                let mut color = hex(self.words[1]);
+                color.h = (color.h + i as f32 * 0.381_966).fract();
+                color.s = color.s.max(0.35);
+                color.l = color.l.clamp(0.35, 0.8);
+                color
+            }
+        };
+        let bg = mix(tint, self.bar(), if self.dark { 0.16 } else { 0.12 });
+        let target = if relative_luminance(bg) < 0.179 {
+            hex(0xffffff)
+        } else {
+            hex(0)
+        };
+        let ink = (0..10)
+            .map(|step| mix(target, tint, step as f32 / 10.0))
+            .find(|&c| contrast_ratio(c, bg) >= 4.6)
+            .unwrap_or(target);
+        (tint, ink)
+    }
     pub fn border(&self) -> Hsla {
         with_alpha(self.muted(), if self.dark { 0.24 } else { 0.28 })
     }
@@ -832,28 +857,44 @@ pub fn sp(base_px: f32, scale: f32) -> Pixels {
     px((base_px * scale.clamp(0.85, 1.40)).round())
 }
 
+fn relative_luminance(c: Hsla) -> f64 {
+    let rgb: Rgba = c.into();
+    let lin = |ch: f32| {
+        let v = ch as f64;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b)
+}
+
+fn contrast_ratio(a: Hsla, b: Hsla) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn relative_luminance(c: Hsla) -> f64 {
-        let rgb: Rgba = c.into();
-        let lin = |ch: f32| {
-            let v = ch as f64;
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
+    #[test]
+    fn frequency_badges_are_distinct_and_readable_on_popup_themes() {
+        for theme in READER_THEMES {
+            let mut tints = Vec::new();
+            for slot in (0..16).map(Some).chain([None]) {
+                let (tint, ink) = theme.frequency_badge_colors(slot);
+                let bg = mix(tint, theme.bar(), if theme.dark { 0.16 } else { 0.12 });
+                assert!(contrast_ratio(ink, bg) >= 4.5, "{} {slot:?}", theme.id);
+                if slot.is_some() {
+                    assert!(!tints.contains(&tint));
+                    tints.push(tint);
+                }
             }
-        };
-        0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b)
-    }
-
-    fn contrast_ratio(a: Hsla, b: Hsla) -> f64 {
-        let la = relative_luminance(a);
-        let lb = relative_luminance(b);
-        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
+        }
     }
 
     #[test]

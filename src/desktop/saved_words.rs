@@ -172,8 +172,10 @@ fn add_sources(fields: &mut Fields, group: &PopupGroup) {
             entry.export_text(&group.headword, &mut forms),
         );
     }
-    for (name, value) in &group.freq_badges {
-        append(format!("frequency_{name}"), value.clone());
+    for entry in &group.freqs_full {
+        if let Some((display, _)) = entry.values.first() {
+            append(format!("frequency_{}", entry.dict_title), display.clone());
+        }
     }
     if !forms.is_empty() {
         fields.insert("forms".into(), forms.join(" · "));
@@ -362,7 +364,6 @@ mod tests {
             pron: Vec::new(),
             trace: Vec::new(),
             reading_tones: vec![("shū".into(), 1)],
-            freq_badges: vec![("Rank".into(), "1,002".into())],
             freqs_full: vec![crate::dict_popup::AnkiFreqEntry {
                 dict_title: "Rank".into(),
                 values: vec![("1,002".into(), 1002)],

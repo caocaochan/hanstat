@@ -210,6 +210,17 @@ internal data class DictionaryFreqBadge(
     val value: Int,
 )
 
+/** Give each dictionary one vote, regardless of how many matching readings it reports. */
+internal fun List<DictionaryFreqBadge>.harmonicRank(): Int? {
+    val ranks = groupBy { it.dictionaryTitle }.values.mapNotNull { list ->
+        list.firstOrNull { it.value > 0 }?.value
+    }
+    if (ranks.isEmpty()) return null
+    val mean = ranks.size / ranks.sumOf { 1.0 / it }
+    // Account for accumulated reciprocal roundoff before flooring (e.g. 93, 93).
+    return (mean + mean * Math.ulp(1.0) * ranks.size).toInt()
+}
+
 internal data class DictionaryLookupGroup(
     val term: String,
     /** Korean: endings taken off and irregular changes undone, outermost first. */

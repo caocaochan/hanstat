@@ -485,12 +485,13 @@ internal fun ReaderScreen(
         }
     }
     var query by rememberSaveable { mutableStateOf("") }
-    var loadSentences by rememberSaveable { mutableStateOf(false) }
+    var loadSentences by rememberSaveable { mutableStateOf(book.imported == null) }
     var pendingContents by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var contentsError by remember { mutableStateOf<String?>(null) }
     var modeLocation by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var playbackIndex by rememberSaveable { mutableIntStateOf(-1) }
     var playbackStarted by rememberSaveable { mutableStateOf(false) }
+    var previewReplay by remember { mutableIntStateOf(0) }
     var playing by rememberSaveable { mutableStateOf(false) }
     var playbackRate by rememberSaveable { mutableFloatStateOf(1f) }
     var translationIndex by rememberSaveable { mutableIntStateOf(-1) }
@@ -1298,7 +1299,7 @@ internal fun ReaderScreen(
             }
         }
     }
-    LaunchedEffect(lifecycle, playing, playbackIndex, playbackRate, panel, layout.visualNovel, vnSettings.voiceOnStep) {
+    LaunchedEffect(lifecycle, playing, playbackIndex, previewReplay, playbackRate, panel, layout.visualNovel, vnSettings.voiceOnStep) {
         if (playing && spoken != null && panel == null) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 delay(((spoken.text.length * 140).coerceIn(2_000, 6_000) / playbackRate).toLong())
@@ -1893,6 +1894,32 @@ internal fun ReaderScreen(
             appPalette = appPalette,
             currentEntry = { currentEntryRef[0] },
             currentChapterIndex = { currentChapterIndexRef[0] },
+            playback = if (book.imported != null) {
+                lookupPlayback(liveAudio.takeIf { liveAudioActive }) {
+                    val location = lookupState.selectionPosition ?: currentStartOfPage()
+                    startLiveReadAloud(location.chapter, location.offset)
+                }
+            } else {
+                LookupPlayback(
+                    playing = playing,
+                    onPlayPause = {
+                        if (spoken == null) {
+                            val location = lookupState.selectionPosition ?: currentStartOfPage()
+                            beginPlaybackAt(sentences.near(location))
+                        }
+                        playing = !playing
+                    },
+                    onReplay = if (spoken == null) null else ({
+                        previewReplay++
+                        playing = true
+                    }),
+                    onNext = if (spoken == null || playbackIndex >= sentences.lastIndex) null else ({
+                        beginPlaybackAt(playbackIndex + 1)
+                        playing = true
+                    }),
+                    loading = preparedSentences == null,
+                )
+            },
             onOpenTools = { primaryTerm, location, end ->
                 selectedText = primaryTerm
                 selectionPosition = location
@@ -2782,6 +2809,19 @@ private fun glowBand(
     )
 }
 
+internal fun lookupPlayback(audio: ReadAloudState?, start: () -> Unit): LookupPlayback {
+    val index = audio?.sentenceIndex ?: 0
+    val count = audio?.totalSentences ?: 0
+    return LookupPlayback(
+        playing = audio?.playing == true,
+        loading = audio?.loading == true,
+        error = audio?.error,
+        onPlayPause = if (count == 0) start else ReadAloudEngine::togglePlayPause,
+        onReplay = if (count > 0) ({ ReadAloudEngine.playFromLookup(index) }) else null,
+        onNext = if (index + 1 < count) ({ ReadAloudEngine.playFromLookup(index + 1) }) else null,
+    )
+}
+
 @Composable
 private fun ReaderLookupOverlay(
     prepared: Boolean,
@@ -2810,6 +2850,7 @@ private fun ReaderLookupOverlay(
     appPalette: YeduPalette,
     currentEntry: () -> ReaderChapter,
     currentChapterIndex: () -> Int,
+    playback: LookupPlayback,
     onOpenTools: (String, ReaderPosition, Int) -> Unit,
     onOpenAnki: (String, String) -> Unit,
     onOpenAnkiGroup: (DictionaryLookupGroup, String, String) -> Unit,
@@ -2904,6 +2945,7 @@ private fun ReaderLookupOverlay(
         },
         checkAnkiDuplicate = onCheckAnkiDuplicate,
         ankiReady = ankiState.connection == AnkiConnectionState.Ready,
+        playback = playback,
         onTools = tools,
         performance = lookupPerformance,
         performanceId = state.performanceId.takeIf { visible },
@@ -2911,7 +2953,7 @@ private fun ReaderLookupOverlay(
         popupSettings = popupSettings,
         dictionaries = dictionaries,
         appPalette = appPalette,
-        onLookupCrossRef = lookupWord,
+        onNestedLookup = lookupWord,
         onDismiss = onDismiss,
     )
 }

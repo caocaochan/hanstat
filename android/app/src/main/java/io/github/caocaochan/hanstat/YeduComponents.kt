@@ -80,7 +80,7 @@ internal enum class Glyph(val code: String) {
     Back("\ue058"), Next("\ue13a"), Previous("\ue138"), Search("\ue30c"),
     CaretDown("\ue136"), CaretUp("\ue13c"),
     Open("\ue0e6"), Add("\ue3d4"), Sync("\ue036"), Contents("\ue2f0"),
-    Play("\ue3d0"), Pause("\ue39e"), Bookmark("\ue0e4"), Today("\ue10a"),
+    Play("\ue3d0"), Pause("\ue39e"), SkipForward("\ue5a6"), Bookmark("\ue0e4"), Today("\ue10a"),
     Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
     Import("\ue256"), More("\ue1fe"), Layout("\ue546"), Export("\ueaf0"),
     Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"), Restart("\ue038"),

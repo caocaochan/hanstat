@@ -51,14 +51,13 @@ import androidx.core.content.edit
 import org.json.JSONArray
 import kotlin.math.roundToInt
 
-/**
- * Popup dictionary display and ordering preferences, matching desktop `src/reader/popup.rs`
- * (`PopupSettings`).
- */
+/** Popup dictionary display and ordering preferences, matching desktop PopupConfig. */
 internal data class PopupSettings(
     val showCounts: Boolean = true,
     val showLookups: Boolean = true,
+    val showDictNames: Boolean = true,
     val showFreq: Boolean = true,
+    val harmonicFreq: Boolean = false,
     /** Colour the headword's pinyin syllables by tone. */
     val toneColors: Boolean = true,
     /** Colour the headword's Han characters by tone. */
@@ -90,6 +89,22 @@ internal data class PopupSettings(
 
     /** Scale multiplier relative to default body text (14 sp) when custom popup font size is set. */
     val fontScale: Float get() = popupFontSizeSp?.let { (it / 14f).coerceIn(0.75f, 1.75f) } ?: 1f
+
+    fun frequencyBadges(
+        freqs: List<DictionaryFreqBadge>,
+        installedTitles: List<String>,
+    ): List<Pair<String, Int?>> {
+        if (!showFreq || freqs.isEmpty()) return emptyList()
+        if (harmonicFreq) {
+            val rank = freqs.harmonicRank() ?: return emptyList()
+            return listOf("Harmonic mean: $rank" to null)
+        }
+        return freqs.groupBy { it.dictionaryTitle }.entries.mapIndexed { index, (title, values) ->
+            val slot = installedTitles.indexOf(title).takeIf { it >= 0 } ?: index
+            val label = values.joinToString(", ") { it.display.ifEmpty { it.value.toString() } }
+            (if (!showDictNames || title.isEmpty()) label else "$title: $label") to slot
+        }
+    }
 
     /**
      * Reorder equal-length lookup groups by the chosen frequency list's best positive rank,
@@ -134,7 +149,9 @@ internal class PopupSettingsStore(context: Context) {
         return PopupSettings(
             showCounts = prefs.getBoolean("show_counts", true),
             showLookups = prefs.getBoolean("show_lookups", true),
+            showDictNames = prefs.getBoolean("show_dict_names", true),
             showFreq = prefs.getBoolean("show_freq", true),
+            harmonicFreq = prefs.getBoolean("harmonic_freq", false),
             toneColors = prefs.getBoolean("tone_colors", true),
             toneColorsWord = prefs.getBoolean("tone_colors_word", false),
             customToneColors = custom,
@@ -149,7 +166,9 @@ internal class PopupSettingsStore(context: Context) {
         prefs.edit {
             putBoolean("show_counts", settings.showCounts)
             putBoolean("show_lookups", settings.showLookups)
+            putBoolean("show_dict_names", settings.showDictNames)
             putBoolean("show_freq", settings.showFreq)
+            putBoolean("harmonic_freq", settings.harmonicFreq)
             putBoolean("tone_colors", settings.toneColors)
             putBoolean("tone_colors_word", settings.toneColorsWord)
             if (settings.customToneColors != null && settings.customToneColors.size == 4) {
@@ -223,10 +242,23 @@ internal fun PopupDictionarySettingsSection(
     }
 
     AnalysisCheckRow(
+        "Show dictionary names",
+        "Label definition sections and frequency badges with their dictionary names",
+        settings.showDictNames,
+    ) { on -> onUpdate { it.copy(showDictNames = on) } }
+
+    AnalysisCheckRow(
         "Show frequency ranks",
-        "Display frequency badges beside the headword",
+        "Display frequency badges under the headword",
         settings.showFreq,
     ) { on -> onUpdate { it.copy(showFreq = on) } }
+    if (settings.showFreq) {
+        AnalysisCheckRow(
+            "Use harmonic mean",
+            "Show one combined rank using the first positive rank from each dictionary",
+            settings.harmonicFreq,
+        ) { on -> onUpdate { it.copy(harmonicFreq = on) } }
+    }
 
     if (!BuildConfig.EREADER_BUILD) {
         AnalysisCheckRow(

@@ -30,6 +30,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -209,7 +210,7 @@ internal fun GlossLineRow(
             )
         }
         val built = remember(line, open, palette) { glossText(line, open, palette) }
-        PillText(built.text, built.pills, built.links, onLinkTap)
+        PillText(built.text, built.pills, built.links, onLinkTap, onToggle = onToggle)
     }
 }
 
@@ -351,7 +352,52 @@ private class TextLayoutHolder {
     var result: TextLayoutResult? = null
 }
 
-/** Text with rounded pills drawn behind ranges, one box per text line a pill spans, plus clickable links. */
+/** Compose returns a caret position. The right half of a glyph resolves to the caret after it. */
+private fun TextLayoutResult.glyphAt(pos: Offset): Int? {
+    val text = layoutInput.text.text
+    val caret = getOffsetForPosition(pos)
+    if (caret in text.indices && getBoundingBox(caret).contains(pos)) {
+        return if (text[caret].isLowSurrogate() && caret > 0) caret - 1 else caret
+    }
+    if (caret == 0) return null
+    val prev = caret - Character.charCount(text.codePointBefore(caret))
+    return prev.takeIf { getBoundingBox(it).contains(pos) }
+}
+
+/** Pass a prefix to the same longest-match lookup used for taps in the book. */
+internal fun glossLookupQuery(text: String, offset: Int, links: List<GlossLinkRange> = emptyList()): String? {
+    if (offset !in text.indices) return null
+    links.firstOrNull { offset in it.start until it.end }?.let { return it.query }
+    val cp = text.codePointAt(offset)
+    val hangul = EastAsianTypography.isHangul(cp)
+    if (!hangul && !EastAsianTypography.isHan(cp)) return null
+    var start = offset
+    if (hangul) {
+        while (start > 0 && EastAsianTypography.isHangul(text.codePointBefore(start))) {
+            start -= Character.charCount(text.codePointBefore(start))
+        }
+    }
+    var end = start
+    while (end < text.length && end - start < 16) {
+        val next = text.codePointAt(end)
+        if (!EastAsianTypography.isHan(next) && !EastAsianTypography.isHangul(next)) break
+        end += Character.charCount(next)
+    }
+    return text.substring(start, end)
+}
+
+@Composable
+internal fun LookupText(
+    text: AnnotatedString,
+    onLookup: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.bodyMedium,
+    color: Color = Color.Unspecified,
+) {
+    PillText(text, emptyList(), emptyList(), onLookup, modifier, style = style, color = color)
+}
+
+/** Styled glossary text. Explicit dictionary links take precedence over word lookup. */
 @Composable
 private fun PillText(
     text: AnnotatedString,
@@ -359,6 +405,9 @@ private fun PillText(
     links: List<GlossLinkRange>,
     onLinkTap: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
+    onToggle: (() -> Unit)? = null,
+    style: TextStyle = MaterialTheme.typography.bodyMedium,
+    color: Color = Color.Unspecified,
 ) {
     val borderColor = LocalYedu.current.border
     val layoutHolder = remember { TextLayoutHolder() }
@@ -388,20 +437,25 @@ private fun PillText(
             }
         }
     }
-    if (links.isNotEmpty() && onLinkTap != null) {
-        finalModifier = finalModifier.pointerInput(links, onLinkTap) {
+    // Keep summary labels tappable to expand examples, including summaries containing links.
+    if (onLinkTap != null && (onToggle == null || links.isNotEmpty())) {
+        finalModifier = finalModifier.pointerInput(text, links, onLinkTap, onToggle) {
             detectTapGestures { pos ->
-                val l = layoutHolder.result ?: return@detectTapGestures
-                val idx = l.getOffsetForPosition(pos)
-                val hit = links.firstOrNull { idx in it.start until it.end }
-                if (hit != null) onLinkTap(hit.query)
+                val idx = layoutHolder.result?.glyphAt(pos)
+                if (onToggle != null) {
+                    val link = idx?.let { i -> links.firstOrNull { i in it.start until it.end } }
+                    if (link != null) onLinkTap(link.query) else onToggle()
+                } else if (idx != null) {
+                    glossLookupQuery(text.text, idx, links)?.let(onLinkTap)
+                }
             }
         }
     }
     Text(
         text,
         finalModifier,
-        style = MaterialTheme.typography.bodyMedium,
+        style = style,
+        color = color,
         onTextLayout = { layoutHolder.result = it },
     )
 }

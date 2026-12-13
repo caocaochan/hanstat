@@ -777,6 +777,15 @@ internal object ReadAloudEngine {
         return false
     }
 
+    /** A popup transport tap explicitly plays, even if opening the lookup paused us. */
+    fun playFromLookup(index: Int) {
+        val cur = _state.value
+        if (!cur.active || index !in 0 until cur.totalSentences) return
+        pausedByLookup = false
+        if (nativeClips.isNotEmpty()) playNativeClipAt(index, autoPlay = true)
+        else playSentenceAt(index, autoPlay = true)
+    }
+
     fun nextSentence() {
         val cur = _state.value
         if (!cur.active) return

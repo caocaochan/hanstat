@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.13.00] - 2026-12-13
+
+### Added
+
+- **Popup frequencies on desktop and Android.** Each frequency dictionary gets its own colour from the popup theme. Show every matching list or enable **Use harmonic mean** to combine the first positive rank from each dictionary into one badge. The E-Ink edition keeps its monochrome styling.
+- **Dictionary names on desktop and Android.** Turn off **Show dictionary names** to hide source names on definitions and frequency badges. Ranks, tags and expand controls remain visible.
+- **Nested lookups on Android.** Tap Chinese or Korean text in definitions, examples, headwords and alternate forms to look up words up to three levels deep. Back restores the previous entry, scroll position and expanded examples.
+- **Read Aloud in the Android popup.** Replay, play or pause, and skip to the next sentence from the compact toolbar. Play starts at the selected sentence when playback is idle. Tools stays on the right.
+
+### Changed
+
+- **Desktop settings.** AnkiConnect card setup now lives alongside collection tracking in the Anki settings. The two features have separate switches. Chinese and Korean reading speeds can be adjusted one character per minute at a time.
+- **Desktop text fields.** Settings, vocabulary and quote cards now use the same themed inputs and focus borders.
+
 ## [2026.12.12.06] - 2026-12-12
 
 ### Added

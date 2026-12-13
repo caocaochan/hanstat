@@ -17,7 +17,7 @@
 use crate::app::{VocabPage, YeduApp};
 use crate::components::{
     ButtonVariant, bind_nested_uniform_list_scroll, button, card, kicker, pill_badge,
-    segmented_item, segmented_track, toggle_switch,
+    segmented_item, segmented_track, text_input, toggle_switch,
 };
 use crate::icons::{Icon, icon};
 use crate::store::fmt_int;
@@ -144,10 +144,10 @@ pub fn render_vocab_modal(
         VocabPage::Anki => render_anki(app, th, window, cx),
         VocabPage::Levels => render_levels(app, ko, th, cx),
         VocabPage::Lists => render_lists(app, ko, th, cx),
-        VocabPage::Manual => render_manual(app, ko, th, cx),
+        VocabPage::Manual => render_manual(app, ko, th, window, cx),
         VocabPage::Learned => render_learned(app, ko, th, cx),
         VocabPage::LookedUp => render_looked_up(app, ko, th, cx),
-        VocabPage::Names => render_names(app, ko, th, cx),
+        VocabPage::Names => render_names(app, ko, th, window, cx),
         VocabPage::Matching => render_matching(app, th, cx),
     };
 
@@ -1290,7 +1290,13 @@ fn render_lists(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduAp
     div().flex().flex_col().child(c)
 }
 
-fn render_manual(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_manual(
+    app: &YeduApp,
+    ko: bool,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let marked: Vec<String> = if ko {
         app.store.known.korean.marked.clone()
     } else {
@@ -1637,19 +1643,12 @@ fn render_manual(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduA
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(th.sz(32.0))
-                            .px(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(th.mantle)
-                            .border_1()
-                            .border_color(th.hairline)
-                            .flex()
-                            .items_center()
-                            .child(app.add_word_input.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().child(text_input(
+                        &app.add_word_input,
+                        th,
+                        window,
+                        cx,
+                    )))
                     .child(
                         button(
                             "man-add-btn",
@@ -2209,7 +2208,13 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
     c
 }
 
-fn render_names(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_names(
+    app: &YeduApp,
+    ko: bool,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let names: Vec<String> = if ko {
         app.store.known.korean.names.clone()
     } else {
@@ -2410,19 +2415,12 @@ fn render_names(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduAp
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .h(th.sz(32.0))
-                        .px(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(th.mantle)
-                        .border_1()
-                        .border_color(th.hairline)
-                        .flex()
-                        .items_center()
-                        .child(app.add_word_input.clone()),
-                )
+                .child(div().flex_1().min_w_0().child(text_input(
+                    &app.add_word_input,
+                    th,
+                    window,
+                    cx,
+                )))
                 .child(
                     button(
                         "name-add-btn",

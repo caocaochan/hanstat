@@ -4,6 +4,7 @@
 //! top-edge light highlights, smooth hover/active states, and crisp Phosphor icons.
 
 use crate::icons::{FONT_LITERARY, FONT_UI, Icon, icon};
+use crate::text_input::TextInput;
 use crate::theme::{YeduTheme, mix, with_alpha};
 use gpui::{
     AnyElement, AnyView, BorderStyle, Context, CursorStyle, Div, ElementId, FontWeight, Hsla,
@@ -12,6 +13,19 @@ use gpui::{
 };
 use hanstat::anki::Difficulty;
 use std::sync::Arc;
+
+/// The input paints its own background, padding and focus border. Parent
+/// containers only need to allocate space (e.g. `flex_1().min_w_0()` in a row).
+pub fn text_input(
+    input: &gpui::Entity<TextInput>,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    input.update(cx, |input, cx| {
+        input.render_with_theme(th, window, cx).into_any_element()
+    })
+}
 
 /// Button visual variants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

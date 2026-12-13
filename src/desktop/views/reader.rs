@@ -9225,16 +9225,12 @@ fn render_popup_row(
                 ));
                 any_badge = true;
             }
-            if pop_cfg.show_freq && !g.freq_badges.is_empty() {
-                for (dtitle, val) in g.freq_badges.iter().take(4) {
-                    let txt = if dtitle.is_empty() {
-                        val.clone()
-                    } else {
-                        format!("{dtitle}: {val}")
-                    };
-                    badges = badges.child(pill_badge(txt, app_th.blue, app_th.blue_ink, rth.dark));
-                    any_badge = true;
-                }
+            for (label, slot) in
+                pop_cfg.frequency_badges(&g.freqs_full, &pctx.installed_freq_titles)
+            {
+                let (tint, ink) = rth.frequency_badge_colors(slot);
+                badges = badges.child(pill_badge(label, tint, ink, rth.dark).whitespace_normal());
+                any_badge = true;
             }
             let group_meta = lookup.meta.get(gi);
             let counts_str = group_meta.and_then(|m| m.counts_line.clone()).or_else(|| {
@@ -9371,17 +9367,15 @@ fn render_popup_row(
             let ei = *ei;
             let is_collapsed = *is_collapsed;
             let dt_tog = entry.dict_title.clone();
-            let pill_lbl = format!(
-                "{} {}",
-                if is_collapsed { "▸" } else { "▾" },
-                entry.dict_title
-            );
+            let arrow = if is_collapsed { "▸" } else { "▾" };
+            let show_name = app.dict_engine.config.show_dict_names;
             let app_c = pctx.app_ent.clone();
             div()
                 .w_full()
                 .min_w_0()
-                .pt(px(if ei == 0 { 2.0 } else { 6.0 }))
-                .pb(px(4.0))
+                .when(show_name, |d| {
+                    d.pt(px(if ei == 0 { 2.0 } else { 6.0 })).pb(px(4.0))
+                })
                 .child(
                     div()
                         .id(("pop-dict-hdr", id_base + gi * 64 + ei))
@@ -9399,7 +9393,26 @@ fn render_popup_row(
                                 );
                             });
                         })
-                        .child(pill_badge(pill_lbl, rth.accent(), rth.accent(), rth.dark)),
+                        .when_else(
+                            show_name,
+                            |d| {
+                                d.child(pill_badge(
+                                    format!("{arrow} {}", entry.dict_title),
+                                    rth.accent(),
+                                    rth.accent(),
+                                    rth.dark,
+                                ))
+                            },
+                            |d| {
+                                d.w_full()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(12.0))
+                                    .text_color(rth.subtle())
+                                    .child(arrow)
+                                    .child(div().flex_1().h(px(1.0)).bg(rth.border()))
+                            },
+                        ),
                 )
                 .into_any_element()
         }

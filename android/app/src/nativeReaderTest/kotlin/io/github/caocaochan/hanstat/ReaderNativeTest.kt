@@ -6,6 +6,8 @@ import android.content.ContextWrapper
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
@@ -2104,6 +2106,73 @@ class ReaderNativeTest {
     }
 
     @Test
+    fun popupGlossLookupUsesTheTappedGlyphAndPrefersExplicitLinks() {
+        val text = "• 从渡口出发。\n看见灯光"
+        assertEquals("渡口出发", glossLookupQuery(text, text.indexOf('渡')))
+        assertEquals("口出发", glossLookupQuery(text, text.indexOf('口')))
+        assertNull(glossLookupQuery(text, text.indexOf('。')))
+        assertNull(glossLookupQuery("English gloss", 1))
+        assertEquals("먹었어요", glossLookupQuery("• 먹었어요!", 4))
+        assertEquals("𠀀山", glossLookupQuery("看𠀀山！", 1))
+        assertEquals("渡口", glossLookupQuery("ferry", 4, listOf(GlossLinkRange(0, 5, "渡口"))))
+        assertEquals(3, MAX_NESTED_LOOKUP_DEPTH)
+    }
+
+    @Test
+    fun popupPlaybackRespectsTheActiveSentenceBounds() {
+        var started = false
+        val idle = lookupPlayback(null) { started = true }
+        assertNull(idle.onReplay)
+        assertNull(idle.onNext)
+        idle.onPlayPause()
+        assertTrue(started)
+
+        val first = ReadAloudState(active = true, playing = true, totalSentences = 2)
+        val playing = lookupPlayback(first) {}
+        assertTrue(playing.playing)
+        assertNotNull(playing.onReplay)
+        assertNotNull(playing.onNext)
+        val last = lookupPlayback(first.copy(playing = false, sentenceIndex = 1)) {}
+        assertFalse(last.playing)
+        assertNotNull(last.onReplay)
+        assertNull(last.onNext)
+    }
+
+    @Test
+    fun popupFrequencyBadgesUseAllListsAndKeepTheirColours() {
+        val titles = (0..6).map { "List $it" }
+        val freqs = listOf(
+            DictionaryFreqBadge(titles[1], "?", 0),
+            DictionaryFreqBadge(titles[1], "#100", 100),
+            DictionaryFreqBadge(titles[1], "#1", 1),
+        ) + listOf(100, 100, 100, 200, -1).mapIndexed { i, rank ->
+            DictionaryFreqBadge(titles[i + 2], "#$rank", rank)
+        }
+        val individual = PopupSettings().frequencyBadges(freqs, titles)
+        assertEquals(6, individual.size)
+        assertEquals("List 5: #200" to 5, individual[4])
+        assertEquals("#200" to 5, PopupSettings(showDictNames = false).frequencyBadges(freqs, titles)[4])
+        val combined = PopupSettings(harmonicFreq = true)
+        assertEquals(listOf("Harmonic mean: 111" to null), combined.frequencyBadges(freqs, titles))
+        assertTrue(combined.frequencyBadges(freqs.takeLast(1), titles).isEmpty())
+        assertTrue(combined.copy(showFreq = false).frequencyBadges(freqs, titles).isEmpty())
+        for (count in listOf(1, 2, 7, 100)) {
+            assertEquals(93, List(count) { DictionaryFreqBadge("List $it", "#93", 93) }.harmonicRank())
+        }
+
+        for (theme in ReaderTheme.builtIn) {
+            val palette = theme.palette(Mocha)
+            val tints = mutableSetOf<Int>()
+            for (slot in (0..15).toList() + listOf(null)) {
+                val (tint, ink) = palette.frequencyBadgeColors(slot)
+                val bg = ColorUtils.blendARGB(palette.base.toArgb(), tint.toArgb(), if (palette.dark) 0.16f else 0.12f)
+                assertTrue(theme.title, BookColors.contrast(ink.toArgb(), bg) >= 4.5f)
+                if (slot != null) assertTrue(theme.title, tints.add(tint.toArgb()))
+            }
+        }
+    }
+
+    @Test
     fun parityBatchToneColorsAnkiTemplatesAndReadAloudSpeed() {
         val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
         val tempRoot = Files.createTempDirectory(cacheDir.toPath(), "parity-batch-test-").toFile()
@@ -2123,11 +2192,15 @@ class ReaderNativeTest {
         try {
             // 1. PopupSettings: custom tone colours (tones 1-4), neutral unchanged, freq sort, persistence
             val popupStore = PopupSettingsStore(isolated)
+            assertFalse(popupStore.load().harmonicFreq)
+            assertTrue(popupStore.load().showDictNames)
             val customColors = listOf(0xFFFF1111.toInt(), 0xFF22CC22.toInt(), 0xFF3366FF.toInt(), 0xFFAA44EE.toInt())
             val savedPopup = PopupSettings(
                 showCounts = false,
                 showLookups = true,
                 showFreq = false,
+                showDictNames = false,
+                harmonicFreq = true,
                 toneColors = true,
                 toneColorsWord = true,
                 customToneColors = customColors,

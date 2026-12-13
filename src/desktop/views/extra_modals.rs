@@ -7,8 +7,8 @@
 use crate::app::{CatalogueTab, SyncTab, YeduApp};
 use crate::catalogues_backend::{duchinese_account_email, duchinese_signed_in, duru_catalogue};
 use crate::components::{
-    ButtonVariant, button, card, kicker, pill_badge, segmented_item, segmented_track, tip,
-    toggle_switch,
+    ButtonVariant, button, card, kicker, pill_badge, segmented_item, segmented_track, text_input,
+    tip, toggle_switch,
 };
 use crate::icons::{Icon, icon};
 use crate::quote_export::{QuoteAspect, render_quote_card_rgba, rgba_to_render_image};
@@ -22,7 +22,12 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use std::collections::HashSet;
 
 /// Live Quote Card PNG Export modal (Horizontal & Vertical `vertical-rl`, editable metadata, built-in & custom themes).
-pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+pub fn render_quote_modal(
+    app: &mut YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let rth = resolve_reader_theme(&app.quote_theme_id, &app.custom_themes);
     let aspect = app.quote_aspect;
     let quote_text = app.quote_text.clone();
@@ -314,51 +319,24 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                         .flex_col()
                                         .gap(px(6.0))
                                         .child(kicker("BOOK TITLE · AUTHOR · DATE", th.muted))
-                                        .child(
-                                            div()
-                                                .h(th.sz(28.0))
-                                                .px(px(9.0))
-                                                .rounded(px(7.0))
-                                                .bg(th.mantle)
-                                                .border_1()
-                                                .border_color(th.hairline)
-                                                .flex()
-                                                .items_center()
-                                                .child(app.quote_title_input.clone()),
-                                        )
+                                        .child(text_input(&app.quote_title_input, th, window, cx))
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(8.0))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .h(th.sz(28.0))
-                                                        .px(px(9.0))
-                                                        .rounded(px(7.0))
-                                                        .bg(th.mantle)
-                                                        .border_1()
-                                                        .border_color(th.hairline)
-                                                        .flex()
-                                                        .items_center()
-                                                        .child(app.quote_author_input.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .h(th.sz(28.0))
-                                                        .px(px(9.0))
-                                                        .rounded(px(7.0))
-                                                        .bg(th.mantle)
-                                                        .border_1()
-                                                        .border_color(th.hairline)
-                                                        .flex()
-                                                        .items_center()
-                                                        .child(app.quote_date_input.clone()),
-                                                ),
+                                                .child(div().flex_1().min_w_0().child(text_input(
+                                                    &app.quote_author_input,
+                                                    th,
+                                                    window,
+                                                    cx,
+                                                )))
+                                                .child(div().flex_1().min_w_0().child(text_input(
+                                                    &app.quote_date_input,
+                                                    th,
+                                                    window,
+                                                    cx,
+                                                ))),
                                         ),
                                 )
                                 .child(

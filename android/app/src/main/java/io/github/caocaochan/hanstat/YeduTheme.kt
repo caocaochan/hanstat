@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -26,6 +27,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
 
 internal enum class Appearance(val title: String) { System("System"), Light("Light"), Dark("Dark") }
 
@@ -66,6 +68,26 @@ internal data class YeduPalette(
         4 -> words?.getOrNull(1) ?: if (dark) accent else Color(0xFF1D5EE1)
         else -> muted
     }
+}
+
+internal fun YeduPalette.frequencyBadgeColors(slot: Int?): Pair<Color, Color> {
+    // Match desktop's golden-angle hue spacing, with the popup accent for the mean.
+    val tint = if (slot == null) accent else {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(wordColors[1].toArgb(), hsl)
+        Color.hsl(
+            (hsl[0] + slot * 137.50776f) % 360f,
+            hsl[1].coerceIn(0.35f, 1f),
+            hsl[2].coerceIn(0.35f, 0.8f),
+        )
+    }
+    val bg = ColorUtils.blendARGB(base.toArgb(), tint.toArgb(), if (dark) 0.16f else 0.12f)
+    val target = if (BookColors.luminance(bg) < 0.179f) Color.White else Color.Black
+    for (step in 0..9) {
+        val ink = ColorUtils.blendARGB(tint.toArgb(), target.toArgb(), step / 10f)
+        if (BookColors.contrast(ink, bg) >= 4.6f) return tint to Color(ink)
+    }
+    return tint to target
 }
 
 // Color tokens from https://catppuccin.com/palette/. Contrast comes from role choices.
