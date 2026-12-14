@@ -278,6 +278,8 @@ pub struct OpenBook {
     pub char_freq: Arc<Vec<(char, u64)>>,
     pub images: Arc<DecodedImageMap>,
     pub image_lru: std::collections::VecDeque<String>,
+    /// The 简/繁 switch: the converted text and whether it is shown.
+    pub script: crate::script_view::ScriptState,
 }
 
 impl OpenBook {
@@ -439,6 +441,11 @@ impl OpenBook {
         let chapters_mut = Arc::make_mut(&mut self.chapters);
         if let Some(slot) = chapters_mut.get_mut(ch_idx) {
             *slot = hydrated;
+            if self.script.shown
+                && let Some(conv) = &self.script.conversion
+            {
+                conv.show(ch_idx, slot);
+            }
         }
         self.chapter_prefix_chars = Arc::new(Self::build_chapter_prefix_chars(chapters_mut));
         true
@@ -476,6 +483,11 @@ impl OpenBook {
                 && !slot.loaded
             {
                 *slot = ch;
+                if self.script.shown
+                    && let Some(conv) = &self.script.conversion
+                {
+                    conv.show(idx, slot);
+                }
             }
         }
         self.chapter_prefix_chars = Arc::new(Self::build_chapter_prefix_chars(chapters_mut));
@@ -532,6 +544,9 @@ pub struct ChapterView {
     pub counted_to_source: Vec<u32>,
     /// Total length of `tree::Chapter::chars` when built from the shared chapter tree.
     pub source_len: u32,
+    /// The book's own text while the 简/繁 switch shows this chapter converted
+    /// (`script_view`); the fields above then hold the converted text.
+    pub original: Option<Arc<crate::script_view::ChapterText>>,
 }
 
 impl ChapterView {
@@ -1336,6 +1351,7 @@ pub fn load_open_book_blocking(
                         loaded: false,
                         counted_to_source: Vec::new(),
                         source_len: 0,
+                        original: None,
                     });
                 }
             }
@@ -1417,6 +1433,7 @@ pub fn load_open_book_blocking(
                 loaded: true,
                 counted_to_source: Vec::new(),
                 source_len: 0,
+                original: None,
             });
         }
     }
@@ -1441,6 +1458,7 @@ pub fn load_open_book_blocking(
             loaded: true,
             counted_to_source: Vec::new(),
             source_len: 0,
+            original: None,
         });
     }
 
@@ -1474,6 +1492,7 @@ pub fn load_open_book_blocking(
         char_freq: Arc::new(Vec::new()),
         images: Arc::new(HashMap::new()),
         image_lru: std::collections::VecDeque::new(),
+        script: Default::default(),
     };
 
     if let Some(place) = rs::left_at(&id) {
@@ -1660,6 +1679,7 @@ pub fn build_epub_chapter_view(
         loaded: true,
         counted_to_source,
         source_len,
+        original: None,
     }
 }
 
@@ -2207,6 +2227,7 @@ pub(crate) mod tests {
             char_freq: Arc::new(Vec::new()),
             images: Arc::new(HashMap::new()),
             image_lru: std::collections::VecDeque::new(),
+            script: Default::default(),
         };
         assert_eq!(open.active_toc_index(10), Some(2));
         assert_eq!(open.active_toc_index(12), Some(2));

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
+import io.github.caocaochan.hanstat.readerbridge.ScriptTarget
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.TextAlign
 import java.io.OutputStream
@@ -151,7 +152,14 @@ internal class ImportedChapter(
     val paragraphStyles: Map<Int, ParagraphLayout> = emptyMap(),
     val spoilerRanges: List<IntRange> = emptyList(),
     val links: List<ReaderLink> = emptyList(),
+    /** The book's own text while [raw] shows the other script (same offsets); lookups read it. */
+    val original: String = raw,
 ) {
+    /** [length] characters at [offset] in the book's own script. */
+    fun originalAt(offset: Int, length: Int, shown: String): String =
+        if (original === raw || offset < 0 || offset + length > original.length) shown
+        else original.substring(offset, offset + length)
+
     private val sourceLength = raw.length
     // At and beyond each low surrogate, the UTF-16 offset exceeds the Rust offset by one.
     private val lowSurrogates = raw.indices.filter { raw[it].isLowSurrogate() }.toIntArray()
@@ -211,6 +219,31 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
         if (cachePrefix.isEmpty()) return null
         val key = "$cachePrefix#$spine"
         return synchronized(chapterCache) { chapterCache[key] }
+    }
+
+    /** The script the 简/繁 button switches to (reads chapters: call off the main thread). */
+    fun scriptTarget(): ScriptTarget? = runCatching { reader.scriptTarget() }.getOrNull()
+
+    fun scriptShown(): Boolean = reader.scriptShown()
+
+    @Volatile
+    private var shownLabels: Map<String, String> = emptyMap()
+
+    /** A contents label or chapter title in the script being shown. */
+    fun shownLabel(label: String): String = shownLabels[label] ?: label
+
+    /**
+     * Shows the other script (converting the whole book first, or reading it from
+     * [cacheDir]) or the original. Off the main thread. Held chapters are dropped.
+     */
+    fun showScript(shown: Boolean, official: Boolean, cacheDir: java.io.File, key: String): Boolean {
+        synchronized(chapterLock) {
+            if (shown && reader.convertScript(official, cacheDir.path, key) == null) return false
+            val now = reader.setScriptShown(shown)
+            shownLabels = reader.scriptLabels()
+            if (cachePrefix.isNotEmpty()) evict("$cachePrefix#")
+            return now == shown
+        }
     }
 
     fun chapter(title: String, spine: Int): ReaderChapter {
@@ -362,8 +395,11 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
             ReaderLink(it.start.toInt(), it.end.toInt(), it.spine.toInt(), it.fragment)
         }
         return ReaderChapter(
-            title, paragraphs, readings,
-            source = ImportedChapter(starts, chapter.text, image, mixedImages, rules, paragraphStyles, spoilers, links),
+            shownLabel(title), paragraphs, readings,
+            source = ImportedChapter(
+                starts, chapter.text, image, mixedImages, rules, paragraphStyles, spoilers, links,
+                original = chapter.original ?: chapter.text,
+            ),
         )
     }
 

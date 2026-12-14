@@ -2244,6 +2244,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
+name = "fancy-regex"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3301,8 +3312,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hanconv"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex",
+ "rayon",
+ "regex",
+ "serde_json",
+ "zip",
+ "zstd",
+]
+
+[[package]]
 name = "hanstat"
-version = "2026.1213.4"
+version = "2026.1214.0"
 dependencies = [
  "ab_glyph",
  "aho-corasick",
@@ -3317,6 +3340,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gpui",
  "gtk4",
+ "hanconv",
  "hanstat-analysis",
  "hanstat-reading-core",
  "if-addrs",
@@ -3389,6 +3413,7 @@ dependencies = [
  "ab_glyph",
  "ego-tree",
  "flate2",
+ "hanconv",
  "hanstat-analysis",
  "hanstat-reading-core",
  "jieba-rs",

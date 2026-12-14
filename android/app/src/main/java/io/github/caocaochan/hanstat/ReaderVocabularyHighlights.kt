@@ -187,7 +187,7 @@ internal fun vocabularyOverlay(
             return@produceState
         }
         value = if (useRust) {
-            val rawText = chapter.source.raw
+            val rawText = chapter.source.original
             if (rawText.isEmpty()) {
                 null
             } else {

@@ -459,6 +459,7 @@ internal fun sliceChapterForVnSlide(
         source = ImportedChapter(
             starts = starts,
             raw = chapter.source?.raw.orEmpty(),
+            original = chapter.source?.original ?: chapter.source?.raw.orEmpty(),
             illustration = null,
             paragraphStyles = styles,
             links = chapter.source?.links.orEmpty().filter { it.end > slide.utf16Start && it.start < end },

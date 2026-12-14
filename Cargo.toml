@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1213.4"
+version = "2026.1214.0"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,7 @@ keywords = ["chinese", "epub", "word-segmentation", "text-analysis", "hsk"]
 default-run = "hanstat"
 
 [workspace]
-members = ["crates/analysis", "crates/android-reader", "crates/reading-core"]
+members = ["crates/analysis", "crates/android-reader", "crates/hanconv", "crates/reading-core"]
 default-members = ["."]
 resolver = "3"
 
@@ -38,6 +38,7 @@ encoding_rs = "0.8.44"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4.3"
 gpui = "0.2.2"
+hanconv = { path = "crates/hanconv" }
 hanstat-analysis = { path = "crates/analysis" }
 hanstat-reading-core = { path = "crates/reading-core" }
 if-addrs = { version = "0.15.0", features = ["link-local"] }
@@ -137,6 +138,13 @@ debug = "line-tables-only"
 opt-level = 3
 debug = 0
 
+# The converter (crates/hanconv) runs an INT8 model: workspace members are not
+# covered by "*", so optimise it explicitly in dev and android-dev builds.
+[profile.dev.package.hanconv]
+opt-level = 3
+debug = 0
+overflow-checks = false
+
 # Fast local Android debug native builds: skip ThinLTO and keep incremental codegen
 # while keeping dependencies at opt-level 3 so reader/dictionary performance stays snappy.
 [profile.android-dev]
@@ -148,3 +156,7 @@ incremental = true
 [profile.android-dev.package."*"]
 opt-level = 3
 debug = 0
+[profile.android-dev.package.hanconv]
+opt-level = 3
+debug = 0
+overflow-checks = false

@@ -3509,8 +3509,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    private val scriptStore by lazy { ReaderScriptStore(getApplication()) }
+
+    /** This book's 简/繁 switch for sync. */
+    fun scriptMark(id: String): ScriptMark? = scriptStore.mark(id)
+
     suspend fun applyShelf(id: String, meta: LanShelfMeta): Boolean {
         val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == id } } ?: return false
+        // The reader follows it the next time the book opens.
+        meta.script?.let { scriptStore.merge(id, it) }
         // A shelf mark carries no time: one taken away anywhere stays away (a later mark arrives
         // with its time among the read books).
         val read = meta.read?.takeUnless { read ->

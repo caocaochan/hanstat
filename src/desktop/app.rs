@@ -902,6 +902,8 @@ pub struct YeduApp {
     pub du_level_filter: Option<String>,
     pub du_limit: usize,
     pub du_traditional: bool,
+    /// Per-book state of the reader's 简/繁 switch (`script_view`).
+    pub script_saved: crate::script_view::SavedState,
     pub du_translations: bool,
     pub du_with_audio: bool,
     pub slow_episodes: Vec<SlowEpisode>,
@@ -2050,6 +2052,7 @@ impl YeduApp {
             du_level_filter: None,
             du_limit: 60,
             du_traditional,
+            script_saved: crate::script_view::SavedState::load(),
             du_translations,
             du_with_audio,
             slow_episodes: Vec::new(),
@@ -4484,6 +4487,9 @@ impl YeduApp {
         let unmarked = |id: &str| sync_tombstones.synced.unmarked_read.contains_key(id);
         let now_secs = crate::store::now_unix();
         for (id, meta) in outcome.applied_shelf {
+            if let Some(mark) = meta.script {
+                crate::script_view::SavedState::merge(&id, mark);
+            }
             if let Some(mut entry) = self.store.history.find(&id).cloned() {
                 if let Some(title) = meta
                     .title
@@ -4742,6 +4748,9 @@ impl YeduApp {
         if need_bookmarks_reload {
             self.bookmarks = crate::reader_state::BookmarksStore::load();
         }
+        // A 简/繁 switch synced in for the open book.
+        self.script_saved = crate::script_view::SavedState::load();
+        self.restore_reader_script(cx);
         if !reset_book_ids.is_empty() {
             let reset_set: HashSet<String> = reset_book_ids.into_iter().collect();
             let mut prefs_dirty = false;
@@ -5216,6 +5225,7 @@ impl YeduApp {
                 Ok((open, cover, stem, extracted_clips)) => {
                     app.active_modal = None;
                     app.store.install_open_book(open, cover);
+                    app.restore_reader_script(cx);
                     app.spawn_hydrate_unloaded_chapters(cx);
                     app.trigger_book_analysis(cx);
                     app.navigate(Route::Reader, cx);
@@ -6657,6 +6667,14 @@ impl YeduApp {
             return;
         }
         let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
+        // Look up the book's own text while the 简/繁 switch shows it converted (same byte offsets).
+        let original = self
+            .store
+            .open_book
+            .as_ref()
+            .and_then(|b| b.chapters.get(chapter_idx))
+            .map(|c| c.original_text(para_idx, byte_offset, text).to_owned());
+        let text = original.as_deref().unwrap_or(text);
         let word_len = crate::reader_state::segmented_word_len_at(text, byte_idx, is_ko);
 
         if let Some(hit) = self.dict_engine.lookup_cache_get(text, byte_idx, word_len) {
@@ -6723,6 +6741,7 @@ impl YeduApp {
                 if app.popup_lookup_seq != seq || app.route != Route::Reader {
                     return;
                 }
+
                 if let Some((rel_ranges, groups_arc)) = rel {
                     let ranges: Vec<std::ops::Range<usize>> = rel_ranges
                         .into_iter()
@@ -9989,6 +10008,126 @@ impl YeduApp {
         .detach();
     }
 
+    /// The 简/繁 button: the first click converts the whole book (in the background, then cached
+    /// on disk); later clicks swap between the converted text and the book's own.
+    pub fn toggle_reader_script(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.store.open_book else {
+            return;
+        };
+        if open.script.busy {
+            return;
+        }
+        let id = open.id.clone();
+        if open.script.shown {
+            crate::script_view::set_shown(open, false);
+            self.script_saved.set(&id, false);
+            self.after_script_swap(cx);
+        } else if open.script.conversion.is_some() {
+            crate::script_view::set_shown(open, true);
+            self.script_saved.set(&id, true);
+            self.after_script_swap(cx);
+        } else {
+            self.start_script_conversion(true, cx);
+        }
+    }
+
+    /// Converts the open book and shows it converted; `by_click` also saves the state.
+    fn start_script_conversion(&mut self, by_click: bool, cx: &mut Context<Self>) {
+        let official = self.reader_prefs.official_forms;
+        let Some(open) = &mut self.store.open_book else {
+            return;
+        };
+        if open.korean {
+            return;
+        }
+        // Unknown while only the cover is loaded: the job decides from the whole book.
+        let direction = crate::script_view::book_direction(&open.chapters);
+        let job = crate::script_view::Job::of(open, direction, official);
+        open.script.busy = true;
+        let id = open.id.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { job.run() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(open) = app.store.open_book.as_mut().filter(|b| b.id == id) else {
+                    return;
+                };
+                open.script.busy = false;
+                match done {
+                    Ok(done) => {
+                        open.apply_hydrated_chapters(done.hydrated);
+                        open.script.conversion = Some(Arc::new(done.conversion));
+                        crate::script_view::set_shown(open, true);
+                        if by_click {
+                            app.script_saved.set(&id, true);
+                        }
+                        app.after_script_swap(cx);
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// After a book is opened: shows it converted again if it was left that way.
+    /// Shows the open book the way its saved (or synced) state says.
+    pub fn restore_reader_script(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.store.open_book else {
+            return;
+        };
+        let wanted = self.script_saved.shown(&open.id);
+        if open.korean || open.script.busy || open.script.shown == wanted {
+            return;
+        }
+        if !wanted {
+            crate::script_view::set_shown(open, false);
+            self.after_script_swap(cx);
+        } else if open.script.conversion.is_some() {
+            crate::script_view::set_shown(open, true);
+            self.after_script_swap(cx);
+        } else {
+            self.start_script_conversion(false, cx);
+        }
+    }
+
+    /// Official forms (臺, 祕, 瞭解) instead of the common ones in Traditional output.
+    pub fn set_script_official_forms(&mut self, official: bool, cx: &mut Context<Self>) {
+        if self.reader_prefs.official_forms == official {
+            return;
+        }
+        self.reader_prefs.official_forms = official;
+        self.save_reader_prefs();
+        let Some(open) = &mut self.store.open_book else {
+            return;
+        };
+        let was_shown = open.script.shown;
+        crate::script_view::set_shown(open, false);
+        open.script.conversion = None;
+        if was_shown {
+            self.start_script_conversion(false, cx);
+        }
+        self.after_script_swap(cx);
+    }
+
+    /// The shown text changed: drop what was laid out or found in the old one.
+    fn after_script_swap(&mut self, cx: &mut Context<Self>) {
+        self.reader_pages_cache_key = None;
+        self.vn_slides_cache_key = None;
+        crate::reader_state::invalidate_word_mark_cache();
+        if self.reader_search_open {
+            let q = self.reader_search_input.read(cx).value.clone();
+            if !q.trim().is_empty() {
+                self.schedule_reader_search(q, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn sync_tts_slot_for_book(&mut self, korean: bool, cx: &mut Context<Self>) {
         let target = if korean {
             crate::tts_engine::VoiceLangSlot::Korean
@@ -10021,6 +10160,7 @@ impl YeduApp {
         self.reader_tts_playing = false;
         self.flush_reading_session();
         self.store.open_book_from_path(path, None, title)?;
+        self.restore_reader_script(cx);
         let (ch_idx, is_ko, rid) = match &self.store.open_book {
             Some(b) => (b.current_chapter, b.korean, b.id.clone()),
             None => return Ok(()),
@@ -10125,6 +10265,7 @@ impl YeduApp {
                         let ch_idx = open.current_chapter;
                         let is_ko = open.korean;
                         app.store.install_open_book(open, cover);
+                        app.restore_reader_script(cx);
                         app.sync_tts_slot_for_book(is_ko, cx);
                         app.reader_pages_cache_key = None;
                         app.reader_scroll_list = None;
@@ -10196,6 +10337,7 @@ impl YeduApp {
                 match res {
                     Ok((open, cover)) => {
                         app.store.install_open_book(open, cover);
+                        app.restore_reader_script(cx);
                         app.spawn_hydrate_unloaded_chapters(cx);
                         app.book_tab = BookTab::Overview;
                         app.navigate(Route::Book, cx);
@@ -10240,6 +10382,7 @@ impl YeduApp {
                     let _ = this.update(cx, |app, cx| match loaded {
                         Ok((open, cover)) => {
                             app.store.install_open_book(open, cover);
+                            app.restore_reader_script(cx);
                             app.spawn_hydrate_unloaded_chapters(cx);
                             app.book_tab = BookTab::Overview;
                             app.navigate(Route::Book, cx);
@@ -10340,6 +10483,7 @@ impl YeduApp {
             let _ = this.update(cx, |app, cx| match loaded {
                 Ok((open, cover)) => {
                     app.store.install_open_book(open, cover);
+                    app.restore_reader_script(cx);
                     app.spawn_hydrate_unloaded_chapters(cx);
                     app.book_tab = BookTab::Overview;
                     app.navigate(Route::Book, cx);

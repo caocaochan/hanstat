@@ -679,6 +679,7 @@ mod tests {
             loaded: true,
             counted_to_source: Vec::new(),
             source_len: 0,
+            original: None,
         }
     }
 

@@ -1109,6 +1109,7 @@ mod tests {
                 series: Some("江南夜行".into()),
                 series_index_tenths: Some(10),
                 read: Some(false),
+                script: None,
             }),
             saved_items: Some(vec![SavedItem {
                 id: "desk-saved-1".into(),
@@ -1233,6 +1234,7 @@ mod tests {
                         series: Some("夜灯集".into()),
                         series_index_tenths: Some(20),
                         read: Some(true),
+                        script: None,
                     }),
                     saved_items: Some(vec![SavedItem {
                         id: "phone-saved-1".into(),

@@ -844,6 +844,7 @@ internal class DropboxSyncModel(
                     series = book.series.take(250),
                     seriesIndexTenths = book.seriesIndexTenths,
                     read = book.read,
+                    script = library.scriptMark(book.id),
                 )
             } else null
             val savedItems = if (prefs.savedItems) library.exportSavedItems(book) else emptyList()

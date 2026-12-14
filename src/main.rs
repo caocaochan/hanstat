@@ -30,6 +30,8 @@ mod quote_export;
 mod reader_state;
 #[path = "desktop/saved_words.rs"]
 mod saved_words;
+#[path = "desktop/script_view.rs"]
+mod script_view;
 #[path = "desktop/stats_engine.rs"]
 mod stats_engine;
 #[path = "desktop/store.rs"]

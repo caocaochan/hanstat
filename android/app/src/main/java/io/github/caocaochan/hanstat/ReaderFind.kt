@@ -147,7 +147,7 @@ internal fun ReaderContents(
                         val indent = "  ".repeat(entry.depth.toInt().coerceIn(0, 4))
                         val chars = resolvedCounts.getOrNull(entry.spine.toInt())?.takeIf { it > 0 }
                             ?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
-                        appendLine("$indent${entry.label}$chars")
+                        appendLine("$indent${native?.shownLabel(entry.label) ?: entry.label}$chars")
                     }
                 }
             }.trimEnd()
@@ -219,7 +219,7 @@ internal fun ReaderContents(
                 val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
                 if (BuildConfig.EREADER_BUILD) {
                     CompactTocRow(
-                        title = entry.label,
+                        title = native?.shownLabel(entry.label) ?: entry.label,
                         countLabel = count?.let { nf.format(it) },
                         isCurrent = isCurrent,
                         indentDp = 12 * entry.depth.toInt().coerceIn(0, 4),
@@ -239,7 +239,7 @@ internal fun ReaderContents(
                                 if (isCurrent) it.background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
                             },
                     ) {
-                        ActionRow(entry.label, detail, titleFontFamily = tocTitleFont) {
+                        ActionRow(native?.shownLabel(entry.label) ?: entry.label, detail, titleFontFamily = tocTitleFont) {
                             onOpen(index, entry.fragment)
                         }
                     }

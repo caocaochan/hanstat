@@ -372,7 +372,14 @@ fn cached_vertical_columns(
     let mut all_columns: Vec<Vec<VCellBase>> = Vec::new();
     for (p_idx, para) in chapter.paragraphs.iter().enumerate() {
         let marks = if let Some(k) = knowledge {
-            compute_word_marks(para, k, user_names, highlight_mode, korean)
+            // Word marks follow the book's own text (the 简/繁 switch keeps byte offsets).
+            compute_word_marks(
+                chapter.original_text(p_idx, 0, para),
+                k,
+                user_names,
+                highlight_mode,
+                korean,
+            )
         } else {
             Arc::new(Vec::new())
         };
@@ -1902,7 +1909,13 @@ fn render_stage(
             .map(ReaderSelection::byte_range)
             .filter(|r| r.start < r.end);
         let word_marks = if let Some(k) = &knowledge {
-            compute_word_marks(&rendered, k, user_names, highlight_mode, open.korean)
+            compute_word_marks(
+                chapter.original_text(idx, byte_offset, &rendered),
+                k,
+                user_names,
+                highlight_mode,
+                open.korean,
+            )
         } else {
             Arc::new(Vec::new())
         };
@@ -2422,7 +2435,7 @@ fn render_stage(
                                     .filter(|r| r.start < r.end);
                                 let word_marks = if let Some(k) = &knowledge_c {
                                     compute_word_marks(
-                                        &rendered,
+                                        chapters_arc[ch_idx].original_text(p_idx, 0, &rendered),
                                         k,
                                         &user_names_c,
                                         highlight_mode,
@@ -6284,6 +6297,19 @@ fn render_aa_popover(
     }
 
     let korean_book = app.store.open_book.as_ref().is_some_and(|b| b.korean);
+    // 简/繁 switch: the conversion that shows the book in the other script, if it is Chinese.
+    let script = app
+        .store
+        .open_book
+        .as_ref()
+        .filter(|b| !b.korean)
+        .and_then(|b| {
+            let dir = match &b.script.conversion {
+                Some(c) => hanconv::Direction::parse(&c.direction).ok(),
+                None => crate::script_view::book_direction(&b.chapters),
+            }?;
+            Some((dir, b.script.shown, b.script.busy))
+        });
     let is_custom_active = app
         .custom_themes
         .iter()
@@ -6373,6 +6399,79 @@ fn render_aa_popover(
                     })),
                 ),
         )
+        .when_some(script, |d, (dir, shown, busy)| {
+            let target = crate::script_view::target_label(dir);
+            let script_name = crate::script_view::target_name(dir);
+            let caption = if busy {
+                "Converting the whole book…".to_owned()
+            } else if shown {
+                format!("Showing {script_name}. Click again for the original.")
+            } else {
+                format!("Show this book in {script_name}.")
+            };
+            let official = app.reader_prefs.official_forms;
+            d.child(
+                div()
+                    .text_size(gpui::rems(11.0 / 16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rth.muted())
+                    .child("SCRIPT"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .id("aa-script-toggle")
+                            .w(app_th.sz(40.0))
+                            .h(app_th.sz(30.0))
+                            .flex_none()
+                            .rounded(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .bg(if shown {
+                                with_alpha(rth.accent(), 0.22)
+                            } else {
+                                rth.page()
+                            })
+                            .border_1()
+                            .border_color(if shown { rth.accent() } else { rth.border() })
+                            .hover(|s| s.border_color(rth.accent()))
+                            .text_size(gpui::rems(15.0 / 16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if shown { rth.accent() } else { rth.text() })
+                            .opacity(if busy { 0.55 } else { 1.0 })
+                            .child(target)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_reader_script(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_size(px(12.0))
+                            .text_color(rth.subtle())
+                            .child(caption),
+                    ),
+            )
+            .when(dir == hanconv::Direction::S2tw, |d| {
+                d.child(
+                    r_track()
+                        .child(r_seg("script-common", "台 秘 了解", !official).on_click(
+                            cx.listener(|this, _, _, cx| this.set_script_official_forms(false, cx)),
+                        ))
+                        .child(r_seg("script-official", "臺 祕 瞭解", official).on_click(
+                            cx.listener(|this, _, _, cx| this.set_script_official_forms(true, cx)),
+                        )),
+                )
+            })
+        })
         .when(app.reader_layout == ReaderLayoutMode::VisualNovel, |d| {
             let vn = &app.reader_prefs.vn;
             let card_w = app.reader_prefs.page_width.unwrap_or(780.0).round() as i32;
@@ -9952,14 +10051,15 @@ fn render_lookup_popup(
             .as_ref()
             .and_then(|root| open.chapters.get(root.chapter_idx))
     };
+    // The book's own text, like the looked-up word (the 简/繁 switch may show it converted).
     let para_excerpt = if level == 0 {
-        ch.and_then(|c| c.paragraphs.get(lookup.para_idx))
+        ch.and_then(|c| c.original_paragraph(lookup.para_idx))
             .cloned()
             .unwrap_or_default()
     } else {
         app.active_lookup
             .as_ref()
-            .and_then(|root| ch.and_then(|c| c.paragraphs.get(root.para_idx)))
+            .and_then(|root| ch.and_then(|c| c.original_paragraph(root.para_idx)))
             .cloned()
             .unwrap_or_default()
     };

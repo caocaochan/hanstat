@@ -8,6 +8,8 @@ mod gloss;
 mod korean;
 mod library;
 mod library_stats;
+mod script;
+pub use script::ScriptTarget;
 mod vocab;
 pub use audio::{
     AudioProfileSummary, BookAudioSummary, HbookImportResult, HbookInspectInfo, NativeAudioClip,
@@ -428,6 +430,9 @@ pub struct ChapterSource {
     pub spoiler_ranges: Vec<SpoilerRange>,
     /// Internal EPUB `<a href>` chapter and footnote links.
     pub links: Vec<ChapterLink>,
+    /// The book's own text while `text` shows the other script (same offsets):
+    /// lookups, word marks and Anki sentences read this.
+    pub original: Option<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -469,6 +474,7 @@ pub struct ReaderBook {
     /// The file and options it was opened with: analysis reads the text
     /// again the way the desktop does (`extract`).
     source: (std::path::PathBuf, EncodingChoice, LanguageChoice),
+    script: Mutex<script::ScriptSlot>,
 }
 
 #[uniffi::export]
@@ -485,6 +491,7 @@ impl ReaderBook {
             epub,
             cache: Mutex::default(),
             source: (path.into(), encoding.into(), language.into()),
+            script: Mutex::default(),
         }))
     }
 
@@ -558,7 +565,10 @@ impl ReaderBook {
                 spine_paths,
                 BlockContext::default(),
             );
-            let text: String = chapter.tree.chars.iter().collect();
+            let mut text: String = chapter.tree.chars.iter().collect();
+            let original = self
+                .shown_text(spine, chapter.tree.chars.len())
+                .map(|shown| std::mem::replace(&mut text, shown));
             let text_utf16_len = text.encode_utf16().count() as u32;
             let spoiler_ranges = chapter
                 .tree
@@ -583,6 +593,7 @@ impl ReaderBook {
                 paragraphs: annotations.paragraphs,
                 spoiler_ranges,
                 links: annotations.links,
+                original,
             }
         })
     }
@@ -626,10 +637,14 @@ impl ReaderBook {
                 continue;
             }
             let offsets = ChapterOffsets::new(&chapter.chars);
+            let shown: Option<Vec<char>> = self
+                .shown_text(spine as u32, chapter.chars.len())
+                .map(|s| s.chars().collect());
+            let shown_chars = shown.as_deref().unwrap_or(&chapter.chars);
             results.extend(hits.into_iter().filter_map(|range| {
                 let start = (range.start as usize).saturating_sub(18);
                 let end = (range.end as usize + 36).min(chapter.chars.len());
-                let excerpt = chapter.chars[start..end]
+                let excerpt = shown_chars[start..end]
                     .iter()
                     .map(|&ch| if ch == '\0' { ' ' } else { ch })
                     .collect();

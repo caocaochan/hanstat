@@ -116,12 +116,15 @@ internal data class LanShelfMeta(
     val series: String? = null,
     val seriesIndexTenths: Int? = null,
     val read: Boolean? = null,
+    /** The reader's 简/繁 switch and when it changed; the newest wins. */
+    val script: ScriptMark? = null,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("title", title ?: JSONObject.NULL)
         .put("series", series ?: JSONObject.NULL)
         .put("series_index_tenths", seriesIndexTenths ?: JSONObject.NULL)
         .put("read", read ?: JSONObject.NULL)
+        .also { o -> script?.let { o.put("script", JSONObject().put("shown", it.shown).put("at", it.at)) } }
 }
 
 internal data class LanDirectionSettings(
@@ -1155,7 +1158,10 @@ internal fun JSONObject.readShelfMeta(): LanShelfMeta {
         (seriesIndex != null && seriesIndex > 100_000)) {
         throw IOException("The desktop sent invalid shelf metadata.")
     }
-    return LanShelfMeta(title, series, seriesIndex, read)
+    val script = optJSONObject("script")?.let { s ->
+        ScriptMark(s.optBoolean("shown"), s.optLong("at")).takeIf { it.at >= 0 }
+    }
+    return LanShelfMeta(title, series, seriesIndex, read, script)
 }
 
 private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoice(

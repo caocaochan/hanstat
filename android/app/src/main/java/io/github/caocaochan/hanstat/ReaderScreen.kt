@@ -1,5 +1,7 @@
 package io.github.caocaochan.hanstat
 
+import io.github.caocaochan.hanstat.readerbridge.ScriptTarget
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -535,10 +537,42 @@ internal fun ReaderScreen(
         !previewing && !timerPaused && !timerEngine.idlePaused && !liveAudioPlayingRef[0]
     val shelfEntry = book.chapters[visible.chapter]
     var retryChapter by remember(visible.chapter) { mutableIntStateOf(0) }
-    val syncChapter = remember(native, visible.chapter, retryChapter) {
+    // 简/繁: the whole book converts on the first tap; chapters reload when it flips.
+    val scriptStore = remember(context) { ReaderScriptStore(context) }
+    val scriptBookId = book.imported?.id ?: book.id
+    var scriptTarget by remember(native) { mutableStateOf<ScriptTarget?>(null) }
+    var scriptShown by remember(native) { mutableStateOf(native?.scriptShown() == true) }
+    var scriptBusy by remember(native) { mutableStateOf(false) }
+    var scriptVersion by remember(native) { mutableIntStateOf(0) }
+    var scriptOfficial by remember { mutableStateOf(scriptStore.officialForms) }
+    val scriptScope = rememberCoroutineScope()
+    fun applyScript(shown: Boolean, official: Boolean = scriptOfficial, save: Boolean = true) {
+        val session = native ?: return
+        if (scriptBusy) return
+        scriptBusy = true
+        scriptScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { session.showScript(shown, official, scriptStore.cacheDir, scriptBookId) }.getOrDefault(false)
+            }
+            scriptBusy = false
+            if (ok) {
+                scriptShown = shown
+                if (save) scriptStore.set(scriptBookId, shown)
+                scriptVersion++
+            }
+        }
+    }
+    LaunchedEffect(native, book.language) {
+        val session = native ?: return@LaunchedEffect
+        if (book.language == BookLanguage.Korean) return@LaunchedEffect
+        scriptTarget = withContext(Dispatchers.IO) { session.scriptTarget() }
+        val wanted = scriptStore.shown(scriptBookId)
+        if (scriptTarget != null && wanted != session.scriptShown()) applyScript(wanted, save = false)
+    }
+    val syncChapter = remember(native, visible.chapter, retryChapter, scriptVersion) {
         native?.cachedChapter(visible.chapter)?.let { LoadedChapter(visible.chapter, it) }
     }
-    val asyncLoaded by produceState(syncChapter, native, visible.chapter, retryChapter) {
+    val asyncLoaded by produceState(syncChapter, native, visible.chapter, retryChapter, scriptVersion) {
         if (native != null) {
             if (syncChapter != null) {
                 value = syncChapter
@@ -583,7 +617,7 @@ internal fun ReaderScreen(
     val currentChapterIndexRef = remember { intArrayOf(visible.chapter) }
     currentChapterIndexRef[0] = visible.chapter
     val isPageReady = native == null || currentChapter?.chapter != null
-    var prefetchedNext by remember(native, visible.chapter) {
+    var prefetchedNext by remember(native, visible.chapter, scriptVersion) {
         mutableStateOf(native?.cachedChapter(visible.chapter + 1))
     }
     LaunchedEffect(native, visible.chapter, isPageReady) {
@@ -1551,7 +1585,11 @@ internal fun ReaderScreen(
                     spoken != null && spoken.position.chapter == visible.chapter -> spoken.range
                     else -> null
                 }
-                val handleWordTap: (ViewportSelection, Int?) -> Unit = { tapped, performanceId ->
+                val handleWordTap: (ViewportSelection, Int?) -> Unit = { shownTap, performanceId ->
+                    // Lookups read the book's own script, not the 简/繁 view.
+                    val tapped = shownTap.copy(
+                        text = entry.source?.originalAt(shownTap.offset, shownTap.text.length, shownTap.text) ?: shownTap.text,
+                    )
                     noteInteraction()
                     if (liveAudioActive && tapToJumpAudio) {
                         if (liveAudio.spine == visible.chapter) {
@@ -1580,7 +1618,7 @@ internal fun ReaderScreen(
                         // Dispatch immediately on Main.immediate instead of waiting two Choreographer VSyncs on AndroidUiDispatcher.
                         lookupState.pendingJob = lookupScope.launch(Dispatchers.Main.immediate) {
                             val results = cached ?: lookupWord(tapped.text).also { showLookup(it) }
-                            val raw = entry.source?.raw ?: return@launch
+                            val raw = entry.source?.original ?: return@launch
                             val wordLookup = bookWordAt?.takeIf { hasDictionaries } ?: return@launch
                             // Pass only the enclosing paragraph window (~200-512 chars) across JNI instead of the whole chapter.
                             val off = tapped.offset.coerceIn(0, raw.length)
@@ -1632,7 +1670,7 @@ internal fun ReaderScreen(
                 val handleSelection: (ViewportSelection) -> Unit = { selection ->
                     noteInteraction()
                     if (selection.text.isNotBlank()) {
-                        selectedText = selection.text
+                        selectedText = entry.source?.originalAt(selection.offset, selection.text.length, selection.text) ?: selection.text
                         selectionPosition = visible.copy(offset = selection.offset)
                         selectionEnd = selection.endOffset
                         panel = ReaderPanel.Selection
@@ -2078,6 +2116,24 @@ internal fun ReaderScreen(
                         layout, { layout = it; saveDisplay() }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
                         language = book.language, onFonts = { panel = ReaderPanel.Fonts },
                         onVnSettings = { panel = ReaderPanel.VnSettings },
+                        afterModes = {
+                            scriptTarget?.let { target ->
+                                ReaderScriptSection(
+                                    target = target,
+                                    shown = scriptShown,
+                                    busy = scriptBusy,
+                                    official = scriptOfficial,
+                                    onToggle = { applyScript(!scriptShown) },
+                                    onOfficial = { official ->
+                                        if (official != scriptOfficial) {
+                                            scriptOfficial = official
+                                            scriptStore.officialForms = official
+                                            if (scriptShown) applyScript(true, official, save = false)
+                                        }
+                                    },
+                                )
+                            }
+                        },
                     )
                     ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
                 }
@@ -2293,6 +2349,7 @@ internal fun ReaderScreen(
                     ActionRow("Look up selection", glyph = Glyph.Search) {
                         lookupPerformance.cancel()
                         val cached = cachedLookup(selectedText)
+
                         val loc = selectionPosition
                         val end = selectionEnd
                         if (cached != null) {
@@ -2729,7 +2786,8 @@ private fun extractSurroundingCloze(
         val pEnd = pStart + paragraph.length
         if (offset in pStart..pEnd) {
             val rel = (offset - pStart).coerceIn(0, paragraph.length)
-            result = extractSentenceCloze(paragraph, rel, matchLength, fallbackWord)
+            val own = chapter.source?.originalAt(pStart, paragraph.length, paragraph) ?: paragraph
+            result = extractSentenceCloze(own, rel, matchLength, fallbackWord)
         }
     }
     return result ?: AnkiSentenceCloze(body = fallbackWord)

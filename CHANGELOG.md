@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.14.00] - 2026-12-14
+
+### Added
+
+- **Simplified/Traditional switch in the reader.** In Chinese books, **Aa → Script** on desktop and Android shows a button for the script the book isn't written in: 简 for a Traditional book, 繁 for a Simplified one. The first click converts the whole book on your device, offline. The built-in converter made about 60–70% fewer mistakes than OpenCC in tests on novels, for example with 著/着, 乾/干/幹 and 髮/發. Click again to go back to the original. Search and Read aloud follow what is shown. Word counts, known words, levels, highlights, the dictionary popup and Anki cards keep using the book's own text. Traditional uses the common forms 台, 秘 and 了解 by default; pick 臺, 祕 and 瞭解 under the button instead. Each book remembers whether it is switched, and LAN and Dropbox sync carry that to your other devices.
+
 ## [2026.12.13.04] - 2026-12-13
 
 ### Added

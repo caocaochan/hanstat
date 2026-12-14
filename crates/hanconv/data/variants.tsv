@@ -1,0 +1,32 @@
+# Taiwan Traditional free variants: <variant>\t<covering form>\t<note>
+# Replacing the variant with the covering form never changes meaning, because the covering form is also
+# correct Taiwan usage in every sense the variant has. The reverse is NOT safe (周圍 must not become 週圍),
+# so this list only folds one way. Used by the reader's "common forms" style and by folded scoring.
+# Chosen 2026-12-14 from V3.1 vs native-writer disagreements on PTT + FineWeb (gold/output pair counts in
+# the handoff). Deliberately absent: 瞭 (瞭望), 沈 (surname), 昇 (names), 註 (註冊), 傢 (傢伙), 鍊 (項鍊),
+# 剋, 嘆/歎, 姊/姐 (not seen often enough to judge here).
+臺	台	common everyday form; 颱 and 檯 are different words and are not folded
+週	周	周末, 周一 are common Taiwan usage; 周 keeps its other senses
+祕	秘	祕密/秘密; 秘魯 is already 秘
+佈	布	佈置/布置, 宣佈/宣布, 分佈/分布
+僱	雇	僱用/雇用
+溼	濕	溼/濕 (MOE standard 溼, common 濕)
+裏	裡	variant of 裡; 里 is a different word
+豔	艷	豔/艷
+佔	占	佔領/占領; 占卜 is already 占
+汙	污	汙染/污染
+舖	鋪	店舖/店鋪 (鋪 is the MOE standard and covers both senses)
+嚐	嘗	嚐/嘗 (嘗 also means "try")
+兇	凶	兇手/凶手
+拚	拼	拚命/拼命
+癡	痴	癡/痴
+唸	念	唸書/念書
+峯	峰	rare variants that native writers occasionally type (峯 74 vs 峰 2,237 …); OpenCC never outputs them
+羣	群
+綫	線
+衆	眾
+鷄	雞
+綉	繡
+恒	恆
+歎	嘆
+着	著	Traditional text written with 着 (337 vs 64,273)

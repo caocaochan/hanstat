@@ -1045,6 +1045,8 @@ pub struct ReaderPrefs {
     pub vn: crate::vn::VnSettings,
     pub theme: String,
     pub search_keep_open: bool,
+    /// 简/繁 switch: Taiwan's official forms (臺, 祕, 瞭解) instead of the common ones (台, 秘, 了解).
+    pub official_forms: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -1075,6 +1077,7 @@ impl Default for ReaderPrefs {
             vn: crate::vn::VnSettings::default(),
             theme: "catppuccin-mocha".to_owned(),
             search_keep_open: false,
+            official_forms: false,
             extra: Map::new(),
         }
     }
@@ -1587,6 +1590,7 @@ mod tests {
             loaded: true,
             counted_to_source: Vec::new(),
             source_len: 0,
+            original: None,
         };
         let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75, None);
         assert!(
@@ -1619,6 +1623,7 @@ mod tests {
             loaded: true,
             counted_to_source: Vec::new(),
             source_len: 0,
+            original: None,
         };
         let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75, None);
         assert_eq!(pages.len(), 1);
@@ -1669,6 +1674,7 @@ mod tests {
             loaded: true,
             counted_to_source: Vec::new(),
             source_len: 0,
+            original: None,
         };
         let hits = search_chapters(&[ch], "花城");
         assert_eq!(hits.len(), 1200);
@@ -1712,6 +1718,7 @@ mod tests {
             loaded: true,
             counted_to_source: Vec::new(),
             source_len: 0,
+            original: None,
         };
         let pages = paginate_chapter(&ch, false, 480.0, 320.0, 20.0, 1.75, None);
         assert!(pages.len() >= 2);

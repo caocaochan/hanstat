@@ -80,7 +80,8 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
     let book = app.store.open_book.as_ref()?;
     let root = app.active_lookup.as_ref()?;
     let chapter = book.chapters.get(root.chapter_idx)?;
-    let paragraph = chapter.paragraphs.get(root.para_idx)?;
+    // The book's own text (the 简/繁 switch may show it converted).
+    let paragraph = chapter.original_paragraph(root.para_idx)?;
     let word = &group.book_word;
     let headword = &group.headword;
     let mut fields = Fields::new();
@@ -89,7 +90,14 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
         sentence_at(paragraph, root.byte_start).into(),
     );
     fields.insert("book".into(), book.title.clone());
-    fields.insert("chapter".into(), chapter.label.clone());
+    fields.insert(
+        "chapter".into(),
+        chapter
+            .original
+            .as_ref()
+            .map_or(&chapter.label, |o| &o.label)
+            .clone(),
+    );
     fields.insert("chapter_number".into(), (root.chapter_idx + 1).to_string());
     fields.insert("paragraph".into(), (root.para_idx + 1).to_string());
     fields.insert(

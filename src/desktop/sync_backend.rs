@@ -690,6 +690,7 @@ fn build_lan_snapshot(
 ) -> SessionInput {
     let shelf = collect_shelf(store);
     let tombstones = LocalSyncTombstones::load();
+    let script_marks = crate::script_view::SavedState::load();
     let mut local = Vec::new();
     for book in &shelf {
         let bytes = if prefs.book_files {
@@ -712,6 +713,7 @@ fn build_lan_snapshot(
                 series: None,
                 series_index_tenths: None,
                 read: Some(store.known.read_book(&book.id).is_some()),
+                script: script_marks.mark(&book.id),
             })
         } else {
             None
@@ -1175,6 +1177,11 @@ fn apply_lan_transfer(
                         failed = true;
                     }
                 }
+            }
+            if let Some(mark) = meta.script
+                && crate::script_view::SavedState::merge(&id, mark)
+            {
+                applied_any = true;
             }
             if let Some(read) = meta.read {
                 // Shelf marks carry no time: one taken away anywhere stays away
@@ -3332,6 +3339,7 @@ pub fn sync_dropbox_now_blocking(
 
     // 7. Step E: Build merged DeviceCloudState, upload `/devices/<id>.json`, and acknowledge places
     let mut cloud_books = BTreeMap::new();
+    let script_marks = crate::script_view::SavedState::load();
     let mut exported_revs: Vec<(String, String)> = Vec::new();
     for (id, (title, path)) in local_books.iter().take(lan::MAX_BOOKS) {
         let format = if path
@@ -3385,6 +3393,7 @@ pub fn sync_dropbox_now_blocking(
                 series: None,
                 series_index_tenths: None,
                 read: Some(input.known.read_book(id).is_some()),
+                script: script_marks.mark(id),
             })
         } else {
             None

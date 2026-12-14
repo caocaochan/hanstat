@@ -876,6 +876,8 @@ internal fun ReadingAppearancePanel(
     language: BookLanguage? = null,
     onFonts: () -> Unit = {},
     onVnSettings: (() -> Unit)? = null,
+    /** Shown right under the reading modes (the open book's 简/繁 switch). */
+    afterModes: @Composable () -> Unit = {},
 ) {
     val p = LocalYedu.current
     SectionHeading(title)
@@ -923,6 +925,7 @@ internal fun ReadingAppearancePanel(
     if (layout.visualNovel && onVnSettings != null) {
         ActionRow("Visual Novel options", if (layout.vertical) "Vertical cards" else "Horizontal cards", Glyph.Layout, onClick = onVnSettings)
     }
+    afterModes()
     ActionRow("Font", readerFontLabel(layout.font, language), Glyph.Layout, onClick = onFonts)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         YeduDropdown(

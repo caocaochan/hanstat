@@ -133,6 +133,24 @@ pub struct ShelfMeta {
     pub series_index_tenths: Option<u32>,
     #[serde(default)]
     pub read: Option<bool>,
+    /// The reader's 简/繁 switch for this book. Older peers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScriptMark>,
+}
+
+/// Whether a book is shown in the other Chinese script, and when that last
+/// changed (unix milliseconds): the newest change wins on every device.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ScriptMark {
+    pub shown: bool,
+    pub at: u64,
+}
+
+impl ScriptMark {
+    /// `incoming` replaces `local` when it is newer.
+    pub fn newer(local: Option<ScriptMark>, incoming: ScriptMark) -> bool {
+        local.is_none_or(|l| incoming.at > l.at)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1690,6 +1708,7 @@ mod tests {
                 series: Some("江南夜行".into()),
                 series_index_tenths: Some(25),
                 read: Some(true),
+                script: None,
             }),
             saved_items: None,
             audio_files: Vec::new(),

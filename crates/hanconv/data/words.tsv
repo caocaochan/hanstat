@@ -1,0 +1,19 @@
+# Taiwan word-level free variants: <variant word>\t<common word>\t<note>. Same length, same meaning.
+# Applied after variants.tsv, left to right, longest match first. Direction = what native writers use
+# more (PTT + FineWeb gold, 2026-12-14, training/word_survey.py), but only where replacing can never
+# break a neighbouring word. Rejected for that reason: 台燈→檯燈 (舞台燈光), 重覆→重複 (多重覆蓋),
+# 手表→手錶 (舉手表示), 家俱→家具 (國家俱樂部), 明了/明瞭 (說明了), 豆乾/豆干 (紅豆乾燥).
+# Not variants (left to the model): 干貝 (368 vs 乾貝 0), 回覆/回復 (回復 also means recover).
+瞭解	了解	3,451 vs 1,467
+一目瞭然	一目了然	90 vs 37
+計劃	計畫	3,070 vs 1,195 (計畫 is also the MOE form)
+規畫	規劃	2,570 vs 479
+企畫	企劃	310 vs 76
+策畫	策劃	164 vs 29
+櫃檯	櫃台	503 vs 495
+吧檯	吧台	241 vs 193
+註定	注定	134 vs 96
+儀錶板	儀表板	63 vs 21
+傢俱	家具	366 vs 259
+傢具	家具	366 vs 120
+蛋卷	蛋捲	137 vs 5
