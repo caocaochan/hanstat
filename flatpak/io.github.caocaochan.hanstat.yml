@@ -38,6 +38,9 @@ finish-args:
   # (other apps' ~/.var/app folders are hidden even with home access).
   - --filesystem=xdg-data/Anki2:ro
   - --filesystem=~/.var/app/net.ankiweb.Anki/data/Anki2:ro
+  # Appearance > App icon: another design is written over the default in the
+  # user's icon theme folder, the only place launchers and docks look.
+  - --filesystem=xdg-data/icons:create
 
 modules:
   # Bundled CJK fonts with TrueType or CFF outlines (BMP + Ext B–H) for Linux GPUI.
@@ -80,7 +83,9 @@ modules:
       - install -Dm755 -t /app/bin target/release/hanstat target/release/hanstat-cli
       - install -Dm644 -t /app/share/applications flatpak/io.github.caocaochan.hanstat.desktop
       - install -Dm644 -t /app/share/metainfo flatpak/io.github.caocaochan.hanstat.metainfo.xml
-      - install -Dm644 assets/icon.png /app/share/icons/hicolor/256x256/apps/io.github.caocaochan.hanstat.png
+      # The default icon at every size (Appearance > App icon puts another
+      # design over it in the user's own icon folder; see src/desktop/app_icon.rs).
+      - install -d /app/share/icons && cp -r assets/icons/default/linux/hicolor /app/share/icons/
       - install -Dm644 -t /app/share/licenses/io.github.caocaochan.hanstat LICENSE-MIT LICENSE-APACHE
       - install -Dm644 data/OpenCC-LICENSE.txt /app/share/licenses/io.github.caocaochan.hanstat/LICENSE-OpenCC-data.txt
       - install -Dm644 data/HSK-LICENSE.txt /app/share/licenses/io.github.caocaochan.hanstat/LICENSE-HSK-data.txt

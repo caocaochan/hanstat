@@ -2801,13 +2801,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                             conn.disconnect()
                         }
                         withContext(Dispatchers.Main) { defaultDictProgress = null }
-                        val imported = dictStore.importZipFile(temp)
-                        if (imported.id != dict.id) {
-                            dictStore.remove(dict.id)
-                        }
-                        if (!dict.enabled) {
-                            dictStore.setEnabled(imported.id, false)
-                        }
+                        // In place: same id (collapsed and frequency-sort choices stay), same place.
+                        dictStore.updateZipFile(temp, dict.id)
                         dictStore.list()
                     } finally {
                         temp.delete()

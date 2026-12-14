@@ -1113,7 +1113,21 @@ mod imp {
                             self.push_toast("Updated LastingTales chapter counts", cx);
                         }
                         Err(err) => {
-                            self.lt_handle_api_error(&err);
+                            if matches!(
+                                &err,
+                                ApiError::Remote {
+                                    code: ApiErrorCode::JourneyNotOpen,
+                                    ..
+                                }
+                            ) {
+                                // Finished and dropped journeys are managed on
+                                // LastingTales only: unlink it here.
+                                self.lt.store.clear_journey_id(&journey_id);
+                                let _ = self.lt.store.save();
+                                self.lt.error = Some(err.user_message());
+                            } else {
+                                self.lt_handle_api_error(&err);
+                            }
                             let conflict_progress = match &err {
                                 ApiError::Remote {
                                     code: ApiErrorCode::CountBelowProgress { progress },
@@ -1184,11 +1198,13 @@ mod imp {
                         }
                         Err(ApiError::Remote {
                             code: ApiErrorCode::JourneyNotOpen,
+                            message: msg,
                             ..
                         }) => {
+                            // Finished and dropped journeys are managed on LastingTales
+                            // only: unlink it here and show LastingTales' own message.
                             self.lt.store.clear_journey_id(&journey_id);
                             let _ = self.lt.store.save();
-                            let msg = "This journey was finished or dropped on LastingTales. Start a new journey to continue posting.".to_owned();
                             self.lt.error = Some(msg.clone());
                             self.push_toast("LastingTales journey is closed", cx);
                             if let Some(m) = &mut self.lt.modal

@@ -2,6 +2,8 @@
 
 #[path = "desktop/app.rs"]
 mod app;
+#[path = "desktop/app_icon.rs"]
+mod app_icon;
 #[path = "desktop/book_report_export.rs"]
 mod book_report_export;
 #[path = "desktop/catalogues_backend.rs"]
@@ -137,6 +139,7 @@ fn main() -> std::process::ExitCode {
                     app.sync_system_appearance(window);
                     app.focus_handle.focus(window);
                     app.attach_window_observers(window, saved.maximized, cx);
+                    app_icon::apply(window, app.store.settings.app_icon);
                     app
                 });
                 let app_for_close = app_entity.clone();

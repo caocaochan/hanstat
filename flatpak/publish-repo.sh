@@ -121,7 +121,7 @@ flatpak build-update-repo \
 
 # Disable Jekyll so GitHub Pages serves OSTree files cleanly.
 touch "${PAGES_DIR}/.nojekyll"
-cp assets/icon.png "${PAGES_DIR}/icon.png"
+cp assets/icons/default/icon.png "${PAGES_DIR}/icon.png"
 
 cat > "${PAGES_DIR}/hanstat.flatpakref" <<EOF
 [Flatpak Ref]

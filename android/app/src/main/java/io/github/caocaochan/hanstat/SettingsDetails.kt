@@ -4,13 +4,38 @@ import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -567,6 +592,30 @@ internal data class DictionaryLanguageItem(
     val globalIndex: Int,
 )
 
+/** The position dialog of one dictionary: its language's list and where it is. */
+internal data class DictionaryPositionEdit(
+    val items: List<DictionaryLanguageItem>,
+    val from: Int,
+)
+
+/**
+ * Where a card dragged [offset] px from index [from] lands, given each card's height and the
+ * gap between cards: past another card's middle it takes that card's place.
+ */
+internal fun dictionaryDropIndex(heights: List<Int>, from: Int, offset: Float, gap: Float): Int {
+    var to = from
+    var rest = offset
+    while (rest > 0f && to + 1 < heights.size && rest > (heights[to + 1] + gap) / 2f) {
+        rest -= heights[to + 1] + gap
+        to++
+    }
+    while (rest < 0f && to > 0 && -rest > (heights[to - 1] + gap) / 2f) {
+        rest += heights[to - 1] + gap
+        to--
+    }
+    return to
+}
+
 internal data class DictionaryLanguageGroup(
     val languageLabel: String,
     val items: List<DictionaryLanguageItem>,
@@ -610,7 +659,21 @@ private fun DictionarySettings(
     val p = LocalYedu.current
     var confirmRemoveDict by remember { mutableStateOf<InstalledDictionary?>(null) }
     var expandedDetailsIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val groups = remember(dictionaries) { groupDictionariesByLanguage(dictionaries) }
+    // A move shows at once; the engine's list replaces it when it arrives.
+    var pendingOrder by remember(dictionaries) { mutableStateOf<List<InstalledDictionary>?>(null) }
+    val shown = pendingOrder ?: dictionaries
+    val groups = remember(shown) { groupDictionariesByLanguage(shown) }
+    var dragId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val cardHeights = remember { mutableStateMapOf<String, Int>() }
+    var positionEdit by remember { mutableStateOf<DictionaryPositionEdit?>(null) }
+    fun moveWithin(items: List<DictionaryLanguageItem>, from: Int, to: Int) {
+        if (from == to || from !in items.indices || to !in items.indices) return
+        val a = items[from].globalIndex
+        val b = items[to].globalIndex
+        pendingOrder = shown.toMutableList().apply { add(b, removeAt(a)) }
+        onMove(items[from].dictionary.id, b - a)
+    }
     val totalBytes = remember(dictionaries) { dictionaries.sumOf { it.bytes } }
 
     SectionHeading(
@@ -624,6 +687,9 @@ private fun DictionarySettings(
         )
     } else {
         val cardShape = RoundedCornerShape(14.dp)
+        val haptics = LocalHapticFeedback.current
+        val cardGap = if (BuildConfig.EREADER_BUILD) 6.dp else 16.dp
+        val gapPx = with(LocalDensity.current) { cardGap.toPx() }
         groups.forEach { group ->
             val groupCount = if (group.items.size == 1) "1 dictionary" else "${group.items.size} dictionaries"
             val groupDetail = if (group.totalBytes > 0L) "$groupCount · ${formatStorageBytes(group.totalBytes)}" else groupCount
@@ -635,10 +701,23 @@ private fun DictionarySettings(
                 Text(group.languageLabel, style = MaterialTheme.typography.titleSmall, color = p.accentText)
                 Text(groupDetail, style = MaterialTheme.typography.labelMedium, color = p.muted)
             }
-            group.items.forEachIndexed { localIdx, entry ->
+            val items = group.items
+            val heights = items.map { cardHeights[it.dictionary.id] ?: 0 }
+            val fromIdx = items.indexOfFirst { it.dictionary.id == dragId }
+            val dropIdx = if (fromIdx >= 0) dictionaryDropIndex(heights, fromIdx, dragOffset, gapPx) else -1
+            val draggedSpan = if (fromIdx >= 0) heights[fromIdx] + gapPx else 0f
+            Column(verticalArrangement = Arrangement.spacedBy(cardGap)) {
+            items.forEachIndexed { localIdx, entry ->
                 val dict = entry.dictionary
-                val prevGlobal = group.items.getOrNull(localIdx - 1)?.globalIndex
-                val nextGlobal = group.items.getOrNull(localIdx + 1)?.globalIndex
+                val dragging = localIdx == fromIdx
+                // Cards between the dragged card and where it would land make room for it.
+                val shiftTarget = when {
+                    fromIdx < 0 || dragging -> 0f
+                    localIdx in (fromIdx + 1)..dropIdx -> -draggedSpan
+                    localIdx in dropIdx until fromIdx -> draggedSpan
+                    else -> 0f
+                }
+                val shift by animateFloatAsState(shiftTarget, label = "dictionaryShift")
                 val counts = buildList {
                     if (dict.termCount > 0) add("${formatCount(dict.termCount)} terms")
                     val pureFreq = (dict.freqCount - dict.ipaCount).coerceAtLeast(0)
@@ -655,27 +734,88 @@ private fun DictionarySettings(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .onSizeChanged { cardHeights[dict.id] = it.height }
+                        .zIndex(if (dragging) 1f else 0f)
+                        .graphicsLayer {
+                            translationY = if (dragging) dragOffset else if (fromIdx >= 0) shift else 0f
+                            shadowElevation = if (dragging) 8.dp.toPx() else 0f
+                            shape = cardShape
+                        }
                         .clip(cardShape)
                         .background(p.mantle)
-                        .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
-                        .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
+                        .border(
+                            if (dragging) 2.dp else 1.dp,
+                            if (dragging) p.accent else p.border.copy(alpha = 0.6f),
+                            cardShape,
+                        )
+                        .padding(start = 2.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(width = 30.dp, height = 44.dp)
+                                .pointerInput(dict.id, items) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            dragId = dict.id
+                                            dragOffset = 0f
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            dragOffset += amount.y
+                                        },
+                                        onDragEnd = {
+                                            val hs = items.map { cardHeights[it.dictionary.id] ?: 0 }
+                                            val to = dictionaryDropIndex(hs, localIdx, dragOffset, gapPx)
+                                            dragId = null
+                                            dragOffset = 0f
+                                            moveWithin(items, localIdx, to)
+                                        },
+                                        onDragCancel = {
+                                            dragId = null
+                                            dragOffset = 0f
+                                        },
+                                    )
+                                }
+                                .clearAndSetSemantics {
+                                    contentDescription = "Drag to reorder ${dict.title}"
+                                    customActions = listOfNotNull(
+                                        if (localIdx > 0) {
+                                            CustomAccessibilityAction("Move up") { moveWithin(items, localIdx, localIdx - 1); true }
+                                        } else null,
+                                        if (localIdx < items.lastIndex) {
+                                            CustomAccessibilityAction("Move down") { moveWithin(items, localIdx, localIdx + 1); true }
+                                        } else null,
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Symbol(Glyph.Contents, if (dragging) p.accentText else p.muted, size = 20)
+                        }
+                        Box(
+                            Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(p.crust)
+                                .clickable { positionEdit = DictionaryPositionEdit(items, localIdx) }
+                                .clearAndSetSemantics {
+                                    contentDescription = "Position ${localIdx + 1} of ${items.size}"
+                                    role = Role.Button
+                                    onClick("Change position") {
+                                        positionEdit = DictionaryPositionEdit(items, localIdx)
+                                        true
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("${localIdx + 1}", style = MaterialTheme.typography.labelLarge, color = p.accentText)
+                        }
                         Column(Modifier.weight(1f)) {
                             AnalysisCheckRow(dict.title, counts.ifEmpty { dict.languageLabel }, dict.enabled) { enabled ->
                                 onToggle(dict.id, enabled)
                             }
                         }
-                        TextButton(
-                            enabled = prevGlobal != null,
-                            onClick = { if (prevGlobal != null) onMove(dict.id, prevGlobal - entry.globalIndex) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        ) { Text("↑") }
-                        TextButton(
-                            enabled = nextGlobal != null,
-                            onClick = { if (nextGlobal != null) onMove(dict.id, nextGlobal - entry.globalIndex) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        ) { Text("↓") }
                         GlyphButton(Glyph.Close, "Remove ${dict.title}") { confirmRemoveDict = dict }
                     }
                     FlowRow(
@@ -763,6 +903,7 @@ private fun DictionarySettings(
                     }
                 }
             }
+            }
         }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -842,6 +983,47 @@ private fun DictionarySettings(
         }
     }
 
+    positionEdit?.let { edit ->
+        val dict = edit.items[edit.from].dictionary
+        val count = edit.items.size
+        var field by remember(edit) {
+            val now = (edit.from + 1).toString()
+            mutableStateOf(TextFieldValue(now, TextRange(0, now.length)))
+        }
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(edit) { focus.requestFocus() }
+        val wanted = field.text.toIntOrNull()
+        val confirm = {
+            if (wanted != null) {
+                positionEdit = null
+                moveWithin(edit.items, edit.from, wanted.coerceIn(1, count) - 1)
+            }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { positionEdit = null },
+            title = { Text("Move “${dict.title}”") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Position 1 to $count. 1 is shown first in the popup.", color = p.muted)
+                    OutlinedTextField(
+                        value = field,
+                        onValueChange = { v -> field = v.copy(text = v.text.filter(Char::isDigit).take(3)) },
+                        label = { Text("Position") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { confirm() }),
+                        modifier = Modifier.focusRequester(focus),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = wanted != null, onClick = { confirm() }) { Text("Move") }
+            },
+            dismissButton = {
+                TextButton(onClick = { positionEdit = null }) { Text("Cancel") }
+            },
+        )
+    }
     confirmRemoveDict?.let { target ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmRemoveDict = null },

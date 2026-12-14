@@ -41,18 +41,15 @@ cp assets/fonts/Inter-LICENSE.txt "$contents/Resources/LICENSE-Inter-font.txt"
 sed "s/@VERSION@/$version/g" macos/Info.plist > "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"
 
-# The icon, from the 256 px PNG that is also the window icon, so the iconset
-# stops at 256 px.
-iconset="$out/hanstat.iconset"
-mkdir -p "$iconset"
-for s in 16 32 128 256; do
-    sips -z $s $s assets/icon.png --out "$iconset/icon_${s}x${s}.png" >/dev/null
+# The default icon (standard and Retina sizes up to 1024 px) for Finder and
+# the Dock, and the other designs for Appearance > App icon, which sets the
+# Dock icon of the running app (src/desktop/app_icon.rs). Before signing, as
+# the bundle's seal covers them.
+cp assets/icons/default/hanstat.icns "$contents/Resources/hanstat.icns"
+mkdir -p "$contents/Resources/icons"
+for design in moonrise echo rooftop blossom-lake; do
+    cp "assets/icons/$design/hanstat.icns" "$contents/Resources/icons/$design.icns"
 done
-for s in 16 32 128; do
-    sips -z $((s * 2)) $((s * 2)) assets/icon.png --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$contents/Resources/hanstat.icns"
-rm -rf "$iconset"
 
 # Nested code first, then the bundle (which seals the resources too).
 codesign --force --sign - "$contents/MacOS/hanstat-cli"

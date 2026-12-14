@@ -444,10 +444,11 @@ internal class LastingTalesModel(
             is LtResult.Err -> {
                 val err = res.error
                 if (err is LtApiError.Remote && err.code is LtApiErrorCode.JourneyNotOpen) {
+                    // Finished and dropped journeys are managed on LastingTales only:
+                    // unlink it here and show LastingTales' own message as it is.
                     clearJourneyIdLocal(journeyId)
-                    val msg = "This journey was finished or dropped on LastingTales. Start a new journey to continue posting."
-                    if (!automatic) errorMessage = msg
-                    LtResult.Err(LtApiError.Remote(409, LtApiErrorCode.JourneyNotOpen, msg))
+                    if (!automatic) errorMessage = err.userMessage()
+                    LtResult.Err(err)
                 } else {
                     handleApiError(err)
                     if (!automatic) errorMessage = err.userMessage()
@@ -550,8 +551,13 @@ internal class LastingTalesModel(
                 LtResult.Ok(updated)
             }
             is LtResult.Err -> {
-                handleApiError(res.error)
-                LtResult.Err(res.error)
+                val err = res.error
+                if (err is LtApiError.Remote && err.code is LtApiErrorCode.JourneyNotOpen) {
+                    clearJourneyIdLocal(journeyId)
+                } else {
+                    handleApiError(err)
+                }
+                LtResult.Err(err)
             }
         }
     }

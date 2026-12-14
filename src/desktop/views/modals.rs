@@ -685,6 +685,15 @@ fn render_settings_modal(
         })
 }
 
+/// Where the chosen app icon shows (`crate::app_icon` has the details).
+const APP_ICON_WHERE: &str = if cfg!(windows) {
+    "Shown on the window, taskbar and Alt+Tab. Pinned shortcuts and Explorer keep the default."
+} else if cfg!(target_os = "macos") {
+    "Shown in the Dock while 夜读 is open. Finder keeps the default."
+} else {
+    "Shown in the app grid, dock and window list. Some desktops update it only after you sign in again."
+};
+
 fn render_settings_appearance(
     app: &YeduApp,
     th: &YeduTheme,
@@ -755,6 +764,55 @@ fn render_settings_appearance(
                         })
                         .text_color(if active { th.mauve_ink } else { th.subtext1 })
                         .child(lbl),
+                ),
+        );
+    }
+
+    let mut app_icon_chips = div().flex().flex_wrap().gap(px(10.0));
+    for (i, icon) in hanstat::settings::AppIcon::ALL.into_iter().enumerate() {
+        let active = app.store.settings.app_icon == icon;
+        let hover_bg = th.hover_fill;
+        app_icon_chips = app_icon_chips.child(
+            div()
+                .id(("app-icon", i))
+                .w(th.sz(96.0))
+                .py(px(10.0))
+                .px(px(6.0))
+                .rounded(px(10.0))
+                .bg(if active {
+                    with_alpha(th.mauve, if th.dark { 0.20 } else { 0.14 })
+                } else {
+                    th.mantle
+                })
+                .border_1()
+                .border_color(if active { th.mauve } else { th.hairline })
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| if !active { s.bg(hover_bg) } else { s })
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_app_icon(icon, window, cx);
+                }))
+                .when_some(crate::app_icon::preview_image(icon), |el, tile| {
+                    el.child(
+                        img(tile)
+                            .w(th.sz(56.0))
+                            .h(th.sz(56.0))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(th.sz(11.5))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active { th.mauve_ink } else { th.subtext1 })
+                        .child(icon.label()),
                 ),
         );
     }
@@ -1361,6 +1419,21 @@ fn render_settings_appearance(
                     })),
                     th,
                 )),
+        )
+        .child(
+            card(th)
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(kicker("APP ICON", th.muted))
+                .child(
+                    div()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.muted)
+                        .child(APP_ICON_WHERE),
+                )
+                .child(app_icon_chips),
         )
         .child(
             card(th)
@@ -2412,8 +2485,12 @@ fn render_settings_dictionary(
                             .child(kicker(format!("{g_title} ({})", rows.len()), th.mauve_ink)),
                     ),
             );
+            let pos_editing = app.dict_pos_edit.as_deref().filter(|_| {
+                gpui::Focusable::focus_handle(app.dict_pos_input.read(cx), cx).is_focused(window)
+            });
             for (i, d) in rows.iter().enumerate() {
                 let uid = g_idx * 1000 + i;
+                let korean = d.is_korean;
                 let prev_id = i.checked_sub(1).map(|p| rows[p].id.clone());
                 let next_id = rows.get(i + 1).map(|n| n.id.clone());
                 let id_tog = d.id.clone();
@@ -2506,6 +2583,67 @@ fn render_settings_dictionary(
                     );
                 }
 
+                // Drag the grip onto another row of the same language: it takes that row's place.
+                let drop_id = d.id.clone();
+                let drop_tint = with_alpha(th.mauve, if th.dark { 0.16 } else { 0.10 });
+                let mauve = th.mauve;
+                let grip = div()
+                    .id(("d-grip", uid))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(th.sz(16.0))
+                    .h(th.sz(28.0))
+                    .cursor(CursorStyle::OpenHand)
+                    .tooltip(tip("Drag to change the order", th.dark))
+                    .child(icon(Icon::List, 14.0, false, th.muted))
+                    .on_drag(
+                        DraggedDict {
+                            id: d.id.clone(),
+                            title: d.title.clone().into(),
+                            korean,
+                            bg: th.surface0,
+                            fg: th.text,
+                            border: th.mauve,
+                        },
+                        |d, _, _, cx| cx.new(|_| DraggedDictGhost(d.clone())),
+                    );
+                let position: gpui::AnyElement = if pos_editing == Some(d.id.as_str()) {
+                    div()
+                        .w(th.sz(40.0))
+                        .child(app.dict_pos_input.update(cx, |inp, cx| {
+                            inp.render_compact_numeric(th, window, cx)
+                                .into_any_element()
+                        }))
+                        .into_any_element()
+                } else {
+                    let id_pos = d.id.clone();
+                    let hover_bg = th.hover_fill;
+                    div()
+                        .id(("d-pos", uid))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_w(th.sz(24.0))
+                        .h(th.sz(24.0))
+                        .px(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(th.crust)
+                        .text_size(th.sz(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.subtext1)
+                        .cursor(CursorStyle::IBeam)
+                        .hover(move |s| s.bg(hover_bg))
+                        .tooltip(tip(
+                            "Click to type a new position, then press Enter",
+                            th.dark,
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_dict_position(&id_pos, i + 1, window, cx);
+                        }))
+                        .child(format!("{}", i + 1))
+                        .into_any_element()
+                };
                 list_card = list_card.child(
                     div()
                         .flex()
@@ -2516,6 +2654,32 @@ fn render_settings_dictionary(
                         .py(px(8.0))
                         .rounded(px(8.0))
                         .bg(th.mantle)
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .can_drop(move |v, _, _| {
+                            v.downcast_ref::<DraggedDict>().is_some_and(|d| d.korean == korean)
+                        })
+                        .drag_over::<DraggedDict>(move |s, d, _, _| {
+                            if d.korean == korean {
+                                s.border_color(mauve).bg(drop_tint)
+                            } else {
+                                s
+                            }
+                        })
+                        .on_drop(cx.listener(move |this, d: &DraggedDict, _, cx| {
+                            if d.korean == korean && d.id != drop_id {
+                                let _ = this.dict_engine.move_dict_to(&d.id, &drop_id);
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(grip)
+                                .child(position),
+                        )
                         .child(
                             div()
                                 .id(("d-info", uid))
@@ -6527,4 +6691,34 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
                     })),
                 ),
         )
+}
+
+/// A dictionary row dragged by its grip in Settings > Dictionary.
+#[derive(Clone)]
+struct DraggedDict {
+    id: String,
+    title: gpui::SharedString,
+    korean: bool,
+    bg: gpui::Hsla,
+    fg: gpui::Hsla,
+    border: gpui::Hsla,
+}
+
+/// What follows the pointer while a dictionary row is dragged.
+struct DraggedDictGhost(DraggedDict);
+
+impl Render for DraggedDictGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let d = &self.0;
+        div()
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(d.bg)
+            .border_1()
+            .border_color(d.border)
+            .text_color(d.fg)
+            .text_size(px(13.0))
+            .child(d.title.clone())
+    }
 }

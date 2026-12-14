@@ -45,6 +45,8 @@ pub struct Settings {
     pub ui_text: f32,
     /// Optional Chinese UI font family for Chinese titles & UI text (`None`: platform default).
     pub chinese_ui_font: Option<String>,
+    /// The app's icon, from `assets/icons` (the desktop app's `app_icon` module).
+    pub app_icon: AppIcon,
     /// Show the mascot (the app's `mascot` module).
     pub mascot: bool,
     /// Reduce UI motion/animations (replace slide & spring transitions with calm crossfades).
@@ -99,6 +101,50 @@ pub enum Theme {
     System,
     Light,
     Dark,
+}
+
+/// The app's icon: one of the designs in `assets/icons/<folder>`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppIcon {
+    /// Built into the executables and packages; the others are set at run time.
+    #[default]
+    Default,
+    Moonrise,
+    Echo,
+    Rooftop,
+    BlossomLake,
+}
+
+impl AppIcon {
+    pub const ALL: [Self; 5] = [
+        Self::Default,
+        Self::Moonrise,
+        Self::Echo,
+        Self::Rooftop,
+        Self::BlossomLake,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Moonrise => "Moonrise",
+            Self::Echo => "Echo",
+            Self::Rooftop => "Rooftop",
+            Self::BlossomLake => "Blossom Lake",
+        }
+    }
+
+    /// Its folder in `assets/icons`, and its name in `settings.json`.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Moonrise => "moonrise",
+            Self::Echo => "echo",
+            Self::Rooftop => "rooftop",
+            Self::BlossomLake => "blossom-lake",
+        }
+    }
 }
 
 /// Which mascot is shown.
@@ -237,6 +283,7 @@ impl Default for Settings {
             theme: Theme::System,
             ui_text: 1.0,
             chinese_ui_font: None,
+            app_icon: AppIcon::Default,
             mascot: true,
             reduce_motion: false,
             default_segmenter: "auto".to_owned(),
@@ -395,6 +442,26 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_icon_names_its_folder_and_defaults() {
+        assert_eq!(Settings::default().app_icon, AppIcon::Default);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.app_icon, AppIcon::Default);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+        for icon in AppIcon::ALL {
+            let json = serde_json::to_string(&icon).unwrap();
+            assert_eq!(json, format!("\"{}\"", icon.folder()));
+            assert_eq!(serde_json::from_str::<AppIcon>(&json).unwrap(), icon);
+            let dir = root.join(icon.folder());
+            for file in ["icon.ico", "icon.png", "hanstat.icns"] {
+                assert!(dir.join(file).is_file(), "{}", dir.join(file).display());
+            }
+            let res = format!("yedu_{}", icon.folder().replace('-', "_"));
+            let adaptive = dir.join(format!("android/res/mipmap-anydpi-v26/{res}.xml"));
+            assert!(adaptive.is_file(), "{}", adaptive.display());
+        }
+    }
 
     #[test]
     fn duchinese_requires_opt_in_even_with_existing_preferences() {

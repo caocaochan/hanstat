@@ -84,6 +84,7 @@ internal class MainActivity : ComponentActivity() {
     override fun onStop() {
         offlineLibrary.lan.onAppBackground()
         offlineLibrary.dropbox.onAppBackground()
+        if (!isChangingConfigurations) AppIcon.applyPending(this)
         super.onStop()
     }
 

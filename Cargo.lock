@@ -3325,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1214.0"
+version = "2026.1214.1"
 dependencies = [
  "ab_glyph",
  "aho-corasick",
@@ -3353,10 +3353,14 @@ dependencies = [
  "md-5 0.11.0",
  "memmap2",
  "num-bigint",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "ogg",
  "opus",
  "percent-encoding",
  "qrcodegen",
+ "raw-window-handle",
  "rayon",
  "rcgen",
  "regex",

@@ -322,6 +322,12 @@ internal class YomitanDictionaryStore(
         return openEngine().importZip(zipFile.path).toModel()
     }
 
+    /** A new revision of dictionary [id]: keeps its id, place in the order and on/off state. */
+    fun updateZipFile(zipFile: File, id: String): InstalledDictionary {
+        clearCache()
+        return openEngine().updateZip(zipFile.path, id).toModel()
+    }
+
     fun cachedLookup(rawText: String): List<DictionaryLookupGroup>? {
         val key = rawText.trim()
         if (key.isEmpty()) return emptyList()

@@ -6,14 +6,28 @@ fn main() {
     analysis_fingerprint();
 }
 
-// Embeds assets/icon.ico as the exe's icon resource, so Explorer, shortcuts and
-// the taskbar match the window. assets/icon.png (the window icon) is the ICO's
-// 256 px entry; regenerate it whenever the ICO changes.
+// Embeds the app icons as icon resources. ID 1, the first, is the default design
+// (assets/icons/default): Explorer, shortcuts and the window class use it. The
+// other designs, for the Appearance setting, follow in `AppIcon::ALL` order;
+// src/desktop/app_icon.rs loads them by these IDs, so keep both lists in step.
+const WINDOWS_ICONS: &[(&str, &str)] = &[
+    ("assets/icons/default/icon.ico", "1"),
+    ("assets/icons/moonrise/icon.ico", "2"),
+    ("assets/icons/echo/icon.ico", "3"),
+    ("assets/icons/rooftop/icon.ico", "4"),
+    ("assets/icons/blossom-lake/icon.ico", "5"),
+];
+
 fn icon() {
-    println!("cargo:rerun-if-changed=assets/icon.ico");
+    for (path, _) in WINDOWS_ICONS {
+        println!("cargo:rerun-if-changed={path}");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        winresource::WindowsResource::new()
-            .set_icon("assets/icon.ico")
+        let mut res = winresource::WindowsResource::new();
+        for (path, id) in WINDOWS_ICONS {
+            res.set_icon_with_id(path, id);
+        }
+        res
             // The shown name; Task Manager and "Open with" read FileDescription.
             .set("ProductName", "夜读")
             .set("FileDescription", "夜读")

@@ -189,6 +189,45 @@ pub struct DictionaryConfig {
     pub enabled_titles: Vec<String>,
 }
 
+/// A dictionary title without a trailing `[...]`: Yomitan dictionaries such as
+/// CC-CEDICT put their revision there (`CC-CEDICT [2026-11-16]`), so an update
+/// on one device renames the dictionary the other device still knows.
+pub fn dict_title_key(title: &str) -> &str {
+    let t = title.trim();
+    if let Some(inner) = t.strip_suffix(']')
+        && let Some(open) = inner.rfind('[')
+    {
+        let base = inner[..open].trim_end();
+        if !base.is_empty() {
+            return base;
+        }
+    }
+    t
+}
+
+impl DictionaryConfig {
+    /// Where `title` is in [`Self::ordered_titles`]: the same title, else the
+    /// same title with another `[revision]` (see [`dict_title_key`]).
+    pub fn rank_of(&self, title: &str) -> Option<usize> {
+        let t = title.trim();
+        self.ordered_titles
+            .iter()
+            .position(|o| o.trim() == t)
+            .or_else(|| {
+                let key = dict_title_key(t);
+                self.ordered_titles
+                    .iter()
+                    .position(|o| dict_title_key(o) == key)
+            })
+    }
+
+    /// Whether the other device has `title` on (`None` when it doesn't list it).
+    pub fn enabled_of(&self, title: &str) -> Option<bool> {
+        let theirs = self.ordered_titles[self.rank_of(title)?].trim();
+        Some(self.enabled_titles.iter().any(|e| e.trim() == theirs))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct VocabularyListSync {
     pub name: String,
@@ -1592,6 +1631,31 @@ mod tests {
 
     fn id(byte: char) -> String {
         std::iter::repeat_n(byte, 64).collect()
+    }
+
+    #[test]
+    fn dictionary_titles_match_across_revisions() {
+        assert_eq!(dict_title_key("CC-CEDICT [2026-11-16]"), "CC-CEDICT");
+        assert_eq!(dict_title_key(" 汉语大词典 "), "汉语大词典");
+        assert_eq!(dict_title_key("[only]"), "[only]");
+        let cfg = DictionaryConfig {
+            ordered_titles: vec![
+                "Moe [v1]".into(),
+                "CC-CEDICT [2026-11-16]".into(),
+                "Moe [v2]".into(),
+                "汉语大词典".into(),
+            ],
+            enabled_titles: vec!["CC-CEDICT [2026-11-16]".into(), "Moe [v2]".into()],
+        };
+        // The phone updated CC-CEDICT: its new title still ranks second.
+        assert_eq!(cfg.rank_of("CC-CEDICT [2026-12-10]"), Some(1));
+        assert_eq!(cfg.enabled_of("CC-CEDICT [2026-12-10]"), Some(true));
+        // An exact title wins over another revision of the same name.
+        assert_eq!(cfg.rank_of("Moe [v2]"), Some(2));
+        assert_eq!(cfg.enabled_of("Moe [v1]"), Some(false));
+        assert_eq!(cfg.rank_of("Moe [v3]"), Some(0));
+        assert_eq!(cfg.rank_of("Unknown"), None);
+        assert_eq!(cfg.enabled_of("Unknown"), None);
     }
 
     #[test]

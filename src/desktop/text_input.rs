@@ -19,6 +19,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 type ChangeHandler = Box<dyn Fn(&str, &mut Window, &mut Context<TextInput>)>;
+type KeyHandler = Box<dyn Fn(&mut Window, &mut Context<TextInput>)>;
 
 pub struct TextInput {
     pub value: String,
@@ -34,6 +35,10 @@ pub struct TextInput {
     last_text_origin_x: Pixels,
     is_selecting: bool,
     on_change: Option<ChangeHandler>,
+    /// Enter, with the value.
+    on_submit: Option<ChangeHandler>,
+    /// Escape: replaces clearing the value.
+    on_cancel: Option<KeyHandler>,
 }
 
 impl TextInput {
@@ -56,7 +61,27 @@ impl TextInput {
             last_text_origin_x: px(0.0),
             is_selecting: false,
             on_change: None,
+            on_submit: None,
+            on_cancel: None,
         }
+    }
+
+    pub fn on_submit(
+        mut self,
+        f: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Self {
+        self.on_submit = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_cancel(mut self, f: impl Fn(&mut Window, &mut Context<Self>) + 'static) -> Self {
+        self.on_cancel = Some(Box::new(f));
+        self
+    }
+
+    /// Select the whole value, so typing replaces it.
+    pub fn select_everything(&mut self) {
+        self.select_all();
     }
 
     pub fn on_change(
@@ -371,6 +396,19 @@ impl TextInput {
         }
 
         match key {
+            "enter" if self.on_submit.is_some() => {
+                if let Some(f) = &self.on_submit {
+                    let v = self.value.clone();
+                    f(&v, window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "escape" if self.on_cancel.is_some() => {
+                if let Some(f) = &self.on_cancel {
+                    f(window, cx);
+                }
+                cx.stop_propagation();
+            }
             "escape" => {
                 if !self.value.is_empty() {
                     self.clear(window, cx);

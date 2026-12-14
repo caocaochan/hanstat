@@ -1026,6 +1026,42 @@ mod tests {
     }
 
     #[test]
+    fn journey_not_open_keeps_lastingtales_message_for_all_refused_calls() {
+        const MSG: &str = "This journey is finished or dropped. Manage finished and dropped journeys on Lasting Tales.";
+        let refusal = || HttpResponse {
+            status: 409,
+            body: format!(r#"{{"error":{{"code":"journey_not_open","message":"{MSG}"}}}}"#),
+        };
+        let (client, _, _, _) = make_client(vec![refusal(), refusal(), refusal()], false);
+        let errors = [
+            client
+                .patch_journey(
+                    "j-1",
+                    &PatchJourneyRequest {
+                        main_chapter_count: Some(Some(10)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err(),
+            client.post_progress("j-1", 3, None).unwrap_err(),
+            client
+                .finish_journey("j-1", &FinishJourneyRequest::default())
+                .unwrap_err(),
+        ];
+        for err in errors {
+            assert_eq!(
+                err,
+                ApiError::Remote {
+                    status: 409,
+                    code: ApiErrorCode::JourneyNotOpen,
+                    message: MSG.to_owned(),
+                }
+            );
+            assert_eq!(err.user_message(), MSG);
+        }
+    }
+
+    #[test]
     fn patch_serializes_explicit_null_and_omits_unchanged() {
         let patch = PatchJourneyRequest {
             character_count: Some(None),

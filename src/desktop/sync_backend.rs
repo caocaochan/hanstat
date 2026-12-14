@@ -1489,21 +1489,15 @@ fn apply_dictionary_config(
             (!title.is_empty()).then_some((entry.id, title))
         })
         .collect();
-    let rank: HashMap<&str, usize> = cfg
-        .ordered_titles
-        .iter()
-        .enumerate()
-        .map(|(idx, title)| (title.as_str(), idx))
-        .collect();
-    let known: HashSet<&str> = cfg.ordered_titles.iter().map(String::as_str).collect();
-    let enabled_set: HashSet<&str> = cfg.enabled_titles.iter().map(String::as_str).collect();
+    // Titles are matched ignoring a trailing "[revision]": an updated CC-CEDICT
+    // must keep its place, not drop to the bottom.
     hanstat::dict::manage::edit_manifest(&root, |manifest| {
         if apply_order {
             let mut indexed: Vec<_> = manifest.dicts.drain(..).enumerate().collect();
             indexed.sort_by_key(|(orig, entry)| {
                 let r = title_by_id
                     .get(&entry.id)
-                    .and_then(|t| rank.get(t.as_str()).copied())
+                    .and_then(|t| cfg.rank_of(t))
                     .unwrap_or(usize::MAX);
                 (r, *orig)
             });
@@ -1511,10 +1505,8 @@ fn apply_dictionary_config(
         }
         if apply_enabled {
             for entry in &mut manifest.dicts {
-                if let Some(title) = title_by_id.get(&entry.id)
-                    && known.contains(title.as_str())
-                {
-                    entry.enabled = enabled_set.contains(title.as_str());
+                if let Some(on) = title_by_id.get(&entry.id).and_then(|t| cfg.enabled_of(t)) {
+                    entry.enabled = on;
                 }
             }
         }

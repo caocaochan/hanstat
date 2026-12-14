@@ -35,10 +35,7 @@ abstract class GenerateBrandAssets : DefaultTask() {
             val name = file.name.lowercase(Locale.ROOT).replace('-', '_')
             val target = when (file.extension) {
                 "ttf" -> resOutput.file("font/$name")
-                "png" -> when (name) {
-                    "lastingtales.png" -> resOutput.file("drawable-nodpi/lastingtales_icon.png")
-                    else -> resOutput.file("drawable-nodpi/yedu_icon.png")
-                }
+                "png" -> resOutput.file("drawable-nodpi/${file.nameWithoutExtension}_icon.png")
                 "webp" -> assetOutput.file("vn/$name")
                 "md" -> assetOutput.file(file.name)
                 else -> assetOutput.file("licenses/${file.name}")
@@ -233,7 +230,6 @@ androidComponents.onVariants { variant ->
     val brand = tasks.register<GenerateBrandAssets>("generate${variant.name.replaceFirstChar { it.uppercase() }}BrandAssets") {
         inputsToBundle.from(
             rootProject.layout.projectDirectory.file("../CHANGELOG.md"),
-            desktopAssets.file("icon.png"),
             desktopAssets.dir("vn").asFileTree.matching { include("*.webp") },
             desktopAssets.file("lastingtales.png"),
             desktopAssets.dir("fonts").asFileTree.matching {
@@ -244,6 +240,12 @@ androidComponents.onVariants { variant ->
         assetOutput.set(layout.buildDirectory.dir("generated/yedu/${variant.name}/assets"))
     }
     variant.sources.res?.addGeneratedSourceDirectory(brand, GenerateBrandAssets::resOutput)
+    // Launcher icons (Settings > Appearance > App icon), used as they are:
+    // each design's adaptive and density-specific mipmaps, named yedu_<design>.
+    desktopAssets.dir("icons").asFile.listFiles()?.sorted()?.forEach { design ->
+        val res = design.resolve("android/res")
+        if (res.isDirectory) variant.sources.res?.addStaticSourceDirectory(res.path)
+    }
     variant.sources.assets?.addGeneratedSourceDirectory(brand, GenerateBrandAssets::assetOutput)
 
     // Share one Rust build task per buildType across standard and ereader flavors.

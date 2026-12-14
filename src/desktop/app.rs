@@ -777,6 +777,9 @@ pub struct YeduApp {
     pub popup_scan_seq: u64,
     pub dict_scan_delay_input: Entity<TextInput>,
     pub dict_hide_delay_input: Entity<TextInput>,
+    /// The dictionary whose position is being typed in Settings > Dictionary.
+    pub dict_pos_edit: Option<String>,
+    pub dict_pos_input: Entity<TextInput>,
     pub rp_percent_input: Entity<TextInput>,
     pub rp_min_count_input: Entity<TextInput>,
     pub aa_font_size_input: Entity<TextInput>,
@@ -1140,6 +1143,24 @@ impl YeduApp {
             });
             t.set_value(init_hide_ms);
             t
+        });
+        let parent_for_pos = cx.entity().downgrade();
+        let parent_for_pos_cancel = parent_for_pos.clone();
+        let dict_pos_input = cx.new(|cx| {
+            TextInput::new("#", None, cx)
+                .on_submit(move |v, window, cx| {
+                    let v = v.to_owned();
+                    let _ = parent_for_pos.update(cx, |app, cx| {
+                        app.commit_dict_position(&v, window, cx);
+                    });
+                })
+                .on_cancel(move |window, cx| {
+                    let _ = parent_for_pos_cancel.update(cx, |app, cx| {
+                        app.dict_pos_edit = None;
+                        window.blur();
+                        cx.notify();
+                    });
+                })
         });
         let parent_for_rpp = cx.entity().downgrade();
         let init_rp_pct = plan_settings.read_percent.to_string();
@@ -1926,6 +1947,8 @@ impl YeduApp {
             popup_scan_seq: 0,
             dict_scan_delay_input,
             dict_hide_delay_input,
+            dict_pos_edit: None,
+            dict_pos_input,
             rp_percent_input,
             rp_min_count_input,
             aa_font_size_input,
@@ -7401,6 +7424,53 @@ impl YeduApp {
 
     /// Download and install one or more dictionary updates sequentially off the UI thread.
     /// Each tuple is `(id, title, download_url, expected_revision)`.
+    /// Start typing a new position for dictionary `id` (now at `position`, from 1).
+    pub fn begin_dict_position(
+        &mut self,
+        id: &str,
+        position: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dict_pos_edit = Some(id.to_owned());
+        self.dict_pos_input.update(cx, |i, cx| {
+            i.set_value(position.to_string());
+            i.select_everything();
+            i.focus(window);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Move the dictionary being edited to the typed position among the
+    /// dictionaries of its language (clamped to the list).
+    pub fn commit_dict_position(
+        &mut self,
+        typed: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.dict_pos_edit.take() else {
+            return;
+        };
+        window.blur();
+        if let Ok(n) = typed.trim().parse::<usize>() {
+            let rows = self.dict_engine.list_dicts_meta();
+            if let Some(korean) = rows.iter().find(|r| r.id == id).map(|r| r.is_korean) {
+                let same: Vec<&str> = rows
+                    .iter()
+                    .filter(|r| r.is_korean == korean)
+                    .map(|r| r.id.as_str())
+                    .collect();
+                let target = same[n.clamp(1, same.len()) - 1].to_owned();
+                if target != id {
+                    let _ = self.dict_engine.move_dict_to(&id, &target);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     pub fn update_dicts_bg(
         &mut self,
         items: Vec<(String, String, String, String)>,
@@ -9440,6 +9510,19 @@ impl YeduApp {
             &self.reader_fonts,
         )
         .map(SharedString::from)
+    }
+
+    /// Appearance > App icon: save the design and show it now.
+    pub fn set_app_icon(
+        &mut self,
+        icon: hanstat::settings::AppIcon,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.settings.app_icon = icon;
+        let _ = self.store.settings.save();
+        crate::app_icon::apply(window, icon);
+        cx.notify();
     }
 
     pub fn set_chinese_ui_font(&mut self, chosen: Option<String>, cx: &mut Context<Self>) {

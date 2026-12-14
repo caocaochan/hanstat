@@ -666,6 +666,14 @@ impl DictionaryEngine {
         let root = PathBuf::from(root_dir);
         fs::create_dir_all(&root).map_err(|e| DictError::msg(e.to_string()))?;
         let manifest = Manifest::load(&root);
+        recover_updates(
+            &root,
+            &manifest
+                .entries
+                .iter()
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>(),
+        );
         let mut loaded = Vec::with_capacity(manifest.entries.len());
         let mut valid_entries = Vec::with_capacity(manifest.entries.len());
         for entry in manifest.entries {
@@ -738,29 +746,18 @@ impl DictionaryEngine {
         enabled_titles: Option<Vec<String>>,
     ) -> Result<Vec<DictInfo>, DictError> {
         let mut guard = self.dicts.write().unwrap();
-        let rank: HashMap<&str, usize> = ordered_titles
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.as_str(), i))
-            .collect();
+        // Titles match ignoring a trailing "[revision]", so a dictionary updated
+        // on one device keeps its place instead of dropping to the bottom.
+        let apply_enabled = enabled_titles.is_some();
+        let cfg = hanstat_reading_core::lan::DictionaryConfig {
+            ordered_titles,
+            enabled_titles: enabled_titles.unwrap_or_default(),
+        };
         let mut indexed: Vec<(usize, LoadedDict)> = guard.drain(..).enumerate().collect();
-        indexed.sort_by_key(|(orig, d)| {
-            (
-                rank.get(d.meta.title.as_str())
-                    .copied()
-                    .unwrap_or(usize::MAX),
-                *orig,
-            )
-        });
-        let enabled_set: Option<HashSet<&str>> = enabled_titles
-            .as_ref()
-            .map(|list| list.iter().map(String::as_str).collect());
-        let known_titles: HashSet<&str> = ordered_titles.iter().map(String::as_str).collect();
+        indexed.sort_by_key(|(orig, d)| (cfg.rank_of(&d.meta.title).unwrap_or(usize::MAX), *orig));
         for (_, mut d) in indexed {
-            if let Some(set) = &enabled_set
-                && known_titles.contains(d.meta.title.as_str())
-            {
-                d.enabled = set.contains(d.meta.title.as_str());
+            if apply_enabled && let Some(on) = cfg.enabled_of(&d.meta.title) {
+                d.enabled = on;
             }
             guard.push(d);
         }
@@ -770,7 +767,15 @@ impl DictionaryEngine {
 
     pub fn import_zip(&self, zip_path: String) -> Result<DictInfo, DictError> {
         let file = File::open(&zip_path).map_err(|e| DictError::msg(e.to_string()))?;
-        self.import_open_file(file)
+        self.import_open_file(file, None)
+    }
+
+    /// Install a new revision of dictionary `id` from `zip_path`. It keeps its
+    /// id, place in the order and on/off state (an import of a renamed title,
+    /// such as `CC-CEDICT [2026-12-10]`, would otherwise go to the bottom).
+    pub fn update_zip(&self, zip_path: String, id: String) -> Result<DictInfo, DictError> {
+        let file = File::open(&zip_path).map_err(|e| DictError::msg(e.to_string()))?;
+        self.import_open_file(file, Some(id))
     }
 
     /// Takes ownership of an open Unix file descriptor (e.g. from Android `ParcelFileDescriptor.detachFd()`),
@@ -786,7 +791,7 @@ impl DictionaryEngine {
             }
             // Safety: caller transferred exclusive ownership via ParcelFileDescriptor.detachFd().
             let file = unsafe { File::from_raw_fd(fd) };
-            self.import_open_file(file)
+            self.import_open_file(file, None)
         }
         #[cfg(not(unix))]
         {
@@ -1379,9 +1384,17 @@ impl DictionaryEngine {
 }
 
 impl DictionaryEngine {
-    fn import_open_file(&self, mut file: File) -> Result<DictInfo, DictError> {
+    fn import_open_file(
+        &self,
+        mut file: File,
+        replace: Option<String>,
+    ) -> Result<DictInfo, DictError> {
         let new_id = generate_id();
-        let dir = self.root.join(&new_id);
+        // An update is built under the old id in a side folder, then swapped in.
+        let (id, dir) = match &replace {
+            Some(old) => (old.clone(), self.root.join(format!(".update-{new_id}"))),
+            None => (new_id.clone(), self.root.join(&new_id)),
+        };
         let mut temp_copy_path: Option<PathBuf> = None;
 
         // Safety: ZIP is read-only for the duration of import.
@@ -1424,7 +1437,7 @@ impl DictionaryEngine {
             }
         };
 
-        let result = build_dictionary_dir(&mmap, &dir, &new_id);
+        let result = build_dictionary_dir(&mmap, &dir, &id);
         drop(mmap);
         if let Some(p) = temp_copy_path {
             let _ = fs::remove_file(p);
@@ -1439,7 +1452,25 @@ impl DictionaryEngine {
         };
 
         let mut guard = self.dicts.write().unwrap();
-        let existing_pos = guard.iter().position(|d| d.meta.title == meta.title);
+        if let Some(old_id) = replace {
+            return self.swap_in(&mut guard, &old_id, &dir).inspect_err(|_| {
+                let _ = fs::remove_dir_all(&dir);
+            });
+        }
+        // The same title, else the same update URL (a newer revision of an
+        // updatable dictionary often has a new title).
+        let existing_pos = guard
+            .iter()
+            .position(|d| d.meta.title == meta.title)
+            .or_else(|| {
+                (!meta.index_url.is_empty())
+                    .then(|| {
+                        guard
+                            .iter()
+                            .position(|d| d.meta.index_url == meta.index_url)
+                    })
+                    .flatten()
+            });
         let enabled = existing_pos.is_none_or(|p| guard[p].enabled);
         let loaded = LoadedDict::open(&dir, enabled)?;
         let pos = if let Some(p) = existing_pos {
@@ -1455,6 +1486,79 @@ impl DictionaryEngine {
         };
         save_manifest(&self.root, &guard)?;
         Ok(guard[pos].info(pos))
+    }
+
+    /// Put the dictionary built in `staged` (under `id`) in place of `id`, at
+    /// its place and with its on/off state. On failure the old one stays.
+    fn swap_in(
+        &self,
+        guard: &mut Vec<LoadedDict>,
+        id: &str,
+        staged: &Path,
+    ) -> Result<DictInfo, DictError> {
+        let pos = guard
+            .iter()
+            .position(|d| d.meta.id == id)
+            .ok_or_else(|| DictError::msg("The dictionary was removed during the update."))?;
+        let enabled = guard[pos].enabled;
+        let live = self.root.join(id);
+        let old = old_dir(&self.root, id);
+        let _ = fs::remove_dir_all(&old);
+        drop(guard.remove(pos)); // Unmap before moving its folder.
+        self.block_cache.lock().unwrap().evict_dict(id);
+        let swapped = fs::rename(&live, &old).and_then(|_| {
+            fs::rename(staged, &live).inspect_err(|_| {
+                let _ = fs::rename(&old, &live);
+            })
+        });
+        let opened = swapped
+            .map_err(|e| DictError::msg(e.to_string()))
+            .and_then(|_| LoadedDict::open(&live, enabled));
+        match opened {
+            Ok(d) => {
+                guard.insert(pos, d);
+                let _ = fs::remove_dir_all(&old);
+                save_manifest(&self.root, guard)?;
+                Ok(guard[pos].info(pos))
+            }
+            Err(e) => {
+                if old.exists() {
+                    let _ = fs::remove_dir_all(&live);
+                    let _ = fs::rename(&old, &live);
+                }
+                if let Ok(d) = LoadedDict::open(&live, enabled) {
+                    guard.insert(pos, d);
+                }
+                let _ = save_manifest(&self.root, guard);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Where the replaced revision of `id` waits while an update is swapped in.
+fn old_dir(root: &Path, id: &str) -> PathBuf {
+    root.join(format!(".old-{id}"))
+}
+
+/// After a crash during an update: put back an old revision whose folder was
+/// moved aside, and remove left-over update folders.
+fn recover_updates(root: &Path, ids: &[String]) {
+    for id in ids {
+        let old = old_dir(root, id);
+        if old.exists() && !root.join(id).join("meta.json").exists() {
+            let _ = fs::remove_dir_all(root.join(id));
+            let _ = fs::rename(&old, root.join(id));
+        }
+    }
+    if let Ok(rd) = fs::read_dir(root) {
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".update-") || name.starts_with(".old-") {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
     }
 }
 
@@ -3934,6 +4038,86 @@ mod tests {
         assert_eq!(groups[0].pronunciations, vec!["kuŋmuɭ".to_string()]);
         assert!(groups[0].freqs.is_empty());
 
+        drop(engine);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An update renames CC-CEDICT (`[revision]` in its title): it keeps its
+    /// id, place and off state, and synced titles of the old revision still
+    /// put it in its place.
+    #[test]
+    fn update_keeps_place_and_sync_matches_renamed_title() {
+        let dir = std::env::temp_dir().join(format!("yedu-dict-update-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let zip = |name: &str, title: &str, gloss: &str| {
+            let path = dir.join(name);
+            let mut z = zip::ZipWriter::new(File::create(&path).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            z.write_all(
+                format!(r#"{{"title":"{title}","revision":"1","format":3,"sourceLanguage":"zh"}}"#)
+                    .as_bytes(),
+            )
+            .unwrap();
+            z.start_file("term_bank_1.json", opts).unwrap();
+            z.write_all(format!(r#"[["说话","shuo1 hua4","","",0,["{gloss}"],1,""]]"#).as_bytes())
+                .unwrap();
+            z.finish().unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let store = dir.join("store").to_string_lossy().into_owned();
+        let engine = DictionaryEngine::open(store.clone()).unwrap();
+        let cedict = engine
+            .import_zip(zip("a.zip", "CC-CEDICT [2026-11-16]", "old"))
+            .unwrap();
+        engine.import_zip(zip("b.zip", "Moe", "moe")).unwrap();
+        engine.import_zip(zip("c.zip", "Other", "other")).unwrap();
+        engine.set_enabled(cedict.id.clone(), false).unwrap();
+
+        let info = engine
+            .update_zip(
+                zip("a2.zip", "CC-CEDICT [2026-12-10]", "new"),
+                cedict.id.clone(),
+            )
+            .unwrap();
+        assert_eq!((info.id.as_str(), info.position), (cedict.id.as_str(), 0));
+        assert!(!info.enabled);
+        let titles = |l: Vec<DictInfo>| l.into_iter().map(|d| d.title).collect::<Vec<_>>();
+        assert_eq!(
+            titles(engine.list()),
+            ["CC-CEDICT [2026-12-10]", "Moe", "Other"]
+        );
+        engine.set_enabled(cedict.id.clone(), true).unwrap();
+        let g = engine.lookup("说话".to_string());
+        assert!(format!("{g:?}").contains("new") && !format!("{g:?}").contains("\"old\""));
+
+        // The other device still knows the old title.
+        let l = engine
+            .apply_synced_config(
+                vec![
+                    "Other".into(),
+                    "CC-CEDICT [2026-11-16]".into(),
+                    "Moe".into(),
+                ],
+                Some(vec!["Other".into(), "Moe".into()]),
+            )
+            .unwrap();
+        assert_eq!(
+            titles(l.clone()),
+            ["Other", "CC-CEDICT [2026-12-10]", "Moe"]
+        );
+        assert!(!l[1].enabled);
+
+        // Reopened, with a crash left-over folder.
+        drop(engine);
+        fs::create_dir_all(dir.join("store").join(".update-x")).unwrap();
+        let engine = DictionaryEngine::open(store).unwrap();
+        assert_eq!(
+            titles(engine.list()),
+            ["Other", "CC-CEDICT [2026-12-10]", "Moe"]
+        );
+        assert!(!dir.join("store").join(".update-x").exists());
         drop(engine);
         let _ = fs::remove_dir_all(&dir);
     }

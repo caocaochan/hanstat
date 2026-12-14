@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026.12.14.01] - 2026-12-14
+
+### Added
+
+- **Drag dictionaries into order.** Under **Settings → Dictionary** on desktop and **Settings → Dictionaries** on Android, drag a dictionary by its ≡ handle to move it. Each dictionary also shows its position number: click or tap the number, type a new position and press Enter or **Move**. Position 1 is shown first in the popup. The ▲ and ▼ buttons on desktop still work. On Android, TalkBack offers **Move up** and **Move down** on the handle.
+- **App icon.** Pick one of five designs under **Settings → Appearance → App icon**. On Windows it shows on the window, taskbar and Alt+Tab, while pinned shortcuts keep the default. On macOS it shows in the Dock while 夜读 is open. On Android the launcher icon changes after you leave the app.
+
+### Fixed
+
+- **Updated dictionaries keep their place.** Updating a dictionary such as CC-CEDICT, whose name includes its revision, no longer moves it to the bottom of the list. On Android it also keeps its on/off state, **Start collapsed** and its use for frequency sorting. LAN and Dropbox sync now match dictionaries across revisions, so an update on one device no longer pushes the dictionary to the bottom on the other. If a dictionary already moved to the bottom, drag it back once.
+- **LastingTales.** Posting to a journey that was finished or dropped on LastingTales now unlinks it and shows LastingTales' own message.
+
 ## [2026.12.14.00] - 2026-12-14
 
 ### Added

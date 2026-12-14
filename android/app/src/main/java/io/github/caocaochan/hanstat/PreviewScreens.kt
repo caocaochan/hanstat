@@ -184,6 +184,7 @@ internal fun SettingsPreview(
             style = MaterialTheme.typography.bodySmall,
             color = p.muted,
         )
+        AppIconPicker()
         HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         liveGroups.forEach { group -> ActionRow(group.title, group.detail) { onDetail(group) } }
         HorizontalDivider(color = p.border.copy(alpha = 0.6f))
