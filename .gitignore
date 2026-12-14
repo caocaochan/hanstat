@@ -3,7 +3,10 @@
 # on Linux ~/.cache/hanstat/models;
 # CI and local test runs use HANSTAT_MODEL_DIR=.models)
 /models/
+# Includes the entire private .models/script-trainer tree (corpora, venv, runs and exports).
 /.models/
+# Keep local converter data and outputs private if generated under training/ as well.
+/training/
 # macos/bundle.sh output
 /dist/
 # flatpak-builder state and output (flatpak/io.github.caocaochan.hanstat.yml)
