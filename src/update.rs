@@ -29,6 +29,8 @@ const REPO_ID: u64 = 1458135302;
 /// every release made after the rename.
 const REPOS: [&str; 2] = ["caocaochan/hanstat", "caocaochan/yedu"];
 pub const RELEASES_PAGE: &str = "https://github.com/caocaochan/hanstat/releases/latest";
+/// The project's home page (README, downloads, issues).
+pub const WEBSITE: &str = "https://github.com/caocaochan/hanstat";
 const OLD_SUFFIX: &str = "hanstat-old";
 const NEW_SUFFIX: &str = "hanstat-new";
 const USER_AGENT: &str = concat!("hanstat/", env!("CARGO_PKG_VERSION"));

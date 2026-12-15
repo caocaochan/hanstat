@@ -242,6 +242,9 @@ pub enum ChapterBlock {
     Heading {
         text: String,
         uncounted: bool,
+        /// `margin-inline-start` in em (字下げ, `［＃３字下げ］一［＃「一」は中見出し］`);
+        /// used for Japanese books only, as for paragraphs.
+        start_em: f32,
     },
     Paragraph {
         para_idx: usize,
@@ -1694,9 +1697,9 @@ pub fn build_epub_chapter_view(
         blocks
             .iter()
             .map(|b| match b {
-                ChapterBlock::Heading { text, uncounted } if !uncounted => {
-                    crate::reader_state::count_counted_chars(text, lang) as usize
-                }
+                ChapterBlock::Heading {
+                    text, uncounted, ..
+                } if !uncounted => crate::reader_state::count_counted_chars(text, lang) as usize,
                 ChapterBlock::Paragraph {
                     para_idx,
                     uncounted,
@@ -1997,6 +2000,7 @@ impl Flatten<'_> {
             self.blocks.push(ChapterBlock::Heading {
                 text: cleaned,
                 uncounted: uncounted || spoiler,
+                start_em: margins.0.max(0.0),
             });
             return;
         }
@@ -2715,14 +2719,23 @@ pub(crate) mod tests {
                 ("校庭の水溜".to_owned(), "みずたま".to_owned()),
             ]
         );
+        // ［＃３字下げ］ reaches the heading.
+        assert!(
+            ch.blocks.iter().any(|b| matches!(
+                b,
+                ChapterBlock::Heading { text, start_em, .. } if text == "一" && *start_em == 3.0
+            )),
+            "{:?}",
+            ch.blocks
+        );
         // The ruby is not counted: the chapter counts what its blocks show.
         let shown: u64 = ch
             .blocks
             .iter()
             .map(|b| match b {
-                ChapterBlock::Heading { text, uncounted } if !uncounted => {
-                    crate::reader_state::count_counted_chars(text, Lang::Ja)
-                }
+                ChapterBlock::Heading {
+                    text, uncounted, ..
+                } if !uncounted => crate::reader_state::count_counted_chars(text, Lang::Ja),
                 ChapterBlock::Paragraph {
                     para_idx,
                     uncounted: false,

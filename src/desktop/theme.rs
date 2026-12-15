@@ -386,6 +386,18 @@ impl YeduTheme {
         }
     }
 
+    /// Pitch-accent pattern colour: 平板, 頭高, 中高, 尾高 (the usual learner
+    /// convention: blue, red, orange, green).
+    pub fn pitch_color(&self, accent: hanstat_reading_core::ja::Accent) -> Hsla {
+        use hanstat_reading_core::ja::Accent;
+        match accent {
+            Accent::Heiban => self.blue_ink,
+            Accent::Atamadaka => self.red_ink,
+            Accent::Nakadaka => self.peach_ink,
+            Accent::Odaka => self.green_ink,
+        }
+    }
+
     /// Word status colours (unseen, new, learning, young, mature).
     pub fn word_colors(&self) -> [Hsla; 5] {
         [self.red, self.blue, self.yellow, self.teal, self.green]

@@ -844,8 +844,21 @@ fn dict_cli(args: Vec<String>) -> Result<(), String> {
                 } else {
                     format!(" ← {}", g.trace.join(" ← "))
                 };
+                let pitch = if g.pitch.is_empty() {
+                    String::new()
+                } else {
+                    let n = hanstat_reading_core::ja::morae(&g.reading).len();
+                    let names: Vec<String> = g
+                        .pitch
+                        .iter()
+                        .map(|&p| {
+                            format!("{p} {}", hanstat_reading_core::ja::Accent::of(p, n).kanji())
+                        })
+                        .collect();
+                    format!(" pitch {}", names.join(", "))
+                };
                 println!(
-                    "{} [{}]{} {} chars{trace} {}",
+                    "{} [{}]{} {} chars{trace}{pitch} {}",
                     g.headword,
                     g.reading,
                     if g.folded { " (简)" } else { "" },

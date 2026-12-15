@@ -553,6 +553,103 @@ pub fn to_katakana(s: &str) -> String {
         .collect()
 }
 
+/// A kana reading cut into morae: a small ゃゅょ (and ぁぃぅぇぉゎ, their
+/// katakana) joins the kana before it; っ, ん and ー are morae of their own.
+pub fn morae(reading: &str) -> Vec<&str> {
+    let small = |c: char| {
+        matches!(
+            c,
+            'ゃ' | 'ゅ'
+                | 'ょ'
+                | 'ぁ'
+                | 'ぃ'
+                | 'ぅ'
+                | 'ぇ'
+                | 'ぉ'
+                | 'ゎ'
+                | 'ャ'
+                | 'ュ'
+                | 'ョ'
+                | 'ァ'
+                | 'ィ'
+                | 'ゥ'
+                | 'ェ'
+                | 'ォ'
+                | 'ヮ'
+        )
+    };
+    let mut out: Vec<&str> = Vec::new();
+    let mut start = None::<usize>;
+    for (i, c) in reading.char_indices() {
+        if small(c) && start.is_some() {
+            continue;
+        }
+        if let Some(s) = start {
+            out.push(&reading[s..i]);
+        }
+        start = Some(i);
+    }
+    if let Some(s) = start {
+        out.push(&reading[s..]);
+    }
+    out
+}
+
+/// A pitch-accent pattern, by where the pitch falls in a word of `n` morae.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accent {
+    /// 平板: it never falls (0).
+    Heiban,
+    /// 頭高: it falls after the first mora (1).
+    Atamadaka,
+    /// 中高: it falls inside the word (2 to n−1).
+    Nakadaka,
+    /// 尾高: it falls after the last mora, on a following particle (n).
+    Odaka,
+}
+
+impl Accent {
+    pub fn of(downstep: u8, morae: usize) -> Accent {
+        match downstep as usize {
+            0 => Accent::Heiban,
+            1 => Accent::Atamadaka,
+            d if d >= morae => Accent::Odaka,
+            _ => Accent::Nakadaka,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Accent::Heiban => "heiban",
+            Accent::Atamadaka => "atamadaka",
+            Accent::Nakadaka => "nakadaka",
+            Accent::Odaka => "odaka",
+        }
+    }
+
+    pub fn kanji(self) -> &'static str {
+        match self {
+            Accent::Heiban => "平板",
+            Accent::Atamadaka => "頭高",
+            Accent::Nakadaka => "中高",
+            Accent::Odaka => "尾高",
+        }
+    }
+}
+
+/// Whether each of `n` morae is high, for a downstep after mora `downstep`
+/// (0: none). The first mora is low unless the pitch falls right after it.
+pub fn pitch_heights(downstep: u8, n: usize) -> Vec<bool> {
+    let d = downstep as usize;
+    (0..n)
+        .map(|i| match d {
+            0 => i > 0,
+            1 => i == 0,
+            _ => i > 0 && i < d,
+        })
+        .collect()
+}
+
 /// Other forms of written text a lookup also tries, after the text itself
 /// (spec §5.1 of the plan): katakana as hiragana and hiragana as katakana,
 /// and half-width katakana and full-width ASCII made normal (NFKC). Each
@@ -703,6 +800,25 @@ mod tests {
             finds("食べさせられなかった", "食べる", "v1").unwrap(),
             ["past", "negative", "passive/potential", "causative"]
         );
+    }
+
+    #[test]
+    fn morae_and_pitch_patterns() {
+        assert_eq!(morae("きょう"), ["きょ", "う"]);
+        assert_eq!(morae("がっこう"), ["が", "っ", "こ", "う"]);
+        assert_eq!(morae("コーヒー"), ["コ", "ー", "ヒ", "ー"]);
+        assert_eq!(morae("ファン"), ["ファ", "ン"]);
+        assert_eq!(morae("ぁ"), ["ぁ"]);
+        // はし: 箸 1, 橋 2, 端 0.
+        assert_eq!(Accent::of(0, 2), Accent::Heiban);
+        assert_eq!(Accent::of(1, 2), Accent::Atamadaka);
+        assert_eq!(Accent::of(2, 2), Accent::Odaka);
+        assert_eq!(Accent::of(2, 3), Accent::Nakadaka);
+        assert_eq!(pitch_heights(0, 3), [false, true, true]);
+        assert_eq!(pitch_heights(1, 3), [true, false, false]);
+        assert_eq!(pitch_heights(2, 3), [false, true, false]);
+        assert_eq!(pitch_heights(3, 3), [false, true, true]);
+        assert_eq!(pitch_heights(1, 1), [true]);
     }
 
     #[test]

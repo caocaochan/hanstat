@@ -1154,7 +1154,8 @@ impl ReaderPrefs {
 #[derive(Clone, Debug)]
 pub enum PageItem {
     ChapterTitle(String),
-    Heading(String),
+    /// The text and its start margin in px (字下げ, Japanese books).
+    Heading(String, f32),
     Rule,
     Image {
         path: String,
@@ -1361,8 +1362,22 @@ pub fn paginate_chapter(
                 cur_items.push(PageItem::Rule);
                 cur_h += rh + para_gap;
             }
-            ChapterBlock::Heading { text, uncounted } => {
-                let lines = estimate_wrapped_lines(text, 0.0, usable_w, font_size + 3.0);
+            ChapterBlock::Heading {
+                text,
+                uncounted,
+                start_em,
+            } => {
+                let start = if own_layout {
+                    start_em * font_size
+                } else {
+                    0.0
+                };
+                let lines = estimate_wrapped_lines(
+                    text,
+                    0.0,
+                    (usable_w - start).max(font_size * 4.0),
+                    font_size + 3.0,
+                );
                 let hh = lines as f32 * (font_size + 3.0) * 1.35 + 14.0;
                 if !cur_items.is_empty() && cur_h + hh + line_h * 2.0 > usable_h {
                     flush_page(
@@ -1373,7 +1388,7 @@ pub fn paginate_chapter(
                         &mut total_before,
                     );
                 }
-                cur_items.push(PageItem::Heading(text.clone()));
+                cur_items.push(PageItem::Heading(text.clone(), start));
                 cur_h += hh + para_gap;
                 if !*uncounted {
                     cur_chars += count_counted_chars(text, lang);

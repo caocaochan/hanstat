@@ -796,7 +796,10 @@ pub struct YeduApp {
     pub popup_lookup_rev: [u64; 3],
     /// Incremented whenever visible rows inside level `0..3` change (collapse, fold, show-more).
     pub popup_layout_rev: [u64; 3],
-    pub popup_hovered: bool,
+    /// One bit per popup level the pointer is over. A bitmask, not a bool: gpui
+    /// reports the child's hover-in before the parent's hover-out (bubble order),
+    /// so a single flag ended up false while the pointer was on a nested popup.
+    pub popup_hover_levels: u8,
     pub popup_last_text_pos: Option<gpui::Point<gpui::Pixels>>,
     pub popup_auto_hide_seq: u64,
     pub popup_auto_hide_armed: bool,
@@ -1971,7 +1974,7 @@ impl YeduApp {
             popup_child_lookup_latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             popup_lookup_rev: [0; 3],
             popup_layout_rev: [0; 3],
-            popup_hovered: false,
+            popup_hover_levels: 0,
             popup_last_text_pos: None,
             popup_auto_hide_seq: 0,
             popup_auto_hide_armed: false,
@@ -5669,7 +5672,9 @@ impl YeduApp {
                 let mut gained = 0u64;
                 for blk in &chapter.blocks[hw..block_end] {
                     match blk {
-                        crate::store::ChapterBlock::Heading { text, uncounted } if !*uncounted => {
+                        crate::store::ChapterBlock::Heading {
+                            text, uncounted, ..
+                        } if !*uncounted => {
                             gained += crate::reader_state::count_counted_chars(text, open.lang);
                         }
                         crate::store::ChapterBlock::Paragraph {
@@ -6327,7 +6332,7 @@ impl YeduApp {
         self.popup_children.clear();
         self.popup_open_folds.clear();
         self.popup_show_all_groups = false;
-        self.popup_hovered = false;
+        self.popup_hover_levels = 0;
         self.popup_auto_hide_armed = false;
         self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
         self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
@@ -6356,16 +6361,52 @@ impl YeduApp {
         }
     }
 
-    /// Track pointer enter/leave on the popup dictionary overlay for auto-hide.
-    pub fn set_popup_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.popup_hovered = hovered;
+    /// Whether the pointer is over any open popup level. Bits of levels that have
+    /// closed since are ignored.
+    pub fn popup_hovered(&self) -> bool {
+        if self.active_lookup.is_none() {
+            return false;
+        }
+        let open = 1 + self.popup_children.len().min(2);
+        self.popup_hover_levels & ((1u8 << open) - 1) != 0
+    }
+
+    /// Track pointer enter/leave on popup `level` for auto-hide and scanning.
+    pub fn set_popup_hovered(&mut self, level: usize, hovered: bool, cx: &mut Context<Self>) {
+        let bit = 1u8 << level.min(7);
         if hovered {
+            self.popup_hover_levels |= bit;
+        } else {
+            self.popup_hover_levels &= !bit;
+        }
+        if self.popup_hovered() {
             if self.popup_auto_hide_armed {
                 self.popup_auto_hide_armed = false;
                 self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
             }
+            // A word passed over on the way into the popup must not replace it
+            // once the scan delay runs out.
+            self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
         } else if self.dict_engine.config.auto_hide && self.active_lookup.is_some() {
             self.schedule_popup_auto_hide(None, cx);
+        }
+    }
+
+    /// Window-wide pointer move in the Reader, whatever is under the pointer
+    /// (text, popup, a menu, a panel or the title bar). Element `on_mouse_move`
+    /// handlers fire only while their own hitbox is hovered, so occluding
+    /// overlays used to keep both of these from ever happening.
+    pub fn reader_pointer_moved(&mut self, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        if self.popup_resize_drag.is_some() || self.vn_art.dragging() {
+            return;
+        }
+        if self.popup_last_text_pos == Some(pos) {
+            return;
+        }
+        // Off text: a pending "No key" scan only fires if the pointer rested on it.
+        self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
+        if self.dict_engine.config.auto_hide && self.active_lookup.is_some() {
+            self.schedule_popup_auto_hide(Some(pos), cx);
         }
     }
 
@@ -6377,7 +6418,7 @@ impl YeduApp {
     ) {
         if !self.dict_engine.config.auto_hide
             || self.active_lookup.is_none()
-            || self.popup_hovered
+            || self.popup_hovered()
             || self.popup_resize_drag.is_some()
         {
             return;
@@ -6404,7 +6445,7 @@ impl YeduApp {
                 if app.popup_auto_hide_seq == seq
                     && app.popup_auto_hide_armed
                     && app.dict_engine.config.auto_hide
-                    && !app.popup_hovered
+                    && !app.popup_hovered()
                     && app.popup_resize_drag.is_none()
                     && app.active_lookup.is_some()
                 {
@@ -6452,7 +6493,10 @@ impl YeduApp {
                     .timer(Duration::from_millis(delay_ms))
                     .await;
                 let _ = this.update(cx, |app, cx| {
-                    if app.popup_scan_seq == seq && app.route == Route::Reader {
+                    if app.popup_scan_seq == seq
+                        && app.route == Route::Reader
+                        && !app.popup_hovered()
+                    {
                         app.trigger_reader_hover_lookup(
                             chapter_idx,
                             para_idx,
@@ -11330,7 +11374,9 @@ impl YeduApp {
             let mut rem = 0u64;
             for blk in chapter.blocks.get(hw..).unwrap_or(&[]) {
                 match blk {
-                    crate::store::ChapterBlock::Heading { text, uncounted } if !*uncounted => {
+                    crate::store::ChapterBlock::Heading {
+                        text, uncounted, ..
+                    } if !*uncounted => {
                         rem += crate::reader_state::count_counted_chars(text, chapter_lang);
                     }
                     crate::store::ChapterBlock::Paragraph {
@@ -11492,9 +11538,9 @@ impl YeduApp {
                     let mut rem = 0u64;
                     for blk in ch.blocks.get(hw..).unwrap_or(&[]) {
                         match blk {
-                            crate::store::ChapterBlock::Heading { text, uncounted }
-                                if !*uncounted =>
-                            {
+                            crate::store::ChapterBlock::Heading {
+                                text, uncounted, ..
+                            } if !*uncounted => {
                                 rem += crate::reader_state::count_counted_chars(text, b.lang);
                             }
                             crate::store::ChapterBlock::Paragraph {

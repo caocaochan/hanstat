@@ -603,18 +603,24 @@ fn cached_vertical_columns(
                 to_page_start(&mut all_columns);
             }
             match blk {
-                ChapterBlock::Heading { text, .. } => {
+                ChapterBlock::Heading { text, start_em, .. } => {
                     let text = text.trim();
                     if text.is_empty() {
                         continue;
                     }
-                    // A blank column around it, three cells down (中見出し).
+                    // A blank column around it, three cells down (中見出し),
+                    // or as far as the book indents it (［＃５字下げ］).
+                    let down = if lang.is_ja() && *start_em > 0.0 {
+                        (start_em.round() as usize).min(col_chars / 2)
+                    } else {
+                        3
+                    };
                     if !all_columns.len().is_multiple_of(per_page) {
                         all_columns.push(Vec::new());
                     }
                     let chars: Vec<char> = text.chars().filter(|c| *c != '\n').collect();
-                    for range in split_vertical_ranges(&chars, col_chars.saturating_sub(3)) {
-                        let mut col = vec![blank(VERT_HEADING); 3];
+                    for range in split_vertical_ranges(&chars, col_chars.saturating_sub(down)) {
+                        let mut col = vec![blank(VERT_HEADING); down];
                         col.extend(
                             chars[range]
                                 .iter()
@@ -1125,16 +1131,8 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 }
                 return;
             }
+            // Auto-hide and scan cancelling live in the window-wide listener below.
             let Some(drag) = this.popup_resize_drag else {
-                if this.dict_engine.config.auto_hide && this.active_lookup.is_some() {
-                    this.schedule_popup_auto_hide(Some(ev.position), cx);
-                }
-                if this.dict_engine.config.lookup_key == crate::dict_popup::LookupModifier::None
-                    && this.dict_engine.config.scan_delay_ms > 0
-                    && this.popup_last_text_pos != Some(ev.position)
-                {
-                    this.popup_scan_seq = this.popup_scan_seq.wrapping_add(1);
-                }
                 return;
             };
             if ev.pressed_button != Some(MouseButton::Left) {
@@ -1188,6 +1186,25 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 }
             }),
         )
+        // Painted first, so its bubble-phase listener runs after the text's own
+        // handlers have recorded whether the pointer is on text.
+        .child({
+            let ent = cx.entity();
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, _, window: &mut Window, _| {
+                    let ent = ent.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase != gpui::DispatchPhase::Bubble {
+                            return;
+                        }
+                        ent.update(cx, |this, cx| this.reader_pointer_moved(ev.position, cx));
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        })
         .child(top_bar)
         .when_some(app.tts.last_error(), |d, err| {
             d.child(
@@ -1226,6 +1243,12 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         })
         .child(stage)
         .child(footer);
+
+    // Below every panel, menu and card: the popup belongs to the page text and
+    // must not cover the right-click menu or the panels opened over the page.
+    if app.active_lookup.is_some() {
+        root = root.child(app.dict_popup_view.clone());
+    }
 
     if app.reader_contents_open {
         root = root.child(render_contents_drawer(
@@ -1287,10 +1310,6 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             &app_th,
             cx,
         ));
-    }
-
-    if app.active_lookup.is_some() {
-        root = root.child(app.dict_popup_view.clone());
     }
 
     root
@@ -2359,7 +2378,8 @@ fn render_stage(
                 .text_color(rth.text())
                 .child(title.clone())
                 .into_any_element(),
-            PageItem::Heading(text) => div()
+            PageItem::Heading(text, start) => div()
+                .pl(px(*start))
                 .pt(px(6.0))
                 .pb(px(2.0))
                 .font_family(reader_font.clone())
@@ -2624,7 +2644,8 @@ fn render_stage(
                 } else if ix <= block_count {
                     let blk = &chapters_arc[ch_idx].blocks[ix - 1];
                     match blk {
-                        crate::store::ChapterBlock::Heading { text, .. } => div()
+                        crate::store::ChapterBlock::Heading { text, start_em, .. } => div()
+                            .when(scroll_lang.is_ja(), |d| d.pl(px(start_em * font_size)))
                             .pt(px(6.0))
                             .pb(px(2.0 + para_gap))
                             .font_family(reader_font_c.clone())
@@ -5156,6 +5177,19 @@ fn place_ruby(runs: &[RubyRun], lo: f32, hi: f32) -> Vec<Vec<f32>> {
 }
 
 impl ReaderParagraph {
+    /// Ruby bases of more than one character: kept on one line.
+    fn ruby_keep(&self) -> Vec<std::ops::Range<usize>> {
+        self.ruby
+            .iter()
+            .filter(|r| {
+                self.text
+                    .get(r.bytes.clone())
+                    .is_some_and(|b| b.chars().nth(1).is_some())
+            })
+            .map(|r| r.bytes.clone())
+            .collect()
+    }
+
     /// `bounds` less the book's inline margins.
     fn inner(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         let w = (bounds.size.width - px(self.margin_start + self.margin_end)).max(px(80.0));
@@ -5208,6 +5242,7 @@ impl Element for ReaderParagraph {
         let indent = self.first_line_indent;
         let opts = self.typo_opts;
         let margins = self.margin_start + self.margin_end;
+        let keep = self.ruby_keep();
 
         let mut style = Style::default();
         style.size.width = gpui::relative(1.0).into();
@@ -5238,6 +5273,7 @@ impl Element for ReaderParagraph {
                     f32::from(wrap_w),
                     indent,
                     opts,
+                    &keep,
                     window,
                     cx,
                 );
@@ -5269,6 +5305,7 @@ impl Element for ReaderParagraph {
             wrap_w,
             self.first_line_indent,
             self.typo_opts,
+            &self.ruby_keep(),
             window,
             cx,
         );
@@ -10016,6 +10053,25 @@ fn resolve_tone_color(tone: u8, cfg: &crate::dict_popup::PopupConfig, app_th: &Y
     app_th.tone_color(tone)
 }
 
+fn resolve_pitch_color(
+    accent: hanstat_reading_core::ja::Accent,
+    cfg: &crate::dict_popup::PopupConfig,
+    app_th: &YeduTheme,
+) -> Hsla {
+    use hanstat_reading_core::ja::Accent;
+    if let Some(custom) = cfg.custom_pitch_colors {
+        let i = match accent {
+            Accent::Heiban => 0,
+            Accent::Atamadaka => 1,
+            Accent::Nakadaka => 2,
+            Accent::Odaka => 3,
+        };
+        let [r, g, b] = custom[i];
+        return hex(((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
+    }
+    app_th.pitch_color(accent)
+}
+
 fn render_popup_row(
     app: &YeduApp,
     lookup: &ActiveLookup,
@@ -10064,15 +10120,65 @@ fn render_popup_row(
                 .text_size(px(pctx.read_fs))
                 .font_weight(FontWeight::SEMIBOLD);
 
-            // Tone colours are for pinyin; a Japanese reading is plain kana.
+            // Tone colours are for pinyin; a Japanese reading is plain kana,
+            // with its pitch accent when a pitch dictionary has the word.
             let tones_apply = !lang_for_word.is_ja();
-            for (syl, tone) in &g.reading_tones {
-                let col = if pop_cfg.tone_colors && tones_apply {
-                    resolve_tone_color(*tone, pop_cfg, app_th)
-                } else {
-                    rth.subtle()
+            let pitch_reading: String = if lang_for_word.is_ja() && !g.pitch.is_empty() {
+                let r: String = g.reading_tones.iter().map(|(s, _)| s.as_str()).collect();
+                if r.is_empty() { g.headword.clone() } else { r }
+            } else {
+                String::new()
+            };
+            let morae = hanstat_reading_core::ja::morae(&pitch_reading);
+            let accent = g
+                .pitch
+                .first()
+                .map(|&p| hanstat_reading_core::ja::Accent::of(p, morae.len()));
+            let accent_color = accent.map(|a| resolve_pitch_color(a, pop_cfg, app_th));
+            if let (Some(&downstep), false) = (g.pitch.first(), morae.is_empty()) {
+                let heights = hanstat_reading_core::ja::pitch_heights(downstep, morae.len());
+                let col = match accent_color {
+                    Some(c) if pop_cfg.pitch_colors => c,
+                    _ => rth.subtle(),
                 };
-                reading_row = reading_row.child(div().text_color(col).child(syl.clone()));
+                let line = rth.subtle();
+                let mut kana = div().flex().items_baseline();
+                for (i, m) in morae.iter().enumerate() {
+                    let mut el = div().text_color(col).child(m.to_string());
+                    if pop_cfg.pitch_line {
+                        el = el.border_color(line).pt(px(1.0));
+                        if heights[i] {
+                            el = el.border_t_1();
+                        }
+                        if downstep as usize == i + 1 {
+                            el = el.border_r_1();
+                        }
+                    }
+                    kana = kana.child(el);
+                }
+                reading_row = reading_row.child(kana).child(
+                    div()
+                        .text_color(rth.subtle())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(pctx.read_fs * 0.85))
+                        .child(format!(
+                            "[{}]",
+                            g.pitch
+                                .iter()
+                                .map(|p| p.to_string())
+                                .collect::<Vec<_>>()
+                                .join("·")
+                        )),
+                );
+            } else {
+                for (syl, tone) in &g.reading_tones {
+                    let col = if pop_cfg.tone_colors && tones_apply {
+                        resolve_tone_color(*tone, pop_cfg, app_th)
+                    } else {
+                        rth.subtle()
+                    };
+                    reading_row = reading_row.child(div().text_color(col).child(syl.clone()));
+                }
             }
             if !g.pron.is_empty() {
                 reading_row = reading_row.child(
@@ -10107,7 +10213,10 @@ fn render_popup_row(
                     div()
                         .text_size(px(pctx.head_fs))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rth.text())
+                        .text_color(match accent_color {
+                            Some(c) if pop_cfg.pitch_colors_word => c,
+                            _ => rth.text(),
+                        })
                         .child(g.headword.clone())
                 };
 
@@ -11125,7 +11234,7 @@ fn render_lookup_popup(
         .on_hover(move |hovered, _, cx| {
             let h = *hovered;
             app_hover.update(cx, |this, cx| {
-                this.set_popup_hovered(h, cx);
+                this.set_popup_hovered(level, h, cx);
             });
         })
         .absolute()
@@ -11960,6 +12069,7 @@ mod ruby_tests {
                 ChapterBlock::Heading {
                     text: "一".into(),
                     uncounted: false,
+                    start_em: 0.0,
                 },
                 para(0),
                 para(1),

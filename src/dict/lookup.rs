@@ -85,6 +85,9 @@ pub struct Group {
     pub trace: Vec<&'static str>,
     /// Korean: its pronunciations, from the pronunciation dictionaries.
     pub pron: Vec<String>,
+    /// Japanese: its pitch accents, downstep positions (0: 平板), from the
+    /// first pitch dictionary that has the word and reading.
+    pub pitch: Vec<u8>,
     pub freqs: Vec<FreqBadge>,
     pub parts: Vec<Part>,
     /// The headword's other written forms its glossaries opened with
@@ -181,6 +184,7 @@ impl Group {
             folded: false,
             trace: Vec::new(),
             pron: Vec::new(),
+            pitch: Vec::new(),
             freqs: Vec::new(),
             parts: Vec::new(),
             forms: Vec::new(),
@@ -278,6 +282,8 @@ pub struct DictInfo {
     pub lang: Lang,
     /// A pronunciation dictionary ([`super::format::Meta::pron`]).
     pub pron: bool,
+    /// A pitch-accent dictionary ([`super::format::Meta::pitch`]).
+    pub pitch: bool,
     pub dir: std::path::PathBuf,
     /// Its entries start collapsed in the popup (the user's choice).
     pub collapsed: bool,
@@ -332,6 +338,7 @@ impl Engine {
                         korean: s.lang == Lang::Ko,
                         lang: s.lang,
                         pron: s.meta.has_pron(),
+                        pitch: s.meta.has_pitch(),
                         dir: s.dir.clone(),
                         collapsed: entry.collapsed,
                     });
@@ -735,6 +742,7 @@ impl Engine {
                     folded: is_fold,
                     trace: Vec::new(),
                     pron: Vec::new(),
+                    pitch: Vec::new(),
                     freqs: Vec::new(),
                     parts: Vec::new(),
                     forms: Vec::new(),
@@ -956,6 +964,7 @@ impl Engine {
                     folded: false,
                     trace,
                     pron: Vec::new(),
+                    pitch: Vec::new(),
                     freqs: Vec::new(),
                     parts: Vec::new(),
                     forms: Vec::new(),
@@ -1089,6 +1098,7 @@ impl Engine {
                     folded: false,
                     trace: h.trace.clone(),
                     pron: Vec::new(),
+                    pitch: Vec::new(),
                     freqs: Vec::new(),
                     parts: Vec::new(),
                     forms: Vec::new(),
@@ -1194,6 +1204,7 @@ impl Engine {
         for i in order {
             let mut g = taken[i].take().unwrap();
             g.freqs = self.freqs_in(Lang::Ja, &g.headword, &g.reading);
+            g.pitch = self.pitch(&g.headword, &g.reading);
             g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
             g.forms = forms_of(&g.parts, &g.headword);
             out.push(g);
@@ -1277,6 +1288,43 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// A Japanese word's pitch accents (downstep positions), from the first
+    /// pitch dictionary in list order that has it with this reading. Kana
+    /// script is folded (ヒト and ひと read alike).
+    pub fn pitch(&self, headword: &str, reading: &str) -> Vec<u8> {
+        let key = xxh64::key(headword);
+        let want = ja::to_hiragana(if reading.is_empty() {
+            headword
+        } else {
+            reading
+        });
+        for s in self
+            .stores
+            .iter()
+            .filter(|s| s.lang == Lang::Ja && s.meta.has_pitch())
+        {
+            for f in s.freq(headword, key) {
+                let read = if f.reading.is_empty() {
+                    headword
+                } else {
+                    &f.reading
+                };
+                if ja::to_hiragana(read) != want {
+                    continue;
+                }
+                let out: Vec<u8> = f
+                    .display
+                    .split(',')
+                    .filter_map(|p| p.trim().parse().ok())
+                    .collect();
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+        Vec::new()
     }
 
     fn freq_in(

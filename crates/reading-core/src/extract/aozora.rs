@@ -151,7 +151,10 @@ enum Class {
 
 fn class(c: char) -> Class {
     match c {
-        '々' | '〆' | '〇' | 'ヶ' | '仝' | '〻' => Class::Kanji,
+        // ※ stands for a gaiji the note gives no code point for
+        // (`※［＃「てへん＋丑」、第4水準2-12-93］《ね》`): it takes ruby like
+        // the kanji it stands for.
+        '々' | '〆' | '〇' | 'ヶ' | '仝' | '〻' | '※' => Class::Kanji,
         c if crate::chars::is_han(c) => Class::Kanji,
         '\u{3041}'..='\u{309F}' => Class::Hiragana,
         '\u{30A0}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => Class::Katakana,
@@ -548,8 +551,12 @@ impl Block {
             _ => "p",
         };
         let mut style = String::new();
+        // 字下げ and 字上げ count characters of the body text: a heading,
+        // whose em is larger, gets them from a div around it, as Aozora
+        // Bunko's own XHTML does.
+        let mut margins = String::new();
         if self.indent > 0 {
-            style.push_str(&format!("margin-inline-start: {}em; ", self.indent));
+            margins.push_str(&format!("margin-inline-start: {}em; ", self.indent));
         }
         if self.first != 0 {
             style.push_str(&format!("text-indent: {}em; ", self.first));
@@ -557,8 +564,12 @@ impl Block {
         if let Some(n) = self.end {
             style.push_str("text-align: end; ");
             if n > 0 {
-                style.push_str(&format!("margin-inline-end: {n}em; "));
+                margins.push_str(&format!("margin-inline-end: {n}em; "));
             }
+        }
+        let wrap = tag != "p" && !margins.is_empty();
+        if !wrap {
+            style.push_str(&margins);
         }
         if self.break_before {
             style.push_str("break-before: page; ");
@@ -578,6 +589,11 @@ impl Block {
             style.push_str(&format!("font-size: {pct}%; "));
         }
         let mut out = String::with_capacity(self.atoms.len() * 4 + 40);
+        if wrap {
+            out.push_str("<div style=\"");
+            out.push_str(margins.trim_end());
+            out.push_str("\">");
+        }
         out.push('<');
         out.push_str(tag);
         if uncounted {
@@ -629,6 +645,9 @@ impl Block {
         out.push_str("</");
         out.push_str(tag);
         out.push('>');
+        if wrap {
+            out.push_str("</div>");
+        }
         out
     }
 }
@@ -716,11 +735,25 @@ mod tests {
         assert_eq!(h.indent, 3);
         assert!(
             h.xhtml(false)
-                .starts_with("<h3 style=\"margin-inline-start: 3em;\">")
+                .starts_with("<div style=\"margin-inline-start: 3em;\"><h3>")
         );
         // Range marks.
         let b = one("［＃太字］強く［＃太字終わり］弱く");
         assert!(b.atoms[0].marks.bold && !b.atoms[2].marks.bold);
+    }
+
+    #[test]
+    fn ruby_on_a_gaiji_without_code_point() {
+        let doc = parse("題\n\n　老婆を※［＃「てへん＋丑」、第4水準2-12-93］《ね》じ倒した。\n");
+        let b = doc.blocks.last().unwrap();
+        assert!(
+            b.atoms
+                .iter()
+                .any(|a| a.text == "※" && a.ruby.as_deref() == Some("ね")),
+            "{:?}",
+            b.atoms
+        );
+        assert_eq!(b.plain(), "　老婆を※じ倒した。");
     }
 
     #[test]

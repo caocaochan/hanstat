@@ -503,7 +503,9 @@ pub fn build_vn_slides(chapter: &ChapterView, lang: Lang, settings: &VnSettings)
                         scene_image: scene_image.clone(),
                     });
                 }
-                ChapterBlock::Heading { text, uncounted } => {
+                ChapterBlock::Heading {
+                    text, uncounted, ..
+                } => {
                     let trimmed = text.trim();
                     if trimmed.is_empty() {
                         continue;

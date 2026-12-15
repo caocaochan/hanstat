@@ -217,6 +217,14 @@ pub struct PopupConfig {
     pub tone_colors: bool,
     pub tone_colors_word: bool,
     pub custom_tone_colors: Option<[[u8; 3]; 4]>,
+    /// Japanese: draw the pitch-accent downstep line over the reading, from
+    /// installed pitch dictionaries.
+    pub pitch_line: bool,
+    /// Japanese: colour the reading, and the headword, by accent pattern
+    /// (平板, 頭高, 中高, 尾高). Off by default (user request 2026-12-15).
+    pub pitch_colors: bool,
+    pub pitch_colors_word: bool,
+    pub custom_pitch_colors: Option<[[u8; 3]; 4]>,
     pub show_lookups: bool,
     pub show_counts: bool,
     /// HSK / TOCFL / NIKL level pills under the headword.
@@ -246,6 +254,10 @@ impl Default for PopupConfig {
             tone_colors: true,
             tone_colors_word: false,
             custom_tone_colors: None,
+            pitch_line: true,
+            pitch_colors: false,
+            pitch_colors_word: false,
+            custom_pitch_colors: None,
             show_lookups: true,
             show_counts: true,
             show_levels: true,
@@ -425,6 +437,8 @@ pub struct PopupGroup {
     pub forms: Vec<String>,
     /// Korean standard pronunciations from pronunciation dictionaries.
     pub pron: Vec<String>,
+    /// Japanese pitch accents (downstep positions) from pitch dictionaries.
+    pub pitch: Vec<u8>,
     /// Korean deinflection trace (e.g. `-아/어요`, `-았/었-`).
     pub trace: Vec<String>,
     pub reading_tones: Vec<(String, u8)>,
@@ -1097,6 +1111,7 @@ fn lookup_slice_locked(
                 unlisted: true,
                 forms: Vec::new(),
                 pron: Vec::new(),
+                pitch: Vec::new(),
                 trace: Vec::new(),
                 reading_tones: Vec::new(),
                 freqs_full: Vec::new(),
@@ -1209,6 +1224,14 @@ pub const ANKI_MARKERS: &[(&str, &str)] = &[
     ),
     ("{reading}", "Pinyin for Chinese, reading or IPA for Korean"),
     ("{ipa}", "IPA pronunciation from pronunciation dictionaries"),
+    (
+        "{pitch-accent-positions}",
+        "Japanese: where the pitch falls, from pitch dictionaries (0 平板)",
+    ),
+    (
+        "{pitch-accent-categories}",
+        "Japanese: the accent pattern (heiban, atamadaka, nakadaka, odaka)",
+    ),
     ("{main-definition}", "The first dictionary's definitions"),
     ("{glossary}", "Every dictionary's definitions"),
     (
@@ -1282,6 +1305,8 @@ pub fn default_anki_field_template(field: &str, first: bool) -> &'static str {
         }
         "reading" | "pinyin" | "wordreading" => "{reading}",
         "ipa" | "pronunciation" => "{ipa}",
+        "pitch" | "pitchaccent" | "accent" | "pitchposition" => "{pitch-accent-positions}",
+        "pitchpattern" | "pitchcategory" | "accentpattern" => "{pitch-accent-categories}",
         "definition" | "meaning" | "meanings" | "english" | "back" | "gloss" => "{main-definition}",
         "definitions" | "glossaries" => "{glossary}",
         "example" | "examplesentence" | "context" => {
@@ -1523,6 +1548,8 @@ pub struct AnkiCardData {
     pub book_word: String,
     pub reading: String,
     pub pron: Vec<String>,
+    /// Japanese pitch accents (downstep positions).
+    pub pitch: Vec<u8>,
     pub unlisted: bool,
     pub korean: bool,
     pub scripts_simp: Option<String>,
@@ -1577,6 +1604,7 @@ impl AnkiCardData {
             book_word: g.book_word.clone(),
             reading,
             pron: g.pron.clone(),
+            pitch: g.pitch.clone(),
             unlisted: g.unlisted,
             korean,
             scripts_simp: g.scripts_simp.clone(),
@@ -1753,6 +1781,28 @@ fn resolve_anki_marker(name: &str, data: &AnkiCardData, audio: &AnkiCardAudio) -
             }
         }
         "ipa" | "pronunciation" => escape_anki_html(&data.pron.join(" · ")),
+        "pitch-accent-positions" => data
+            .pitch
+            .iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        "pitch-accent-categories" => {
+            let reading = if data.reading.is_empty() {
+                headword
+            } else {
+                data.reading.as_str()
+            };
+            let n = hanstat_reading_core::ja::morae(reading).len();
+            let mut names: Vec<&str> = Vec::new();
+            for &p in &data.pitch {
+                let name = hanstat_reading_core::ja::Accent::of(p, n).name();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names.join(", ")
+        }
         "glossary" => format_anki_glossary(data, false),
         "glossary-first" | "main-definition" => format_anki_glossary(data, true),
         "glossary-brief" => {
@@ -2597,6 +2647,7 @@ fn build_popup_group(
         unlisted: g.is_unlisted(),
         forms,
         pron: g.pron.clone(),
+        pitch: g.pitch.clone(),
         trace: g.trace.iter().map(|&s| s.to_owned()).collect(),
         reading_tones,
         freqs_full,
@@ -3060,6 +3111,7 @@ mod lookup_key_close_tests {
             book_word: "發現".into(),
             reading: "fā xiàn".into(),
             pron: vec!["fa˥ ɕjɛn˥˩".into()],
+            pitch: Vec::new(),
             unlisted: false,
             korean: false,
             scripts_simp: Some("发现".into()),
@@ -3205,6 +3257,7 @@ mod lookup_key_close_tests {
             book_word: "먹었어요".into(),
             reading: "먹다".into(),
             pron: vec!["mʌk̚t͈a".into()],
+            pitch: Vec::new(),
             korean: true,
             ..Default::default()
         };
@@ -3214,5 +3267,34 @@ mod lookup_key_close_tests {
         );
         assert_eq!(expand_template_for_card("{reading}", &ko, &audio), "mʌk̚t͈a");
         assert_eq!(expand_template_for_card("{ipa}", &ko, &audio), "mʌk̚t͈a");
+    }
+
+    #[test]
+    fn anki_pitch_accent_markers() {
+        let data = AnkiCardData {
+            headword: "橋".into(),
+            reading: "はし".into(),
+            pitch: vec![2, 0],
+            ..Default::default()
+        };
+        let audio = AnkiCardAudio::default();
+        assert_eq!(
+            expand_template_for_card("{pitch-accent-positions}", &data, &audio),
+            "2, 0"
+        );
+        assert_eq!(
+            expand_template_for_card("{pitch-accent-categories}", &data, &audio),
+            "odaka, heiban"
+        );
+        let kyou = AnkiCardData {
+            headword: "今日".into(),
+            reading: "きょう".into(),
+            pitch: vec![1],
+            ..Default::default()
+        };
+        assert_eq!(
+            expand_template_for_card("{pitch-accent-categories}", &kyou, &audio),
+            "atamadaka"
+        );
     }
 }

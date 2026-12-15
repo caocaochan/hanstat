@@ -255,6 +255,7 @@ struct ParaCacheKey {
     wrap_w_10: u32,
     indent_10: i32,
     opts_bits: u8,
+    keep_hash: u64,
 }
 
 const PARA_CACHE_CAP: usize = 1024;
@@ -317,6 +318,7 @@ pub fn typeset_paragraph_cached(
     wrap_width: f32,
     first_line_indent: f32,
     opts: TypographyOpts,
+    keep: &[Range<usize>],
     window: &mut Window,
     cx: &App,
 ) -> Arc<TypesetParagraph> {
@@ -330,6 +332,11 @@ pub fn typeset_paragraph_cached(
         wrap_w_10: (wrap_width * 10.0).round() as u32,
         indent_10: (first_line_indent * 10.0).round() as i32,
         opts_bits: opts.bits(),
+        keep_hash: {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            keep.hash(&mut h);
+            h.finish()
+        },
     };
 
     if let Some(hit) = PARA_CACHE.with(|c| c.borrow_mut().get(&key)) {
@@ -344,6 +351,7 @@ pub fn typeset_paragraph_cached(
         wrap_width,
         first_line_indent,
         opts,
+        keep,
         window,
         cx,
     ));
@@ -374,6 +382,7 @@ fn typeset_paragraph(
     wrap_width: f32,
     first_line_indent: f32,
     opts: TypographyOpts,
+    keep: &[Range<usize>],
     window: &mut Window,
     cx: &App,
 ) -> TypesetParagraph {
@@ -520,9 +529,29 @@ fn typeset_paragraph(
     let korean_mode = opts.korean.then_some(opts.ko_syllables);
     let justify =
         opts.justify && !opts.end_aligned && (opts.korean || atoms.iter().any(|a| cjk(a.ch)));
-    let can_break = |a: &Atom, b: &Atom| match korean_mode {
-        Some(syllables) => ko_break_ok(a, b, syllables),
-        None => break_ok(a, b),
+    // `keep`: byte ranges never broken inside (a group ruby's base, JLREQ
+    // 3.3.4: 頭文字《かしらもじ》 stays on one line), unless longer than half
+    // the line (3.3.6 lets a long one split), as in vertical columns.
+    let half = wrap_width.max(fp * 4.0) / 2.0;
+    let keep: Vec<Range<usize>> = keep
+        .iter()
+        .filter(|r| {
+            let w: f32 = atoms
+                .iter()
+                .filter(|a| r.start <= a.byte_range.start && a.byte_range.start < r.end)
+                .map(|a| a.w)
+                .sum();
+            w <= half
+        })
+        .cloned()
+        .collect();
+    let can_break = |a: &Atom, b: &Atom| {
+        let at = b.byte_range.start;
+        !keep.iter().any(|r| r.start < at && at < r.end)
+            && match korean_mode {
+                Some(syllables) => ko_break_ok(a, b, syllables),
+                None => break_ok(a, b),
+            }
     };
 
     let plan = plan_lines(

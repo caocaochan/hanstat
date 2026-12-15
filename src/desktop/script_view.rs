@@ -537,6 +537,7 @@ mod tests {
             blocks: std::iter::once(ChapterBlock::Heading {
                 text: heading.to_owned(),
                 uncounted: false,
+                start_em: 0.0,
             })
             .chain((0..paragraphs.len()).map(|i| ChapterBlock::Paragraph {
                 para_idx: i,

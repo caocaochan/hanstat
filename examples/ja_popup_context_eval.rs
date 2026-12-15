@@ -19,6 +19,8 @@ struct Tally {
     n: u64,
     plain: u64,
     hinted: u64,
+    /// Of `hinted`, words a pitch dictionary has an accent for.
+    pitch: u64,
 }
 
 fn main() {
@@ -70,7 +72,11 @@ fn main() {
                                 || (*f == g.reading
                                     && f.chars().all(hanstat_reading_core::chars::is_kana))
                         });
-                    Some((right, format!("{}[{}]{}", g.headword, g.reading, g.matched)))
+                    Some((
+                        right,
+                        format!("{}[{}]{}", g.headword, g.reading, g.matched),
+                        !g.pitch.is_empty(),
+                    ))
                 };
                 // Only words a dictionary has (not unknown names).
                 let r = e.lookup_ja_hinted(&slice, &h, 32, true);
@@ -94,6 +100,7 @@ fn main() {
                 );
                 t.plain += p_ok as u64;
                 t.hinted += h_ok as u64;
+                t.pitch += (h_ok && hinted.as_ref().is_some_and(|x| x.2)) as u64;
                 let word: String = slice.chars().take(h.len).collect();
                 if p_ok && !h_ok && worse.len() < 30 {
                     worse.push(format!(
@@ -122,10 +129,11 @@ fn main() {
     }
     for (k, t) in &tally {
         println!(
-            "{k}: {} words; right word first without the analysis {:.2}%, with it {:.2}%",
+            "{k}: {} words; right word first without the analysis {:.2}%, with it {:.2}%; of those, with a pitch accent {:.2}%",
             t.n,
             100.0 * t.plain as f64 / t.n as f64,
-            100.0 * t.hinted as f64 / t.n as f64
+            100.0 * t.hinted as f64 / t.n as f64,
+            100.0 * t.pitch as f64 / t.hinted.max(1) as f64
         );
     }
     println!("made worse by the analysis (first {}):", worse.len());

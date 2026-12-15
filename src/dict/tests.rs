@@ -5,6 +5,7 @@ use super::import::tests::{make_zip, temp_dir};
 use super::import::{Progress, import};
 use super::lookup::Engine;
 use super::manage;
+use hanstat_reading_core::lang::Lang;
 use std::sync::atomic::AtomicBool;
 
 fn term(expr: &str, reading: &str, gloss: &str) -> String {
@@ -821,4 +822,68 @@ fn merged_readings_prefer_explicit_separators_and_match_freqs() {
     let r2 = e.lookup("方案");
     assert_eq!(r2.groups.len(), 1);
     assert_eq!(r2.groups[0].reading, "fāng'àn");
+}
+
+/// A Japanese term dictionary and a pitch-accent dictionary (Yomitan's
+/// `pitch` mode, number and H/L pattern positions): the pitch list is not a
+/// frequency list, and each group gets the pitch of its own reading.
+#[test]
+fn japanese_pitch_accent_dictionary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("dicts");
+    let terms = tmp.path().join("ja.zip");
+    let bank = format!(
+        "[{},{},{}]",
+        term("箸", "はし", r#"["chopsticks"]"#),
+        term("橋", "はし", r#"["bridge"]"#),
+        term("学校", "がっこう", r#"["school"]"#),
+    );
+    make_zip(
+        &terms,
+        &[
+            (
+                "index.json",
+                br#"{"title":"JA","revision":"1","format":3,"sourceLanguage":"ja"}"#,
+            ),
+            ("term_bank_1.json", bank.as_bytes()),
+        ],
+    );
+    let pitch = tmp.path().join("pitch.zip");
+    let meta = r#"[
+        ["箸","pitch",{"reading":"はし","pitches":[{"position":1}]}],
+        ["橋","pitch",{"reading":"はし","pitches":[{"position":"LHL"},{"position":0}]}],
+        ["学校","pitch",{"reading":"ガッコウ","pitches":[{"position":0}]}],
+        ["学校","pitch",{"reading":"まなびや","pitches":[{"position":3}]}]
+    ]"#;
+    make_zip(
+        &pitch,
+        &[
+            (
+                "index.json",
+                br#"{"title":"Pitch","revision":"1","format":3}"#,
+            ),
+            ("term_meta_bank_1.json", meta.as_bytes()),
+        ],
+    );
+    let m = import_as(&root, &terms, "ja");
+    assert!(m.has_terms());
+    let m = import_as(&root, &pitch, "pitch");
+    assert!(m.has_pitch() && !m.has_freq() && !m.has_pron(), "{m:?}");
+    save_manifest(&root, &["ja", "pitch"]);
+
+    let (mut e, errors) = Engine::load(&root, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(e.dicts.iter().any(|d| d.pitch && d.lang == Lang::Ja));
+    e.set_book_lang(Lang::Ja);
+
+    let r = e.lookup("箸");
+    assert_eq!(r.groups[0].pitch, [1]);
+    assert!(r.groups[0].freqs.is_empty());
+    let r = e.lookup("橋");
+    assert_eq!(r.groups[0].pitch, [2, 0]);
+    // Katakana in the pitch list, hiragana in the dictionary; the other
+    // reading's accent is not taken.
+    let r = e.lookup("学校");
+    assert_eq!(r.groups[0].pitch, [0]);
+    assert_eq!(e.pitch("学校", "まなびや"), [3]);
 }

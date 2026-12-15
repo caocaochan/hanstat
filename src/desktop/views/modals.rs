@@ -3060,6 +3060,85 @@ fn render_settings_dictionary(
                     th,
                 ))
                 .child(setting_row(
+                    "Pitch accent (Japanese)",
+                    "From installed pitch-accent dictionaries: the downstep line over the reading, and optional colours by pattern (平板 heiban, 頭高 atamadaka, 中高 nakadaka, 尾高 odaka)",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            button(
+                                "dict-pitch-line",
+                                "Line",
+                                if cfg.pitch_line { Some(Icon::Check) } else { None },
+                                if cfg.pitch_line {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(9.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dict_engine.config.pitch_line =
+                                    !this.dict_engine.config.pitch_line;
+                                this.dict_engine.save_config();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "dict-pitch-read",
+                                "Reading colour",
+                                if cfg.pitch_colors { Some(Icon::Check) } else { None },
+                                if cfg.pitch_colors {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(9.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dict_engine.config.pitch_colors =
+                                    !this.dict_engine.config.pitch_colors;
+                                this.dict_engine.save_config();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "dict-pitch-word",
+                                "Headword colour",
+                                if cfg.pitch_colors_word { Some(Icon::Check) } else { None },
+                                if cfg.pitch_colors_word {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(9.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dict_engine.config.pitch_colors_word =
+                                    !this.dict_engine.config.pitch_colors_word;
+                                this.dict_engine.save_config();
+                                cx.notify();
+                            })),
+                        )
+,
+                    th,
+                ))
+                .child(setting_row(
                     "Show dictionary names",
                     "Label definition sections and frequency badges with their dictionary names",
                     toggle_switch("dict-show-names", cfg.show_dict_names, th).on_click(cx.listener(
@@ -3429,6 +3508,74 @@ fn render_settings_dictionary(
                                 }
                                 pill = pill.child(dots);
                             }
+                            prow = prow.child(pill);
+                        }
+                        prow
+                    },
+                    th,
+                ))
+                .child(setting_block(
+                    "Pitch-accent colours (平板, 頭高, 中高, 尾高)",
+                    "Colours for the Japanese accent patterns when pitch colouring is on",
+                    {
+                        let presets: &[(&str, Option<[[u8; 3]; 4]>)] = &[
+                            ("Theme default", None),
+                            ("Bright", Some([[38, 139, 210], [220, 50, 47], [230, 140, 30], [46, 160, 67]])),
+                            ("Pastel", Some([[137, 180, 250], [243, 139, 168], [250, 179, 135], [166, 227, 161]])),
+                        ];
+                        let mut prow = div().w_full().flex().flex_wrap().items_center().gap(px(6.0));
+                        for (pi, &(lbl, val)) in presets.iter().enumerate() {
+                            let active = cfg.custom_pitch_colors == val;
+                            let mut pill = div()
+                                .id(("pitch-pre", pi))
+                                .h(th.sz(28.0))
+                                .px(px(10.0))
+                                .rounded(px(7.0))
+                                .bg(if active {
+                                    with_alpha(th.mauve, if th.dark { 0.22 } else { 0.16 })
+                                } else {
+                                    th.surface0
+                                })
+                                .border_1()
+                                .border_color(if active { th.mauve } else { th.hairline })
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|s| s.bg(th.hover_fill))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(th.sz(11.5))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if active { th.mauve_ink } else { th.text })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dict_engine.config.custom_pitch_colors = val;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                }))
+                                .child(lbl);
+                            let cols: Vec<gpui::Hsla> = match val {
+                                Some(cols) => cols
+                                    .iter()
+                                    .map(|[r, g, b]| {
+                                        rgb(((*r as u32) << 16) | ((*g as u32) << 8) | (*b as u32)).into()
+                                    })
+                                    .collect(),
+                                None => {
+                                    use hanstat_reading_core::ja::Accent;
+                                    [Accent::Heiban, Accent::Atamadaka, Accent::Nakadaka, Accent::Odaka]
+                                        .into_iter()
+                                        .map(|a| th.pitch_color(a))
+                                        .collect()
+                                }
+                            };
+                            let mut dots = div().flex().items_center().gap(px(3.0));
+                            for c in cols {
+                                dots = dots.child(div().size(px(7.0)).rounded_full().bg(c));
+                            }
+                            pill = pill.child(dots);
                             prow = prow.child(pill);
                         }
                         prow
@@ -6393,6 +6540,21 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                             .px(px(12.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_whats_new(cx);
+                            })),
+                        )
+                        .child(
+                            button(
+                                "about-website",
+                                "Website",
+                                Some(Icon::Globe),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(30.0))
+                            .px(px(12.0))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.open_url(hanstat::update::WEBSITE);
                             })),
                         ),
                 )

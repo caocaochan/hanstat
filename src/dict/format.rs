@@ -77,6 +77,10 @@ pub struct Meta {
     /// display string the transcription), not frequencies.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pron: bool,
+    /// Its frequency files hold pitch accents (Yomitan's `pitch` mode, the
+    /// display string the downstep positions, `0,3`), not frequencies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pitch: bool,
     /// Its headword index also holds the readings (a Japanese dictionary:
     /// かく finds 書く, as Yomitan matches readings).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -88,7 +92,11 @@ impl Meta {
         self.terms > 0
     }
     pub fn has_freq(&self) -> bool {
-        self.freqs > 0 && !self.pron
+        self.freqs > 0 && !self.pron && !self.pitch
+    }
+    /// It holds pitch accents ([`Meta::pitch`]).
+    pub fn has_pitch(&self) -> bool {
+        self.freqs > 0 && self.pitch
     }
     /// It holds pronunciations ([`Meta::pron`]).
     pub fn has_pron(&self) -> bool {

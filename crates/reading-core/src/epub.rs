@@ -951,7 +951,7 @@ mod tests {
         let one = e.read_text(&e.spine[1]).unwrap();
         assert!(
             one.contains(
-                "<h3 style=\"margin-inline-start: 3em; margin-block-start: 1em;\">一</h3>"
+                "<div style=\"margin-inline-start: 3em;\"><h3 style=\"margin-block-start: 1em;\">一</h3></div>"
             ),
             "{one}"
         );

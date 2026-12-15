@@ -256,6 +256,8 @@ struct BankOut {
     n_freq: u64,
     /// Of `n_freq`, pronunciations (`ipa` mode).
     n_pron: u64,
+    /// Of `n_freq`, pitch accents (`pitch` mode).
+    n_pitch: u64,
 }
 
 enum Kind {
@@ -417,6 +419,21 @@ fn meta_bank(name: &str, b: &Bank) -> Result<BankOut, String> {
                 }
                 None => continue,
             },
+            // Pitch accents likewise: the downstep positions as the display
+            // string (`2` or `0,3`), the first as the value (`Meta::pitch`).
+            "pitch" => match parse_pitch(r.data.get()) {
+                Some((reading, positions)) => {
+                    o.n_pitch += 1;
+                    let first = positions.first().copied().unwrap_or(0) as i32;
+                    let shown = positions
+                        .iter()
+                        .map(|p| p.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    (reading, first, shown)
+                }
+                None => continue,
+            },
             _ => continue,
         };
         o.freq_keys.push((xxh64::key(&r.expr), o.freq.len() as u64));
@@ -427,6 +444,53 @@ fn meta_bank(name: &str, b: &Bank) -> Result<BankOut, String> {
         o.n_freq += 1;
     }
     Ok(o)
+}
+
+/// A `pitch` entry's (reading, downstep positions): `{reading, pitches:
+/// [{position, nasal, devoice, tags}]}`, where a position is the mora after
+/// which the pitch falls (0: it never falls, 平板) or a pattern of H and L
+/// (`LHHL` → 3).
+pub fn parse_pitch(data: &str) -> Option<(String, Vec<u8>)> {
+    #[derive(Deserialize)]
+    struct Pitch<'a> {
+        #[serde(borrow)]
+        reading: Cow<'a, str>,
+        #[serde(default)]
+        pitches: Vec<Accent<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Accent<'a> {
+        #[serde(borrow)]
+        position: Position<'a>,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Position<'a> {
+        Num(i64),
+        #[serde(borrow)]
+        Pattern(Cow<'a, str>),
+    }
+    let v: Pitch = serde_json::from_str(data).ok()?;
+    let mut out: Vec<u8> = Vec::new();
+    for a in &v.pitches {
+        let p = match &a.position {
+            Position::Num(n) => u8::try_from(*n).ok()?,
+            Position::Pattern(s) => {
+                let hl: Vec<char> = s.chars().map(|c| c.to_ascii_uppercase()).collect();
+                if hl.is_empty() || hl.iter().any(|c| !matches!(c, 'H' | 'L')) {
+                    continue;
+                }
+                match hl.windows(2).position(|w| w == ['H', 'L']) {
+                    Some(i) => u8::try_from(i + 1).ok()?,
+                    None => 0,
+                }
+            }
+        };
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    (!out.is_empty()).then(|| (v.reading.into_owned(), out))
 }
 
 /// An `ipa` entry's (reading, transcriptions joined by spaces).
@@ -686,6 +750,7 @@ fn build(
     let (send, recv) = std::sync::mpsc::sync_channel::<Result<BankOut, String>>(32);
     let mut failed: Option<String> = None;
     let mut n_pron = 0u64;
+    let mut n_pitch = 0u64;
     std::thread::scope(|s| {
         let (source, zdict, claims, stop) = (source.clone(), &zdict, &claims, &stop);
         let pool = &pool;
@@ -754,6 +819,7 @@ fn build(
             meta.terms += b.n_terms;
             meta.freqs += b.n_freq;
             n_pron += b.n_pron;
+            n_pitch += b.n_pitch;
             meta.max_len = meta.max_len.max(b.max_len);
             progress.done.fetch_add(1, Relaxed);
         }
@@ -763,6 +829,7 @@ fn build(
     }
     // A list of pronunciations only (mixed lists keep their frequencies).
     meta.pron = n_pron > 0 && n_pron == meta.freqs;
+    meta.pitch = n_pitch > 0 && n_pitch == meta.freqs;
     for f in [&mut gloss_file, &mut terms_file, &mut freq_file] {
         f.flush().map_err(|e| e.to_string())?;
     }
