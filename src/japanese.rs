@@ -75,7 +75,7 @@ pub fn hint_at(para: &str, at: usize) -> Option<crate::dict::lookup::JaHint> {
         }
     };
     let units = mode_b_units(&tokens);
-    let (bytes, u) = inflected_word_at(&units, at)?;
+    let (bytes, u, inner) = word_at(&units, at)?;
     let len = para.get(bytes.clone())?.chars().count();
     let mut forms = vec![u.dictionary_form.clone()];
     if !u.normalized_form.is_empty() && u.normalized_form != u.dictionary_form {
@@ -90,5 +90,6 @@ pub fn hint_at(para: &str, at: usize) -> Option<crate::dict::lookup::JaHint> {
         len,
         forms,
         reading,
+        inner,
     })
 }

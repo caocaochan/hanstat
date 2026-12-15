@@ -165,18 +165,25 @@ pub fn mode_b_units(tokens: &[Token]) -> Vec<&Unit> {
 /// its first unit. `None` if no unit starts there, or the unit there only
 /// inflects the one before it.
 pub fn inflected_word_at<'a>(units: &[&'a Unit], at: usize) -> Option<(Range<usize>, &'a Unit)> {
+    match word_at(units, at)? {
+        (r, u, false) => Some((r, u)),
+        _ => None,
+    }
+}
+
+/// [`inflected_word_at`], also for a unit that only inflects the one before
+/// it (the で, or the いた, of 呼んでいた): the bool says it does.
+pub fn word_at<'a>(units: &[&'a Unit], at: usize) -> Option<(Range<usize>, &'a Unit, bool)> {
     let i = units.iter().position(|u| u.bytes.start == at)?;
     let u = units[i];
-    if i > 0 && continues_inflection(units[i - 1], u) {
-        return None;
-    }
+    let inner = i > 0 && continues_inflection(units[i - 1], u);
     let mut j = i + 1;
     if matches!(u.pos.first().map(String::as_str), Some("動詞" | "形容詞")) {
         while j < units.len() && continues_inflection(units[j - 1], units[j]) {
             j += 1;
         }
     }
-    Some((u.bytes.start..units[j - 1].bytes.end, u))
+    Some((u.bytes.start..units[j - 1].bytes.end, u, inner))
 }
 
 /// A loaded system dictionary. Read-only: analysed from several threads.

@@ -56,7 +56,13 @@ fn main() {
                 if !first_char.is_alphanumeric() {
                     continue;
                 }
-                let kind = kind_at(p, at);
+                // A unit inside a word (the で, the いた of 呼んでいた) is
+                // scored apart, whatever its part of speech.
+                let kind = if h.inner {
+                    Some("inner")
+                } else {
+                    kind_at(p, at)
+                };
                 let Some(kind) = kind else { continue };
                 let slice: String = p[at..].chars().take(32).collect();
                 let ok = |hint: Option<&JaHint>, e: &mut Engine| {

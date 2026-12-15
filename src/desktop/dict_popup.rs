@@ -349,6 +349,9 @@ pub struct DictEntry {
     pub lines_loaded: bool,
     /// Structured, CSS-styled lines parsed by `crate::gloss` (lists, pills, colors, `<details>`).
     pub lines: Vec<crate::gloss::GlossLine>,
+    /// A kanji dictionary's entries for the headword's kanji ([`kanji_entries`]):
+    /// shown, but not a definition of the word (not on Anki cards).
+    pub kanji: bool,
 }
 
 impl DictEntry {
@@ -1102,6 +1105,12 @@ fn lookup_slice_locked(
                 .unwrap_or(slice.len());
             let word = slice[..len_bytes].to_owned();
             let rel_ranges: Vec<Range<usize>> = std::iter::once(0..len_bytes).collect();
+            // A kanji no dictionary has as a word still gets its kanji entry.
+            let kanji = if guard.engine.lang_of(slice) == Lang::Ja {
+                kanji_entries(&guard.engine, &guard.collapsed_titles, &word)
+            } else {
+                Vec::new()
+            };
             let groups = std::sync::Arc::new(vec![PopupGroup {
                 headword: word.clone(),
                 book_word: word,
@@ -1115,7 +1124,7 @@ fn lookup_slice_locked(
                 trace: Vec::new(),
                 reading_tones: Vec::new(),
                 freqs_full: Vec::new(),
-                entries: Vec::new(),
+                entries: kanji,
             }]);
             return Some((rel_ranges, groups));
         }
@@ -1129,24 +1138,30 @@ fn lookup_slice_locked(
         return None;
     }
 
-    let groups = std::sync::Arc::new(
-        res.groups
-            .iter()
-            .take(5)
-            .enumerate()
-            .map(|(gi, g)| {
-                build_popup_group(
-                    &guard.engine,
-                    &guard.sheets,
-                    &guard.collapsed_titles,
-                    g,
-                    slice,
-                    gi < 3,
-                )
-            })
-            .collect(),
-    );
-    Some((rel_ranges, groups))
+    let mut groups: Vec<PopupGroup> = res
+        .groups
+        .iter()
+        .take(5)
+        .enumerate()
+        .map(|(gi, g)| {
+            build_popup_group(
+                &guard.engine,
+                &guard.sheets,
+                &guard.collapsed_titles,
+                g,
+                slice,
+                gi < 3,
+            )
+        })
+        .collect();
+    // The first word's kanji, from kanji dictionaries (Japanese only).
+    if guard.engine.lang_of(slice) == Lang::Ja
+        && let Some(g0) = groups.first_mut()
+    {
+        let k = kanji_entries(&guard.engine, &guard.collapsed_titles, &g0.headword);
+        g0.entries.extend(k);
+    }
+    Some((rel_ranges, std::sync::Arc::new(groups)))
 }
 
 pub fn fetch_anki_connect_schema(
@@ -1576,6 +1591,7 @@ impl AnkiCardData {
         let glossaries = g
             .entries
             .iter()
+            .filter(|e| !e.kanji)
             .map(|e| {
                 let plain = e.plain_definitions(&g.headword);
                 let brief = plain
@@ -2613,6 +2629,7 @@ fn build_popup_group(
                 gloss_tags,
                 lines_loaded: false,
                 lines: Vec::new(),
+                kanji: false,
             });
             continue;
         }
@@ -2634,6 +2651,7 @@ fn build_popup_group(
                 gloss_tags,
                 lines_loaded: true,
                 lines: all_lines,
+                kanji: false,
             });
         }
     }
@@ -2653,6 +2671,113 @@ fn build_popup_group(
         freqs_full,
         entries,
     }
+}
+
+/// At most this many kanji of a headword get kanji entries.
+const KANJI_PER_WORD: usize = 4;
+
+/// For a Japanese headword, each kanji dictionary's entries for its kanji
+/// (先生 → 先, 生), one entry per dictionary, after the word's own.
+fn kanji_entries(
+    engine: &Engine,
+    collapsed_titles: &std::collections::HashSet<String>,
+    headword: &str,
+) -> Vec<DictEntry> {
+    if !engine.dicts.iter().any(|d| d.kanji) {
+        return Vec::new();
+    }
+    let mut chars: Vec<char> = Vec::new();
+    for c in headword.chars().filter(|&c| hanstat::chars::is_han(c)) {
+        if !chars.contains(&c) && chars.len() < KANJI_PER_WORD {
+            chars.push(c);
+        }
+    }
+    let mut per_dict: Vec<(usize, Vec<String>)> = Vec::new();
+    for c in chars {
+        for (di, k) in engine.kanji(c) {
+            let json = kanji_glossary(c, &k);
+            match per_dict.iter_mut().find(|(d, _)| *d == di) {
+                Some((_, v)) => v.push(json),
+                None => per_dict.push((di, vec![json])),
+            }
+        }
+    }
+    per_dict
+        .into_iter()
+        .map(|(di, raw_glossaries)| {
+            let dict_title = engine
+                .dicts
+                .get(di)
+                .map(|d| d.title.clone())
+                .unwrap_or_else(|| "Kanji".to_owned());
+            let collapsed = collapsed_titles.contains(&dict_title);
+            let (lines, definitions, _) = if collapsed {
+                (Vec::new(), Vec::new(), Vec::new())
+            } else {
+                parse_entry_glossaries(&raw_glossaries, None, headword)
+            };
+            DictEntry {
+                dict_idx: di,
+                dict_title,
+                collapsed,
+                definitions,
+                gloss_tags: vec![String::new(); raw_glossaries.len()],
+                raw_glossaries,
+                lines_loaded: !collapsed,
+                lines,
+                kanji: true,
+            }
+        })
+        .collect()
+}
+
+/// One kanji's entry as Yomitan structured content: the kanji with its on
+/// and kun readings, the meanings, then strokes, grade, JLPT and frequency.
+fn kanji_glossary(c: char, k: &hanstat::dict::store::KanjiEntry) -> String {
+    use serde_json::json;
+    let mut head = vec![json!({
+        "tag": "span",
+        "style": {"fontSize": "130%", "fontWeight": "bold"},
+        "content": c.to_string()
+    })];
+    if !k.onyomi.is_empty() {
+        head.push(json!(format!("  {}", k.onyomi.join("、"))));
+    }
+    if !k.kunyomi.is_empty() {
+        head.push(json!(format!("  {}", k.kunyomi.join("、"))));
+    }
+    let mut content = vec![json!({"tag": "div", "content": head})];
+    if !k.meanings.is_empty() {
+        content.push(json!({"tag": "div", "content": k.meanings.join("; ")}));
+    }
+    let stat = |key: &str| {
+        k.stats
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let mut facts = Vec::new();
+    if let Some(v) = stat("strokes") {
+        facts.push(format!("{v} strokes"));
+    }
+    if let Some(v) = stat("grade") {
+        facts.push(format!("grade {v}"));
+    }
+    // KANJIDIC keeps the old four-level JLPT (4 easiest).
+    if let Some(v) = stat("jlpt") {
+        facts.push(format!("old JLPT {v}"));
+    }
+    if let Some(v) = stat("freq") {
+        facts.push(format!("frequency #{v}"));
+    }
+    if !facts.is_empty() {
+        content.push(json!({
+            "tag": "div",
+            "style": {"fontSize": "85%"},
+            "content": facts.join(" · ")
+        }));
+    }
+    json!({"type": "structured-content", "content": content}).to_string()
 }
 
 fn split_reading_with_tones(reading: &str, headword_chars: usize) -> Vec<(String, u8)> {
@@ -3295,6 +3420,122 @@ mod lookup_key_close_tests {
         assert_eq!(
             expand_template_for_card("{pitch-accent-categories}", &kyou, &audio),
             "atamadaka"
+        );
+    }
+
+    /// A Japanese word gets its kanji from a kanji dictionary after its own
+    /// entries (not on Anki cards); a kanji no dictionary has as a word gets
+    /// its kanji entry alone.
+    #[test]
+    fn japanese_popup_lists_the_word_kanji() {
+        use std::io::Write as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dicts");
+        let zip_of = |name: &str, files: &[(&str, &str)]| {
+            let p = tmp.path().join(name);
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+            for (n, body) in files {
+                z.start_file(*n, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+            p
+        };
+        let terms = zip_of(
+            "terms.zip",
+            &[
+                (
+                    "index.json",
+                    r#"{"title":"JA terms","revision":"1","format":3,"sourceLanguage":"ja"}"#,
+                ),
+                (
+                    "term_bank_1.json",
+                    r#"[["先生","せんせい","","",0,["teacher"],1,""]]"#,
+                ),
+            ],
+        );
+        let kanji = zip_of(
+            "kanji.zip",
+            &[
+                (
+                    "index.json",
+                    r#"{"title":"KANJIDIC test","revision":"1","format":3}"#,
+                ),
+                (
+                    "kanji_bank_1.json",
+                    r#"[["先","セン","さき","",["before"],{"strokes":"6","jlpt":"4"}],
+                        ["生","セイ ショウ","い.きる","",["life"],{"strokes":"5"}],
+                        ["鬱","ウツ","","",["gloom"],{"strokes":"29"}]]"#,
+                ),
+            ],
+        );
+        let mut entries = Vec::new();
+        for (id, z) in [("terms", &terms), ("kanji", &kanji)] {
+            dict_import::import(
+                z,
+                &dict_manage::tmp_dir(&root, id),
+                &dict_import::Progress::default(),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap();
+            dict_manage::swap(&root, id).unwrap();
+            entries.push(dict_format::Entry {
+                id: id.into(),
+                enabled: true,
+                check: None,
+                collapsed: false,
+            });
+        }
+        dict_format::Manifest {
+            dicts: entries,
+            last_auto_check: 0,
+            default_installed: true,
+            ko_default_installed: false,
+        }
+        .save(&root)
+        .unwrap();
+        let (engine, errors) = Engine::load(&root, None);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut inner = DictEngineInner {
+            dict_count: engine.dicts.len(),
+            engine,
+            sheets: std::sync::Arc::new(Vec::new()),
+            collapsed_titles: std::collections::HashSet::new(),
+        };
+
+        let (_, groups) =
+            lookup_slice_locked(&mut inner, "先生が来た", 0, Some(Lang::Ja), None).unwrap();
+        let g = &groups[0];
+        assert_eq!(g.headword, "先生");
+        let titles: Vec<&str> = g.entries.iter().map(|e| e.dict_title.as_str()).collect();
+        assert_eq!(titles, ["JA terms", "KANJIDIC test"]);
+        let k = &g.entries[1];
+        assert!(k.kanji);
+        assert_eq!(k.raw_glossaries.len(), 2);
+        let text = k.export_text(&g.headword, &mut Vec::new());
+        assert!(text.contains("先") && text.contains("セン") && text.contains("before"));
+        assert!(text.contains("6 strokes") && text.contains("old JLPT 4"));
+        assert!(text.contains("セイ、ショウ") && text.contains("life"));
+        let card = AnkiCardData::from_group(
+            g,
+            false,
+            String::new(),
+            String::new(),
+            Vec::new(),
+            AnkiSentenceCloze::default(),
+            String::new(),
+        );
+        assert_eq!(card.glossaries.len(), 1);
+
+        let (_, groups) = lookup_slice_locked(&mut inner, "鬱だ", 0, Some(Lang::Ja), None).unwrap();
+        assert!(groups[0].unlisted);
+        assert_eq!(groups[0].entries.len(), 1);
+        assert!(
+            groups[0].entries[0]
+                .lines
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.text.contains("gloom")))
         );
     }
 }

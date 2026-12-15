@@ -887,3 +887,46 @@ fn japanese_pitch_accent_dictionary() {
     assert_eq!(r.groups[0].pitch, [0]);
     assert_eq!(e.pitch("学校", "まなびや"), [3]);
 }
+
+/// A kanji dictionary (`kanji_bank`, format 3 rows and a format 1 row):
+/// imported on its own, read for Japanese, each character found.
+#[test]
+fn kanji_dictionary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("dicts");
+    let z = tmp.path().join("kanji.zip");
+    let bank = r#"[
+        ["先","セン","さき ま.ず","jouyou",["before","ahead","previous"],{"strokes":"6","grade":"1","jlpt":"4","freq":"74"}],
+        ["生","セイ ショウ","い.きる う.まれる なま","jouyou",["life","genuine","birth"],{"strokes":"5","grade":"1"}],
+        ["生","X","Y","",["repeat"],{}]
+    ]"#;
+    let old = r#"[["彁","カ","","","ghost character"]]"#;
+    make_zip(
+        &z,
+        &[
+            (
+                "index.json",
+                br#"{"title":"KANJIDIC test","revision":"1","format":3}"#,
+            ),
+            ("kanji_bank_1.json", bank.as_bytes()),
+            ("kanji_bank_2.json", old.as_bytes()),
+        ],
+    );
+    let m = import_as(&root, &z, "kanji");
+    assert_eq!(m.kanji, 3);
+    save_manifest(&root, &["kanji"]);
+    let (e, errors) = Engine::load(&root, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(e.dicts[0].kanji && e.dicts[0].lang == Lang::Ja);
+
+    let k = e.kanji('先');
+    assert_eq!(k.len(), 1);
+    let (_, sen) = &k[0];
+    assert_eq!(sen.onyomi, ["セン"]);
+    assert_eq!(sen.kunyomi, ["さき", "ま.ず"]);
+    assert_eq!(sen.meanings, ["before", "ahead", "previous"]);
+    assert!(sen.stats.contains(&("strokes".into(), "6".into())));
+    assert_eq!(e.kanji('生')[0].1.meanings, ["life", "genuine", "birth"]);
+    assert_eq!(e.kanji('彁')[0].1.meanings, ["ghost character"]);
+    assert!(e.kanji('死').is_empty());
+}

@@ -258,11 +258,14 @@ struct BankOut {
     n_pron: u64,
     /// Of `n_freq`, pitch accents (`pitch` mode).
     n_pitch: u64,
+    /// Kanji entries: (character, record without the character).
+    kanji: Vec<(u32, Vec<u8>)>,
 }
 
 enum Kind {
     Term,
     Meta,
+    Kanji,
 }
 
 #[derive(Clone)]
@@ -442,6 +445,72 @@ fn meta_bank(name: &str, b: &Bank) -> Result<BankOut, String> {
         o.freq.extend_from_slice(&value.to_le_bytes());
         put_str(&mut o.freq, &display);
         o.n_freq += 1;
+    }
+    Ok(o)
+}
+
+/// A `kanji_bank` row: `[character, onyomi, kunyomi, tags, meanings,
+/// stats]` (format 3), or format 1's `[character, onyomi, kunyomi, tags,
+/// meaning…]`.
+fn kanji_bank(name: &str, b: &Bank) -> Result<BankOut, String> {
+    let rows: Vec<Vec<&RawValue>> = b.rows(name)?;
+    let mut o = BankOut::default();
+    let text = |v: Option<&&RawValue>| -> String {
+        v.and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+            .unwrap_or_default()
+    };
+    for r in &rows {
+        let ch = text(r.first());
+        let mut cs = ch.chars();
+        let (Some(c), None) = (cs.next(), cs.next()) else {
+            continue;
+        };
+        let meanings: Vec<String> = match r.get(4) {
+            Some(v) if v.get().trim_start().starts_with('[') => {
+                serde_json::from_str(v.get()).unwrap_or_default()
+            }
+            _ => r.iter().skip(4).map(|v| text(Some(v))).collect(),
+        };
+        let stats: Vec<(String, String)> = r
+            .get(5)
+            .filter(|v| v.get().trim_start().starts_with('{'))
+            .and_then(|v| {
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(v.get()).ok()
+            })
+            .map(|m| {
+                m.into_iter()
+                    .map(|(k, v)| {
+                        let v = match v {
+                            serde_json::Value::String(s) => s,
+                            other => other.to_string(),
+                        };
+                        (k, v)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut rec = Vec::new();
+        put_str(&mut rec, &text(r.get(1)));
+        put_str(&mut rec, &text(r.get(2)));
+        put_str(&mut rec, &text(r.get(3)));
+        put_str(
+            &mut rec,
+            &meanings
+                .iter()
+                .map(|m| m.trim())
+                .filter(|m| !m.is_empty())
+                .collect::<Vec<_>>()
+                .join("\u{1f}"),
+        );
+        put_str(
+            &mut rec,
+            &stats
+                .iter()
+                .map(|(k, v)| format!("{k}\u{1f}{v}"))
+                .collect::<Vec<_>>()
+                .join("\u{1e}"),
+        );
+        o.kanji.push((c as u32, rec));
     }
     Ok(o)
 }
@@ -641,9 +710,9 @@ pub fn import(
             banks.push((i, Kind::Term));
         } else if base.starts_with("term_meta_bank_") && base.ends_with(".json") {
             banks.push((i, Kind::Meta));
-        } else if (base.starts_with("tag_bank_")
-            || base.starts_with("kanji_bank_")
-            || base.starts_with("kanji_meta_bank_"))
+        } else if base.starts_with("kanji_bank_") && base.ends_with(".json") {
+            banks.push((i, Kind::Kanji));
+        } else if (base.starts_with("tag_bank_") || base.starts_with("kanji_meta_bank_"))
             && base.ends_with(".json")
         {
             // Unused Yomitan banks (not media).
@@ -751,6 +820,7 @@ fn build(
     let mut failed: Option<String> = None;
     let mut n_pron = 0u64;
     let mut n_pitch = 0u64;
+    let mut kanji: Vec<(u32, Vec<u8>)> = Vec::new();
     std::thread::scope(|s| {
         let (source, zdict, claims, stop) = (source.clone(), &zdict, &claims, &stop);
         let pool = &pool;
@@ -770,6 +840,7 @@ fn build(
                         let r = source.bank(*i).and_then(|(name, b)| match kind {
                             Kind::Term => term_bank(&name, &b, c, claims, lang),
                             Kind::Meta => meta_bank(&name, &b),
+                            Kind::Kanji => kanji_bank(&name, &b),
                         });
                         let _ = send.send(r);
                     },
@@ -820,6 +891,7 @@ fn build(
             meta.freqs += b.n_freq;
             n_pron += b.n_pron;
             n_pitch += b.n_pitch;
+            kanji.extend(b.kanji);
             meta.max_len = meta.max_len.max(b.max_len);
             progress.done.fetch_add(1, Relaxed);
         }
@@ -830,6 +902,21 @@ fn build(
     // A list of pronunciations only (mixed lists keep their frequencies).
     meta.pron = n_pron > 0 && n_pron == meta.freqs;
     meta.pitch = n_pitch > 0 && n_pitch == meta.freqs;
+    if !kanji.is_empty() {
+        // One entry per character (a later bank's repeat is dropped).
+        kanji.sort_by_key(|k| k.0);
+        kanji.dedup_by_key(|k| k.0);
+        let mut bin = Vec::new();
+        let mut idx = Vec::with_capacity(kanji.len() * 8);
+        for (c, rec) in &kanji {
+            idx.extend_from_slice(&c.to_le_bytes());
+            idx.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+            bin.extend_from_slice(rec);
+        }
+        write(&out.join(format::KANJI), &bin)?;
+        write(&out.join(format::KANJI_IDX), &idx)?;
+        meta.kanji = kanji.len() as u64;
+    }
     for f in [&mut gloss_file, &mut terms_file, &mut freq_file] {
         f.flush().map_err(|e| e.to_string())?;
     }

@@ -123,6 +123,10 @@ pub struct JaHint {
     /// Its reading in hiragana when it is written uninflected (方: ほう or
     /// かた), else empty.
     pub reading: String,
+    /// The pointer is inside a word: the unit only inflects the one before
+    /// it (the で of 呼んでいた). A longer match from there (でく) is then
+    /// a guess, and goes below the unit itself.
+    pub inner: bool,
 }
 
 impl JaHint {
@@ -284,6 +288,8 @@ pub struct DictInfo {
     pub pron: bool,
     /// A pitch-accent dictionary ([`super::format::Meta::pitch`]).
     pub pitch: bool,
+    /// It has kanji entries ([`super::format::Meta::kanji`]).
+    pub kanji: bool,
     pub dir: std::path::PathBuf,
     /// Its entries start collapsed in the popup (the user's choice).
     pub collapsed: bool,
@@ -339,6 +345,7 @@ impl Engine {
                         lang: s.lang,
                         pron: s.meta.has_pron(),
                         pitch: s.meta.has_pitch(),
+                        kanji: s.meta.kanji > 0,
                         dir: s.dir.clone(),
                         collapsed: entry.collapsed,
                     });
@@ -1184,7 +1191,9 @@ impl Engine {
             };
             // A longer match found only by reading or another script
             // (ものは: もの派) does not beat the analysis's word.
-            let doubtful = any_fit && !fits && (weak || h.variant || h.emphatic);
+            let doubtful = any_fit
+                && !fits
+                && (weak || h.variant || h.emphatic || hint.is_some_and(|x| x.inner));
             (
                 doubtful,
                 std::cmp::Reverse(groups[i].matched),
@@ -1288,6 +1297,16 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// The kanji `c` in every kanji dictionary that has it, in list order:
+    /// (index into [`Engine::dicts`], its entry).
+    pub fn kanji(&self, c: char) -> Vec<(usize, super::store::KanjiEntry)> {
+        self.stores
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.kanji(c).map(|k| (i, k)))
+            .collect()
     }
 
     /// A Japanese word's pitch accents (downstep positions), from the first

@@ -875,6 +875,21 @@ fn dict_cli(args: Vec<String>) -> Result<(), String> {
                     );
                 }
             }
+            for c in text.chars().filter(|&c| hanstat::chars::is_han(c)).take(4) {
+                for (di, k) in e.kanji(c) {
+                    let stats: Vec<String> =
+                        k.stats.iter().map(|(k, v)| format!("{k} {v}")).collect();
+                    println!(
+                        "kanji {c} on {} kun {} [{}] {}; {} ({})",
+                        k.onyomi.join("、"),
+                        k.kunyomi.join("、"),
+                        k.tags.join(" "),
+                        k.meanings.join("; "),
+                        stats.join(", "),
+                        e.dicts[di].title
+                    );
+                }
+            }
             eprintln!("open {t_open:?}, lookup {t_look:?}");
         }
         "bench" => {

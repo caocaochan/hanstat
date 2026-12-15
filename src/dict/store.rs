@@ -26,6 +26,19 @@ pub struct Store {
     freq_idx: Bytes,
     freq: Bytes,
     dec: zstd::bulk::Decompressor<'static>,
+    /// `kanji.idx` and `kanji.bin`, read on the first kanji lookup.
+    kanji: OnceLock<Option<(Vec<u8>, Vec<u8>)>>,
+}
+
+/// A kanji dictionary's entry for one character (`kanji_bank`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KanjiEntry {
+    pub onyomi: Vec<String>,
+    pub kunyomi: Vec<String>,
+    pub tags: Vec<String>,
+    pub meanings: Vec<String>,
+    /// `strokes`, `grade`, `jlpt`, `freq` and the dictionary's other stats.
+    pub stats: Vec<(String, String)>,
 }
 
 /// A term found by headword: where its record is.
@@ -77,6 +90,7 @@ impl Store {
             freq_idx: Bytes::map(&dir.join(format::FREQ_IDX))?,
             freq: Bytes::map(&dir.join(format::FREQ))?,
             dec,
+            kanji: OnceLock::new(),
             lang: Lang::Zh,
             meta,
         };
@@ -91,7 +105,12 @@ impl Store {
     /// headword, Japanese for a kana reading (Chinese ones read pinyin).
     fn guess_lang(&self) -> Lang {
         let Some(h) = self.first_headword() else {
-            return Lang::Zh;
+            // Kanji entries only (KANJIDIC): read for Japanese books.
+            return if self.meta.kanji > 0 {
+                Lang::Ja
+            } else {
+                Lang::Zh
+            };
         };
         if h.chars().next().is_some_and(super::hangul::is_hangul) {
             return Lang::Ko;
@@ -113,6 +132,58 @@ impl Store {
         } else {
             Lang::Zh
         }
+    }
+
+    /// The dictionary's entry for the kanji `c`, if it has kanji entries.
+    pub fn kanji(&self, c: char) -> Option<KanjiEntry> {
+        if self.meta.kanji == 0 {
+            return None;
+        }
+        let (idx, bin) = self
+            .kanji
+            .get_or_init(|| {
+                let idx = std::fs::read(self.dir.join(format::KANJI_IDX)).ok()?;
+                let bin = std::fs::read(self.dir.join(format::KANJI)).ok()?;
+                Some((idx, bin))
+            })
+            .as_ref()?;
+        let n = idx.len() / 8;
+        let want = c as u32;
+        let (mut lo, mut hi) = (0usize, n);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let k = u32_at(idx, mid * 8)?;
+            if k < want {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo >= n || u32_at(idx, lo * 8)? != want {
+            return None;
+        }
+        let mut p = u32_at(idx, lo * 8 + 4)? as usize;
+        let words = |s: &str| -> Vec<String> { s.split_whitespace().map(str::to_owned).collect() };
+        let on = words(get_str(bin, &mut p)?);
+        let kun = words(get_str(bin, &mut p)?);
+        let tags = words(get_str(bin, &mut p)?);
+        let meanings = get_str(bin, &mut p)?
+            .split('\u{1f}')
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let stats = get_str(bin, &mut p)?
+            .split('\u{1e}')
+            .filter_map(|kv| kv.split_once('\u{1f}'))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        Some(KanjiEntry {
+            onyomi: on,
+            kunyomi: kun,
+            tags,
+            meanings,
+            stats,
+        })
     }
 
     /// A headword of the dictionary (the one with the smallest key), from

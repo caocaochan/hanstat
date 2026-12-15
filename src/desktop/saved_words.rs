@@ -183,7 +183,7 @@ fn add_sources(fields: &mut Fields, group: &PopupGroup) {
         }
         cell.push_str(&value);
     };
-    for entry in &group.entries {
+    for entry in group.entries.iter().filter(|e| !e.kanji) {
         append(
             format!("definition_{}", entry.dict_title),
             entry.export_text(&group.headword, &mut forms),
@@ -369,6 +369,7 @@ mod tests {
             gloss_tags: vec![String::new(); glosses.len()],
             lines_loaded: false,
             lines: Vec::new(),
+            kanji: false,
         };
         let group = PopupGroup {
             book_word: "书".into(),

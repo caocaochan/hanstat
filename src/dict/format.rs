@@ -39,6 +39,12 @@ pub const FREQ: &str = "freq.bin";
 pub const FREQ_IDX: &str = "freq.idx";
 pub const FREQ_BLOOM: &str = "freq.bloom";
 pub const MEDIA: &str = "media.bin";
+/// Kanji entries (`kanji_bank`): records sorted by character, each the
+/// character (u32) then on, kun, tags, meanings and stats as strings
+/// (meanings joined by U+001F; stats `key U+001F value` joined by U+001E).
+pub const KANJI: &str = "kanji.bin";
+/// (character u32, offset u32) per entry, sorted by character.
+pub const KANJI_IDX: &str = "kanji.idx";
 pub const MEDIA_IDX: &str = "media.json";
 
 /// Bytes of a `gloss.idx` entry.
@@ -81,6 +87,9 @@ pub struct Meta {
     /// display string the downstep positions, `0,3`), not frequencies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pitch: bool,
+    /// Kanji entries ([`KANJI`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kanji: u64,
     /// Its headword index also holds the readings (a Japanese dictionary:
     /// かく finds 書く, as Yomitan matches readings).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -261,6 +270,10 @@ impl Bytes {
             .map(Bytes::Map)
             .map_err(|e| format!("{}: {e}", path.display()))
     }
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 pub fn put_str(out: &mut Vec<u8>, s: &str) {
