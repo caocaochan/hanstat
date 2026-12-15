@@ -7,6 +7,7 @@ use hanstat::anki::{Knowledge, Status};
 use hanstat::script::{self, Variant};
 use hanstat::segment::{Segmenter, SegmenterKind};
 use hanstat_reading_core::lan::SavedItem as LanSavedItem;
+use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::search::{find, norm_query};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -536,12 +537,13 @@ pub fn compute_word_marks(
     knowledge: &Knowledge,
     user_names: &HashSet<String>,
     mode: WordHighlightMode,
-    korean: bool,
+    lang: Lang,
 ) -> std::sync::Arc<Vec<WordMark>> {
     use std::hash::{Hash, Hasher};
 
     static EMPTY_MARKS: OnceLock<std::sync::Arc<Vec<WordMark>>> = OnceLock::new();
-    if mode == WordHighlightMode::Off || rendered_text.is_empty() {
+    // Japanese highlights come with its reader word features (J4).
+    if mode == WordHighlightMode::Off || rendered_text.is_empty() || lang.is_ja() {
         return std::sync::Arc::clone(EMPTY_MARKS.get_or_init(|| std::sync::Arc::new(Vec::new())));
     }
 
@@ -556,7 +558,7 @@ pub fn compute_word_marks(
         h.finish(),
         rendered_text.len(),
         mode_u8,
-        korean,
+        lang.is_ko(),
         knowledge.words.len(),
         user_names.len(),
     );
@@ -585,7 +587,7 @@ pub fn compute_word_marks(
 
     let mut out = Vec::new();
 
-    if korean {
+    if lang.is_ko() {
         // Segment Korean into contiguous Hangul/Hanja words.
         let mut start: Option<usize> = None;
         for (bi, ch) in rendered_text.char_indices() {
@@ -1026,6 +1028,9 @@ pub struct ReaderPrefs {
     pub kai: Option<String>,
     pub ko_serif: Option<String>,
     pub ko_sans: Option<String>,
+    pub ja_serif: Option<String>,
+    pub ja_sans: Option<String>,
+    pub ja_kai: Option<String>,
     pub sans_default: bool,
     /// Normal body weight, remembered independently per canonical font family name.
     pub body_weights: std::collections::BTreeMap<String, u16>,
@@ -1059,6 +1064,9 @@ impl Default for ReaderPrefs {
             kai: None,
             ko_serif: None,
             ko_sans: None,
+            ja_serif: None,
+            ja_sans: None,
+            ja_kai: None,
             sans_default: false,
             body_weights: std::collections::BTreeMap::new(),
             size: 20.0,
@@ -1171,11 +1179,11 @@ pub struct PageSlice {
     pub chars_on_page: u64,
 }
 
-/// Count Han characters (or Hangul syllables for Korean) in `s`, matching
-/// `hanstat_reading_core::tree::counted` and Library analysis.
-pub fn count_counted_chars(s: &str, korean: bool) -> u64 {
+/// Count the characters `lang` counts in `s` (Han, Hangul syllables, kana
+/// and kanji), matching `hanstat_reading_core::tree::counted` and Library analysis.
+pub fn count_counted_chars(s: &str, lang: Lang) -> u64 {
     s.chars()
-        .filter(|&c| hanstat_reading_core::tree::counted(korean, c))
+        .filter(|&c| hanstat_reading_core::tree::counted(lang, c))
         .count() as u64
 }
 
@@ -1193,10 +1201,10 @@ fn char_width_em(c: char) -> f32 {
     }
 }
 
-fn estimate_wrapped_lines(text: &str, indent: bool, content_w: f32, font_size: f32) -> usize {
+fn estimate_wrapped_lines(text: &str, indent_em: f32, content_w: f32, font_size: f32) -> usize {
     let max_em = (content_w / font_size.max(8.0)).max(8.0);
     let mut lines = 1usize;
-    let mut cur_em = if indent { 2.04 } else { 0.0 };
+    let mut cur_em = indent_em;
     for ch in text.chars() {
         if ch == '\n' {
             lines += 1;
@@ -1217,7 +1225,7 @@ fn estimate_wrapped_lines(text: &str, indent: bool, content_w: f32, font_size: f
 /// Split `text` so the first slice fits within `max_lines` wrapped lines.
 fn split_paragraph_for_lines(
     text: &str,
-    indent: bool,
+    indent_em: f32,
     max_lines: usize,
     content_w: f32,
     font_size: f32,
@@ -1227,7 +1235,7 @@ fn split_paragraph_for_lines(
     }
     let max_em = (content_w / font_size.max(8.0)).max(8.0);
     let mut lines = 1usize;
-    let mut cur_em = if indent { 2.04 } else { 0.0 };
+    let mut cur_em = indent_em;
     let mut split_byte = text.len();
 
     for (bi, ch) in text.char_indices() {
@@ -1275,7 +1283,7 @@ fn split_paragraph_for_lines(
 /// every page fills the full viewport height without vertical scrollbars.
 pub fn paginate_chapter(
     chapter: &ChapterView,
-    korean: bool,
+    lang: Lang,
     content_w: f32,
     content_h: f32,
     font_size: f32,
@@ -1325,7 +1333,19 @@ pub fn paginate_chapter(
         cur_h += title_h + para_gap;
     }
 
-    for blk in &chapter.blocks {
+    // A Japanese book is set as the book says: its margins, indents and page
+    // breaks. Chinese and Korean keep the reader's own two-em indent.
+    let own_layout = lang.is_ja();
+    for (bi, blk) in chapter.blocks.iter().enumerate() {
+        if own_layout && !cur_items.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
+            flush_page(
+                &mut pages,
+                &mut cur_items,
+                &mut cur_h,
+                &mut cur_chars,
+                &mut total_before,
+            );
+        }
         match blk {
             ChapterBlock::Rule => {
                 let rh = 20.0;
@@ -1342,7 +1362,7 @@ pub fn paginate_chapter(
                 cur_h += rh + para_gap;
             }
             ChapterBlock::Heading { text, uncounted } => {
-                let lines = estimate_wrapped_lines(text, false, usable_w, font_size + 3.0);
+                let lines = estimate_wrapped_lines(text, 0.0, usable_w, font_size + 3.0);
                 let hh = lines as f32 * (font_size + 3.0) * 1.35 + 14.0;
                 if !cur_items.is_empty() && cur_h + hh + line_h * 2.0 > usable_h {
                     flush_page(
@@ -1356,7 +1376,7 @@ pub fn paginate_chapter(
                 cur_items.push(PageItem::Heading(text.clone()));
                 cur_h += hh + para_gap;
                 if !*uncounted {
-                    cur_chars += count_counted_chars(text, korean);
+                    cur_chars += count_counted_chars(text, lang);
                 }
             }
             ChapterBlock::Image { path, fit_page } => {
@@ -1393,7 +1413,7 @@ pub fn paginate_chapter(
                 if *spoiler {
                     let trans_size = (font_size * 0.80).clamp(13.5, 19.5);
                     let trans_lh = (trans_size * 1.52).round();
-                    let lines = estimate_wrapped_lines(text, false, usable_w, trans_size).max(1);
+                    let lines = estimate_wrapped_lines(text, 0.0, usable_w, trans_size).max(1);
                     let sh = lines as f32 * trans_lh + 6.0;
                     if !cur_items.is_empty() && cur_h + sh > usable_h {
                         flush_page(
@@ -1419,13 +1439,23 @@ pub fn paginate_chapter(
                 let mut remaining = text.to_owned();
                 let mut cur_byte_offset = 0usize;
                 let mut indent = true;
+                let (first_em, usable_w) = if own_layout {
+                    let l = chapter.layout_of(*para_idx);
+                    (
+                        chapter.ja_indent_em(*para_idx),
+                        (usable_w - (l.start_em + l.end_em) * font_size).max(font_size * 4.0),
+                    )
+                } else {
+                    (2.04, usable_w)
+                };
+                let indent_em = |indent: bool| if indent { first_em } else { 0.0 };
                 while !remaining.is_empty() {
                     let lines_needed =
-                        estimate_wrapped_lines(&remaining, indent, usable_w, font_size);
+                        estimate_wrapped_lines(&remaining, indent_em(indent), usable_w, font_size);
                     let needed_h = lines_needed as f32 * line_h;
                     if cur_h + needed_h <= usable_h {
                         if !*uncounted {
-                            cur_chars += count_counted_chars(&remaining, korean);
+                            cur_chars += count_counted_chars(&remaining, lang);
                         }
                         cur_items.push(PageItem::Paragraph {
                             text: remaining,
@@ -1444,14 +1474,14 @@ pub fn paginate_chapter(
                     if avail_lines >= 2 {
                         let (head, tail) = split_paragraph_for_lines(
                             &remaining,
-                            indent,
+                            indent_em(indent),
                             avail_lines,
                             usable_w,
                             font_size,
                         );
                         if !head.is_empty() {
                             if !*uncounted {
-                                cur_chars += count_counted_chars(&head, korean);
+                                cur_chars += count_counted_chars(&head, lang);
                             }
                             cur_items.push(PageItem::Paragraph {
                                 text: head,
@@ -1487,10 +1517,14 @@ pub fn paginate_chapter(
                         // Safety: single page can't fit full paragraph, take max lines for full page
                         let full_lines = (usable_h / line_h).floor().max(1.0) as usize;
                         let (head, tail) = split_paragraph_for_lines(
-                            &remaining, indent, full_lines, usable_w, font_size,
+                            &remaining,
+                            indent_em(indent),
+                            full_lines,
+                            usable_w,
+                            font_size,
                         );
                         if !*uncounted {
-                            cur_chars += count_counted_chars(&head, korean);
+                            cur_chars += count_counted_chars(&head, lang);
                         }
                         cur_items.push(PageItem::Paragraph {
                             text: head,
@@ -1584,6 +1618,9 @@ mod tests {
             spine_href: None,
             label: "Chapter 1".to_owned(),
             page_header: Some("Chapter 1".to_owned()),
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: false,
             paragraphs: paras,
             blocks,
             char_count: 800,
@@ -1592,7 +1629,7 @@ mod tests {
             source_len: 0,
             original: None,
         };
-        let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75, None);
+        let pages = paginate_chapter(&ch, Lang::Zh, 640.0, 560.0, 20.0, 1.75, None);
         assert!(
             pages.len() >= 2,
             "expected multiple pages, got {}",
@@ -1613,6 +1650,9 @@ mod tests {
             spine_href: Some("OEBPS/s12.xhtml".to_owned()),
             label: "第三章 雨停的憧憬".to_owned(),
             page_header: None,
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: false,
             paragraphs: vec!["与花城联手的隔天放学后，我在浦岛隧道前等待花城。".to_owned()],
             blocks: vec![ChapterBlock::Paragraph {
                 para_idx: 0,
@@ -1625,7 +1665,7 @@ mod tests {
             source_len: 0,
             original: None,
         };
-        let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75, None);
+        let pages = paginate_chapter(&ch, Lang::Zh, 640.0, 560.0, 20.0, 1.75, None);
         assert_eq!(pages.len(), 1);
         assert!(
             !pages[0]
@@ -1668,6 +1708,9 @@ mod tests {
             spine_href: None,
             label: "Chapter 1".to_owned(),
             page_header: Some("Chapter 1".to_owned()),
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: false,
             paragraphs: paras.clone(),
             blocks,
             char_count: 18000,
@@ -1708,6 +1751,9 @@ mod tests {
             spine_href: None,
             label: "Chapter 1".to_owned(),
             page_header: Some("Chapter 1".to_owned()),
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: false,
             paragraphs: vec![long_para.clone()],
             blocks: vec![ChapterBlock::Paragraph {
                 para_idx: 0,
@@ -1720,7 +1766,7 @@ mod tests {
             source_len: 0,
             original: None,
         };
-        let pages = paginate_chapter(&ch, false, 480.0, 320.0, 20.0, 1.75, None);
+        let pages = paginate_chapter(&ch, Lang::Zh, 480.0, 320.0, 20.0, 1.75, None);
         assert!(pages.len() >= 2);
         // Every paginated slice must match its exact byte offset in the original paragraph
         for page in &pages {
@@ -1826,5 +1872,57 @@ mod tests {
         assert_eq!(timer.listen_chars, 40);
         assert_eq!(timer.audio_chars, 40);
         assert!((timer.audio_secs - 12.5).abs() < 0.01);
+    }
+
+    /// A Japanese chapter: kana count on every page, a page break starts a
+    /// new page, and a 字下げ paragraph wraps in its narrower measure.
+    #[test]
+    fn japanese_pages_follow_the_book() {
+        use crate::store::{ChapterBlock, ParaLayout};
+        let para = |i: usize| ChapterBlock::Paragraph {
+            para_idx: i,
+            uncounted: false,
+            spoiler: false,
+        };
+        let long = "あいうえおかきくけこ".repeat(6);
+        let mut ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "一".into(),
+            page_header: None,
+            paragraphs: vec!["ひらがなの文。".into(), "次のページ。".into(), long.clone()],
+            layout: vec![
+                ParaLayout::default(),
+                ParaLayout::default(),
+                ParaLayout {
+                    start_em: 10.0,
+                    ..Default::default()
+                },
+            ],
+            page_breaks: vec![1],
+            has_indents: false,
+            blocks: vec![para(0), para(1), para(2)],
+            char_count: 0,
+            loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
+            original: None,
+        };
+        let pages = paginate_chapter(&ch, Lang::Ja, 640.0, 560.0, 20.0, 1.75, None);
+        assert_eq!(pages.len(), 2, "the break starts a page");
+        // Kana count: 6 letters, not the 1 kanji a Chinese count would see.
+        assert_eq!(pages[0].chars_on_page, 6);
+        // 32 em wide less 10 em of margin: 60 kana need 3 lines, not 2. A
+        // page of 4 lines with one used leaves room for 2, so the paragraph
+        // splits onto a third page only with the margin.
+        let short = paginate_chapter(&ch, Lang::Ja, 640.0, 140.0, 20.0, 1.75, None);
+        assert_eq!(short.len(), 3);
+        ch.layout[2].start_em = 0.0;
+        let wide = paginate_chapter(&ch, Lang::Ja, 640.0, 140.0, 20.0, 1.75, None);
+        assert_eq!(wide.len(), 2);
+        // Chinese ignores the book's breaks and margins, as before.
+        ch.paragraphs[0] = "汉字的句子。".into();
+        let zh = paginate_chapter(&ch, Lang::Zh, 640.0, 560.0, 20.0, 1.75, None);
+        assert_eq!(zh.len(), 1);
     }
 }

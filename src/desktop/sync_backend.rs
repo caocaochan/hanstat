@@ -1280,7 +1280,7 @@ fn apply_lan_transfer(
             .iter()
             .map(|l| {
                 (
-                    l.korean,
+                    l.lang(),
                     reading_stats::LookedUp {
                         word: l.word.clone(),
                         count: l.count,
@@ -1784,6 +1784,7 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
     let mut lists = Vec::new();
     for list in &known.lists {
         lists.push(lan::VocabularyListSync {
+            lang: None,
             name: list.name.clone(),
             korean: false,
             words: list.words.clone(),
@@ -1791,6 +1792,7 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
     }
     for list in &known.korean.lists {
         lists.push(lan::VocabularyListSync {
+            lang: None,
             name: list.name.clone(),
             korean: true,
             words: list.words.clone(),
@@ -1814,6 +1816,7 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
             .read
             .iter()
             .map(|b| lan::ReadBookSync {
+                lang: None,
                 id: b.id.clone(),
                 korean: b.korean,
                 title: b.title.clone(),
@@ -1832,9 +1835,10 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
         lookups: reading_stats::all_lookups()
             .into_iter()
             .take(lan::MAX_LOOKUPS)
-            .map(|(korean, l)| lan::LookupSync {
+            .map(|(lang, l)| lan::LookupSync {
                 word: l.word,
-                korean,
+                korean: lang.is_ko(),
+                lang: Some(lang),
                 count: l.count,
                 first: l.first,
                 last: l.last,
@@ -1887,6 +1891,7 @@ pub fn merge_vocabulary_config(
         .read
         .iter()
         .map(|b| lan::ReadBookSync {
+            lang: None,
             id: b.id.clone(),
             korean: b.korean,
             title: b.title.clone(),
@@ -1909,6 +1914,7 @@ pub fn merge_vocabulary_config(
         known.read = read
             .into_iter()
             .map(|b| hanstat::known::ReadBook {
+                lang: None,
                 added: added.get(b.id.as_str()).copied().unwrap_or(0),
                 id: b.id,
                 korean: b.korean,
@@ -2087,9 +2093,19 @@ pub fn invalidate_dropbox_connected_cache() {
     }
 }
 
+/// `HANSTAT_NO_SYNC` set: no Dropbox sync at all. For test runs on a scratch
+/// profile, which would otherwise find the user's Dropbox sign-in in the
+/// system credential store and sync as a new device.
+pub fn sync_disabled() -> bool {
+    std::env::var_os("HANSTAT_NO_SYNC").is_some()
+}
+
 /// Check whether Dropbox sync is currently connected (cached 15s so `render()` never hits disk/DPAPI).
 #[allow(dead_code)]
 pub fn is_dropbox_connected() -> bool {
+    if sync_disabled() {
+        return false;
+    }
     if let Ok(g) = DROPBOX_CONN_CACHE.lock()
         && let Some((at, v)) = *g
         && at.elapsed() < std::time::Duration::from_secs(15)
@@ -2551,6 +2567,9 @@ fn extract_audio_pack_zip(
 pub fn sync_dropbox_now_blocking(
     mut input: DropboxSyncInput,
 ) -> Result<DropboxSyncOutcome, String> {
+    if sync_disabled() {
+        return Err("Sync is off (HANSTAT_NO_SYNC)".to_owned());
+    }
     let refresh_token = DROPBOX_SLOT
         .load()?
         .filter(|s| !s.trim().is_empty())
@@ -3097,7 +3116,7 @@ pub fn sync_dropbox_now_blocking(
                 .iter()
                 .map(|l| {
                     (
-                        l.korean,
+                        l.lang(),
                         reading_stats::LookedUp {
                             word: l.word.clone(),
                             count: l.count,

@@ -13,7 +13,9 @@
 use super::format::Manifest;
 use super::store::{Freq, Store, TermRef};
 use super::{hangul, ko, xxh64};
-use std::collections::HashMap;
+use hanstat_reading_core::ja;
+use hanstat_reading_core::lang::Lang;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,6 +25,11 @@ const MAX_SCAN: usize = 16;
 const KO_EXTRA: usize = 6;
 /// ...but no more than this.
 const KO_MAX_SCAN: usize = 24;
+/// A Japanese lookup reads the longest Japanese headword and this many more
+/// characters (endings: 食べさせられなかった is 食べる and 8 more)...
+const JA_EXTRA: usize = 8;
+/// ...but no more than this.
+const JA_MAX_SCAN: usize = 24;
 /// Groups kept for one lookup.
 const MAX_GROUPS: usize = 32;
 const CACHE: usize = 64;
@@ -72,8 +79,9 @@ pub struct Group {
     pub picked: Option<[u8; 2]>,
     /// Matched only once Traditional characters were folded to Simplified.
     pub folded: bool,
-    /// Korean: the endings taken off to reach the headword, outermost first
-    /// (먹었어요: -아/어요, -았/었-). Empty: matched as written.
+    /// Korean and Japanese: the endings taken off to reach the headword,
+    /// outermost first (먹었어요: -아/어요, -았/었-; 食べなかった: past,
+    /// negative). Empty: matched as written.
     pub trace: Vec<&'static str>,
     /// Korean: its pronunciations, from the pronunciation dictionaries.
     pub pron: Vec<String>,
@@ -98,6 +106,53 @@ fn forms_of(parts: &[Part], headword: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// What the book's analysis (Sudachi) says of the Japanese word at the
+/// pointer: among entries covering as much text, a lookup puts the one that
+/// agrees with it first (行った: 行く before 行う; した: する before 下).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JaHint {
+    /// Characters of the word with the units that inflect it.
+    pub len: usize,
+    /// Its dictionary forms (as written, and normalized: わかっ → 分かる).
+    pub forms: Vec<String>,
+    /// Its reading in hiragana when it is written uninflected (方: ほう or
+    /// かた), else empty.
+    pub reading: String,
+}
+
+impl JaHint {
+    /// Whether `g` is the word the hint names: the same span and a
+    /// dictionary form as headword (or, for a kana form, as reading).
+    fn fits(&self, g: &Group) -> bool {
+        g.matched == self.len
+            && self.forms.iter().any(|f| {
+                *f == g.headword
+                    || (*f == g.reading && f.chars().all(hanstat_reading_core::chars::is_kana))
+            })
+    }
+}
+
+/// A Japanese term found for a lookup ([`Engine::lookup_ja_limit`]).
+struct JaHit {
+    si: usize,
+    t: TermRef,
+    /// Characters of the text it covers.
+    len: usize,
+    /// Found by its reading, not its headword.
+    by_reading: bool,
+    how: JaHow,
+    trace: Vec<&'static str>,
+}
+
+/// How the text was changed before it matched.
+#[derive(Clone, Copy, Debug)]
+struct JaHow {
+    /// Emphasis folded ([`ja::fold_emphatic`]).
+    emphatic: bool,
+    /// Written another way ([`ja::text_variants`]).
+    variant: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -217,8 +272,10 @@ pub struct DictInfo {
     pub title: String,
     pub styles: String,
     pub has_freq: bool,
-    /// Korean ([`Store::korean`]): it serves Korean lookups only.
+    /// Korean: it serves Korean lookups only (`lang` is [`Lang::Ko`]).
     pub korean: bool,
+    /// The language whose lookups it serves ([`Store::lang`]).
+    pub lang: Lang,
     /// A pronunciation dictionary ([`super::format::Meta::pron`]).
     pub pron: bool,
     pub dir: std::path::PathBuf,
@@ -236,6 +293,11 @@ pub struct Engine {
     longest: usize,
     /// Characters a Korean lookup reads ([`KO_EXTRA`]).
     ko_longest: usize,
+    /// Characters a Japanese lookup reads ([`JA_EXTRA`]).
+    ja_longest: usize,
+    /// The language of the book being read: text that could be Chinese or
+    /// Japanese (kanji) is looked up as this ([`Engine::set_book_lang`]).
+    book_lang: Lang,
     cache: Vec<(String, Arc<Lookup>)>,
 }
 
@@ -247,6 +309,8 @@ impl Engine {
             freq_sort: None,
             longest: 0,
             ko_longest: 0,
+            ja_longest: 0,
+            book_lang: Lang::Zh,
             cache: Vec::new(),
         }
     }
@@ -265,7 +329,8 @@ impl Engine {
                         title: s.meta.title.clone(),
                         styles: s.meta.styles.clone(),
                         has_freq: s.meta.has_freq(),
-                        korean: s.korean,
+                        korean: s.lang == Lang::Ko,
+                        lang: s.lang,
                         pron: s.meta.has_pron(),
                         dir: s.dir.clone(),
                         collapsed: entry.collapsed,
@@ -275,23 +340,27 @@ impl Engine {
                 Err(err) => errors.push(err),
             }
         }
-        let longest = |korean: bool| {
+        let longest = |lang: Lang| {
             e.stores
                 .iter()
-                .filter(|s| s.meta.has_terms() && s.korean == korean)
+                .filter(|s| s.meta.has_terms() && s.lang == lang)
                 .map(|s| s.meta.max_len as usize)
                 .max()
                 .unwrap_or(0)
         };
-        e.longest = longest(false).min(MAX_SCAN);
-        e.ko_longest = match longest(true) {
+        e.longest = longest(Lang::Zh).min(MAX_SCAN);
+        e.ko_longest = match longest(Lang::Ko) {
             0 => 0,
             n => (n + KO_EXTRA).min(KO_MAX_SCAN),
+        };
+        e.ja_longest = match longest(Lang::Ja) {
+            0 => 0,
+            n => (n + JA_EXTRA).min(JA_MAX_SCAN),
         };
         e.freq_sort = freq_sort.and_then(|id| {
             e.dicts
                 .iter()
-                .position(|d| d.id == id && d.has_freq && !d.korean)
+                .position(|d| d.id == id && d.has_freq && d.lang != Lang::Ko)
         });
         (e, errors)
     }
@@ -323,15 +392,54 @@ impl Engine {
         self.ko_longest
     }
 
-    /// Look up `text`: as Korean when it starts with Hangul
-    /// ([`Engine::lookup_ko`]), else as Chinese.
+    /// How many characters of text a Japanese lookup reads (0: no Japanese
+    /// dictionary).
+    pub fn ja_scan_len(&self) -> usize {
+        self.ja_longest
+    }
+
+    /// Look kanji up as `lang` (the open book's language) from now on.
+    pub fn set_book_lang(&mut self, lang: Lang) {
+        if self.book_lang != lang {
+            self.book_lang = lang;
+            self.cache.clear();
+        }
+    }
+
+    /// The language `text` is looked up as: Korean if it starts with
+    /// Hangul; Japanese if a Japanese dictionary is loaded and the book is
+    /// Japanese, the text has kana near its start, or no Chinese dictionary
+    /// is loaded; else Chinese.
+    pub fn lang_of(&self, text: &str) -> Lang {
+        if text.chars().next().is_some_and(hangul::is_hangul) {
+            return Lang::Ko;
+        }
+        if self.ja_longest > 0
+            && (self.book_lang == Lang::Ja
+                || self.longest == 0
+                || text
+                    .chars()
+                    .take(4)
+                    .any(hanstat_reading_core::chars::is_kana))
+        {
+            return Lang::Ja;
+        }
+        Lang::Zh
+    }
+
+    /// Characters a lookup of `lang` reads.
+    fn scan_for(&self, lang: Lang) -> usize {
+        match lang {
+            Lang::Zh => self.longest,
+            Lang::Ko => self.ko_longest,
+            Lang::Ja => self.ja_longest,
+        }
+    }
+
+    /// Look up `text` in the language [`Engine::lang_of`] gives it.
     pub fn lookup(&mut self, text: &str) -> Arc<Lookup> {
-        let korean = text.chars().next().is_some_and(hangul::is_hangul);
-        let n = if korean {
-            self.ko_longest
-        } else {
-            self.longest
-        };
+        let lang = self.lang_of(text);
+        let n = self.scan_for(lang);
         let chars: Vec<char> = text.chars().take(n.max(1)).collect();
         let text: String = chars.iter().collect();
         if let Some(i) = self.cache.iter().position(|(t, _)| *t == text) {
@@ -340,10 +448,10 @@ impl Engine {
             self.cache.push(hit);
             return r;
         }
-        let r = Arc::new(if korean {
-            self.lookup_ko_limit(&chars, MAX_GROUPS, false)
-        } else {
-            self.lookup_uncached_min(&chars, 1, MAX_GROUPS, false)
+        let r = Arc::new(match lang {
+            Lang::Ko => self.lookup_ko_limit(&chars, MAX_GROUPS, false),
+            Lang::Ja => self.lookup_ja_limit(&chars, MAX_GROUPS, false, None),
+            Lang::Zh => self.lookup_uncached_min(&chars, 1, MAX_GROUPS, false),
         });
         if self.cache.len() >= CACHE {
             self.cache.remove(0);
@@ -362,18 +470,14 @@ impl Engine {
         max_groups: usize,
         skip_form_strip: bool,
     ) -> Arc<Lookup> {
-        let korean = text.chars().next().is_some_and(hangul::is_hangul);
-        let n = if korean {
-            self.ko_longest
-        } else {
-            self.longest
-        };
+        let lang = self.lang_of(text);
+        let n = self.scan_for(lang);
         let chars: Vec<char> = text.chars().take(n.max(1)).collect();
         let limit = max_groups.clamp(1, MAX_GROUPS);
-        Arc::new(if korean {
-            self.lookup_ko_limit(&chars, limit, skip_form_strip)
-        } else {
-            self.lookup_uncached_min(&chars, 1, limit, skip_form_strip)
+        Arc::new(match lang {
+            Lang::Ko => self.lookup_ko_limit(&chars, limit, skip_form_strip),
+            Lang::Ja => self.lookup_ja_limit(&chars, limit, skip_form_strip, None),
+            Lang::Zh => self.lookup_uncached_min(&chars, 1, limit, skip_form_strip),
         })
     }
 
@@ -387,11 +491,7 @@ impl Engine {
         if len == 0 || word.chars().count() < len {
             return None;
         }
-        let max_len = if word.chars().next().is_some_and(hangul::is_hangul) {
-            self.ko_longest
-        } else {
-            self.longest
-        };
+        let max_len = self.scan_for(self.lang_of(&word));
         if len <= max_len && self.lookup(&word).groups.iter().any(|g| g.matched == len) {
             return None;
         }
@@ -406,6 +506,23 @@ impl Engine {
             .unwrap_or(l.groups.len());
         l.groups.insert(at, Group::unlisted(&word));
         Some(Arc::new(l))
+    }
+
+    /// Look up Japanese `text` (unless it is Korean: then as
+    /// [`Engine::lookup_limit`]) with the book's analysis of the word there.
+    pub fn lookup_ja_hinted(
+        &mut self,
+        text: &str,
+        hint: &JaHint,
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Arc<Lookup> {
+        if self.lang_of(text) != Lang::Ja {
+            return self.lookup_limit(text, max_groups, skip_form_strip);
+        }
+        let chars: Vec<char> = text.chars().take(self.ja_longest.max(1)).collect();
+        let limit = max_groups.clamp(1, MAX_GROUPS);
+        Arc::new(self.lookup_ja_limit(&chars, limit, skip_form_strip, Some(hint)))
     }
 
     /// Look up Korean `text` starting at a word analyzed as `lemma` (covering
@@ -578,7 +695,7 @@ impl Engine {
                 }
                 let key = xxh64::key(&q);
                 for (si, s) in self.stores.iter().enumerate() {
-                    if s.korean || !s.meta.has_terms() || len > s.meta.max_len as usize {
+                    if s.lang != Lang::Zh || !s.meta.has_terms() || len > s.meta.max_len as usize {
                         continue;
                     }
                     buf.clear();
@@ -643,7 +760,7 @@ impl Engine {
                     let folded = crate::script::fold_t2s(&g.headword);
                     let folded_ref =
                         (folded != g.headword).then(|| (folded.as_str(), xxh64::key(&folded)));
-                    self.freq_in(fs, &g.headword, hk, folded_ref, &g.reading)
+                    self.freq_in(fs, Lang::Zh, &g.headword, hk, folded_ref, &g.reading)
                 })
                 .collect()
         } else {
@@ -680,11 +797,10 @@ impl Engine {
             )
         });
         order.truncate(max_groups);
-        let has_other_freq = self
-            .stores
-            .iter()
-            .enumerate()
-            .any(|(si, s)| !s.korean && s.meta.has_freq() && self.freq_sort != Some(si));
+        let has_other_freq =
+            self.stores.iter().enumerate().any(|(si, s)| {
+                s.lang == Lang::Zh && s.meta.has_freq() && self.freq_sort != Some(si)
+            });
         let mut out = Vec::with_capacity(order.len());
         let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
         for i in order {
@@ -699,7 +815,7 @@ impl Engine {
                     let badge = if self.freq_sort == Some(si) {
                         sort_badge.take()
                     } else {
-                        self.freq_in(si, &g.headword, hk, folded_ref, &g.reading)
+                        self.freq_in(si, Lang::Zh, &g.headword, hk, folded_ref, &g.reading)
                     };
                     if let Some(b) = badge {
                         g.freqs.push(b);
@@ -803,7 +919,7 @@ impl Engine {
                 let key = xxh64::key(&cand.text);
                 let clen = cand.text.chars().count();
                 for (si, s) in self.stores.iter().enumerate() {
-                    if !s.korean || !s.meta.has_terms() || clen > s.meta.max_len as usize {
+                    if s.lang != Lang::Ko || !s.meta.has_terms() || clen > s.meta.max_len as usize {
                         continue;
                     }
                     buf.clear();
@@ -883,12 +999,277 @@ impl Engine {
         Lookup { text, groups: out }
     }
 
+    /// Look up Japanese text: its prefixes longest first, each as written
+    /// and in its other written forms ([`ja::text_variants`]; emphasis
+    /// folded only when those find nothing), each with the dictionary forms
+    /// it may be inflected from ([`ja::deinflect`]). A form matches a term by
+    /// headword or reading if the term's rule identifiers allow it
+    /// (書いた → 書く for a `v5` verb); a noun takes する only if its entry
+    /// says so (勉強した → 勉強).
+    ///
+    /// Groups: longest match first (a dictionary's expression, 腕を組む, over
+    /// the analysis's shorter word), then the word `hint` names (its reading
+    /// before others), then those found as written (not by folding
+    /// emphasis or another script), then those matched as written over kana
+    /// matching a kanji headword's reading; then fewest endings taken off
+    /// and the frequency rank (the chosen list if Japanese, else the bundled
+    /// Jiten list), the rank first for kana-by-reading matches; then the
+    /// first dictionary that has it, its best score, its place there.
+    fn lookup_ja_limit(
+        &mut self,
+        chars: &[char],
+        max_groups: usize,
+        skip_form_strip: bool,
+        hint: Option<&JaHint>,
+    ) -> Lookup {
+        let text: String = chars.iter().collect();
+        let stores: Vec<usize> = (0..self.stores.len())
+            .filter(|&si| self.stores[si].lang == Lang::Ja && self.stores[si].meta.has_terms())
+            .collect();
+        let mut found: Vec<JaHit> = Vec::new();
+        let mut seen: HashSet<(usize, u64)> = HashSet::new();
+        let mut suru: HashMap<(usize, u64), bool> = HashMap::new();
+        let mut buf = Vec::new();
+        for len in (1..=chars.len()).rev() {
+            // A word ends in a letter, not a space or a mark.
+            if !chars[len - 1].is_alphanumeric()
+                && !matches!(
+                    chars[len - 1],
+                    '々' | 'ー' | '〆' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ'
+                )
+            {
+                continue;
+            }
+            let prefix: String = chars[..len].iter().collect();
+            let before = found.len();
+            let mut forms = vec![prefix.clone()];
+            forms.extend(ja::text_variants(&prefix));
+            for (i, f) in forms.iter().enumerate() {
+                let how = JaHow {
+                    emphatic: false,
+                    variant: i > 0,
+                };
+                self.ja_probe(
+                    f, len, how, &stores, &mut found, &mut seen, &mut suru, &mut buf,
+                );
+            }
+            if found.len() == before
+                && let Some(e) = ja::fold_emphatic(&prefix)
+            {
+                let mut forms = vec![e.clone()];
+                forms.extend(ja::text_variants(&e));
+                for f in &forms {
+                    let how = JaHow {
+                        emphatic: true,
+                        variant: true,
+                    };
+                    self.ja_probe(
+                        f, len, how, &stores, &mut found, &mut seen, &mut suru, &mut buf,
+                    );
+                }
+            }
+        }
+        let mut groups: Vec<Group> = Vec::new();
+        let mut by_key: HashMap<(String, String), usize> = HashMap::new();
+        // (dictionary, term, its place there), and how the group was found.
+        let mut members: Vec<Vec<(usize, TermRef, u64)>> = Vec::new();
+        let mut how: Vec<(JaHow, bool)> = Vec::new();
+        for h in found {
+            let Some(r) = self.stores[h.si].record(h.t) else {
+                continue;
+            };
+            let k = (r.expr.to_owned(), reading_key(r.reading));
+            let gi = *by_key.entry(k).or_insert_with(|| {
+                groups.push(Group {
+                    headword: r.expr.to_owned(),
+                    reading: r.reading.to_owned(),
+                    matched: h.len,
+                    gap: 0,
+                    picked: None,
+                    folded: false,
+                    trace: h.trace.clone(),
+                    pron: Vec::new(),
+                    freqs: Vec::new(),
+                    parts: Vec::new(),
+                    forms: Vec::new(),
+                });
+                members.push(Vec::new());
+                how.push((h.how, h.by_reading));
+                groups.len() - 1
+            });
+            members[gi].push((h.si, h.t, r.order));
+        }
+        // The list to sort by: the chosen one if it is Japanese, else the
+        // first Japanese one.
+        let sort_list = self
+            .freq_sort
+            .filter(|&si| self.stores[si].lang == Lang::Ja)
+            .or_else(|| {
+                (0..self.stores.len())
+                    .find(|&si| self.stores[si].lang == Lang::Ja && self.stores[si].meta.has_freq())
+            });
+        // With no list chosen, the bundled Jiten Novel ranks (by headword,
+        // or by reading for a kana word).
+        let rank: Vec<i64> = groups
+            .iter()
+            .map(|g| {
+                let listed = sort_list.and_then(|si| {
+                    let key = xxh64::key(&g.headword);
+                    self.freq_in(si, Lang::Ja, &g.headword, key, None, &g.reading)
+                });
+                match listed {
+                    Some(b) => b.values.iter().map(|v| v.value as i64).min(),
+                    None if sort_list.is_none() => {
+                        let jiten = |k: &str| hanstat_analysis::japanese::frequency_rank(k);
+                        jiten(&g.headword)
+                            .or_else(|| {
+                                g.headword
+                                    .chars()
+                                    .all(hanstat_reading_core::chars::is_kana)
+                                    .then(|| jiten(&ja::to_hiragana(&g.headword)))
+                                    .flatten()
+                            })
+                            .map(i64::from)
+                    }
+                    None => None,
+                }
+                .unwrap_or(i64::MAX)
+            })
+            .collect();
+        let any_fit = hint.is_some_and(|x| groups.iter().any(|g| x.fits(g)));
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by_key(|&i| {
+            let first = members[i]
+                .iter()
+                .map(|m| (m.0, m.2))
+                .min()
+                .unwrap_or((usize::MAX, u64::MAX));
+            let score = members[i]
+                .iter()
+                .filter_map(|&(si, t, _)| self.stores[si].record(t).map(|r| r.score))
+                .max()
+                .unwrap_or(0);
+            let (h, by_reading) = how[i];
+            // The book's analysis first: its word, then its reading.
+            let fits = hint.is_some_and(|x| x.fits(&groups[i]));
+            let reads = fits
+                && hint.is_some_and(|x| {
+                    !x.reading.is_empty() && ja::to_hiragana(&groups[i].reading) == x.reading
+                });
+            // Kana text that matched a headword written in kanji by its
+            // reading is a weaker match than one written as the text is
+            // (した: する before 下).
+            let weak = by_reading
+                && groups[i]
+                    .headword
+                    .chars()
+                    .any(|c| !hanstat_reading_core::chars::is_kana(c));
+            // Among weak matches the commoner word first (きた: 来る before
+            // 北); otherwise fewer endings first, as Yomitan orders.
+            let trace = groups[i].trace.len() as i64;
+            let (a, b) = if weak {
+                (rank[i], trace)
+            } else {
+                (trace, rank[i])
+            };
+            // A longer match found only by reading or another script
+            // (ものは: もの派) does not beat the analysis's word.
+            let doubtful = any_fit && !fits && (weak || h.variant || h.emphatic);
+            (
+                doubtful,
+                std::cmp::Reverse(groups[i].matched),
+                !fits,
+                !reads,
+                h.emphatic,
+                h.variant,
+                weak,
+                a,
+                b,
+                (by_reading, first.0, std::cmp::Reverse(score), first.1),
+            )
+        });
+        order.truncate(max_groups);
+        let mut out = Vec::with_capacity(order.len());
+        let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+        for i in order {
+            let mut g = taken[i].take().unwrap();
+            g.freqs = self.freqs_in(Lang::Ja, &g.headword, &g.reading);
+            g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            g.forms = forms_of(&g.parts, &g.headword);
+            out.push(g);
+        }
+        Lookup { text, groups: out }
+    }
+
+    /// The Japanese terms `form` (`len` characters of the text) may be
+    /// inflected from, added to `found` (each term once).
+    #[allow(clippy::too_many_arguments)]
+    fn ja_probe(
+        &mut self,
+        form: &str,
+        len: usize,
+        how: JaHow,
+        stores: &[usize],
+        found: &mut Vec<JaHit>,
+        seen: &mut HashSet<(usize, u64)>,
+        suru: &mut HashMap<(usize, u64), bool>,
+        buf: &mut Vec<(TermRef, bool)>,
+    ) {
+        for cand in ja::deinflect(form) {
+            let key = xxh64::key(&cand.text);
+            let clen = cand.text.chars().count();
+            for &si in stores {
+                if clen > self.stores[si].meta.max_len as usize {
+                    continue;
+                }
+                buf.clear();
+                self.stores[si].terms_or_reading(&cand.text, key, buf);
+                for &(t, by_reading) in buf.iter() {
+                    if seen.contains(&(si, t.offset)) {
+                        continue;
+                    }
+                    let Some(r) = self.stores[si].record(t) else {
+                        continue;
+                    };
+                    let mut flags = ja::term_flags(r.rules);
+                    if cand.cls & ja::class::VSN != 0 && flags & ja::class::VSN == 0 {
+                        let (tags, slot) = (r.def_tags.to_owned(), r.slot);
+                        let is_suru = *suru.entry((si, t.offset)).or_insert_with(|| {
+                            tags.split_whitespace().any(|t| t == "vs")
+                                || self.stores[si].glossary(slot).is_ok_and(|g| {
+                                    g.contains("\"code\":\"vs\"") || g.contains("\"code\": \"vs\"")
+                                })
+                        });
+                        if is_suru {
+                            flags |= ja::class::VSN;
+                        }
+                    }
+                    if cand.accepts(flags) {
+                        seen.insert((si, t.offset));
+                        found.push(JaHit {
+                            si,
+                            t,
+                            len,
+                            by_reading,
+                            how,
+                            trace: cand.trace.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     /// A Korean headword's pronunciations, from every pronunciation
     /// dictionary, each once.
     pub fn pron(&self, headword: &str) -> Vec<String> {
         let key = xxh64::key(headword);
         let mut out: Vec<String> = Vec::new();
-        for s in self.stores.iter().filter(|s| s.korean && s.meta.has_pron()) {
+        for s in self
+            .stores
+            .iter()
+            .filter(|s| s.lang == Lang::Ko && s.meta.has_pron())
+        {
             for f in s.freq(headword, key) {
                 if !out.contains(&f.display) {
                     out.push(f.display);
@@ -901,15 +1282,15 @@ impl Engine {
     fn freq_in(
         &self,
         si: usize,
+        lang: Lang,
         headword: &str,
         headword_key: u64,
         folded: Option<(&str, u64)>,
         reading: &str,
     ) -> Option<FreqBadge> {
         let s = &self.stores[si];
-        // A Korean list for Korean headwords, the others for Chinese ones.
-        let korean = headword.chars().next().is_some_and(hangul::is_hangul);
-        if !s.meta.has_freq() || s.korean != korean {
+        // Each language's lists for its own headwords.
+        if !s.meta.has_freq() || s.lang != lang {
             return None;
         }
         let target_key = reading_key(reading);
@@ -958,12 +1339,29 @@ impl Engine {
     /// two is shown: lists made from Simplified text rank the rare
     /// Traditional spelling low (時 136,904th in Danmei, 时 near the top).
     pub fn freqs(&self, headword: &str, reading: &str) -> Vec<FreqBadge> {
+        let lang = if headword.chars().next().is_some_and(hangul::is_hangul) {
+            Lang::Ko
+        } else {
+            Lang::Zh
+        };
+        self.freqs_in(lang, headword, reading)
+    }
+
+    /// A headword's frequencies in every frequency list of `lang`.
+    pub fn freqs_in(&self, lang: Lang, headword: &str, reading: &str) -> Vec<FreqBadge> {
+        if lang == Lang::Ja {
+            let key = xxh64::key(headword);
+            return (0..self.stores.len())
+                .filter_map(|si| self.freq_in(si, lang, headword, key, None, reading))
+                .collect();
+        }
         let headword_key = xxh64::key(headword);
         let folded = crate::script::fold_t2s(headword);
         let folded_ref = (folded != headword).then(|| (folded.as_str(), xxh64::key(&folded)));
         let mut out = Vec::new();
         for si in 0..self.stores.len() {
-            if let Some(badge) = self.freq_in(si, headword, headword_key, folded_ref, reading) {
+            if let Some(badge) = self.freq_in(si, lang, headword, headword_key, folded_ref, reading)
+            {
                 out.push(badge);
             }
         }

@@ -1,6 +1,7 @@
 //! Wire records for the desktop and Android LAN transfer.
 
 use crate::extract::{EncodingChoice, LanguageChoice};
+use crate::lang::Lang;
 use crate::position::BookPosition;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,6 +234,10 @@ pub struct VocabularyListSync {
     pub name: String,
     #[serde(default)]
     pub korean: bool,
+    /// The language, from builds that know more than Chinese and Korean;
+    /// `korean` is still written for older ones ([`Self::lang`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Lang>,
     #[serde(default)]
     pub words: Vec<String>,
 }
@@ -285,6 +290,10 @@ pub struct ReadBookSync {
     pub id: String,
     #[serde(default)]
     pub korean: bool,
+    /// The language, from builds that know more than Chinese and Korean;
+    /// `korean` is still written for older ones ([`Self::lang`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Lang>,
     #[serde(default)]
     pub title: String,
     /// When it was marked read, Unix seconds.
@@ -317,6 +326,10 @@ pub struct LookupSync {
     pub word: String,
     #[serde(default)]
     pub korean: bool,
+    /// The language, from builds that know more than Chinese and Korean;
+    /// `korean` is still written for older ones ([`Self::lang`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Lang>,
     pub count: u32,
     /// Unix seconds.
     pub first: u64,
@@ -325,6 +338,25 @@ pub struct LookupSync {
     #[serde(default)]
     pub book: String,
 }
+
+/// The language of a synced record: its `lang`, or its `korean` flag from
+/// an older build.
+macro_rules! sync_lang {
+    ($($t:ty),*) => {$(
+        impl $t {
+            pub fn lang(&self) -> Lang {
+                self.lang.unwrap_or(Lang::from_korean(self.korean))
+            }
+
+            /// Sets both fields, for new and old builds.
+            pub fn set_lang(&mut self, lang: Lang) {
+                self.korean = lang.is_ko();
+                self.lang = Some(lang);
+            }
+        }
+    )*};
+}
+sync_lang!(VocabularyListSync, ReadBookSync, LookupSync, SyncSession);
 
 impl ReadBookSync {
     /// Merges `incoming` into `local` by book id: a book not here is added; for one marked
@@ -369,6 +401,7 @@ impl LookupSync {
         LookupSync {
             word: newer.word.clone(),
             korean: self.korean,
+            lang: self.lang,
             count: self.count.max(other.count),
             first: match (self.first, other.first) {
                 (0, b) => b,
@@ -423,6 +456,10 @@ pub struct SyncSession {
     pub book_id: String,
     pub book_title: String,
     pub korean: bool,
+    /// The language, from builds that know more than Chinese and Korean;
+    /// `korean` is still written for older ones ([`Self::lang`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Lang>,
     /// Local epoch day (days since 1970-01-01).
     pub day_epoch: i32,
     /// Unix timestamps in seconds.
@@ -1922,6 +1959,7 @@ mod tests {
         assert!(PeerSyncPrefs::default().dict_enabled);
 
         let sess = SyncSession {
+            lang: None,
             id: "uuid-sess-1".into(),
             book_id: id('b'),
             book_title: "雾渡".into(),
@@ -2019,6 +2057,7 @@ mod tests {
                 hsk2025: vec![1, 2],
                 marked_zh: vec!["渡口".into()],
                 lists: vec![VocabularyListSync {
+                    lang: None,
                     name: "Travel".into(),
                     korean: false,
                     words: vec!["灯笼".into()],

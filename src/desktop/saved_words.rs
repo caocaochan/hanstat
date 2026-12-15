@@ -100,10 +100,7 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
     );
     fields.insert("chapter_number".into(), (root.chapter_idx + 1).to_string());
     fields.insert("paragraph".into(), (root.para_idx + 1).to_string());
-    fields.insert(
-        "language".into(),
-        if book.korean { "ko" } else { "zh" }.into(),
-    );
+    fields.insert("language".into(), book.lang.tag().into());
     fields.insert("saved_at".into(), jiff::Timestamp::now().to_string());
     fields.insert("headword".into(), headword.clone());
     fields.insert("pronunciation".into(), group.pron.join(" "));
@@ -125,14 +122,26 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
             .join(" ")
     };
     fields.insert(
-        if book.korean { "reading" } else { "pinyin" }.into(),
+        if book.lang.is_zh() {
+            "pinyin"
+        } else {
+            "reading"
+        }
+        .into(),
         reading,
     );
-    let library = if book.korean {
-        if let Some(level) = hanstat::korean::curriculum_level(headword) {
+    let library = if !book.lang.is_zh() {
+        if book.lang.is_ko()
+            && let Some(level) = hanstat::korean::curriculum_level(headword)
+        {
             fields.insert("level_NIKL".into(), level.to_string());
         }
-        &app.lib_word_counts_ko
+        if book.lang.is_ja()
+            && let Some(level) = hanstat::japanese::curriculum_level(headword)
+        {
+            fields.insert("level_JLPT".into(), hanstat::japanese::level_name(level));
+        }
+        &app.lib_word_counts[book.lang]
     } else {
         fields.insert("simplified".into(), hanstat::script::fold_t2s(word));
         fields.insert("traditional".into(), hanstat::script::fold_s2t(word));
@@ -142,7 +151,7 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
                 fields.insert(format!("level_{name}"), level);
             }
         }
-        &app.lib_word_counts_zh
+        &app.lib_word_counts[book.lang]
     };
     if let Some((count, _)) = app.book_word_counts.as_ref().and_then(|c| c.get(headword)) {
         fields.insert("book_count".into(), count.to_string());
@@ -151,12 +160,12 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
         fields.insert("library_count".into(), count.to_string());
         fields.insert("library_books".into(), books.to_string());
     }
-    if let Some(stats) = hanstat::reading_stats::lookup_of(word, book.korean) {
+    if let Some(stats) = hanstat::reading_stats::lookup_of(word, book.lang) {
         fields.insert("lookups".into(), stats.count.to_string());
         fields.insert("first_lookup_unix".into(), stats.first.to_string());
         fields.insert("last_lookup_unix".into(), stats.last.to_string());
     }
-    let status = match app.word_known_state(word, book.korean) {
+    let status = match app.word_known_state(word, book.lang) {
         WordKnownState::Unknown => "Unknown",
         WordKnownState::RemovableKnown => "Known",
         WordKnownState::FromAnki(s) => s.label(),

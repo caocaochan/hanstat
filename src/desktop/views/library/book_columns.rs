@@ -219,15 +219,15 @@ impl ColCtx<'_> {
         let pos = |n: u64| if n > 0 { Val::Num(n as f64) } else { Val::None };
         let opt = |n: Option<f64>| n.map_or(Val::None, Val::Num);
         let secs = |s: f64| if s >= 30.0 { Val::Num(s) } else { Val::None };
-        if b.korean && b.segmenter.is_empty() && counted_only(c) {
+        if !b.lang.is_zh() && b.segmenter.is_empty() && counted_only(c) {
             return Val::None;
         }
         match c {
             Title => Val::Text(b.title.clone()),
-            Language => match (b.korean, b.variant.as_str()) {
-                (true, _) => Val::Choice("Korean".to_owned(), 0.0),
-                (false, "") => Val::None,
-                (false, v) => Val::Choice(v.to_owned(), 0.0),
+            Language => match (b.lang.is_zh(), b.variant.as_str()) {
+                (false, _) => Val::Choice(b.lang.name().to_owned(), 0.0),
+                (true, "") => Val::None,
+                (true, v) => Val::Choice(v.to_owned(), 0.0),
             },
             Chars => num(b.han_total),
             Words => num(b.words_total),
@@ -417,7 +417,7 @@ mod tests {
             id: id.to_owned(),
             title: title.to_owned(),
             path: Default::default(),
-            korean: false,
+            lang: hanstat_reading_core::lang::Lang::Zh,
             variant: "Simplified".to_owned(),
             format: "EPUB".to_owned(),
             segmenter: "jieba".to_owned(),
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(cx.cell(HistCol::Sections, &b).text, "3 / 5");
         // A Korean book with nothing counted has no analysis values.
         let mut k = book("k", "책");
-        k.korean = true;
+        k.lang = hanstat_reading_core::lang::Lang::Ko;
         k.segmenter.clear();
         assert_eq!(cx.val(HistCol::Words, &k), Val::None);
         assert_eq!(cx.cell(HistCol::Language, &k).text, "Korean");

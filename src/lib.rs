@@ -22,6 +22,7 @@ pub use hanstat_analysis::discover;
 pub mod extract;
 pub mod gpu;
 pub mod history;
+pub mod japanese;
 pub mod known;
 pub mod korean;
 #[cfg(feature = "lastingtales")]

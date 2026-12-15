@@ -11,6 +11,7 @@
 use crate::icons::FONT_LITERARY;
 use crate::reader_state::ReaderPrefs;
 use gpui::App;
+use hanstat_reading_core::lang::Lang;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -69,12 +70,22 @@ pub struct ReaderFontFamily {
     pub chinese: bool,
     /// Draws Korean Hangul (`가한글` present in `cmap`).
     pub hangul: bool,
+    /// A Japanese face: kana present and made for Japan (OS/2 code page 932,
+    /// or kana with no code page bits), so a Chinese font with kana (YaHei,
+    /// SimSun) is not offered for Japanese books, where it would draw 直, 骨,
+    /// 角 in their Chinese forms.
+    #[doc(hidden)]
+    pub japanese: bool,
 }
 
 impl ReaderFontFamily {
-    /// Whether this family should be listed for a Korean (`true`) or Chinese (`false`) book.
-    pub fn fits(&self, korean: bool) -> bool {
-        if korean { self.hangul } else { self.chinese }
+    /// Whether this family should be listed for a book in `lang`.
+    pub fn fits(&self, lang: Lang) -> bool {
+        match lang {
+            Lang::Ko => self.hangul,
+            Lang::Ja => self.japanese,
+            _ => self.chinese,
+        }
     }
 
     /// Display label combining English name + localized CJK name when available.
@@ -142,6 +153,7 @@ pub fn initial_bundled_fonts() -> Vec<ReaderFontFamily> {
         disk_faces_loaded: false,
         chinese: true,
         hangul: false,
+        japanese: false,
     }]
 }
 
@@ -281,6 +293,9 @@ pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFont
         prefs.kai.as_deref(),
         prefs.ko_serif.as_deref(),
         prefs.ko_sans.as_deref(),
+        prefs.ja_serif.as_deref(),
+        prefs.ja_sans.as_deref(),
+        prefs.ja_kai.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -339,8 +354,12 @@ pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFont
 pub fn default_font_for_slot(
     families: &[ReaderFontFamily],
     slot: ReaderFontSlot,
-    korean: bool,
+    lang: Lang,
 ) -> String {
+    if lang.is_ja() {
+        return default_ja_font(families, slot);
+    }
+    let korean = lang.is_ko();
     let preferred: &[&str] = match (korean, slot) {
         (true, ReaderFontSlot::Serif) => &[
             "Nanum Myeongjo",
@@ -405,19 +424,142 @@ pub fn default_font_for_slot(
         ],
     };
 
-    let want_ko = korean && slot != ReaderFontSlot::Kai;
+    let want = if korean && slot != ReaderFontSlot::Kai {
+        Lang::Ko
+    } else {
+        Lang::Zh
+    };
     for &pref in preferred {
         if let Some(found) = families
             .iter()
-            .find(|f| f.fits(want_ko) && f.name.eq_ignore_ascii_case(pref))
+            .find(|f| f.fits(want) && f.name.eq_ignore_ascii_case(pref))
         {
             return found.name.clone();
         }
     }
-    if let Some(first) = families.iter().find(|f| f.fits(want_ko)) {
+    if let Some(first) = families.iter().find(|f| f.fits(want)) {
         return first.name.clone();
     }
     FONT_LITERARY.to_owned()
+}
+
+/// Japanese defaults: Japanese faces only, never a Chinese one (glyph shapes
+/// differ). Mincho for Serif, Gothic for Sans, a textbook (教科書体) face for
+/// the Kai slot, falling back to the Mincho.
+fn default_ja_font(families: &[ReaderFontFamily], slot: ReaderFontSlot) -> String {
+    const SERIF: &[&str] = &[
+        "Noto Serif JP",
+        "Noto Serif CJK JP",
+        "Source Han Serif JP",
+        "Yu Mincho",
+        "YuMincho",
+        "Hiragino Mincho ProN",
+        // Fixed-width kana before proportional (P): body text keeps the grid.
+        "BIZ UDMincho",
+        "BIZ UDPMincho",
+        "IPAexMincho",
+        "IPAMincho",
+        "MS Mincho",
+        "MS PMincho",
+    ];
+    const SANS: &[&str] = &[
+        "Noto Sans JP",
+        "Noto Sans CJK JP",
+        "Source Han Sans JP",
+        "BIZ UDGothic",
+        "BIZ UDPGothic",
+        "Yu Gothic",
+        "YuGothic",
+        "Hiragino Sans",
+        "Hiragino Kaku Gothic ProN",
+        "Meiryo",
+        "IPAexGothic",
+        "MS Gothic",
+        "MS PGothic",
+    ];
+    const TEXTBOOK: &[&str] = &[
+        "Klee One",
+        "UD Digi Kyokasho N",
+        "UD Digi Kyokasho N-R",
+        "UD Digi Kyokasho NP",
+        "UD Digi Kyokasho NP-R",
+        "UD Digi Kyokasho NK",
+        "YuKyokasho",
+        "YuKyokasho Yoko",
+    ];
+    let lists: &[&[&str]] = match slot {
+        ReaderFontSlot::Serif => &[SERIF, SANS],
+        ReaderFontSlot::Sans => &[SANS, SERIF],
+        ReaderFontSlot::Kai => &[TEXTBOOK, SERIF, SANS],
+    };
+    for list in lists {
+        for pref in *list {
+            if let Some(found) = families
+                .iter()
+                .find(|f| f.fits(Lang::Ja) && f.name.eq_ignore_ascii_case(pref))
+            {
+                return found.name.clone();
+            }
+        }
+    }
+    families
+        .iter()
+        .find(|f| f.fits(Lang::Ja))
+        .map(|f| f.name.clone())
+        .unwrap_or_else(|| FONT_LITERARY.to_owned())
+}
+
+/// A pan-CJK face cut for China, Taiwan, Hong Kong or Korea (Source Han Sans
+/// SC, Noto Serif KR, Noto Sans CJK TC): it covers Japan's code page but
+/// draws that region's forms.
+fn other_region_face(family: &str) -> bool {
+    family.split([' ', '-', '_']).any(|t| {
+        matches!(
+            t,
+            "SC" | "TC" | "HC" | "KR" | "K" | "CN" | "TW" | "HK" | "SG"
+        )
+    })
+}
+
+/// A pan-CJK face cut for Japan (Noto Sans CJK JP, Source Han Serif, whose
+/// default region is Japan).
+fn japan_face(family: &str) -> bool {
+    family.split([' ', '-', '_']).any(|t| t == "JP" || t == "J")
+        || matches!(family, "Source Han Sans" | "Source Han Serif")
+}
+
+/// The saved font for `slot` in books in `lang` (`None` = Default).
+pub fn slot_pref(prefs: &ReaderPrefs, slot: ReaderFontSlot, lang: Lang) -> Option<&str> {
+    match (slot, lang) {
+        (ReaderFontSlot::Serif, Lang::Ko) => prefs.ko_serif.as_deref(),
+        (ReaderFontSlot::Sans, Lang::Ko) => prefs.ko_sans.as_deref(),
+        (ReaderFontSlot::Serif, Lang::Ja) => prefs.ja_serif.as_deref(),
+        (ReaderFontSlot::Sans, Lang::Ja) => prefs.ja_sans.as_deref(),
+        (ReaderFontSlot::Kai, Lang::Ja) => prefs.ja_kai.as_deref(),
+        (ReaderFontSlot::Serif, _) => prefs.serif.as_deref(),
+        (ReaderFontSlot::Sans, _) => prefs.sans.as_deref(),
+        (ReaderFontSlot::Kai, _) => prefs.kai.as_deref(),
+    }
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+}
+
+/// Where the font for `slot` in books in `lang` is saved.
+pub fn slot_pref_mut(
+    prefs: &mut ReaderPrefs,
+    slot: ReaderFontSlot,
+    lang: Lang,
+) -> &mut Option<String> {
+    match (slot, lang) {
+        (ReaderFontSlot::Serif, Lang::Ko) => &mut prefs.ko_serif,
+        (ReaderFontSlot::Sans, Lang::Ko) => &mut prefs.ko_sans,
+        (ReaderFontSlot::Serif, Lang::Ja) => &mut prefs.ja_serif,
+        (ReaderFontSlot::Sans, Lang::Ja) => &mut prefs.ja_sans,
+        (ReaderFontSlot::Kai, Lang::Ja) => &mut prefs.ja_kai,
+        (ReaderFontSlot::Serif, _) => &mut prefs.serif,
+        (ReaderFontSlot::Sans, _) => &mut prefs.sans,
+        (ReaderFontSlot::Kai, _) => &mut prefs.kai,
+    }
 }
 
 /// Resolve the display/canonical font name configured for `slot` (falling back
@@ -426,30 +568,21 @@ pub fn chosen_slot_font_name(
     prefs: &ReaderPrefs,
     families: &[ReaderFontFamily],
     slot: ReaderFontSlot,
-    korean: bool,
+    lang: Lang,
 ) -> String {
-    let explicit = match (slot, korean) {
-        (ReaderFontSlot::Serif, false) => prefs.serif.as_deref(),
-        (ReaderFontSlot::Sans, false) => prefs.sans.as_deref(),
-        (ReaderFontSlot::Serif, true) => prefs.ko_serif.as_deref(),
-        (ReaderFontSlot::Sans, true) => prefs.ko_sans.as_deref(),
-        (ReaderFontSlot::Kai, _) => prefs.kai.as_deref(),
-    };
-    explicit
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    slot_pref(prefs, slot, lang)
         .map(str::to_owned)
-        .unwrap_or_else(|| default_font_for_slot(families, slot, korean))
+        .unwrap_or_else(|| default_font_for_slot(families, slot, lang))
 }
 
 /// Resolve the GPUI font family string to render body text for `prefs`.
 pub fn active_reader_font(
     prefs: &ReaderPrefs,
     families: &[ReaderFontFamily],
-    korean: bool,
+    lang: Lang,
 ) -> String {
     let slot = active_body_slot(prefs);
-    resolve_slot_gpui_font(prefs, families, slot, korean)
+    resolve_slot_gpui_font(prefs, families, slot, lang)
 }
 
 /// Active body typography slot (`Sans` when `sans_default` is enabled, else `Serif`).
@@ -463,13 +596,9 @@ pub const fn active_body_slot(prefs: &ReaderPrefs) -> ReaderFontSlot {
 
 /// Resolve the active body font's effective upright OpenType weight (snapped to
 /// a real weight the selected font actually contains).
-pub fn active_reader_weight(
-    prefs: &ReaderPrefs,
-    families: &[ReaderFontFamily],
-    korean: bool,
-) -> u16 {
+pub fn active_reader_weight(prefs: &ReaderPrefs, families: &[ReaderFontFamily], lang: Lang) -> u16 {
     let slot = active_body_slot(prefs);
-    let name = chosen_slot_font_name(prefs, families, slot, korean);
+    let name = chosen_slot_font_name(prefs, families, slot, lang);
     let saved = prefs.body_weight_for(&name);
     families
         .iter()
@@ -530,9 +659,9 @@ pub fn resolve_slot_gpui_font(
     prefs: &ReaderPrefs,
     families: &[ReaderFontFamily],
     slot: ReaderFontSlot,
-    korean: bool,
+    lang: Lang,
 ) -> String {
-    let name = chosen_slot_font_name(prefs, families, slot, korean);
+    let name = chosen_slot_font_name(prefs, families, slot, lang);
     families
         .iter()
         .find(|f| f.name.eq_ignore_ascii_case(&name))
@@ -660,6 +789,7 @@ fn scan_disk_cjk_fonts() -> Vec<ReaderFontFamily> {
             disk_faces_loaded: false,
             chinese: true,
             hangul: false,
+            japanese: false,
         });
     }
     out
@@ -769,6 +899,8 @@ fn collect_font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 struct ParsedFace {
     names: ParsedNames,
     scripts: Scripts,
+    #[serde(default)]
+    japanese: bool,
     weight: u16,
     italic: bool,
     /// Upright `wght` named-instance weights (or synthesized axis steps) from `fvar`.
@@ -784,7 +916,8 @@ struct CachedFontEntry {
 }
 
 fn font_cache_path() -> PathBuf {
-    hanstat::models::app_dir().join("font-scan-cache-v2.json")
+    // v5: faces record `japanese`.
+    hanstat::models::app_dir().join("font-scan-cache-v5.json")
 }
 
 fn file_sig(path: &Path) -> Option<(u64, u64)> {
@@ -859,6 +992,12 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
 
     if cache_dirty && let Ok(json) = serde_json::to_vec(&next_cache) {
         let _ = hanstat::saver::write(&cache_path, json);
+        // Earlier versions' caches are never read again.
+        for v in 1..5 {
+            let _ = std::fs::remove_file(
+                hanstat::models::app_dir().join(format!("font-scan-cache-v{v}.json")),
+            );
+        }
     }
 
     let parsed = hits;
@@ -878,6 +1017,7 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
                         disk_faces_loaded: false,
                         chinese: false,
                         hangul: false,
+                        japanese: false,
                     },
                     Vec::new(),
                     Vec::new(),
@@ -894,6 +1034,7 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
             }
             entry.chinese |= face.scripts.0;
             entry.hangul |= face.scripts.1;
+            entry.japanese |= face.japanese;
             if !entry.paths.contains(&path) {
                 entry.paths.push(path.clone());
             }
@@ -1092,7 +1233,8 @@ fn read_face(f: &mut File, off: u64) -> Option<ParsedFace> {
         has(['我', '的', '国']) || has(['我', '的', '國']),
         has(['가', '한', '글']),
     );
-    if scripts == (false, false) {
+    let kana = has(['あ', 'の', 'ア']);
+    if scripts == (false, false) && !kana {
         return None;
     }
     let &(no, nl) = tables.get(&b"name"[..])?;
@@ -1101,7 +1243,7 @@ fn read_face(f: &mut File, off: u64) -> Option<ParsedFace> {
     if names.primary.starts_with('@') || names.primary.starts_with('.') {
         return None;
     }
-    let (weight, italic) = match tables.get(&b"OS/2"[..]) {
+    let (weight, italic, pages) = match tables.get(&b"OS/2"[..]) {
         Some(&(o, l)) => {
             let t = read_at(f, o, l.min(100))?;
             let raw_w = be16(&t, 4).unwrap_or(400);
@@ -1111,10 +1253,25 @@ fn read_face(f: &mut File, off: u64) -> Option<ParsedFace> {
                 _ => 400,
             };
             let fs_sel = be16(&t, 62).unwrap_or(0);
-            (w, fs_sel & 1 != 0)
+            // ulCodePageRange1 (OS/2 version 1+): bit 17 is JIS/Japan (932);
+            // bits 18–21 are the Chinese and Korean code pages.
+            let pages = be16(&t, 78)
+                .zip(be16(&t, 80))
+                .filter(|_| be16(&t, 0).is_some_and(|v| v >= 1))
+                .map(|(hi, lo)| (u32::from(hi) << 16) | u32::from(lo));
+            (w, fs_sel & 1 != 0, pages)
         }
-        None => (400, false),
+        None => (400, false, None),
     };
+    let japanese = kana
+        && !other_region_face(&names.primary)
+        // A face with Hangul is Korean-first (Malgun Gothic claims code page
+        // 932 too), unless it says it is cut for Japan.
+        && (!scripts.1 || japan_face(&names.primary))
+        && match pages {
+            Some(p) if p & 0x003E_0000 != 0 => p & (1 << 17) != 0,
+            _ => true,
+        };
     let var_weights = tables
         .get(&b"fvar"[..])
         .and_then(|&(o, l)| read_at(f, o, l.min(65536)))
@@ -1123,6 +1280,7 @@ fn read_face(f: &mut File, off: u64) -> Option<ParsedFace> {
     Some(ParsedFace {
         names,
         scripts,
+        japanese,
         weight,
         italic,
         var_weights,
@@ -1311,7 +1469,7 @@ mod tests {
         let fams = families_of(files);
         assert_eq!(fams.len(), 1);
         assert_eq!(fams[0].name, FONT_LITERARY);
-        assert!(fams[0].fits(false));
+        assert!(fams[0].fits(Lang::Zh));
         assert_eq!(fams[0].available_weights(), &[500]);
         assert_eq!(fams[0].default_weight(), 500);
         assert_eq!(fams[0].resolve_weight(Some(700)), 500);
@@ -1359,6 +1517,79 @@ mod tests {
         assert_eq!(fvar_upright_weights(&t), vec![300, 500, 700]);
     }
 
+    /// Japanese books list Japanese faces only: kana alone is not enough
+    /// (YaHei and SimSun have kana but draw Chinese forms).
+    #[test]
+    fn japanese_books_get_japanese_fonts() {
+        let fam = |name: &str, chinese: bool, japanese: bool| ReaderFontFamily {
+            name: name.to_owned(),
+            local: None,
+            legacy_name: None,
+            gpui_family: None,
+            paths: Vec::new(),
+            weights: vec![400],
+            disk_faces_loaded: false,
+            chinese,
+            hangul: false,
+            japanese,
+        };
+        let fams = vec![
+            fam(FONT_LITERARY, true, false),
+            fam("Microsoft YaHei", true, false),
+            fam("Yu Gothic", true, true),
+            fam("Yu Mincho", true, true),
+            fam("UD Digi Kyokasho NP", true, true),
+            fam("UD Digi Kyokasho N", true, true),
+        ];
+        let pick = |slot| default_font_for_slot(&fams, slot, Lang::Ja);
+        assert_eq!(pick(ReaderFontSlot::Serif), "Yu Mincho");
+        assert_eq!(pick(ReaderFontSlot::Sans), "Yu Gothic");
+        assert_eq!(pick(ReaderFontSlot::Kai), "UD Digi Kyokasho N");
+        assert_eq!(
+            default_font_for_slot(&fams, ReaderFontSlot::Serif, Lang::Zh),
+            FONT_LITERARY
+        );
+        // Choices are kept per language.
+        let mut prefs = ReaderPrefs::default();
+        *slot_pref_mut(&mut prefs, ReaderFontSlot::Serif, Lang::Ja) = Some("Yu Gothic".into());
+        assert_eq!(
+            chosen_slot_font_name(&prefs, &fams, ReaderFontSlot::Serif, Lang::Ja),
+            "Yu Gothic"
+        );
+        assert_eq!(
+            chosen_slot_font_name(&prefs, &fams, ReaderFontSlot::Serif, Lang::Zh),
+            FONT_LITERARY
+        );
+    }
+
+    /// The scanner marks a face Japanese by its code pages (Windows fonts).
+    #[cfg(windows)]
+    #[test]
+    fn scanner_tells_japanese_faces_from_chinese_ones() {
+        let dir = std::path::Path::new(r"C:\Windows\Fonts");
+        let files: Vec<_> = ["msgothic.ttc", "msyh.ttc", "simsun.ttc", "malgun.ttf"]
+            .iter()
+            .map(|f| dir.join(f))
+            .filter(|p| p.exists())
+            .collect();
+        let fams = families_of(files);
+        let ja = |name: &str| fams.iter().find(|f| f.name == name).map(|f| f.japanese);
+        assert_eq!(ja("MS Gothic"), Some(true));
+        if let Some(malgun) = ja("Malgun Gothic") {
+            assert!(!malgun);
+        }
+        if let Some(yahei) = ja("Microsoft YaHei") {
+            assert!(!yahei);
+        }
+        if let Some(simsun) = ja("SimSun") {
+            assert!(!simsun);
+        }
+        assert!(other_region_face("Source Han Serif SC"));
+        assert!(other_region_face("Noto Sans CJK KR"));
+        assert!(!other_region_face("Noto Serif JP"));
+        assert!(!other_region_face("Klee One"));
+    }
+
     #[test]
     fn resolve_weight_snaps_to_real_family_weights() {
         let fam = ReaderFontFamily {
@@ -1371,6 +1602,7 @@ mod tests {
             disk_faces_loaded: false,
             chinese: true,
             hangul: false,
+            japanese: false,
         };
         assert_eq!(fam.default_weight(), 400);
         assert_eq!(fam.resolve_weight(Some(290)), 290);

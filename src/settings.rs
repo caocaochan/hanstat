@@ -2,8 +2,19 @@
 //! [`crate::models::app_dir`].
 
 use crate::extract::InputOptions;
+use hanstat_reading_core::lang::Lang;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// A language's reading speed as set in Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LangSpeed {
+    /// Characters (the language's count unit) a minute.
+    pub cpm: f32,
+    /// Use `cpm` instead of the speed measured in the reader.
+    #[serde(default)]
+    pub by_hand: bool,
+}
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -11,6 +22,10 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     /// Language selected in this profile's Library.
     pub library_korean: bool,
+    /// The Library's language; older files have only `library_korean`,
+    /// which is still written ([`Settings::library_lang`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_lang: Option<Lang>,
     /// Overrides keyed by the original bytes' library ID.
     pub book_inputs: BTreeMap<String, InputOptions>,
     /// Rate the writing style of Chinese books with a local language model
@@ -38,6 +53,10 @@ pub struct Settings {
     pub ko_cpm: f32,
     /// Use `ko_cpm` instead of the Korean speed measured in the reader.
     pub ko_cpm_by_hand: bool,
+    /// The speeds of the languages after Korean, as `cpm`, by language tag
+    /// (`ja`); a language not here reads at its default speed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub speeds: BTreeMap<String, LangSpeed>,
     /// The window's colours (the reader has its own themes).
     pub theme: Theme,
     /// Size of the interface's text, as a factor of the default
@@ -271,6 +290,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             library_korean: false,
+            library_lang: None,
             book_inputs: BTreeMap::new(),
             writing_style: false,
             style_weight: crate::style::DEFAULT_WEIGHT,
@@ -280,6 +300,7 @@ impl Default for Settings {
             cpm_by_hand: false,
             ko_cpm: 300.0,
             ko_cpm_by_hand: false,
+            speeds: BTreeMap::new(),
             theme: Theme::System,
             ui_text: 1.0,
             chinese_ui_font: None,
@@ -402,17 +423,60 @@ impl Settings {
     /// manual override when `cpm_by_hand` / `ko_cpm_by_hand` is enabled, or
     /// prefers `measured` (from reader sessions) when available otherwise.
     pub fn effective_cpm(&self, korean: bool, measured: Option<f64>) -> f64 {
-        let (manual, by_hand) = if korean {
-            (self.ko_cpm, self.ko_cpm_by_hand)
-        } else {
-            (self.cpm, self.cpm_by_hand)
-        };
+        self.effective_cpm_of(Lang::from_korean(korean), measured)
+    }
+
+    /// [`Settings::effective_cpm`] of `lang` books.
+    pub fn effective_cpm_of(&self, lang: Lang, measured: Option<f64>) -> f64 {
+        let LangSpeed {
+            cpm: manual,
+            by_hand,
+        } = self.speed(lang);
         if by_hand {
             manual.max(40.0) as f64
         } else {
             measured
                 .filter(|v| v.is_finite() && *v >= 40.0)
                 .unwrap_or_else(|| manual.max(40.0) as f64)
+        }
+    }
+
+    /// The language the Library shows.
+    pub fn library_lang(&self) -> Lang {
+        self.library_lang
+            .unwrap_or(Lang::from_korean(self.library_korean))
+    }
+
+    pub fn set_library_lang(&mut self, lang: Lang) {
+        self.library_korean = lang.is_ko();
+        self.library_lang = Some(lang);
+    }
+
+    /// `lang`'s speed as set: by hand or not, and its characters a minute.
+    pub fn speed(&self, lang: Lang) -> LangSpeed {
+        match lang {
+            Lang::Zh => LangSpeed {
+                cpm: self.cpm,
+                by_hand: self.cpm_by_hand,
+            },
+            Lang::Ko => LangSpeed {
+                cpm: self.ko_cpm,
+                by_hand: self.ko_cpm_by_hand,
+            },
+            _ => self.speeds.get(lang.tag()).copied().unwrap_or(LangSpeed {
+                cpm: lang.spec().default_speed,
+                by_hand: false,
+            }),
+        }
+    }
+
+    pub fn set_speed(&mut self, lang: Lang, speed: LangSpeed) {
+        match lang {
+            Lang::Zh => (self.cpm, self.cpm_by_hand) = (speed.cpm, speed.by_hand),
+            Lang::Ko => (self.ko_cpm, self.ko_cpm_by_hand) = (speed.cpm, speed.by_hand),
+            _ => {
+                self.speeds.insert(lang.tag().to_owned(), speed);
+            }
         }
     }
 
@@ -427,7 +491,9 @@ impl Settings {
 
     pub fn set_segmenter_kind(&mut self, kind: crate::segment::SegmenterKind) {
         self.default_segmenter = match kind {
-            crate::segment::SegmenterKind::Auto | crate::segment::SegmenterKind::Kiwi => "auto",
+            crate::segment::SegmenterKind::Auto
+            | crate::segment::SegmenterKind::Kiwi
+            | crate::segment::SegmenterKind::Sudachi => "auto",
             crate::segment::SegmenterKind::Ltp => "ltp",
             crate::segment::SegmenterKind::Jieba => "jieba",
         }
@@ -557,5 +623,43 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains(r#""llm_segmentation":true"#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+
+    /// Chinese and Korean speeds stay in their old fields; later languages
+    /// go by tag and read at their default speed until set.
+    #[test]
+    fn speeds_by_language() {
+        use hanstat_reading_core::lang::Lang;
+        let mut s = Settings::default();
+        assert_eq!(s.speed(Lang::Ja).cpm, Lang::Ja.spec().default_speed);
+        s.set_speed(
+            Lang::Ko,
+            LangSpeed {
+                cpm: 150.0,
+                by_hand: true,
+            },
+        );
+        s.set_speed(
+            Lang::Ja,
+            LangSpeed {
+                cpm: 420.0,
+                by_hand: true,
+            },
+        );
+        assert_eq!((s.ko_cpm, s.ko_cpm_by_hand), (150.0, true));
+        assert_eq!(s.effective_cpm_of(Lang::Ja, Some(900.0)), 420.0);
+        assert_eq!(s.effective_cpm_of(Lang::Zh, Some(900.0)), 900.0);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(
+            json.contains(r#""speeds":{"ja":{"cpm":420.0,"by_hand":true}}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+        // Without later languages nothing new is written.
+        assert!(
+            !serde_json::to_string(&Settings::default())
+                .unwrap()
+                .contains("speeds")
+        );
     }
 }

@@ -15,7 +15,7 @@ impl InputOptions {
     pub fn load(self, path: &Path, cache: Option<&crate::cache::Cache>) -> Result<Book, String> {
         let mut book =
             crate::book_cache::load_for_language(path, self.encoding, self.language, cache)?;
-        book.korean = self.language.korean(book.korean);
+        book.lang = self.language.resolve(book.lang);
         Ok(book)
     }
 }
@@ -37,7 +37,7 @@ mod tests {
             language: LanguageChoice::Auto,
         };
         let book = input.load(&path, None).unwrap();
-        assert!(book.korean);
+        assert!(book.lang.is_ko());
         assert_eq!(book.sections[0].paragraphs[0], text);
         let forced = InputOptions {
             language: LanguageChoice::Chinese,
@@ -45,8 +45,14 @@ mod tests {
         }
         .load(&path, None)
         .unwrap();
-        assert!(!forced.korean);
+        assert!(forced.lang.is_zh());
         std::fs::write(&path, text.nfd().collect::<String>()).unwrap();
-        assert!(InputOptions::default().load(&path, None).unwrap().korean);
+        assert!(
+            InputOptions::default()
+                .load(&path, None)
+                .unwrap()
+                .lang
+                .is_ko()
+        );
     }
 }

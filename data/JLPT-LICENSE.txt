@@ -1,0 +1,14 @@
+data/JLPT-Waller.tsv
+
+JLPT vocabulary lists N5–N1 by Jonathan Waller, JLPT Resources,
+http://www.tanos.co.uk/jlpt/ (unofficial: the JLPT publishes no word lists).
+Licence, from the site's "Use my data" page
+(http://www.tanos.co.uk/jlpt/sharing/, read 2026-12-14 from the Internet
+Archive snapshot of 2026-08-09): everything on the site not for sale is under
+Creative Commons Attribution ("BY"); credit the site.
+https://creativecommons.org/licenses/by/4.0/
+
+Copy used: https://github.com/jamsinclair/open-anki-jlpt-decks, src/n1.csv …
+src/n5.csv. Changes: each entry re-keyed to the app's Japanese word key with
+SudachiDict core 20261015 (crates/analysis/examples/ja_build_lists.rs); only
+the level and the key are kept.

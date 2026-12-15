@@ -1,5 +1,6 @@
 use crate::vocab::{AnalyzedWordRow, VocabMatcher, WordKnowledgeStatus};
 use crate::{ReaderBook, ReaderError};
+use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::script::fold_t2s;
 use hanstat_reading_core::vocab;
 use rayon::prelude::*;
@@ -538,7 +539,7 @@ pub fn compute_collection_report(
         .into_iter()
         .take(cap)
         .map(|(word, count, status)| {
-            let badges = vocab::word_level_badges(&word, korean);
+            let badges = vocab::word_level_badges(&word, Lang::from_korean(korean));
             AnalyzedWordRow {
                 word,
                 count: count.min(u32::MAX as u64) as u32,
@@ -1073,7 +1074,7 @@ pub fn compute_reading_path_v2(
                 learned.insert(key);
                 if idx_w < 80 {
                     let status = matcher.status_of(&display, book.korean);
-                    let badges = vocab::word_level_badges(&display, book.korean);
+                    let badges = vocab::word_level_badges(&display, Lang::from_korean(book.korean));
                     preview_words.push(AnalyzedWordRow {
                         word: display,
                         count,

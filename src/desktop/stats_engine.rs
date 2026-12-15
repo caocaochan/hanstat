@@ -17,6 +17,7 @@ use hanstat::reading_stats as rs;
 use hanstat::segment::{self, SegmenterKind};
 use hanstat::settings::Settings;
 use hanstat::style;
+use hanstat_reading_core::lang::Lang;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -40,7 +41,7 @@ pub struct KnowledgeSummary {
 /// Real cross-library vocabulary statistics computed from saved `Profile` files.
 #[derive(Clone, Debug, Default)]
 pub struct LibraryVocabStats {
-    pub korean: bool,
+    pub lang: Lang,
     pub profiled_books: usize,
     pub total_books: usize,
     pub skip_hapax: bool,
@@ -87,7 +88,7 @@ pub struct PlanStepRow {
 /// Result of running the real `hanstat::plan` optimizer.
 #[derive(Clone, Debug, Default)]
 pub struct ComputedPlan {
-    pub korean: bool,
+    pub lang: Lang,
     pub learn_while_reading: bool,
     pub steps: Vec<PlanStepRow>,
     pub path_vocab_known: usize,
@@ -109,6 +110,11 @@ pub struct BookOverviewPrecomputed {
     /// `(pct, words_needed)` for `[80, 90, 95, 98, 99]`.
     pub milestones: [(u32, u64); 5],
     pub section_char_counts: Vec<usize>,
+    /// Japanese: running words by JLPT level, `[not listed, N5, N4, N3, N2, N1]`.
+    pub jlpt: Option<[u64; 6]>,
+    /// Japanese: running kanji by grade, `[school 1–6, other jōyō, jinmeiyō,
+    /// other]` (KANJIDIC2).
+    pub kanji_grades: Option<[u64; 4]>,
 }
 
 impl BookOverviewPrecomputed {
@@ -164,11 +170,40 @@ impl BookOverviewPrecomputed {
             .map(|sec| sec.paragraphs.iter().map(|p| p.chars().count()).sum())
             .collect();
 
+        let ja = report.segmenter.lang().is_ja();
+        let jlpt = ja.then(|| {
+            let mut c = [0u64; 6];
+            for (w, n) in &report.word_freq {
+                let level = hanstat::japanese::curriculum_level(w).map_or(0, usize::from);
+                c[level.min(5)] += *n as u64;
+            }
+            c
+        });
+        let kanji_grades = ja.then(|| {
+            let mut c = [0u64; 4];
+            for &(ch, n) in report
+                .char_freq
+                .iter()
+                .filter(|(ch, _)| hanstat::chars::is_han(*ch))
+            {
+                let i = match hanstat::japanese::kanji_grade(ch) {
+                    Some(1..=6) => 0,
+                    Some(8) => 1,
+                    Some(_) => 2,
+                    None => 3,
+                };
+                c[i] += n as u64;
+            }
+            c
+        });
+
         Self {
             curve_pts,
             status_counts,
             milestones,
             section_char_counts,
+            jlpt,
+            kanji_grades,
         }
     }
 }
@@ -231,7 +266,7 @@ fn knowledge_digest(k: &Knowledge) -> String {
 
 /// Compute the per-language `InputsDigest` matching pre-GPUI `App::lang_inputs`.
 pub fn lang_inputs_digest(
-    korean: bool,
+    lang: Lang,
     settings: &Settings,
     known_settings: &known::Settings,
     knowledge: &Knowledge,
@@ -247,18 +282,17 @@ pub fn lang_inputs_digest(
             .collect()
     };
 
-    let (user_words_owned, _): (Vec<String>, _) = if korean {
-        (known_settings.korean.names.clone(), None::<String>)
-    } else {
-        hanstat::load_user_dict()
-    };
-    let fold = !korean && knowledge.fold;
-    let llm = !korean && settings.llm_segmentation;
+    let zh = lang.is_zh();
+    let user_words_owned = user_words_for(lang, known_settings);
+    let fold = zh && knowledge.fold;
+    let llm = zh && settings.llm_segmentation;
 
     let mut h = Sha256::new();
     text(&mut h, env!("HANSTAT_LIBRARY_FINGERPRINT"));
-    if korean {
-        text(&mut h, &segment::model_identity(SegmenterKind::Kiwi));
+    match lang {
+        Lang::Zh => {}
+        Lang::Ko => text(&mut h, &segment::model_identity(SegmenterKind::Kiwi)),
+        Lang::Ja => text(&mut h, &segment::model_identity(SegmenterKind::Sudachi)),
     }
     h.update([u8::from(fold)]);
     text(&mut h, if llm { hanstat::seg_llm::method() } else { "" });
@@ -266,10 +300,10 @@ pub fn lang_inputs_digest(
     for w in &user_words_owned {
         text(&mut h, w);
     }
-    let seg = if korean {
-        Vec::new()
-    } else {
+    let seg = if zh {
         known_settings.segmenter_words()
+    } else {
+        Vec::new()
     };
     h.update((seg.len() as u64).to_le_bytes());
     for w in &seg {
@@ -290,27 +324,25 @@ pub fn lang_inputs_digest(
 /// Build combined `Knowledge` from Anki (if enabled) + `known.json`.
 pub fn load_combined_knowledge(
     known_settings: &known::Settings,
-    korean: bool,
+    lang: Lang,
 ) -> (Arc<Knowledge>, KnowledgeSummary) {
     let (anki_settings, _) = anki::Settings::load();
-    let fold = !korean && anki_settings.match_across_scripts;
+    let fold = lang.is_zh() && anki_settings.match_across_scripts;
 
     let mut knowledge = Knowledge::empty(fold);
     let mut anki_words = 0usize;
     let mut source_parts: Vec<String> = Vec::new();
 
-    if anki_settings.enabled
+    // Anki decks are Chinese or Korean until Japanese Anki support (J5).
+    if !lang.is_ja()
+        && anki_settings.enabled
         && anki_settings.has_selection()
         && let Some(col_path) = &anki_settings.collection
         && col_path.is_file()
         && let Ok(col) = Collection::open(col_path)
     {
-        let seg_words = if korean {
-            known_settings.korean.names.clone()
-        } else {
-            hanstat::load_user_dict().0
-        };
-        let seg_kind = if korean {
+        let seg_words = user_words_for(lang, known_settings);
+        let seg_kind = if lang.is_ko() {
             SegmenterKind::Kiwi
         } else if segment::model_for(SegmenterKind::Ltp).is_some_and(|m| m.is_cached()) {
             SegmenterKind::Ltp
@@ -325,10 +357,10 @@ pub fn load_combined_knowledge(
         }
     }
 
-    if korean {
-        if let Some(ko_k) = known_settings.korean_knowledge(Some(&knowledge)) {
-            knowledge = ko_k;
-            source_parts.push("Korean vocab".to_owned());
+    if !lang.is_zh() {
+        if let Some(k) = known_settings.lang_knowledge(lang, Some(&knowledge)) {
+            knowledge = k;
+            source_parts.push(format!("{} vocab", lang.name()));
         }
     } else {
         let zh_words: Vec<String> = known_settings.words(fold).map(str::to_owned).collect();
@@ -356,29 +388,25 @@ pub fn load_combined_knowledge(
         total_words,
         total_chars,
         anki_words,
-        manual_count: if korean {
-            known_settings.korean.marked.len()
-        } else {
-            known_settings.marked.len()
-        },
-        lists_count: if korean {
-            known_settings.korean.lists.len()
-        } else {
-            known_settings.lists.len()
-        },
+        manual_count: known_settings
+            .lang_words(lang)
+            .map_or(known_settings.marked.len(), |w| w.marked.len()),
+        lists_count: known_settings
+            .lang_words(lang)
+            .map_or(known_settings.lists.len(), |w| w.lists.len()),
         read_books_count: known_settings.read.len(),
-        lookups_count: rs::lookups(korean).len(),
+        lookups_count: rs::lookups(lang).len(),
     };
 
     (Arc::new(knowledge), summary)
 }
 
 /// Compute real Library Vocabulary Statistics and Reading Path from saved `Profile` files.
-/// Also returns the loaded `Knowledge` and `WordCounts` for `korean` so callers do not
+/// Also returns the loaded `Knowledge` and `WordCounts` for `lang` so callers do not
 /// reopen Anki or re-read every book's `Profile` a second time.
 pub fn compute_library_stats_and_plan(
     entries: Vec<Entry>,
-    korean: bool,
+    lang: Lang,
     settings: Settings,
     known_settings: known::Settings,
     left_out: HashSet<String>,
@@ -390,17 +418,17 @@ pub fn compute_library_stats_and_plan(
     Arc<Knowledge>,
     crate::dict_popup::WordCounts,
 ) {
-    let (knowledge, knowledge_summary) = load_combined_knowledge(&known_settings, korean);
-    let fold = !korean && knowledge.fold;
+    let (knowledge, knowledge_summary) = load_combined_knowledge(&known_settings, lang);
+    let fold = lang.is_zh() && knowledge.fold;
     let skip_hapax = settings.skip_hapax;
 
     let (style_store, _) = style::Store::load();
     let mut style_scores: HashMap<String, f32> = HashMap::new();
     let mut style_offsets: HashMap<String, f64> = HashMap::new();
     if settings.writing_style {
-        for (id, score) in style_store.current_for(korean) {
+        for (id, score) in style_store.current_for(lang) {
             style_scores.insert(id.to_owned(), score);
-            if !korean {
+            if lang.is_zh() {
                 let offset = style::target_offset(score, settings.style_weight);
                 style_offsets.insert(id.to_owned(), offset);
             }
@@ -420,7 +448,7 @@ pub fn compute_library_stats_and_plan(
 
     // 1. Cross-library vocabulary statistics
     let mut stats = LibraryVocabStats {
-        korean,
+        lang,
         profiled_books: loaded_profiles.len(),
         total_books: entries.len(),
         skip_hapax,
@@ -479,10 +507,10 @@ pub fn compute_library_stats_and_plan(
                 agg.1 += c;
 
                 for ch in w.chars() {
-                    let keep = if korean {
-                        hanstat::korean::is_syllable(ch)
-                    } else {
-                        hanstat::chars::is_han(ch)
+                    let keep = match lang {
+                        Lang::Ko => hanstat::korean::is_syllable(ch),
+                        Lang::Ja => hanstat::japanese::is_counted_char(ch),
+                        Lang::Zh => hanstat::chars::is_han(ch),
                     };
                     if keep {
                         global_chars.insert(ch);
@@ -614,7 +642,7 @@ pub fn compute_library_stats_and_plan(
     }
 
     let mut computed_plan = ComputedPlan {
-        korean,
+        lang,
         learn_while_reading: matches!(plan_settings.mode, PlanMode::Read),
         ..Default::default()
     };
@@ -699,7 +727,7 @@ pub fn compute_library_stats_and_plan(
         let width = plan::width_for(&lib, &indices, 0.35);
         let cancel = AtomicBool::new(false);
 
-        let chosen_path = if let Some(manual_ids) = plan_settings.manual_order(korean) {
+        let chosen_path = if let Some(manual_ids) = plan_settings.manual_order(lang) {
             let mut order: Vec<usize> = manual_ids
                 .iter()
                 .filter_map(|mid| plan_id_title.iter().position(|(id, _)| id == mid))
@@ -761,15 +789,37 @@ pub fn compute_library_stats_and_plan(
     (stats, computed_plan, knowledge, word_counts)
 }
 
-fn korean_suggestions(report: &Report, known_settings: &known::Settings) -> Vec<Candidate> {
+/// The words a book's text and the user's choices make names (forced
+/// names): Chinese the user dictionary, other languages their own list.
+pub fn user_words_for(lang: Lang, known_settings: &known::Settings) -> Vec<String> {
+    match lang {
+        Lang::Zh => hanstat::load_user_dict().0,
+        _ => known_settings
+            .lang_words(lang)
+            .map(|w| w.names.clone())
+            .unwrap_or_default(),
+    }
+}
+
+/// Name suggestions of a book in a language with a morphological analyzer:
+/// its proper nouns not yet forced names.
+fn analyzer_suggestions(
+    report: &Report,
+    lang: Lang,
+    known_settings: &known::Settings,
+) -> Vec<Candidate> {
     let existing: HashSet<&str> = known_settings
-        .korean
-        .names
-        .iter()
-        .map(String::as_str)
-        .collect();
-    report
-        .proper_names
+        .lang_words(lang)
+        .map(|w| w.names.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    // Japanese: Sudachi's names, with cut-up ones joined, often enough and
+    // not rare longer forms (`japanese::name_suggestions`).
+    let names = if lang.is_ja() {
+        hanstat::japanese::name_suggestions(&report.proper_names, 3)
+    } else {
+        report.proper_names.clone()
+    };
+    names
         .iter()
         .filter(|(w, _)| !existing.contains(w.as_str()))
         .map(|(word, n)| Candidate {
@@ -781,7 +831,9 @@ fn korean_suggestions(report: &Report, known_settings: &known::Settings) -> Vec<
             left_entropy: 0.0,
             right_entropy: 0.0,
             in_dictionary: false,
-            recommended: false,
+            // Japanese suggestions are already filtered (and left out of
+            // the difficulty, as Chinese recommended names are).
+            recommended: lang.is_ja(),
         })
         .collect()
 }
@@ -814,7 +866,8 @@ pub fn analyze_book_full(
     let cache = Cache::open();
     let input = settings.inputs_for(&stored_path, Some(&id));
     let book = Arc::new(InputOptions::load(input, &stored_path, cache.as_ref())?);
-    let korean = book.korean;
+    let lang = book.lang;
+    let zh = lang.is_zh();
 
     // Save cover thumbnails if present and not already cached on disk.
     if let Some(cover_bytes) = &book.cover {
@@ -828,17 +881,12 @@ pub fn analyze_book_full(
         }
     }
 
-    let (knowledge, _) = load_combined_knowledge(known_settings, korean);
-    let (zh_user_words, _) = hanstat::load_user_dict();
-    let user_words: Vec<String> = if korean {
-        known_settings.korean.names.clone()
-    } else {
-        zh_user_words
-    };
-    let known_seg_words: Vec<String> = if korean {
-        Vec::new()
-    } else {
+    let (knowledge, _) = load_combined_knowledge(known_settings, lang);
+    let user_words = user_words_for(lang, known_settings);
+    let known_seg_words: Vec<String> = if zh {
         known_settings.segmenter_words()
+    } else {
+        Vec::new()
     };
 
     let (tr, si) = analyze::detect_variant(&book);
@@ -850,7 +898,7 @@ pub fn analyze_book_full(
         m.ensure(&|_, _| {})?;
     }
     let options = AnalysisOptions {
-        llm_review: !korean && settings.llm_segmentation,
+        llm_review: zh && settings.llm_segmentation,
     };
     if options.llm_review && hanstat::seg_llm::supported() && !hanstat::seg_llm::models_ready() {
         let _ = hanstat::seg_llm::ensure_models(&|_, _| {});
@@ -873,21 +921,21 @@ pub fn analyze_book_full(
         Some(inc) if inc.len() == book.sections.len() => inc,
         _ => book.sections.iter().map(|s| s.default_included()).collect(),
     };
-    let fold = !korean && knowledge.fold;
+    let fold = zh && knowledge.fold;
     let mut report = analyze::build_report(&book, &prep, &included, fold);
 
-    let suggestions = if !korean {
+    let suggestions = if zh {
         let opts = analyze::discover_options(&report);
         let mut have: HashSet<String> = user_words.iter().cloned().collect();
         have.extend(report.auto_names.iter().cloned());
         discover::discover(&book, &included, &report.word_freq, &have, &opts)
     } else {
-        korean_suggestions(&report, known_settings)
+        analyzer_suggestions(&report, lang, known_settings)
     };
 
     let mut all_names_vec: Vec<String> = user_words;
     all_names_vec.extend(report.auto_names.iter().cloned());
-    if !korean {
+    if zh || lang.is_ja() {
         all_names_vec.extend(
             suggestions
                 .iter()
@@ -913,7 +961,7 @@ pub fn analyze_book_full(
     let positions = Positions::from_analysis(&book, &prep, &included, &report.word_freq);
     let _ = positions.save(&profile::positions_path_in(&hist_path, &id), prof.digest());
 
-    let inputs = lang_inputs_digest(korean, settings, known_settings, &knowledge).joined();
+    let inputs = lang_inputs_digest(lang, settings, known_settings, &knowledge).joined();
     let title = report
         .title
         .clone()
@@ -935,7 +983,7 @@ pub fn analyze_book_full(
     };
 
     let (style_store, _) = style::Store::load();
-    let style_score = style_store.get_for(&id, korean).map(|r| r.score);
+    let style_score = style_store.get_for(&id, lang).map(|r| r.score);
 
     let overview = Arc::new(BookOverviewPrecomputed::compute(&book, &report));
     Ok((
@@ -997,10 +1045,10 @@ pub fn reanalyse_library_entry(
     let input = settings.inputs_for(&path, Some(&entry.id));
     let (zh_user_words, _) = hanstat::load_user_dict();
     let known_seg_words = known_settings.segmenter_words();
-    let korean = entry.stats.language.is_korean();
-    let fold = !korean && knowledge.fold;
+    let zh = entry.stats.language.lang().is_zh();
+    let fold = zh && knowledge.fold;
     let options = AnalysisOptions {
-        llm_review: !korean && settings.llm_segmentation,
+        llm_review: zh && settings.llm_segmentation,
     };
 
     let mut analysed = profile::analyse_file_ext(
@@ -1009,7 +1057,7 @@ pub fn reanalyse_library_entry(
         seg_kind,
         entry.sections.as_deref(),
         &zh_user_words,
-        &known_settings.korean.names,
+        &|lang| user_words_for(lang, known_settings),
         &known_seg_words,
         options,
         cache.as_ref(),
@@ -1077,17 +1125,14 @@ pub fn rebuild_book_report(
     settings: &Settings,
     known_settings: &known::Settings,
 ) -> Entry {
-    let korean = analysis.book.korean;
-    let fold = !korean && analysis.knowledge.fold;
+    let lang = analysis.book.lang;
+    let zh = lang.is_zh();
+    let fold = zh && analysis.knowledge.fold;
     let mut report =
         analyze::build_report(&analysis.book, &analysis.prep, &analysis.included, fold);
 
-    let user_words: Vec<String> = if korean {
-        known_settings.korean.names.clone()
-    } else {
-        hanstat::load_user_dict().0
-    };
-    let suggestions = if !korean {
+    let user_words = user_words_for(lang, known_settings);
+    let suggestions = if zh {
         let opts = analyze::discover_options(&report);
         let mut have: HashSet<String> = user_words.iter().cloned().collect();
         have.extend(report.auto_names.iter().cloned());
@@ -1099,12 +1144,12 @@ pub fn rebuild_book_report(
             &opts,
         )
     } else {
-        korean_suggestions(&report, known_settings)
+        analyzer_suggestions(&report, lang, known_settings)
     };
 
     let mut all_names_vec: Vec<String> = user_words;
     all_names_vec.extend(report.auto_names.iter().cloned());
-    if !korean {
+    if zh || lang.is_ja() {
         all_names_vec.extend(
             suggestions
                 .iter()
@@ -1138,7 +1183,7 @@ pub fn rebuild_book_report(
         prof.digest(),
     );
 
-    let inputs = lang_inputs_digest(korean, settings, known_settings, &analysis.knowledge).joined();
+    let inputs = lang_inputs_digest(lang, settings, known_settings, &analysis.knowledge).joined();
     let title = report
         .title
         .clone()

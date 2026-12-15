@@ -709,7 +709,7 @@ pub fn read_book_metadata(
                 .or_else(|| u32::try_from(epub.spine.len()).ok());
         }
         epub_lang = epub.language.clone();
-        epub_korean = epub.korean;
+        epub_korean = epub.lang.is_ko();
     } else {
         main_chapters = entry
             .map(|e| e.stats.sections_included)

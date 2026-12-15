@@ -1,0 +1,12 @@
+data/Jiten-Novel.tsv.gz (gzip)
+
+Jiten (https://jiten.moe), Novel frequency list, revision "Jiten (Novel)
+26-12-08", downloaded 2026-12-14 from
+https://api.jiten.moe/api/frequency-list/download?mediaType=Novel&downloadType=csv
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+(https://creativecommons.org/licenses/by-sa/4.0/).
+
+Changes: all 336,198 rows, each spelling re-keyed to the app's Japanese word
+key, normalized form and kana spelling with SudachiDict core 20261015
+(crates/analysis/examples/ja_build_lists.rs); a key keeps its best rank. This
+adapted file is shared under the same licence, CC BY-SA 4.0.

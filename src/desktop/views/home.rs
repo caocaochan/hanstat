@@ -239,7 +239,7 @@ fn render_hero_card(
                         .child(
                             div()
                                 .when_some(
-                                    (!book.korean)
+                                    (book.lang.is_zh())
                                         .then(|| app.chinese_ui_font_family())
                                         .flatten(),
                                     |d, f| d.font_family(f),
@@ -261,7 +261,7 @@ fn render_hero_card(
                                 .child(format!(
                                     "{} {}",
                                     fmt_int(book.han_total),
-                                    if book.korean { "syllables" } else { "characters" }
+                                    if book.lang.is_ko() { "syllables" } else { "characters" }
                                 ))
                                 .child("·")
                                 .child(pct_str)
@@ -819,7 +819,11 @@ fn render_recent_shelf(
         };
         let id_click = book.id.clone();
 
-        let unit = if book.korean { "syllables" } else { "chars" };
+        let unit = if book.lang.is_ko() {
+            "syllables"
+        } else {
+            "chars"
+        };
         let mut shelf_lines = vec![format!("{} {unit} · {sub}", fmt_int(book.han_total))];
         if !completed && book.est_minutes_left > 0.5 {
             shelf_lines.push(format!(
@@ -872,7 +876,7 @@ fn render_recent_shelf(
                         .child(
                             div()
                                 .when_some(
-                                    (!book.korean)
+                                    (book.lang.is_zh())
                                         .then(|| app.chinese_ui_font_family())
                                         .flatten(),
                                     |d, f| d.font_family(f),
@@ -1061,7 +1065,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 .flex_col()
                 .justify_between()
                 .gap(px(12.0))
-                .child(kicker(if app.library_korean { "LIFETIME TOTALS · KOREAN" } else { "LIFETIME TOTALS · CHINESE" }, th.subtext1))
+                .child(kicker(format!("LIFETIME TOTALS · {}", app.library_lang.name().to_uppercase()), th.subtext1))
                 .child(
                     div()
                         .flex()
@@ -1093,7 +1097,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         .child(
                             kpi(
                                 "tot-chars",
-                                if app.library_korean { "Syllables" } else { "Characters" },
+                                app.library_lang.spec().count_unit.plural_title(),
                                 total_chars,
                                 th.mauve_ink,
                                 vec![format!(

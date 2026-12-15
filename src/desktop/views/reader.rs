@@ -26,7 +26,7 @@ use crate::reader_state::{
     ContentsTab, PageItem, PageSlice, WordHighlightMode, WordMark, compute_word_marks,
     find_search_byte_ranges,
 };
-use crate::store::{fmt_duration, fmt_int};
+use crate::store::{ChapterBlock, EmphasisSpan, ParaAlign, RubySpan, fmt_duration, fmt_int};
 use crate::theme::{READER_THEMES, ReaderTheme, YeduTheme, hex, resolve_reader_theme, with_alpha};
 use crate::typography::{
     TypesetParagraph, TypographyOpts, split_vertical_ranges, typeset_paragraph_cached,
@@ -42,6 +42,7 @@ use gpui::{
 };
 use hanstat::anki::Status;
 use hanstat::reading_stats as rs;
+use hanstat_reading_core::lang::Lang;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -313,6 +314,162 @@ struct VCellBase {
     byte_off: Option<usize>,
     ch: char,
     mark: Option<Status>,
+    /// Where the cell starts down its column, and its length, in cells
+    /// (`row_step`): a grid (`pos` = index, `adv` = 1) for Chinese and Korean;
+    /// Japanese compresses punctuation to half a cell and justifies columns.
+    pos: f32,
+    adv: f32,
+    /// How far up the glyph moves, in cells: an opening bracket set in half a
+    /// cell keeps its ink and drops its blank top half.
+    shift: f32,
+    /// Tate-chu-yoko: these characters (from `byte_off`) side by side in this
+    /// cell instead of `ch` alone.
+    tcy: Option<Arc<str>>,
+}
+
+impl VCellBase {
+    fn new(para_idx: usize, byte_off: Option<usize>, ch: char, mark: Option<Status>) -> Self {
+        VCellBase {
+            para_idx,
+            byte_off,
+            ch,
+            mark,
+            pos: 0.0,
+            adv: 1.0,
+            shift: 0.0,
+            tcy: None,
+        }
+    }
+}
+
+/// Closing marks set in vertical text, ink at the top of the cell (JLREQ
+/// cl-02, cl-06, cl-07).
+const V_CLOSE: &str = "、。，．」』）】〕〉》〙〗”’］｝";
+/// Opening brackets, ink at the bottom of the cell (JLREQ cl-01).
+const V_OPEN: &str = "「『（【〔〈《〘〖“‘［｛";
+
+/// Japanese vertical punctuation compression (JLREQ 3.1.4): a closing mark
+/// followed by another mark loses its blank half, as does an opening bracket
+/// after another opening bracket (it moves up into the space it lost).
+fn compress_ja_punct(cells: &mut [VCellBase]) {
+    for i in 1..cells.len() {
+        let (a, b) = (cells[i - 1].ch, cells[i].ch);
+        if cells[i - 1].tcy.is_some() || cells[i].tcy.is_some() {
+            continue;
+        }
+        if V_CLOSE.contains(a) && (V_CLOSE.contains(b) || V_OPEN.contains(b)) {
+            cells[i - 1].adv = 0.5;
+        } else if V_OPEN.contains(a) && V_OPEN.contains(b) {
+            cells[i].adv = 0.5;
+            cells[i].shift = 0.5;
+        }
+    }
+}
+
+/// Splits cells into columns `cap` cells long by their advances, keeping the
+/// kinsoku rules of `split_vertical_ranges` (pulling back up to four cells).
+/// A cell with `glued` set never starts a column: the inside of a ruby base
+/// (group ruby stays on one line, JLREQ 3.3.6).
+fn split_ja_columns(cells: &[VCellBase], cap: f32, glued: &[bool]) -> Vec<Range<usize>> {
+    let n = cells.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let mut used = 0.0f32;
+        let mut end = i;
+        while end < n && used + cells[end].adv <= cap + 1e-3 {
+            used += cells[end].adv;
+            end += 1;
+        }
+        if end == i {
+            end = i + 1;
+        }
+        if end < n {
+            let bad = |end: usize| {
+                let (prev, next) = (&cells[end - 1], &cells[end]);
+                glued.get(end).copied().unwrap_or(false)
+                    || (next.tcy.is_none() && crate::typography::NO_START.contains(next.ch))
+                    || (prev.tcy.is_none() && crate::typography::NO_END.contains(prev.ch))
+                    || crate::typography::paired_chars(prev.ch, next.ch)
+            };
+            // The nearest legal break, up to four cells back past a ruby base;
+            // further back only when there is none (「「「「「…」」」」」).
+            let mut b = end;
+            while b > i + 1 && glued.get(b).copied().unwrap_or(false) {
+                b -= 1;
+            }
+            let floor = b.saturating_sub(4).max(i + 1);
+            // A leader or dash run longer than the room breaks between its
+            // pairs (…… | ……) rather than leaving a short column.
+            let in_run = |e: usize| {
+                let c = cells[e].ch;
+                crate::typography::paired_chars(cells[e - 1].ch, c) && !c.is_ascii_digit() && {
+                    let run = cells[i..e].iter().rev().take_while(|x| x.ch == c).count();
+                    run >= 2 && run % 2 == 0
+                }
+            };
+            end = (floor..=b)
+                .rev()
+                .find(|&e| !bad(e))
+                .or_else(|| (floor..=b).rev().find(|&e| in_run(e)))
+                .or_else(|| (i + 1..floor).rev().find(|&e| !bad(e)))
+                .unwrap_or(b);
+        }
+        out.push(i..end);
+        i = end;
+    }
+    out
+}
+
+/// Tate-chu-yoko runs of a Japanese paragraph: the book's own
+/// (`text-combine-upright`, 縦中横), and runs of one or two half-width
+/// digits or of two of `!?` standing alone (JLREQ 3.4).
+fn tcy_runs(text: &str, book: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = book
+        .iter()
+        .filter(|r| {
+            text.get(r.start..r.end)
+                .is_some_and(|t| t.chars().count() <= 4)
+        })
+        .cloned()
+        .collect();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let kind = |c: char| {
+            if c.is_ascii_digit() {
+                1
+            } else if c == '!' || c == '?' {
+                2
+            } else if c.is_ascii_alphanumeric() || c == '.' || c == ',' {
+                3
+            } else {
+                0
+            }
+        };
+        let k = kind(chars[i].1);
+        if k == 0 {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < chars.len() && kind(chars[j].1) != 0 {
+            j += 1;
+        }
+        let run_kinds: Vec<u8> = chars[i..j].iter().map(|&(_, c)| kind(c)).collect();
+        let len = j - i;
+        let all = |k: u8| run_kinds.iter().all(|&x| x == k);
+        if (all(1) && len == 2) || (all(2) && len == 2) {
+            let start = chars[i].0;
+            let end = chars.get(j).map_or(text.len(), |c| c.0);
+            if !out.iter().any(|r| r.start < end && start < r.end) {
+                out.push(start..end);
+            }
+        }
+        i = j;
+    }
+    out.sort_by_key(|r| r.start);
+    out
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -320,8 +477,9 @@ struct VerticalCacheKey {
     book_id: String,
     ch_idx: usize,
     col_chars: usize,
+    cols_per_page: usize,
     highlight_mode: u8,
-    korean: bool,
+    lang: Lang,
     knowledge_len: usize,
     user_names_len: usize,
     word_mark_rev: u64,
@@ -334,16 +492,32 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// The width left of the last of `cols` columns on a vertical page of
+/// `cols_per_page`, when the End of Book card fits there.
+fn vertical_end_room(cols: usize, cols_per_page: usize, col_step: f32) -> Option<f32> {
+    let used = match cols % cols_per_page.max(1) {
+        0 if cols > 0 => cols_per_page,
+        n => n,
+    };
+    let room = cols_per_page.saturating_sub(used) as f32 * col_step;
+    (room >= 300.0).then_some(room)
+}
+
+/// The `para_idx` of a heading's cells in vertical pages: no paragraph, so
+/// nothing to look up or highlight.
+const VERT_HEADING: usize = usize::MAX;
+
 #[allow(clippy::too_many_arguments)]
 fn cached_vertical_columns(
     book_id: &str,
     ch_idx: usize,
     chapter: &crate::store::ChapterView,
     col_chars: usize,
+    cols_per_page: usize,
     knowledge: Option<&hanstat::anki::Knowledge>,
     user_names: &std::collections::HashSet<String>,
     highlight_mode: WordHighlightMode,
-    korean: bool,
+    lang: Lang,
 ) -> Arc<Vec<Vec<VCellBase>>> {
     let mode_u8 = match highlight_mode {
         WordHighlightMode::Off => 0,
@@ -354,8 +528,9 @@ fn cached_vertical_columns(
         book_id: book_id.to_owned(),
         ch_idx,
         col_chars,
+        cols_per_page,
         highlight_mode: mode_u8,
-        korean,
+        lang,
         knowledge_len: knowledge.map_or(0, |k| k.words.len()),
         user_names_len: user_names.len(),
         word_mark_rev: crate::reader_state::word_mark_cache_rev(),
@@ -369,8 +544,9 @@ fn cached_vertical_columns(
         return hit;
     }
 
-    let mut all_columns: Vec<Vec<VCellBase>> = Vec::new();
-    for (p_idx, para) in chapter.paragraphs.iter().enumerate() {
+    let blank = |para_idx: usize| VCellBase::new(para_idx, None, '\u{3000}', None);
+    // One paragraph's cells, word marks included.
+    let para_cells = |p_idx: usize, para: &str| -> Vec<VCellBase> {
         let marks = if let Some(k) = knowledge {
             // Word marks follow the book's own text (the 简/繁 switch keeps byte offsets).
             compute_word_marks(
@@ -378,24 +554,12 @@ fn cached_vertical_columns(
                 k,
                 user_names,
                 highlight_mode,
-                korean,
+                lang,
             )
         } else {
             Arc::new(Vec::new())
         };
-        let mut buf: Vec<VCellBase> = Vec::with_capacity(para.chars().count() + 2);
-        buf.push(VCellBase {
-            para_idx: p_idx,
-            byte_off: None,
-            ch: '　',
-            mark: None,
-        });
-        buf.push(VCellBase {
-            para_idx: p_idx,
-            byte_off: None,
-            ch: '　',
-            mark: None,
-        });
+        let mut out = Vec::with_capacity(para.len() / 3 + 2);
         let mut mark_cursor = 0usize;
         for (boff, ch) in para.char_indices() {
             while mark_cursor < marks.len() && marks[mark_cursor].byte_range.end <= boff {
@@ -405,16 +569,156 @@ fn cached_vertical_columns(
                 .get(mark_cursor)
                 .filter(|m| boff >= m.byte_range.start && boff < m.byte_range.end)
                 .map(|m| m.status);
-            buf.push(VCellBase {
-                para_idx: p_idx,
-                byte_off: Some(boff),
-                ch,
-                mark,
-            });
+            out.push(VCellBase::new(p_idx, Some(boff), ch, mark));
         }
-        let chars_only: Vec<char> = buf.iter().map(|c| c.ch).collect();
-        for range in split_vertical_ranges(&chars_only, col_chars) {
-            all_columns.push(buf[range].to_vec());
+        out
+    };
+
+    let mut all_columns: Vec<Vec<VCellBase>> = Vec::new();
+    if !lang.is_ja() {
+        // Chinese and Korean: the reader's own two-em indent, paragraphs only.
+        for (p_idx, para) in chapter.paragraphs.iter().enumerate() {
+            let mut buf = vec![blank(p_idx), blank(p_idx)];
+            buf.extend(para_cells(p_idx, para));
+            let chars_only: Vec<char> = buf.iter().map(|c| c.ch).collect();
+            for range in split_vertical_ranges(&chars_only, col_chars) {
+                let mut col = buf[range].to_vec();
+                for (i, c) in col.iter_mut().enumerate() {
+                    c.pos = i as f32;
+                }
+                all_columns.push(col);
+            }
+        }
+    } else {
+        // Japanese: set as the book says (indents, 字下げ, 地付き, page breaks,
+        // headings), JLREQ defaults otherwise.
+        let per_page = cols_per_page.max(1);
+        let to_page_start = |cols: &mut Vec<Vec<VCellBase>>| {
+            while !cols.len().is_multiple_of(per_page) {
+                cols.push(Vec::new());
+            }
+        };
+        for (bi, blk) in chapter.blocks.iter().enumerate() {
+            if !all_columns.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
+                to_page_start(&mut all_columns);
+            }
+            match blk {
+                ChapterBlock::Heading { text, .. } => {
+                    let text = text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    // A blank column around it, three cells down (中見出し).
+                    if !all_columns.len().is_multiple_of(per_page) {
+                        all_columns.push(Vec::new());
+                    }
+                    let chars: Vec<char> = text.chars().filter(|c| *c != '\n').collect();
+                    for range in split_vertical_ranges(&chars, col_chars.saturating_sub(3)) {
+                        let mut col = vec![blank(VERT_HEADING); 3];
+                        col.extend(
+                            chars[range]
+                                .iter()
+                                .map(|&ch| VCellBase::new(VERT_HEADING, None, ch, None)),
+                        );
+                        for (i, c) in col.iter_mut().enumerate() {
+                            c.pos = i as f32;
+                        }
+                        all_columns.push(col);
+                    }
+                    all_columns.push(Vec::new());
+                }
+                ChapterBlock::Paragraph { para_idx, .. } => {
+                    let Some(para) = chapter.paragraphs.get(*para_idx) else {
+                        continue;
+                    };
+                    let lay = chapter.layout_of(*para_idx);
+                    let indent = chapter.ja_indent_em(*para_idx).round() as isize;
+                    let start = lay.start_em.round().max(0.0) as usize;
+                    let end = lay.end_em.round().max(0.0) as usize;
+                    let cap = col_chars.saturating_sub(start + end).max(4) as f32;
+                    // Cells: tate-chu-yoko runs merged into one, punctuation
+                    // compressed.
+                    let raw = para_cells(*para_idx, para);
+                    let tcy = tcy_runs(para, &lay.tcy);
+                    let mut body: Vec<VCellBase> =
+                        (0..indent.max(0)).map(|_| blank(*para_idx)).collect();
+                    let mut k = 0;
+                    while k < raw.len() {
+                        let b = raw[k].byte_off.unwrap_or(0);
+                        if let Some(r) = tcy.iter().find(|r| r.start == b) {
+                            let mut cell = raw[k].clone();
+                            cell.tcy = Some(Arc::from(&para[r.start..r.end]));
+                            while k < raw.len() && raw[k].byte_off.is_some_and(|o| o < r.end) {
+                                k += 1;
+                            }
+                            body.push(cell);
+                        } else {
+                            body.push(raw[k].clone());
+                            k += 1;
+                        }
+                    }
+                    compress_ja_punct(&mut body);
+                    let glued: Vec<bool> = body
+                        .iter()
+                        .map(|c| {
+                            // A base too long for half a column may split
+                            // (JLREQ 3.3.6 allows it for long group ruby).
+                            c.byte_off.is_some_and(|b| {
+                                lay.ruby.iter().any(|r| {
+                                    r.bytes.start < b
+                                        && b < r.bytes.end
+                                        && para
+                                            .get(r.bytes.start..r.bytes.end)
+                                            .is_some_and(|t| t.chars().count() as f32 <= cap / 2.0)
+                                })
+                            })
+                        })
+                        .collect();
+                    let ranges = split_ja_columns(&body, cap, &glued);
+                    let last = ranges.len().saturating_sub(1);
+                    for (k, range) in ranges.into_iter().enumerate() {
+                        let mut cells = body[range].to_vec();
+                        // An opening bracket starting a turned line drops its
+                        // blank half (天付き).
+                        if k > 0
+                            && let Some(first) = cells.first_mut()
+                            && first.tcy.is_none()
+                            && V_OPEN.contains(first.ch)
+                            && first.adv == 1.0
+                        {
+                            first.adv = 0.5;
+                            first.shift = 0.5;
+                        }
+                        let hang = if k == 0 { indent.min(0) } else { 0 };
+                        let lead = (start as isize + hang).max(0) as f32;
+                        let used: f32 = cells.iter().map(|c| c.adv).sum();
+                        let room = (col_chars as f32 - end as f32 - lead - used).max(0.0);
+                        let (pad, gap) = match lay.align {
+                            ParaAlign::End => (room, 0.0),
+                            ParaAlign::Center => (room * 0.5, 0.0),
+                            // Justified to the foot, but not the paragraph's
+                            // last line.
+                            // A column cut short by an unbreakable run
+                            // stays ragged rather than gape.
+                            ParaAlign::Start
+                                if k < last
+                                    && cells.len() > 1
+                                    && room / ((cells.len() - 1) as f32) <= 0.5 =>
+                            {
+                                (0.0, room / (cells.len() - 1) as f32)
+                            }
+                            ParaAlign::Start => (0.0, 0.0),
+                        };
+                        let mut at = lead + pad;
+                        for c in &mut cells {
+                            c.pos = at;
+                            at += c.adv + gap;
+                        }
+                        all_columns.push(cells);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -499,40 +803,44 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             let col_chars = (((vh - 140.0 - pad_y * 2.0) / (app.reader_font_size * 1.12)).floor()
                 as usize)
                 .clamp(12, 48);
-            let knowledge =
-                app.full_analysis
-                    .as_ref()
-                    .map(|a| a.knowledge.as_ref())
-                    .or(if open.korean {
-                        app.reader_knowledge_ko.as_deref()
-                    } else {
-                        app.reader_knowledge_zh.as_deref()
-                    });
-            let all_cols = cached_vertical_columns(
-                &open.id,
-                ch_idx,
-                &open.chapters[ch_idx],
-                col_chars,
-                knowledge,
-                &app.user_names,
-                app.reader_word_highlights,
-                open.korean,
-            );
-            let cols = all_cols.len();
+            let knowledge = app
+                .full_analysis
+                .as_ref()
+                .map(|a| a.knowledge.as_ref())
+                .or(app.reader_knowledge[open.lang].as_deref());
             let (cell_w, _, _, col_gap) =
                 VerticalPageElement::cell_metrics(app.reader_font_size, app.reader_line_height);
             let col_step = (cell_w + col_gap).max(16.0);
             let avail_w =
                 ((f32::from(viewport.width) - 120.0).min(1220.0) - pad_x * 2.0).max(200.0);
             let cols_per_page = (avail_w / col_step).floor().max(4.0) as usize;
-            let v_total = cols.div_ceil(cols_per_page).max(1);
+            let all_cols = cached_vertical_columns(
+                &open.id,
+                ch_idx,
+                &open.chapters[ch_idx],
+                col_chars,
+                cols_per_page,
+                knowledge,
+                &app.user_names,
+                app.reader_word_highlights,
+                open.lang,
+            );
+            let cols = all_cols.len();
+            let mut v_total = cols.div_ceil(cols_per_page).max(1);
+            // The End of Book card goes left of the last column; with no room
+            // there, the book gets an end page of its own.
+            if ch_idx + 1 >= total_chapters
+                && vertical_end_room(cols, cols_per_page, col_step).is_none()
+            {
+                v_total += 1;
+            }
             app.last_vertical_key = Some((open.id.clone(), ch_idx));
             app.last_vertical_total_pages = v_total;
             app.last_vertical_para_pages.clear();
             let mut seen_para: Option<usize> = None;
             for (ci, col) in all_cols.iter().enumerate() {
                 let pg = ci / cols_per_page;
-                for cell in col {
+                for cell in col.iter().filter(|c| c.para_idx != VERT_HEADING) {
                     if seen_para != Some(cell.para_idx) {
                         seen_para = Some(cell.para_idx);
                         app.last_vertical_para_pages.push((cell.para_idx, pg));
@@ -658,7 +966,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     let cpm = app
         .store
         .settings
-        .effective_cpm(open.korean, rs::measured_now_of(open.korean));
+        .effective_cpm_of(open.lang, rs::measured_now_of(open.lang));
     let ch_secs_left = (ch_rem_chars as f64 / cpm) * 60.0;
     let book_secs_left = (book_rem_chars as f64 / cpm) * 60.0;
 
@@ -1095,7 +1403,7 @@ fn render_reader_bar(
                             app.store
                                 .open_book
                                 .as_ref()
-                                .is_some_and(|b| !b.korean)
+                                .is_some_and(|b| b.lang.is_zh())
                                 .then(|| app.chinese_ui_font_family())
                                 .flatten(),
                             |d, f| d.font_family(f),
@@ -1825,19 +2133,21 @@ fn render_stage(
     let reader_font = SharedString::from(active_reader_font(
         &app.reader_prefs,
         &app.reader_fonts,
-        open.korean,
+        open.lang,
     ));
     let reader_weight =
-        FontWeight(active_reader_weight(&app.reader_prefs, &app.reader_fonts, open.korean) as f32);
+        FontWeight(active_reader_weight(&app.reader_prefs, &app.reader_fonts, open.lang) as f32);
     let subtitles = app.reader_layout == ReaderLayoutMode::VisualNovel
         && app.reader_prefs.vn.style == VnStyle::Afterglow;
     let typo_opts = TypographyOpts {
-        korean: open.korean,
+        korean: open.lang.is_ko(),
         squeeze_punct: app.reader_prefs.squeeze_punct,
         latin_gap: app.reader_prefs.latin_gap,
         justify: !subtitles,
         centered: subtitles,
         ko_syllables: true,
+        end_aligned: false,
+        japanese: open.lang.is_ja(),
     };
     let entity = cx.entity().clone();
     let modifier = app.dict_engine.modifier;
@@ -1849,13 +2159,7 @@ fn render_stage(
         .full_analysis
         .as_ref()
         .map(|a| a.knowledge.clone())
-        .or_else(|| {
-            if open.korean {
-                app.reader_knowledge_ko.clone()
-            } else {
-                app.reader_knowledge_zh.clone()
-            }
-        });
+        .or_else(|| app.reader_knowledge[open.lang].clone());
     let user_names = &app.user_names;
     let search_norm_q: Arc<Vec<char>> = if app.reader_search_open {
         Arc::clone(&app.reader_search_norm_query)
@@ -1873,7 +2177,15 @@ fn render_stage(
 
     let make_para = |idx: usize, text: &str, byte_offset: usize, indent: bool| {
         let rendered = SharedString::from(text.to_owned());
-        let first_line_indent = if indent && !open.korean {
+        let ja = open.lang.is_ja();
+        let lay = chapter.layout_of(idx);
+        let first_line_indent = if ja {
+            if indent {
+                chapter.ja_indent_em(idx) * font_size
+            } else {
+                0.0
+            }
+        } else if indent && open.lang.is_zh() {
             font_size * 2.0
         } else {
             0.0
@@ -1914,7 +2226,7 @@ fn render_stage(
                 k,
                 user_names,
                 highlight_mode,
-                open.korean,
+                Lang::from_korean(open.lang.is_ko()),
             )
         } else {
             Arc::new(Vec::new())
@@ -1940,6 +2252,7 @@ fn render_stage(
                 None
             };
 
+        let rendered_len = rendered.len();
         ReaderParagraph {
             entity: entity.clone(),
             chapter_idx: ch_idx,
@@ -1951,7 +2264,9 @@ fn render_stage(
             font_size: px(font_size),
             line_height: px(line_h),
             first_line_indent,
-            typo_opts,
+            typo_opts: para_typo_opts(typo_opts, ja.then_some(lay.align)),
+            margin_start: if ja { lay.start_em * font_size } else { 0.0 },
+            margin_end: if ja { lay.end_em * font_size } else { 0.0 },
             ink: rth.ink(),
             highlight_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.30 } else { 0.38 }),
             search_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.26 } else { 0.36 }),
@@ -1973,6 +2288,9 @@ fn render_stage(
             tts_bg,
             highlights,
             word_marks,
+            ruby: ruby_in_slice(chapter.ruby_of(idx), byte_offset, rendered_len),
+            emphasis: emphasis_in_slice(chapter.emphasis_of(idx), byte_offset, rendered_len),
+            emphasis_under: open.lang.is_zh(),
             modifier,
             hover_targets: hover_targets.clone(),
         }
@@ -2105,7 +2423,7 @@ fn render_stage(
                         text,
                         revealed,
                         trans_size,
-                        open.korean,
+                        open.lang.is_ko(),
                         false,
                         ch_idx,
                         p_idx,
@@ -2262,7 +2580,8 @@ fn render_stage(
             });
             let chapters_arc = Arc::clone(&open.chapters);
             let images_arc = Arc::clone(&open.images);
-            let is_korean = open.korean;
+            let is_korean = open.lang.is_ko();
+            let scroll_lang = open.lang;
             let page_header = chapter
                 .page_header
                 .as_deref()
@@ -2405,8 +2724,16 @@ fn render_stage(
                                 box_d.into_any_element()
                             } else {
                                 let rendered = SharedString::from(text.to_owned());
-                                let first_line_indent =
-                                    if !is_korean { font_size * 2.0 } else { 0.0 };
+                                let ja = scroll_lang.is_ja();
+                                let chapter_c = &chapters_arc[ch_idx];
+                                let lay = chapter_c.layout_of(p_idx);
+                                let first_line_indent = if ja {
+                                    chapter_c.ja_indent_em(p_idx) * font_size
+                                } else if !is_korean {
+                                    font_size * 2.0
+                                } else {
+                                    0.0
+                                };
                                 let highlights = active_lookup_c
                                     .as_ref()
                                     .filter(|a| a.chapter_idx == ch_idx && a.para_idx == p_idx)
@@ -2439,7 +2766,7 @@ fn render_stage(
                                         k,
                                         &user_names_c,
                                         highlight_mode,
-                                        is_korean,
+                                        Lang::from_korean(is_korean),
                                     )
                                 } else {
                                     Arc::new(Vec::new())
@@ -2461,7 +2788,21 @@ fn render_stage(
                                     } else {
                                         None
                                     };
+                                let ruby = ruby_in_slice(
+                                    chapters_arc[ch_idx].ruby_of(p_idx),
+                                    0,
+                                    rendered.len(),
+                                );
                                 let para_el = ReaderParagraph {
+                                    ruby,
+                                    emphasis: emphasis_in_slice(
+                                        chapter_c.emphasis_of(p_idx),
+                                        0,
+                                        rendered.len(),
+                                    ),
+                                    emphasis_under: scroll_lang.is_zh(),
+                                    margin_start: if ja { lay.start_em * font_size } else { 0.0 },
+                                    margin_end: if ja { lay.end_em * font_size } else { 0.0 },
                                     entity: entity_c.clone(),
                                     chapter_idx: ch_idx,
                                     para_idx: p_idx,
@@ -2472,7 +2813,7 @@ fn render_stage(
                                     font_size: px(font_size),
                                     line_height: px(line_h),
                                     first_line_indent,
-                                    typo_opts,
+                                    typo_opts: para_typo_opts(typo_opts, ja.then_some(lay.align)),
                                     ink: rth_c.ink(),
                                     highlight_bg: with_alpha(
                                         hex(rth_c.yellow),
@@ -2771,13 +3112,22 @@ fn render_stage(
                 ch_idx,
                 chapter,
                 col_chars,
+                cols_per_page,
                 knowledge.as_deref(),
                 user_names,
                 highlight_mode,
-                open.korean,
+                open.lang,
             );
-            let start_col = page_idx * cols_per_page;
+            let start_col = (page_idx * cols_per_page).min(all_columns.len());
             let end_col = (start_col + cols_per_page).min(all_columns.len());
+            // Room left of this page's last column for the End of Book card.
+            let end_room = if end_col == start_col {
+                Some(avail_w)
+            } else if end_col == all_columns.len() {
+                vertical_end_room(end_col - start_col, cols_per_page, col_step)
+            } else {
+                None
+            };
             let hl_bg = with_alpha(hex(rth.yellow), if rth.dark { 0.30 } else { 0.38 });
             let active_hl = active_lookup
                 .as_ref()
@@ -2804,7 +3154,17 @@ fn render_stage(
                 hex(rth.words[3]),
                 hex(rth.words[4]),
             ];
+            let marked = chapter.layout.len().min(chapter.paragraphs.len());
+            let ruby: Arc<Vec<Vec<RubySpan>>> =
+                Arc::new((0..marked).map(|p| chapter.ruby_of(p).to_vec()).collect());
+            let emphasis: Arc<Vec<Vec<EmphasisSpan>>> = Arc::new(
+                (0..marked)
+                    .map(|p| chapter.emphasis_of(p).to_vec())
+                    .collect(),
+            );
             let vert_el = VerticalPageElement {
+                ruby,
+                emphasis,
                 entity: cx.entity().clone(),
                 chapter_idx: ch_idx,
                 all_columns,
@@ -2814,7 +3174,7 @@ fn render_stage(
                 font_size: px(font_size),
                 line_height: app.reader_line_height,
                 margin_scale: mscale,
-                korean: open.korean,
+                lang: open.lang,
                 ink: rth.ink(),
                 hl_bg,
                 search_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.26 } else { 0.36 }),
@@ -2850,10 +3210,26 @@ fn render_stage(
                         .child("竖排 · Vertical (← next · → prev)")
                         .child(chapter.label.clone()),
                 )
-                .child(div().flex_1().min_h_0().w_full().child(vert_el))
-                .when(is_book_end, |d| {
-                    d.child(div().px(px(24.0)).pb(px(16.0)).child(finish_banner()))
-                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .relative()
+                        .child(vert_el)
+                        // Overlaid in the empty space after the text, so the
+                        // columns keep their full length.
+                        .when_some(end_room.filter(|_| is_book_end), |d, room| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(pad_x))
+                                    .bottom(px(pad_y + 8.0))
+                                    .w(px((room - 24.0).clamp(240.0, 460.0)))
+                                    .child(finish_banner()),
+                            )
+                        }),
+                )
         }
         ReaderLayoutMode::VisualNovel => {
             let vn = &app.reader_prefs.vn;
@@ -3525,7 +3901,7 @@ fn render_stage(
                                     sp_txt,
                                     revealed,
                                     trans_size,
-                                    open.korean,
+                                    open.lang.is_ko(),
                                     true,
                                     ch_idx,
                                     *sp_pi,
@@ -3843,7 +4219,8 @@ struct VertGlyphData {
     glyphs: Vec<(gpui::FontId, gpui::GlyphId, f32, f32, bool)>,
 }
 
-type VertGlyphKey = (char, SharedString, u32, u16, bool);
+/// Character, family, size, weight, language (cjk fallbacks and `vert`).
+type VertGlyphKey = (char, SharedString, u32, u16, Lang);
 
 thread_local! {
     static VERTICAL_GLYPH_CACHE: std::cell::RefCell<std::collections::HashMap<VertGlyphKey, VertGlyphData>> =
@@ -3855,7 +4232,7 @@ fn ensure_vertical_glyphs_cached(
     font_family: &SharedString,
     font_weight: FontWeight,
     font_size: Pixels,
-    korean: bool,
+    lang: Lang,
     window: &mut Window,
 ) {
     let fs_key = (f32::from(font_size) * 10.0).round() as u32;
@@ -3867,7 +4244,7 @@ fn ensure_vertical_glyphs_cached(
         for col in cols {
             for cell in col {
                 let ch = vertical_punct(cell.ch);
-                let key = (ch, font_family.clone(), fs_key, fw_key, korean);
+                let key = (ch, font_family.clone(), fs_key, fw_key, lang);
                 if !map.contains_key(&key) && missing_set.insert(ch) {
                     missing.push(ch);
                 }
@@ -3880,7 +4257,13 @@ fn ensure_vertical_glyphs_cached(
 
     let mut f = font(font_family.clone());
     f.weight = font_weight;
-    f.fallbacks = Some(crate::icons::cjk_sans_fallbacks(korean));
+    f.fallbacks = Some(crate::icons::cjk_fallbacks(lang));
+    if lang.is_ja() {
+        // The font's vertical alternates: 、。 in the upper right, ー and 〜
+        // turned, small kana moved up. Chinese vertical keeps its own forms
+        // (Taiwan books centre 。).
+        f.features = gpui::FontFeatures(std::sync::Arc::new(vec![("vert".into(), 1)]));
+    }
 
     // Batch-shape all unseen unique characters in one `shape_line` call.
     let batch: String = missing.iter().copied().collect();
@@ -3951,7 +4334,7 @@ fn ensure_vertical_glyphs_cached(
         for (i, &(_, ch)) in byte_starts.iter().enumerate() {
             let (_, width, glyphs) = std::mem::replace(&mut per_char[i], (0.0, 0.0, Vec::new()));
             map.insert(
-                (ch, font_family.clone(), fs_key, fw_key, korean),
+                (ch, font_family.clone(), fs_key, fw_key, lang),
                 VertGlyphData {
                     width,
                     ascent,
@@ -3976,7 +4359,11 @@ struct VerticalPageElement {
     font_size: Pixels,
     line_height: f32,
     margin_scale: f32,
-    korean: bool,
+    lang: Lang,
+    /// Each paragraph's ruby ([`crate::store::ChapterView::ruby_of`]).
+    ruby: Arc<Vec<Vec<RubySpan>>>,
+    /// Each paragraph's emphasis marks.
+    emphasis: Arc<Vec<Vec<EmphasisSpan>>>,
     ink: Hsla,
     hl_bg: Hsla,
     search_bg: Hsla,
@@ -4031,12 +4418,16 @@ impl VerticalPageElement {
         if in_col_x > cell_w {
             return None;
         }
-        let ri = (dy / row_step).floor() as usize;
+        let at = dy / row_step;
         let col = cols.get(ci)?;
-        let cell = col.get(ri)?.clone();
+        let cell = col
+            .iter()
+            .find(|c| at >= c.pos && at < c.pos + c.adv.max(0.5))?
+            .clone();
         let x = right_edge - (ci as f32 + 1.0) * cell_w - (ci as f32) * col_gap;
-        let y = top_edge + (ri as f32) * row_step;
-        let rect = Bounds::new(point(px(x), px(y)), size(px(cell_w), px(cell_h)));
+        let y = top_edge + cell.pos * row_step;
+        let h = (cell.adv * row_step - (row_step - cell_h)).max(2.0);
+        let rect = Bounds::new(point(px(x), px(y)), size(px(cell_w), px(h)));
         Some((cell, rect))
     }
 }
@@ -4092,7 +4483,7 @@ impl Element for VerticalPageElement {
             &self.font_family,
             self.font_weight,
             self.font_size,
-            self.korean,
+            self.lang,
             window,
         );
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -4106,7 +4497,7 @@ impl Element for VerticalPageElement {
         _req: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) {
         let cols = if self.col_range.start < self.all_columns.len() {
             &self.all_columns[self.col_range.start..self.col_range.end.min(self.all_columns.len())]
@@ -4121,6 +4512,8 @@ impl Element for VerticalPageElement {
         let right_edge = f32::from(bounds.right()) - pad_x;
         let top_edge = f32::from(bounds.origin.y) + pad_y;
 
+        // Tate-chu-yoko cells, drawn after the glyph pass: (x, y, text).
+        let mut tcy_cells: Vec<(f32, f32, Arc<str>)> = Vec::new();
         VERTICAL_GLYPH_CACHE.with(|c| {
             let map = c.borrow();
             for (ci, col) in cols.iter().enumerate() {
@@ -4128,11 +4521,13 @@ impl Element for VerticalPageElement {
                 if col_x + cell_w < f32::from(bounds.origin.x) {
                     break;
                 }
-                for (ri, cell) in col.iter().enumerate() {
-                    let y = top_edge + (ri as f32) * row_step;
+                for cell in col.iter() {
+                    let y = top_edge + cell.pos * row_step;
                     if y > f32::from(bounds.bottom()) {
                         break;
                     }
+                    // This cell's box: a full cell, or half of one.
+                    let cell_h = (cell.adv * row_step - (row_step - cell_h)).max(2.0);
                     let is_search_active = self
                         .search_active_hl
                         .as_ref()
@@ -4197,17 +4592,18 @@ impl Element for VerticalPageElement {
                             mc,
                         ));
                     }
+                    if let Some(t) = &cell.tcy {
+                        tcy_cells.push((col_x, y, t.clone()));
+                        continue;
+                    }
                     let mapped = vertical_punct(cell.ch);
-                    let key = (
-                        mapped,
-                        self.font_family.clone(),
-                        fs_key,
-                        fw_key,
-                        self.korean,
-                    );
+                    let key = (mapped, self.font_family.clone(), fs_key, fw_key, self.lang);
                     if let Some(gd) = map.get(&key) {
-                        let pad_top = (cell_h - gd.ascent - gd.descent) * 0.5;
-                        let baseline_y = y + pad_top + gd.ascent;
+                        // Glyphs are placed in a full cell; a half cell keeps
+                        // the inked half (`shift` moves it up).
+                        let full_h = (row_step - 2.0).max(2.0);
+                        let pad_top = (full_h - gd.ascent - gd.descent) * 0.5;
+                        let baseline_y = y - cell.shift * row_step + pad_top + gd.ascent;
                         let gx_base = col_x + ((cell_w - gd.width) * 0.5).max(0.0);
                         for &(font_id, glyph_id, rx, ry, is_emoji) in &gd.glyphs {
                             let pt = point(px(gx_base + rx), px(baseline_y + ry));
@@ -4227,6 +4623,193 @@ impl Element for VerticalPageElement {
                 }
             }
         });
+
+        // Tate-chu-yoko: the run set horizontally, centred in its cell, narrowed
+        // to fit one em.
+        for (x, y, t) in tcy_cells {
+            let mut f = font(self.font_family.clone());
+            f.weight = self.font_weight;
+            f.fallbacks = Some(crate::icons::cjk_fallbacks(self.lang));
+            let shape = |size: f32, window: &mut Window| {
+                let run = gpui::TextRun {
+                    len: t.len(),
+                    font: f.clone(),
+                    color: self.ink,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window.text_system().shape_line(
+                    SharedString::from(t.to_string()),
+                    px(size),
+                    &[run],
+                    None,
+                )
+            };
+            let mut size = fs;
+            let mut shaped = shape(size, window);
+            let w = f32::from(shaped.width);
+            if w > fs * 1.0 {
+                size = (fs * fs / w).max(fs * 0.5);
+                shaped = shape(size, window);
+            }
+            let w = f32::from(shaped.width);
+            let line_h = cell_h;
+            let _ = shaped.paint(
+                point(px(x + (cell_w - w) * 0.5), px(y + (cell_h - line_h) * 0.5)),
+                px(line_h),
+                window,
+                cx,
+            );
+        }
+
+        // Ruby in the gap to the right of each column; the columns themselves
+        // are laid out as without it.
+        if self.ruby.iter().any(|r| !r.is_empty())
+            && let Some(rs) = ruby_size(fs, col_gap + 2.0)
+        {
+            let mut f = font(self.font_family.clone());
+            f.fallbacks = Some(crate::icons::cjk_fallbacks(self.lang));
+            if self.lang.is_ja() {
+                f.features = gpui::FontFeatures(Arc::new(vec![("vert".into(), 1)]));
+            }
+            let ink = with_alpha(self.ink, 0.9);
+            for (ci, col) in cols.iter().enumerate() {
+                let col_x = right_edge - (ci as f32 + 1.0) * cell_w - (ci as f32) * col_gap;
+                // Runs of cells under one ruby span: (span, first row, last row).
+                let mut runs: Vec<(&RubySpan, usize, usize)> = Vec::new();
+                for (ri, cell) in col.iter().enumerate() {
+                    let Some(b) = cell.byte_off else { continue };
+                    let Some(span) = self.ruby.get(cell.para_idx).and_then(|spans| {
+                        spans.iter().find(|r| b >= r.bytes.start && b < r.bytes.end)
+                    }) else {
+                        continue;
+                    };
+                    match runs.last_mut() {
+                        Some((s, _, last)) if std::ptr::eq(*s, span) && *last + 1 == ri => {
+                            *last = ri;
+                        }
+                        _ => runs.push((span, ri, ri)),
+                    }
+                }
+                if runs.is_empty() {
+                    continue;
+                }
+                // Each run's part of its reading: all of it, or in proportion to
+                // the base bytes in this column when the base breaks across columns.
+                let mut parts: Vec<Vec<char>> = Vec::with_capacity(runs.len());
+                let mut placed_runs: Vec<RubyRun> = Vec::with_capacity(runs.len());
+                for &(span, first, last) in &runs {
+                    let text: Vec<char> = span.text.chars().collect();
+                    let span_len = span.bytes.len().max(1) as f32;
+                    let at = |cell: &VCellBase, end: bool| {
+                        let b = cell.byte_off.unwrap_or(span.bytes.start)
+                            + if end { cell.ch.len_utf8() } else { 0 };
+                        (((b - span.bytes.start) as f32 / span_len) * text.len() as f32).round()
+                            as usize
+                    };
+                    let from = at(&col[first], false).min(text.len());
+                    let to = at(&col[last], true).clamp(from, text.len());
+                    let part = text[from..to].to_vec();
+                    // The base's em box: the glyph is centred in its cell.
+                    let b0 = top_edge + col[first].pos * row_step + (cell_h - fs) * 0.5;
+                    let b1 = top_edge + (col[last].pos + col[last].adv) * row_step
+                        - (row_step - cell_h)
+                        - (cell_h - fs) * 0.5;
+                    placed_runs.push(RubyRun {
+                        b0,
+                        b1,
+                        advances: vec![rs; part.len()],
+                    });
+                    parts.push(part);
+                }
+                let placed = place_ruby(
+                    &placed_runs,
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.bottom()),
+                );
+                // Right of the base's em box, 1 px off it.
+                let x = col_x + (cell_w + fs) * 0.5 + 1.0;
+                for (pos, part) in placed.iter().zip(&parts) {
+                    for (y, ch) in pos.iter().zip(part) {
+                        let t = ch.to_string();
+                        let run = gpui::TextRun {
+                            len: t.len(),
+                            font: f.clone(),
+                            color: ink,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(
+                            SharedString::from(t),
+                            px(rs),
+                            &[run],
+                            None,
+                        );
+                        let w = f32::from(shaped.width);
+                        let _ = shaped.paint(
+                            point(px(x + (rs - w).max(0.0) * 0.5), px(*y)),
+                            px(rs),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Emphasis marks (傍点) beside each character, right unless the book
+        // says left; in the column gap, so the columns do not move.
+        if self.emphasis.iter().any(|e| !e.is_empty())
+            && let Some(ms) = ruby_size(fs, col_gap + 2.0)
+        {
+            let mut f = font(self.font_family.clone());
+            f.fallbacks = Some(crate::icons::cjk_fallbacks(self.lang));
+            let ink = with_alpha(self.ink, 0.9);
+            for (ci, col) in cols.iter().enumerate() {
+                let col_x = right_edge - (ci as f32 + 1.0) * cell_w - (ci as f32) * col_gap;
+                for cell in col.iter() {
+                    let Some(b) = cell.byte_off else { continue };
+                    if !takes_emphasis(cell.ch) {
+                        continue;
+                    }
+                    let Some(span) = self.emphasis.get(cell.para_idx).and_then(|spans| {
+                        spans.iter().find(|e| b >= e.bytes.start && b < e.bytes.end)
+                    }) else {
+                        continue;
+                    };
+                    let mark = span.mark.mark(true).to_owned();
+                    if mark.is_empty() {
+                        continue;
+                    }
+                    let run = gpui::TextRun {
+                        len: mark.len(),
+                        font: f.clone(),
+                        color: ink,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        SharedString::from(mark.clone()),
+                        px(ms),
+                        &[run],
+                        None,
+                    );
+                    // Centre of the mark: half a mark size off the em box,
+                    // level with the character's centre.
+                    let x = if span.left {
+                        col_x + (cell_w - fs) * 0.5 - 1.0 - ms * 0.5
+                    } else {
+                        col_x + (cell_w + fs) * 0.5 + 1.0 + ms * 0.5
+                    };
+                    let y = top_edge + (cell.pos + cell.adv * 0.5) * row_step
+                        - (row_step - cell_h) * 0.5;
+                    paint_mark_centred(&shaped, &mark, ms, x, y, window, cx);
+                }
+            }
+        }
 
         // Two O(1) window mouse listeners total instead of ~1,800 per-cell listeners.
         let lh = self.line_height;
@@ -4369,8 +4952,218 @@ struct ReaderParagraph {
     tts_bg: Option<Hsla>,
     highlights: Vec<Range<usize>>,
     word_marks: Arc<Vec<WordMark>>,
+    /// Ruby over this slice of the paragraph, byte ranges relative to `text`.
+    ruby: Vec<RubySpan>,
+    /// Emphasis marks over this slice, as `ruby`.
+    emphasis: Vec<EmphasisSpan>,
+    /// Marks go under the text unless the book says (Chinese, CLREQ);
+    /// over it otherwise.
+    emphasis_under: bool,
+    /// The book's inline start and end margins, px (Japanese books).
+    margin_start: f32,
+    margin_end: f32,
     modifier: LookupModifier,
     hover_targets: ReaderModifierLookupTargets,
+}
+
+/// The ruby spans that fall in `start..start + len` of a paragraph, made
+/// relative to that slice (a paragraph split across pages).
+fn ruby_in_slice(spans: &[RubySpan], start: usize, len: usize) -> Vec<RubySpan> {
+    spans
+        .iter()
+        .filter_map(|r| {
+            let s = r.bytes.start.max(start);
+            let e = r.bytes.end.min(start + len);
+            (s < e).then(|| RubySpan {
+                bytes: s - start..e - start,
+                text: r.text.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The emphasis spans in `start..start + len`, relative to that slice.
+fn emphasis_in_slice(spans: &[EmphasisSpan], start: usize, len: usize) -> Vec<EmphasisSpan> {
+    spans
+        .iter()
+        .filter_map(|e| {
+            let s = e.bytes.start.max(start);
+            let end = e.bytes.end.min(start + len);
+            (s < end).then(|| EmphasisSpan {
+                bytes: s - start..end - start,
+                ..e.clone()
+            })
+        })
+        .collect()
+}
+
+/// A paragraph's typesetting options with the book's alignment (`None`:
+/// the reader's own, as for Chinese and Korean).
+/// The fallback chain for paragraphs set with `opts`.
+fn typo_fallbacks(opts: TypographyOpts) -> gpui::FontFallbacks {
+    if opts.japanese {
+        crate::icons::cjk_fallbacks(Lang::Ja)
+    } else {
+        crate::icons::cjk_sans_fallbacks(opts.korean)
+    }
+}
+
+fn para_typo_opts(opts: TypographyOpts, align: Option<ParaAlign>) -> TypographyOpts {
+    match align {
+        Some(ParaAlign::End) => TypographyOpts {
+            end_aligned: true,
+            ..opts
+        },
+        Some(ParaAlign::Center) => TypographyOpts {
+            centered: true,
+            ..opts
+        },
+        _ => opts,
+    }
+}
+
+/// Paints a one-character `shaped` mark of `size` with its ink centred on
+/// `(cx, cy)`: marks (﹅, ●, △) sit anywhere in their em box, and the box
+/// differs by font, so centring the box leaves them off centre.
+fn paint_mark_centred(
+    shaped: &gpui::ShapedLine,
+    mark: &str,
+    size: f32,
+    cx: f32,
+    cy: f32,
+    window: &mut Window,
+    app: &mut App,
+) {
+    let asc = f32::from(shaped.ascent);
+    let desc = f32::from(shaped.descent);
+    let baseline = (size - (asc + desc)) * 0.5 + asc;
+    let ink = shaped
+        .runs
+        .first()
+        .zip(mark.chars().next())
+        .and_then(|(run, ch)| {
+            window
+                .text_system()
+                .typographic_bounds(run.font_id, px(size), ch)
+                .ok()
+        })
+        .filter(|b| b.size.width > px(0.0) && b.size.height > px(0.0));
+    // The bounds are y-up from the baseline.
+    let (ix, iy) = match ink {
+        Some(b) => (
+            f32::from(b.origin.x) + f32::from(b.size.width) * 0.5,
+            baseline - (f32::from(b.origin.y) + f32::from(b.size.height) * 0.5),
+        ),
+        None => (f32::from(shaped.width) * 0.5, size * 0.5),
+    };
+    let _ = shaped.paint(point(px(cx - ix), px(cy - iy)), px(size), window, app);
+}
+
+/// Characters that get an emphasis mark: CSS skips spaces and punctuation
+/// (`text-emphasis-skip`), so do we.
+fn takes_emphasis(c: char) -> bool {
+    c.is_alphanumeric() || c == '々' || c == '〆' || c == 'ー'
+}
+
+/// The ruby size for text of `font_size` on lines `gap` apart (between em
+/// boxes): half the text, but never more than fits in the gap, so ruby never
+/// touches the neighbouring line. `None` when it would be too small to read.
+fn ruby_size(font_size: f32, gap: f32) -> Option<f32> {
+    let size = (font_size * 0.5).min(gap - 2.0);
+    (size >= 7.0).then_some(size)
+}
+
+/// Splits `text` into `parts` pieces of whole characters, in proportion to
+/// `widths` (a ruby whose base breaks across lines).
+fn split_ruby(text: &str, widths: &[f32]) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let total: f32 = widths.iter().sum::<f32>().max(1.0);
+    let mut out = Vec::with_capacity(widths.len());
+    let mut at = 0usize;
+    let mut acc = 0.0f32;
+    for (i, w) in widths.iter().enumerate() {
+        acc += w;
+        let end = if i + 1 == widths.len() {
+            chars.len()
+        } else {
+            ((acc / total) * chars.len() as f32).round() as usize
+        }
+        .clamp(at, chars.len());
+        out.push(chars[at..end].iter().collect());
+        at = end;
+    }
+    out
+}
+
+/// One ruby run along the line (or column): its base from `b0` to `b1`, and the
+/// advances of its reading's characters.
+struct RubyRun {
+    b0: f32,
+    b1: f32,
+    advances: Vec<f32>,
+}
+
+/// Where each reading character goes along the axis, JLREQ style, without
+/// moving the base text: a reading shorter than its base is spread over it with
+/// half spaces at the ends (1:2:1, so one character is centred); a longer one
+/// is centred and overhangs. Then runs that would collide are pushed apart
+/// (forwards, then back from `hi`), as jukugo ruby shares space with its
+/// neighbours. `runs` are in reading order; `lo..hi` is the room there is.
+fn place_ruby(runs: &[RubyRun], lo: f32, hi: f32) -> Vec<Vec<f32>> {
+    let mut starts = Vec::with_capacity(runs.len());
+    let mut spans = Vec::with_capacity(runs.len());
+    let mut extras = Vec::with_capacity(runs.len());
+    for r in runs {
+        let len: f32 = r.advances.iter().sum();
+        let base = r.b1 - r.b0;
+        let n = r.advances.len().max(1) as f32;
+        let (start, extra) = if len < base {
+            let gap = (base - len) / n;
+            (r.b0 + gap * 0.5, gap)
+        } else {
+            ((r.b0 + r.b1 - len) * 0.5, 0.0)
+        };
+        starts.push(start);
+        spans.push(len + extra * (n - 1.0));
+        extras.push(extra);
+    }
+    let mut prev_end = lo;
+    for i in 0..runs.len() {
+        starts[i] = starts[i].max(prev_end);
+        prev_end = starts[i] + spans[i];
+    }
+    let mut next_start = hi;
+    for i in (0..runs.len()).rev() {
+        if starts[i] + spans[i] > next_start {
+            starts[i] = (next_start - spans[i]).max(lo);
+        }
+        next_start = starts[i];
+    }
+    runs.iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mut at = starts[i];
+            r.advances
+                .iter()
+                .map(|a| {
+                    let p = at;
+                    at += a + extras[i];
+                    p
+                })
+                .collect()
+        })
+        .collect()
+}
+
+impl ReaderParagraph {
+    /// `bounds` less the book's inline margins.
+    fn inner(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let w = (bounds.size.width - px(self.margin_start + self.margin_end)).max(px(80.0));
+        Bounds::new(
+            point(bounds.origin.x + px(self.margin_start), bounds.origin.y),
+            size(w, bounds.size.height),
+        )
+    }
 }
 
 struct ParagraphPrepaint {
@@ -4414,6 +5207,7 @@ impl Element for ReaderParagraph {
         let line_height = self.line_height;
         let indent = self.first_line_indent;
         let opts = self.typo_opts;
+        let margins = self.margin_start + self.margin_end;
 
         let mut style = Style::default();
         style.size.width = gpui::relative(1.0).into();
@@ -4429,10 +5223,12 @@ impl Element for ReaderParagraph {
                     },
                 }
                 .max(px(80.0));
+                let outer_w = wrap_w;
+                let wrap_w = (wrap_w - px(margins)).max(px(80.0));
 
                 let mut f = font(font_family.clone());
                 f.weight = font_weight;
-                f.fallbacks = Some(crate::icons::cjk_sans_fallbacks(opts.korean));
+                f.fallbacks = Some(typo_fallbacks(opts));
                 let ts = typeset_paragraph_cached(
                     &text,
                     &font_family,
@@ -4445,7 +5241,7 @@ impl Element for ReaderParagraph {
                     window,
                     cx,
                 );
-                size(wrap_w, ts.height().max(line_height))
+                size(outer_w, ts.height().max(line_height))
             });
 
         (layout_id, ())
@@ -4460,10 +5256,10 @@ impl Element for ReaderParagraph {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let wrap_w = f32::from(bounds.size.width.max(px(80.0)));
+        let wrap_w = f32::from(self.inner(bounds).size.width);
         let mut f = font(self.font_family.clone());
         f.weight = self.font_weight;
-        f.fallbacks = Some(crate::icons::cjk_sans_fallbacks(self.typo_opts.korean));
+        f.fallbacks = Some(typo_fallbacks(self.typo_opts));
         let typeset = typeset_paragraph_cached(
             &self.text,
             &self.font_family,
@@ -4488,11 +5284,13 @@ impl Element for ReaderParagraph {
         _req: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) {
         if let Some(bg) = self.tts_bg {
             window.paint_quad(fill(bounds, bg).corner_radii(px(6.0)));
         }
+        // The text sits inside the book's margins.
+        let bounds = self.inner(bounds);
 
         let typeset = prepaint.typeset.clone();
 
@@ -4556,6 +5354,134 @@ impl Element for ReaderParagraph {
         }
 
         typeset.paint(bounds.origin, self.ink, window);
+
+        // Ruby: drawn in the space above each line's em box; the text's own
+        // layout is untouched.
+        let fs = f32::from(self.font_size);
+        let lh = f32::from(self.line_height);
+        if !self.ruby.is_empty()
+            && let Some(rs) = ruby_size(fs, lh - fs)
+        {
+            let v_pad = ((lh - fs) * 0.32).max(1.0);
+            let mut f = font(self.font_family.clone());
+            f.fallbacks = Some(typo_fallbacks(self.typo_opts));
+            let ink = with_alpha(self.ink, 0.9);
+            let shape = |t: String, window: &mut Window| {
+                let run = gpui::TextRun {
+                    len: t.len(),
+                    font: f.clone(),
+                    color: ink,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(t), px(rs), &[run], None)
+            };
+            // Per line: (line top, base runs, their reading characters).
+            let mut lines: Vec<(f32, Vec<RubyRun>, Vec<Vec<gpui::ShapedLine>>)> = Vec::new();
+            for span in &self.ruby {
+                let rects = typeset.highlight_rects(bounds, &span.bytes);
+                let widths: Vec<f32> = rects.iter().map(|b| f32::from(b.size.width)).collect();
+                for (rect, part) in rects.iter().zip(split_ruby(&span.text, &widths)) {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    let top = f32::from(rect.origin.y) - v_pad;
+                    let glyphs: Vec<gpui::ShapedLine> =
+                        part.chars().map(|c| shape(c.to_string(), window)).collect();
+                    let run = RubyRun {
+                        b0: f32::from(rect.origin.x),
+                        b1: f32::from(rect.origin.x + rect.size.width),
+                        advances: glyphs.iter().map(|g| f32::from(g.width)).collect(),
+                    };
+                    match lines.iter_mut().find(|l| (l.0 - top).abs() < 0.5) {
+                        Some(l) => {
+                            l.1.push(run);
+                            l.2.push(glyphs);
+                        }
+                        None => lines.push((top, vec![run], vec![glyphs])),
+                    }
+                }
+            }
+            for (top, mut runs, mut glyphs) in lines {
+                let mut order: Vec<usize> = (0..runs.len()).collect();
+                order.sort_by(|&a, &b| runs[a].b0.total_cmp(&runs[b].b0));
+                let sorted_runs: Vec<RubyRun> = order
+                    .iter()
+                    .map(|&k| RubyRun {
+                        b0: runs[k].b0,
+                        b1: runs[k].b1,
+                        advances: std::mem::take(&mut runs[k].advances),
+                    })
+                    .collect();
+                let placed = place_ruby(
+                    &sorted_runs,
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.right()),
+                );
+                let em_top = top + (lh - fs) * 0.5;
+                let y = em_top - rs - 1.0;
+                for (pos, &k) in placed.iter().zip(&order) {
+                    for (x, g) in pos.iter().zip(std::mem::take(&mut glyphs[k])) {
+                        let _ = g.paint(point(px(*x), px(y)), px(rs), window, cx);
+                    }
+                }
+            }
+        }
+
+        // Emphasis marks (傍点): a mark centred over (or under) each character,
+        // in the space between lines; the text does not move.
+        if !self.emphasis.is_empty()
+            && let Some(ms) = ruby_size(fs, lh - fs)
+        {
+            let mut f = font(self.font_family.clone());
+            f.fallbacks = Some(typo_fallbacks(self.typo_opts));
+            let ink = with_alpha(self.ink, 0.9);
+            let half_lead = (lh - fs) * 0.5;
+            for span in &self.emphasis {
+                let under = span.under || self.emphasis_under;
+                let mark = span.mark.mark(false).to_owned();
+                if mark.is_empty() {
+                    continue;
+                }
+                let run = gpui::TextRun {
+                    len: mark.len(),
+                    font: f.clone(),
+                    color: ink,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(mark.clone()),
+                    px(ms),
+                    &[run],
+                    None,
+                );
+                for (row, line) in typeset.lines.iter().enumerate() {
+                    let line_top = f32::from(bounds.origin.y) + row as f32 * lh;
+                    // Centre of the mark: half a mark size off the em box.
+                    let y = if under {
+                        line_top + half_lead + fs + 1.0 + ms * 0.5
+                    } else {
+                        line_top + half_lead - 1.0 - ms * 0.5
+                    };
+                    for atom in &line.atoms {
+                        let b = atom.byte_range.start;
+                        if b < span.bytes.start || b >= span.bytes.end {
+                            continue;
+                        }
+                        if !self.text[b..].chars().next().is_some_and(takes_emphasis) {
+                            continue;
+                        }
+                        let cx_ = f32::from(bounds.origin.x) + atom.hit_x + atom.hit_w * 0.5;
+                        paint_mark_centred(&shaped, &mark, ms, cx_, y, window, cx);
+                    }
+                }
+            }
+        }
 
         // Modifier-key hover lookup AND drag-selection extension
         let hitbox = prepaint.hitbox.clone();
@@ -4808,7 +5734,7 @@ fn render_contents_drawer(
         let muted_col = rth.muted();
         let bar_col = rth.bar();
         let hover_col = with_alpha(rth.muted(), 0.14);
-        let cjk_ui_font = (!open.korean)
+        let cjk_ui_font = (open.lang.is_zh())
             .then(|| app.chinese_ui_font_family())
             .flatten();
         gpui::uniform_list("reader-toc-chapters", toc_len, move |range, _win, _cx| {
@@ -5230,7 +6156,7 @@ fn render_search_drawer(
         format!("{} matches", fmt_int(hit_count as u64))
     };
 
-    let cjk_ui_font = (!open.korean)
+    let cjk_ui_font = (open.lang.is_zh())
         .then(|| app.chinese_ui_font_family())
         .flatten();
 
@@ -6296,13 +7222,13 @@ fn render_aa_popover(
         );
     }
 
-    let korean_book = app.store.open_book.as_ref().is_some_and(|b| b.korean);
+    let book_lang = app.store.open_book.as_ref().map_or(Lang::Zh, |b| b.lang);
     // 简/繁 switch: the conversion that shows the book in the other script, if it is Chinese.
     let script = app
         .store
         .open_book
         .as_ref()
-        .filter(|b| !b.korean)
+        .filter(|b| b.lang.is_zh())
         .and_then(|b| {
             let dir = match &b.script.conversion {
                 Some(c) => hanconv::Direction::parse(&c.direction).ok(),
@@ -7297,19 +8223,16 @@ fn render_aa_popover(
 
             for slot in slots {
                 let is_open = app.reader_font_dropdown == Some(slot);
-                let want_ko = korean_book && slot != ReaderFontSlot::Kai;
-                let explicit = match (slot, korean_book) {
-                    (ReaderFontSlot::Serif, false) => app.reader_prefs.serif.as_deref(),
-                    (ReaderFontSlot::Sans, false) => app.reader_prefs.sans.as_deref(),
-                    (ReaderFontSlot::Serif, true) => app.reader_prefs.ko_serif.as_deref(),
-                    (ReaderFontSlot::Sans, true) => app.reader_prefs.ko_sans.as_deref(),
-                    (ReaderFontSlot::Kai, _) => app.reader_prefs.kai.as_deref(),
-                }
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+                // Korean books take Chinese fonts in the Kai slot.
+                let want = if book_lang.is_ko() && slot == ReaderFontSlot::Kai {
+                    Lang::Zh
+                } else {
+                    book_lang
+                };
+                let explicit = crate::fonts::slot_pref(&app.reader_prefs, slot, book_lang);
                 let active_name =
-                    chosen_slot_font_name(&app.reader_prefs, &app.reader_fonts, slot, korean_book);
-                let default_name = default_font_for_slot(&app.reader_fonts, slot, korean_book);
+                    chosen_slot_font_name(&app.reader_prefs, &app.reader_fonts, slot, book_lang);
+                let default_name = default_font_for_slot(&app.reader_fonts, slot, book_lang);
                 let shown_label = app
                     .reader_fonts
                     .iter()
@@ -7334,11 +8257,19 @@ fn render_aa_popover(
                                 .text_color(rth.subtle())
                                 .when(slot == ReaderFontSlot::Kai, |d| {
                                     d.tooltip(tip(
-                                        "For Kai (楷), Fangsong (仿宋), and Chinese emphasis",
+                                        if book_lang.is_ja() {
+                                            "For textbook-style text (教科書体)"
+                                        } else {
+                                            "For Kai (楷), Fangsong (仿宋), and Chinese emphasis"
+                                        },
                                         app_th.dark,
                                     ))
                                 })
-                                .child(slot.label()),
+                                .child(if book_lang.is_ja() && slot == ReaderFontSlot::Kai {
+                                    "Textbook"
+                                } else {
+                                    slot.label()
+                                }),
                         )
                         .child(
                             div()
@@ -7389,11 +8320,8 @@ fn render_aa_popover(
                 );
 
                 if is_open {
-                    let matching: Vec<_> = app
-                        .reader_fonts
-                        .iter()
-                        .filter(|f| f.fits(want_ko))
-                        .collect();
+                    let matching: Vec<_> =
+                        app.reader_fonts.iter().filter(|f| f.fits(want)).collect();
                     let is_default_sel = explicit.is_none();
                     let mut menu = div()
                         .id(SharedString::from(format!(
@@ -7517,7 +8445,7 @@ fn render_aa_popover(
             // present in the currently selected body font.
             let body_slot = active_body_slot(&app.reader_prefs);
             let body_font_name =
-                chosen_slot_font_name(&app.reader_prefs, &app.reader_fonts, body_slot, korean_book);
+                chosen_slot_font_name(&app.reader_prefs, &app.reader_fonts, body_slot, book_lang);
             let body_fam = app
                 .reader_fonts
                 .iter()
@@ -8335,7 +9263,7 @@ fn render_reader_context_menu(
     let text_ps = menu.text.clone();
     let text_qt = menu.text.clone();
     let para_idx = menu.para_idx;
-    let korean = open.korean;
+    let korean = open.lang.is_ko();
     let book_id = open.id.clone();
     let book_title = open.title.clone();
     let ch_label = open
@@ -8626,7 +9554,7 @@ fn render_translation_card(
         .font_family(SharedString::from(FONT_UI))
         .map(|mut el| {
             el.style().text.get_or_insert_default().font_fallbacks =
-                Some(crate::icons::cjk_sans_fallbacks(open.korean));
+                Some(crate::icons::cjk_fallbacks(open.lang));
             el
         })
         .flex()
@@ -9106,18 +10034,25 @@ fn render_popup_row(
             };
             let gi = *gi;
             let level_lists = app.store.known.level_lists();
-            let lib_counts = if pctx.korean {
-                app.lib_word_counts_ko.as_ref()
-            } else {
-                app.lib_word_counts_zh.as_ref()
-            };
+            let lib_counts = app.lib_word_counts[Lang::from_korean(pctx.korean)].as_ref();
             let book_counts = app.book_word_counts.as_ref();
 
-            let known_state = app.word_known_state(&g.book_word, pctx.korean);
+            let known_state = app.word_known_state(
+                &g.book_word,
+                app.store
+                    .open_book
+                    .as_ref()
+                    .map_or(Lang::from_korean(pctx.korean), |b| b.lang),
+            );
             let word_for_known = g.book_word.clone();
             let word_for_unknown = g.book_word.clone();
             let word_for_name = g.book_word.clone();
             let korean_for_word = pctx.korean;
+            let lang_for_word = app
+                .store
+                .open_book
+                .as_ref()
+                .map_or(Lang::from_korean(pctx.korean), |b| b.lang);
             let pop_cfg = &app.dict_engine.config;
             let configured = pop_cfg.anki.profile(korean_for_word).configured();
 
@@ -9129,8 +10064,10 @@ fn render_popup_row(
                 .text_size(px(pctx.read_fs))
                 .font_weight(FontWeight::SEMIBOLD);
 
+            // Tone colours are for pinyin; a Japanese reading is plain kana.
+            let tones_apply = !lang_for_word.is_ja();
             for (syl, tone) in &g.reading_tones {
-                let col = if pop_cfg.tone_colors {
+                let col = if pop_cfg.tone_colors && tones_apply {
                     resolve_tone_color(*tone, pop_cfg, app_th)
                 } else {
                     rth.subtle()
@@ -9146,32 +10083,33 @@ fn render_popup_row(
                 );
             }
 
-            let headword_el = if pop_cfg.tone_colors_word && !g.reading_tones.is_empty() {
-                let mut hw = div()
-                    .flex()
-                    .items_baseline()
-                    .text_size(px(pctx.head_fs))
-                    .font_weight(FontWeight::SEMIBOLD);
-                let mut tone_idx = 0usize;
-                for ch in g.headword.chars() {
-                    let col = if hanstat::chars::is_han(ch) {
-                        let tone = g.reading_tones.get(tone_idx).map(|(_, t)| *t);
-                        tone_idx += 1;
-                        tone.map(|t| resolve_tone_color(t, pop_cfg, app_th))
-                            .unwrap_or_else(|| rth.text())
-                    } else {
-                        rth.text()
-                    };
-                    hw = hw.child(div().text_color(col).child(ch.to_string()));
-                }
-                hw
-            } else {
-                div()
-                    .text_size(px(pctx.head_fs))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rth.text())
-                    .child(g.headword.clone())
-            };
+            let headword_el =
+                if pop_cfg.tone_colors_word && tones_apply && !g.reading_tones.is_empty() {
+                    let mut hw = div()
+                        .flex()
+                        .items_baseline()
+                        .text_size(px(pctx.head_fs))
+                        .font_weight(FontWeight::SEMIBOLD);
+                    let mut tone_idx = 0usize;
+                    for ch in g.headword.chars() {
+                        let col = if hanstat::chars::is_han(ch) {
+                            let tone = g.reading_tones.get(tone_idx).map(|(_, t)| *t);
+                            tone_idx += 1;
+                            tone.map(|t| resolve_tone_color(t, pop_cfg, app_th))
+                                .unwrap_or_else(|| rth.text())
+                        } else {
+                            rth.text()
+                        };
+                        hw = hw.child(div().text_color(col).child(ch.to_string()));
+                    }
+                    hw
+                } else {
+                    div()
+                        .text_size(px(pctx.head_fs))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.text())
+                        .child(g.headword.clone())
+                };
 
             let mut header = div()
                 .w_full()
@@ -9217,7 +10155,7 @@ fn render_popup_row(
                                         app_c.update(cx, |this, cx| {
                                             this.mark_word_known_for(
                                                 &word_for_known,
-                                                korean_for_word,
+                                                lang_for_word,
                                                 cx,
                                             );
                                             this.notify_dict_popup(cx);
@@ -9245,7 +10183,7 @@ fn render_popup_row(
                                         app_c.update(cx, |this, cx| {
                                             this.mark_word_unknown(
                                                 &word_for_unknown,
-                                                korean_for_word,
+                                                lang_for_word,
                                                 cx,
                                             );
                                             this.notify_dict_popup(cx);
@@ -9294,11 +10232,12 @@ fn render_popup_row(
                                     let app_c = pctx.app_ent.clone();
                                     move |_, _, cx| {
                                         app_c.update(cx, |this, cx| {
-                                            this.force_word_name(
-                                                &word_for_name,
-                                                korean_for_word,
-                                                cx,
-                                            );
+                                            let lang =
+                                                this.store.open_book.as_ref().map_or(
+                                                    Lang::from_korean(korean_for_word),
+                                                    |b| b.lang,
+                                                );
+                                            this.force_word_name(&word_for_name, lang, cx);
                                             this.notify_dict_popup(cx);
                                         });
                                     }
@@ -9485,6 +10424,24 @@ fn render_popup_row(
                             ))
                             .child(pill_badge(
                                 format!("NIKL {lvl}"),
+                                rth.accent(),
+                                rth.accent(),
+                                rth.dark,
+                            )),
+                    );
+                    any_badge = true;
+                }
+            } else if app.store.open_book.as_ref().is_some_and(|b| b.lang.is_ja()) {
+                if let Some(lvl) = hanstat::japanese::curriculum_level(&g.headword) {
+                    badges = badges.child(
+                        div()
+                            .id(("pop-lvl", id_base + gi * 16))
+                            .tooltip(tip(
+                                "JLPT level from Jonathan Waller's unofficial lists",
+                                rth.dark,
+                            ))
+                            .child(pill_badge(
+                                format!("JLPT {}", hanstat::japanese::level_name(lvl)),
                                 rth.accent(),
                                 rth.accent(),
                                 rth.dark,
@@ -10081,11 +11038,11 @@ fn render_lookup_popup(
         .iter()
         .map(|(_, t)| t.clone())
         .collect();
-    let popup_font = SharedString::from(crate::icons::popup_body_font(open.korean));
+    let popup_font = SharedString::from(crate::icons::popup_body_font(open.lang.is_ko()));
     let pctx = PopupRenderCtx {
         app_ent: app_ent.clone(),
         level,
-        korean: open.korean,
+        korean: open.lang.is_ko(),
         book_title: open.title.clone(),
         para_excerpt,
         source_chapter_idx,
@@ -10190,7 +11147,7 @@ fn render_lookup_popup(
         .font_family(popup_font)
         .map(|mut el| {
             el.style().text.get_or_insert_default().font_fallbacks =
-                Some(crate::icons::popup_body_fallbacks(open.korean));
+                Some(crate::icons::popup_body_fallbacks(open.lang.is_ko()));
             el
         })
         .flex()
@@ -10899,5 +11856,355 @@ fn render_spoiler_translation(
             );
         }
         el.child(row)
+    }
+}
+
+#[cfg(test)]
+mod ruby_tests {
+    use super::{RubyRun, RubySpan, place_ruby, ruby_in_slice, ruby_size, split_ruby};
+
+    #[test]
+    fn ruby_follows_a_paragraph_split_across_pages() {
+        let spans = vec![
+            RubySpan {
+                bytes: 3..9,
+                text: "ab".into(),
+            },
+            RubySpan {
+                bytes: 12..15,
+                text: "c".into(),
+            },
+        ];
+        // The page shows bytes 6..20: the first base is cut, the second kept.
+        let got = ruby_in_slice(&spans, 6, 14);
+        assert_eq!(got[0].bytes, 0..3);
+        assert_eq!(got[1].bytes, 6..9);
+        assert!(ruby_in_slice(&spans, 15, 5).is_empty());
+    }
+
+    #[test]
+    fn mono_ruby_sits_by_its_own_base_and_never_collides() {
+        let run = |b0: f32, n: usize| RubyRun {
+            b0,
+            b1: b0 + 20.0,
+            advances: vec![10.0; n],
+        };
+        // 小柳奈 (20 px each) with こ / やなぎ / な: こ and な centred, やなぎ
+        // centred on 柳 and just touching its neighbours.
+        let got = place_ruby(&[run(0.0, 1), run(20.0, 3), run(40.0, 1)], 0.0, 200.0);
+        assert_eq!(got, vec![vec![5.0], vec![15.0, 25.0, 35.0], vec![45.0]]);
+        // A long reading next to another pushes it along instead of overlapping.
+        let got = place_ruby(&[run(0.0, 3), run(20.0, 3)], 0.0, 200.0);
+        assert_eq!(got, vec![vec![0.0, 10.0, 20.0], vec![30.0, 40.0, 50.0]]);
+        // At the end of the room it is pushed back instead.
+        let got = place_ruby(&[run(0.0, 1), run(20.0, 4)], 0.0, 40.0);
+        assert_eq!(got[1], vec![0.0, 10.0, 20.0, 30.0]);
+        // A short reading over a long base is spread 1:2:1.
+        let wide = RubyRun {
+            b0: 0.0,
+            b1: 60.0,
+            advances: vec![10.0; 2],
+        };
+        assert_eq!(place_ruby(&[wide], 0.0, 100.0), vec![vec![10.0, 40.0]]);
+    }
+
+    #[test]
+    fn ruby_breaks_with_its_base_and_never_outgrows_the_gap() {
+        assert_eq!(split_ruby("がらすど", &[30.0, 10.0]), ["がらす", "ど"]);
+        assert_eq!(split_ruby("あ", &[10.0, 10.0]).concat(), "あ");
+        assert_eq!(ruby_size(20.0, 16.0), Some(10.0));
+        assert_eq!(ruby_size(20.0, 10.0), Some(8.0));
+        assert_eq!(ruby_size(20.0, 6.0), None);
+    }
+
+    /// Japanese vertical columns follow the book: own indent, 字下げ on every
+    /// column, 地付き flush to the foot, headings, page breaks.
+    #[test]
+    fn japanese_vertical_columns_follow_the_book() {
+        use super::{VERT_HEADING, WordHighlightMode, cached_vertical_columns};
+        use crate::store::{ChapterBlock, ChapterView, ParaAlign, ParaLayout};
+        use hanstat_reading_core::lang::Lang;
+        let para = |i: usize| ChapterBlock::Paragraph {
+            para_idx: i,
+            uncounted: false,
+            spoiler: false,
+        };
+        let ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "一".into(),
+            page_header: None,
+            paragraphs: vec![
+                "その日は雨。".into(),
+                "引用の文がずっと続いていきます。".into(),
+                "山田".into(),
+            ],
+            layout: vec![
+                ParaLayout {
+                    indent_em: 1.0,
+                    own_indent: true,
+                    ..Default::default()
+                },
+                ParaLayout {
+                    start_em: 2.0,
+                    ..Default::default()
+                },
+                ParaLayout {
+                    align: ParaAlign::End,
+                    ..Default::default()
+                },
+            ],
+            page_breaks: vec![3],
+            has_indents: true,
+            blocks: vec![
+                ChapterBlock::Heading {
+                    text: "一".into(),
+                    uncounted: false,
+                },
+                para(0),
+                para(1),
+                para(2),
+            ],
+            char_count: 0,
+            loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
+            original: None,
+        };
+        let names = std::collections::HashSet::new();
+        let cols = cached_vertical_columns(
+            "test-vertical-layout",
+            0,
+            &ch,
+            12,
+            4,
+            None,
+            &names,
+            WordHighlightMode::Off,
+            Lang::Ja,
+        );
+        let text = |c: &[super::VCellBase]| c.iter().map(|c| c.ch).collect::<String>();
+        // Heading three cells down, then a blank column.
+        assert_eq!(text(&cols[0]), "\u{3000}\u{3000}\u{3000}一");
+        assert!(cols[0].iter().all(|c| c.para_idx == VERT_HEADING));
+        assert!(cols[1].is_empty());
+        assert_eq!(text(&cols[2]), "\u{3000}その日は雨。");
+        // 字下げ: two cells down on every column (10 letters fit in 12 - 2),
+        // the first justified to the foot.
+        assert_eq!(text(&cols[3]), "引用の文がずっと続い");
+        assert_eq!(cols[3][0].pos, 2.0);
+        assert_eq!(text(&cols[4]), "ていきます。");
+        assert_eq!(cols[4][0].pos, 2.0);
+        // The page break: 地付き starts the next page (4 columns a page), flush to the foot.
+        assert!(cols[5..8].iter().all(Vec::is_empty));
+        assert_eq!(cols.len(), 9);
+        // 地付き: flush to the foot of a 12-cell column.
+        assert_eq!(text(&cols[8]), "山田");
+        assert_eq!(cols[8][0].pos, 10.0);
+    }
+
+    /// JLREQ vertical setting: 。」 and 」「 take a cell and a half, columns
+    /// are filled by width and justified to the foot, short half-width
+    /// numbers and !? are set across in one cell.
+    #[test]
+    fn japanese_columns_compress_justify_and_combine() {
+        use super::{VCellBase, compress_ja_punct, split_ja_columns, tcy_runs};
+        let cells = |s: &str| -> Vec<VCellBase> {
+            s.char_indices()
+                .map(|(b, c)| VCellBase::new(0, Some(b), c, None))
+                .collect()
+        };
+        let mut c = cells("言った。」「本当");
+        compress_ja_punct(&mut c);
+        let adv: Vec<f32> = c.iter().map(|c| c.adv).collect();
+        assert_eq!(adv, [1.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+        let mut c = cells("「『本』」");
+        compress_ja_punct(&mut c);
+        assert_eq!((c[1].adv, c[1].shift), (0.5, 0.5));
+        assert_eq!(c[3].adv, 0.5);
+
+        // 6.5 cells of room: the half 。 lets seven characters in.
+        let mut c = cells("あいう。」えお");
+        compress_ja_punct(&mut c);
+        assert_eq!(split_ja_columns(&c, 6.5, &[]), vec![0..7]);
+        // Kinsoku: 。 never starts a column.
+        let c = cells("あいうえお。か");
+        assert_eq!(split_ja_columns(&c, 5.0, &[]), [0..4, 4..7]);
+        // A ruby base (かきく) moves to the next column whole.
+        let c = cells("あいうえかきくけ");
+        let glued = [false, false, false, false, false, true, true, false];
+        assert_eq!(split_ja_columns(&c, 6.0, &glued), [0..4, 4..8]);
+
+        let t = "午後5時と12時、2024年に!?と!";
+        let runs: Vec<&str> = tcy_runs(t, &[]).iter().map(|r| &t[r.clone()]).collect();
+        assert_eq!(runs, ["12", "!?"]);
+        let own = t.find('5').unwrap();
+        let runs: Vec<&str> = tcy_runs(t, std::slice::from_ref(&(own..own + 1)))
+            .iter()
+            .map(|r| &t[r.clone()])
+            .collect();
+        assert_eq!(runs, ["5", "12", "!?"]);
+    }
+
+    #[test]
+    fn japanese_columns_reach_the_foot() {
+        use super::{WordHighlightMode, cached_vertical_columns};
+        use crate::store::{ChapterBlock, ChapterView};
+        use hanstat_reading_core::lang::Lang;
+        let ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "一".into(),
+            page_header: None,
+            // Kinsoku pulls the first column back to 9 cells of 10.
+            paragraphs: vec!["あいうえおかきくけこ。さしすせそ".into()],
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: true,
+            blocks: vec![ChapterBlock::Paragraph {
+                para_idx: 0,
+                uncounted: false,
+                spoiler: false,
+            }],
+            char_count: 0,
+            loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
+            original: None,
+        };
+        let names = std::collections::HashSet::new();
+        let cols = cached_vertical_columns(
+            "test-vertical-justify",
+            0,
+            &ch,
+            10,
+            8,
+            None,
+            &names,
+            WordHighlightMode::Off,
+            Lang::Ja,
+        );
+        let first = &cols[0];
+        let end = first.last().map(|c| c.pos + c.adv).unwrap();
+        assert!((end - 10.0).abs() < 1e-3, "justified to the foot: {end}");
+        // The last column is not justified.
+        let last = cols.last().unwrap();
+        assert_eq!(last.last().map(|c| c.pos + c.adv), Some(last.len() as f32));
+    }
+
+    /// JLREQ audit over the Japanese test books (plan §6.7), in Vert at three
+    /// column lengths: no column starts with a closing mark or ends with an
+    /// opening one, no ruby base splits, and the widest justification gap.
+    /// `cargo test --bin hanstat japanese_books_audit -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn japanese_books_audit() {
+        use super::{VERT_HEADING, WordHighlightMode, cached_vertical_columns};
+        use crate::typography::{NO_END, NO_START};
+        let dir = std::path::Path::new(r"C:\Users\CaoCao\Downloads\Temp\JapaneseBooks");
+        let names = std::collections::HashSet::new();
+        let mut books = 0;
+        for path in std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+        {
+            let Some((mut open, ..)) = crate::store::load_open_book_blocking(
+                &path,
+                Some(&format!("audit-{books}")),
+                None,
+                false,
+            )
+            .ok() else {
+                continue;
+            };
+            if !open.lang.is_ja() {
+                continue;
+            }
+            books += 1;
+            for col_chars in [14usize, 24, 40] {
+                let (mut cols_n, mut bad_start, mut bad_end, mut split_ruby) = (0, 0, 0, 0);
+                let mut widest = 0.0f32;
+                for ci in 0..open.chapters.len() {
+                    open.ensure_chapter_loaded(ci);
+                    let ch = &open.chapters[ci];
+                    let cols = cached_vertical_columns(
+                        &format!("audit-{books}-{col_chars}"),
+                        ci,
+                        ch,
+                        col_chars,
+                        10,
+                        None,
+                        &names,
+                        WordHighlightMode::Off,
+                        open.lang,
+                    );
+                    let text_cols: Vec<_> = cols
+                        .iter()
+                        .filter(|c| c.iter().any(|x| x.byte_off.is_some()))
+                        .collect();
+                    cols_n += text_cols.len();
+                    for w in text_cols.windows(2) {
+                        let (a, b) = (w[0], w[1]);
+                        let (Some(last), Some(first)) = (
+                            a.iter().rev().find(|x| x.byte_off.is_some()),
+                            b.iter().find(|x| x.byte_off.is_some()),
+                        ) else {
+                            continue;
+                        };
+                        // Only turned lines of one paragraph, and not inside a
+                        // leader run longer than a column.
+                        if last.para_idx != first.para_idx
+                            || last.para_idx == VERT_HEADING
+                            || (last.ch == first.ch && matches!(last.ch, '…' | '‥' | '―' | '—'))
+                        {
+                            continue;
+                        }
+                        if first.tcy.is_none() && NO_START.contains(first.ch) {
+                            bad_start += 1;
+                            let t = |c: &Vec<super::VCellBase>| {
+                                c.iter().map(|x| x.ch).collect::<String>()
+                            };
+                            eprintln!("  bad start: {} | {}", t(a), t(b));
+                        }
+                        if last.tcy.is_none() && NO_END.contains(last.ch) {
+                            let t = |c: &Vec<super::VCellBase>| {
+                                c.iter().map(|x| x.ch).collect::<String>()
+                            };
+                            eprintln!("  bad end: {} | {}", t(a), t(b));
+                        }
+                        if last.tcy.is_none() && NO_END.contains(last.ch) {
+                            bad_end += 1;
+                        }
+                        let cut = first.byte_off.unwrap();
+                        let lay = ch.layout_of(first.para_idx);
+                        let cap = col_chars as f32 - lay.start_em.round() - lay.end_em.round();
+                        let para = &ch.paragraphs[first.para_idx];
+                        // Bases longer than half a column may split.
+                        if lay.ruby.iter().any(|r| {
+                            r.bytes.start < cut
+                                && cut < r.bytes.end
+                                && para[r.bytes.start..r.bytes.end].chars().count() as f32
+                                    <= cap / 2.0
+                        }) {
+                            split_ruby += 1;
+                        }
+                    }
+                    for c in cols.iter() {
+                        for w in c.windows(2) {
+                            if w[0].para_idx == w[1].para_idx {
+                                widest = widest.max(w[1].pos - w[0].pos - w[0].adv);
+                            }
+                        }
+                    }
+                }
+                eprintln!(
+                    "{} @{col_chars}: {cols_n} columns, bad starts {bad_start}, bad ends {bad_end}, split ruby {split_ruby}, widest gap {widest:.3} em",
+                    path.file_name().unwrap().to_string_lossy()
+                );
+                assert_eq!((bad_start, bad_end, split_ruby), (0, 0, 0));
+            }
+        }
+        assert!(books > 0);
     }
 }

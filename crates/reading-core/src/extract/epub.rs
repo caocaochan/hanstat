@@ -2,6 +2,7 @@
 
 use super::html;
 use super::{Book, Section, SectionKind};
+use crate::lang::Lang;
 use encoding_rs::Encoding;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -191,7 +192,7 @@ fn spine_of(spine_node: Option<roxmltree::Node>) -> Vec<(String, bool)> {
 #[derive(Debug, Default)]
 pub struct Package {
     pub title: Option<String>,
-    pub korean: bool,
+    pub lang: Lang,
     /// The cover image as stored in the book.
     pub cover: Option<Vec<u8>>,
 }
@@ -206,7 +207,7 @@ pub fn package(bytes: Vec<u8>) -> Result<Package, String> {
     let opf_dir = dir_of(&opf_path).to_owned();
     let manifest = manifest_of(&opf, &opf_dir);
     let spine = spine_of(opf.descendants().find(|n| n.tag_name().name() == "spine"));
-    let korean = is_korean(
+    let lang = detect_lang(
         metadata(&opf, "language"),
         spine
             .iter()
@@ -216,7 +217,7 @@ pub fn package(bytes: Vec<u8>) -> Result<Package, String> {
     );
     Ok(Package {
         title: first_title(&opf),
-        korean,
+        lang,
         cover: find_cover(&mut z, &opf, &manifest, &spine, &opf_dir),
     })
 }
@@ -229,39 +230,45 @@ fn first_title(opf: &roxmltree::Document) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether a book with these `dc:language` tags is Korean: a Korean tag
-/// (`ko`, `ko-KR`, `kor`) says yes; a Chinese or Japanese one says no; with
-/// neither (none, `en`, `und`: often a tool's default), the text decides,
-/// read from `docs` (the first spine documents, read as needed) by
-/// [`mostly_hangul`].
-pub fn is_korean<'a>(
+/// The language of a book with these `dc:language` tags: a Korean tag
+/// (`ko`, `ko-KR`, `kor`) says Korean; otherwise the first Chinese or
+/// Japanese one decides. With none of these (no tag, `en`, `und`: often a
+/// tool's default), the text decides, read from `docs` (the first spine
+/// documents, read as needed) by [`script_lang`].
+pub fn detect_lang<'a>(
     tags: impl IntoIterator<Item = &'a str>,
     docs: impl IntoIterator<Item = String>,
-) -> bool {
-    let mut other = false;
+) -> Lang {
+    let mut tagged = None;
     for t in tags {
-        let t = t.trim().to_ascii_lowercase();
-        match t.split(['-', '_']).next().unwrap_or("") {
-            "ko" | "kor" | "kr" => return true,
-            "zh" | "chi" | "zho" | "ja" | "jpn" => other = true,
-            _ => {}
+        match Lang::from_code(t) {
+            Some(Lang::Ko) => return Lang::Ko,
+            Some(l) => {
+                tagged.get_or_insert(l);
+            }
+            None => {}
         }
     }
-    !other && mostly_hangul(docs)
+    tagged.unwrap_or_else(|| script_lang(docs))
 }
 
-/// Hangul is over half the CJK letters (Hangul syllables, Han, kana) of
-/// `docs`, read until 2,000 such letters or 20 documents (at least 3
-/// letters to tell). Markup is ASCII, so raw documents can be counted.
-pub fn mostly_hangul(docs: impl IntoIterator<Item = String>) -> bool {
+/// The language the scripts of `docs` say, read until 2,000 CJK letters
+/// (Hangul syllables, Han, kana) or 20 documents: Korean when Hangul is
+/// over half of them, Japanese when kana are at least 5% (Chinese text has
+/// essentially none), Chinese otherwise (also under 3 letters). Markup is
+/// ASCII, so raw documents can be counted.
+pub fn script_lang(docs: impl IntoIterator<Item = String>) -> Lang {
     use unicode_normalization::UnicodeNormalization;
-    let (mut hangul, mut cjk) = (0usize, 0usize);
+    let (mut hangul, mut kana, mut cjk) = (0usize, 0usize, 0usize);
     for text in docs.into_iter().take(20) {
         for c in text.nfc() {
-            if ('\u{AC00}'..='\u{D7A3}').contains(&c) {
+            if crate::chars::is_hangul_syllable(c) {
                 hangul += 1;
                 cjk += 1;
-            } else if crate::chars::is_han(c) || ('\u{3040}'..='\u{30FF}').contains(&c) {
+            } else if crate::chars::is_kana(c) {
+                kana += 1;
+                cjk += 1;
+            } else if crate::chars::is_han(c) {
                 cjk += 1;
             }
         }
@@ -269,7 +276,15 @@ pub fn mostly_hangul(docs: impl IntoIterator<Item = String>) -> bool {
             break;
         }
     }
-    cjk >= 3 && hangul * 2 > cjk
+    if cjk < 3 {
+        Lang::Zh
+    } else if hangul * 2 > cjk {
+        Lang::Ko
+    } else if kana * 20 >= cjk {
+        Lang::Ja
+    } else {
+        Lang::Zh
+    }
 }
 
 pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
@@ -494,7 +509,7 @@ pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
 
     let cover = find_cover(&mut z, &opf, &manifest, &spine, &opf_dir);
     let languages = metadata(&opf, "language");
-    let korean = is_korean(
+    let lang = detect_lang(
         languages,
         sections.iter().map(|section| section.paragraphs.join("\n")),
     );
@@ -502,7 +517,7 @@ pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
     Ok(Book {
         title,
         format: "EPUB",
-        korean,
+        lang,
         sections,
         notes,
         cover,

@@ -55,6 +55,7 @@
 use crate::anki::Knowledge;
 use crate::profile::Profile;
 use crate::series;
+use hanstat_reading_core::lang::Lang;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -195,8 +196,9 @@ pub struct Settings {
     pub manual: HashMap<String, Vec<String>>,
 }
 
-fn manual_key(korean: bool) -> &'static str {
-    if korean { "Korean" } else { "Chinese" }
+/// The key of `lang`'s manual order: its English name (`"Chinese"`).
+fn manual_key(lang: Lang) -> &'static str {
+    lang.name()
 }
 
 impl Default for Settings {
@@ -265,16 +267,16 @@ impl Settings {
     }
 
     /// The hand-set order, if any.
-    pub fn manual_order(&self, korean: bool) -> Option<&Vec<String>> {
-        self.manual.get(manual_key(korean))
+    pub fn manual_order(&self, lang: Lang) -> Option<&Vec<String>> {
+        self.manual.get(manual_key(lang))
     }
 
-    pub fn set_manual_order(&mut self, korean: bool, ids: Vec<String>) {
-        self.manual.insert(manual_key(korean).to_owned(), ids);
+    pub fn set_manual_order(&mut self, lang: Lang, ids: Vec<String>) {
+        self.manual.insert(manual_key(lang).to_owned(), ids);
     }
 
-    pub fn clear_manual_order(&mut self, korean: bool) {
-        self.manual.remove(manual_key(korean));
+    pub fn clear_manual_order(&mut self, lang: Lang) {
+        self.manual.remove(manual_key(lang));
     }
 }
 

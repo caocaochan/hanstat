@@ -4,6 +4,7 @@
 use super::css::{Decl, Parser, RuleSet};
 use super::epub::{self, Epub};
 use super::style::{self, Display, Len, ListStyle, Style, WhiteSpace};
+use crate::lang::Lang;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -133,14 +134,14 @@ pub struct Chapter {
     pub uncounted_ranges: Vec<std::ops::Range<u32>>,
     /// Korean sentence ranges in the original chapter, prepared off the UI thread.
     pub korean_sentences: Option<Vec<std::ops::Range<u32>>>,
-    /// A chapter of a Korean book: [`Chapter::counts`] Hangul syllables.
-    pub korean: bool,
+    /// The book's language: what [`Chapter::counts`].
+    pub lang: Lang,
 }
 
 impl Chapter {
     /// `c` is a letter reading stats count in this chapter ([`counted`]).
     pub fn counts(&self, c: char) -> bool {
-        counted(self.korean, c)
+        counted(self.lang, c)
     }
 
     /// `c` at `src` in [`Chapter::chars`] counts: a counted letter outside
@@ -226,13 +227,14 @@ pub fn in_ranges(ranges: &[std::ops::Range<u32>], at: u32) -> bool {
 
 /// A letter reading stats count: a Hangul syllable in a Korean book, a
 /// Chinese character in any other.
-pub fn counted(korean: bool, c: char) -> bool {
-    if korean {
+pub fn counted(lang: Lang, c: char) -> bool {
+    match lang {
         // A modern decomposed syllable starts with a single choseong.
         // Count that source position so read and seek offsets remain valid.
-        crate::chars::is_hangul_syllable(c) || ('\u{1100}'..='\u{1112}').contains(&c)
-    } else {
-        crate::chars::is_han(c)
+        Lang::Ko => crate::chars::is_hangul_syllable(c) || ('\u{1100}'..='\u{1112}').contains(&c),
+        // Kana and kanji (ruby annotations are not counted: see `rt`).
+        Lang::Ja => crate::chars::is_kana(c) || crate::chars::is_han(c),
+        Lang::Zh => crate::chars::is_han(c),
     }
 }
 
@@ -338,7 +340,7 @@ pub fn build(epub: &Epub, path: &str, sheets: &mut SheetCache) -> Chapter {
             base: base.to_owned(),
             path: path.to_owned(),
             duchinese: epub.duchinese,
-            korean: epub.korean,
+            lang: epub.lang,
         },
     )
 }
@@ -350,9 +352,8 @@ pub enum Source {
         base: String,
         path: String,
         duchinese: bool,
-        /// A Korean book's: Hangul syllables are counted, not Chinese
-        /// characters ([`counted`]).
-        korean: bool,
+        /// The book's language: what is counted ([`counted`]).
+        lang: Lang,
     },
     /// A dictionary popup's entry: `?query=` links look up, `<details>` not in
     /// `open` (numbered in document order) show only their summary, and image
@@ -433,11 +434,11 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         &mut uncounted_ranges,
         &mut source_anchors,
     );
-    let korean = b.korean();
+    let lang = b.lang();
     let han_len = chars
         .iter()
         .enumerate()
-        .filter(|&(i, &c)| counted(korean, c) && !in_ranges(&uncounted_ranges, i as u32))
+        .filter(|&(i, &c)| counted(lang, c) && !in_ranges(&uncounted_ranges, i as u32))
         .count() as u32;
     Chapter {
         styles: b.styles,
@@ -451,7 +452,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         spoiler_ranges,
         uncounted_ranges,
         korean_sentences: None,
-        korean,
+        lang,
     }
 }
 
@@ -690,13 +691,17 @@ impl Builder<'_> {
         if self.uncounted > 0 {
             return;
         }
-        let korean = self.korean();
-        self.han_seen += t.chars().filter(|&c| counted(korean, c)).count() as u32;
+        let lang = self.lang();
+        self.han_seen += t.chars().filter(|&c| counted(lang, c)).count() as u32;
     }
 
-    /// The document is a chapter of a Korean book.
-    fn korean(&self) -> bool {
-        matches!(self.source, Source::Epub { korean: true, .. })
+    /// The language of the book the document is a chapter of (Chinese for
+    /// a dictionary entry).
+    fn lang(&self) -> Lang {
+        match self.source {
+            Source::Epub { lang, .. } => lang,
+            _ => Lang::Zh,
+        }
     }
 
     fn push(&mut self, s: Style) -> StyleId {
@@ -987,46 +992,70 @@ impl Builder<'_> {
                 return;
             }
             "ruby" => {
-                let annotation: String = el
-                    .descendants()
-                    .filter_map(scraper::ElementRef::wrap)
-                    .filter(|e| e.value().name() == "rt")
-                    .flat_map(|e| e.text())
-                    .collect::<String>()
-                    .trim()
-                    .to_owned();
-                let sid = self.push(style.clone());
-                if !annotation.is_empty() {
-                    let rt_style = {
-                        let mut s = style.inherit();
-                        s.font = style.font * 0.5;
-                        s.weight = 400;
-                        self.push(s)
-                    };
-                    run.atomic(Inline::RubyStart {
-                        annotation,
-                        style: rt_style,
-                    });
-                }
-                // The base: the ruby's content without rt/rp.
+                // Pairs of base nodes and their reading: `<ruby>小<rt>こ</rt>柳<rt>やなぎ</rt></ruby>`
+                // is mono ruby, one reading per base, kept apart so each sits by its
+                // own character. A base with no `rt` after it is plain text.
+                let mut pairs: Vec<(Vec<ego_tree::NodeRef<'_, scraper::Node>>, String)> =
+                    Vec::new();
+                let mut base = Vec::new();
                 for node in el.children() {
                     match node.value() {
-                        scraper::Node::Text(t) => {
-                            let n = run.text(t, sid, style.white_space, link);
-                            self.count(t, n);
+                        scraper::Node::Element(e) if e.name() == "rt" => {
+                            let rt: String = scraper::ElementRef::wrap(node)
+                                .map(|r| r.text().collect::<String>())
+                                .unwrap_or_default()
+                                .trim()
+                                .to_owned();
+                            pairs.push((std::mem::take(&mut base), rt));
                         }
-                        scraper::Node::Element(e) if !matches!(e.name(), "rt" | "rp" | "rtc") => {
-                            if let Some(c) = scraper::ElementRef::wrap(node) {
-                                self.element(&c, &style, block, run, link);
-                            }
-                        }
-                        _ => {}
+                        scraper::Node::Element(e) if matches!(e.name(), "rp" | "rtc") => {}
+                        _ => base.push(node),
                     }
                 }
-                if !matches!(run.items.last(), Some(Inline::RubyStart { .. })) {
-                    run.items.push(Inline::RubyEnd);
-                } else {
-                    run.items.pop();
+                if !base.is_empty() {
+                    pairs.push((base, String::new()));
+                }
+                let sid = self.push(style.clone());
+                let rt_style = {
+                    let mut s = style.inherit();
+                    s.font = style.font * 0.5;
+                    s.weight = 400;
+                    self.push(s)
+                };
+                for (nodes, annotation) in pairs {
+                    let has_base = nodes.iter().any(|n| match n.value() {
+                        scraper::Node::Text(t) => !t.trim().is_empty(),
+                        scraper::Node::Element(_) => true,
+                        _ => false,
+                    });
+                    let ruby = has_base && !annotation.is_empty();
+                    if ruby {
+                        run.atomic(Inline::RubyStart {
+                            annotation,
+                            style: rt_style,
+                        });
+                    }
+                    for node in nodes {
+                        match node.value() {
+                            scraper::Node::Text(t) => {
+                                let n = run.text(t, sid, style.white_space, link);
+                                self.count(t, n);
+                            }
+                            scraper::Node::Element(_) => {
+                                if let Some(c) = scraper::ElementRef::wrap(node) {
+                                    self.element(&c, &style, block, run, link);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if ruby {
+                        if !matches!(run.items.last(), Some(Inline::RubyStart { .. })) {
+                            run.items.push(Inline::RubyEnd);
+                        } else {
+                            run.items.pop();
+                        }
+                    }
                 }
                 return;
             }
@@ -1284,7 +1313,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
-                korean: false,
+                lang: Lang::Zh,
             },
         );
         assert_eq!(boxes(&book), 0);
@@ -1306,7 +1335,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
-                korean: false,
+                lang: Lang::Zh,
             },
         );
         let han = |id: &str| ch.anchors.iter().find(|a| a.0 == id).map(|a| a.2);
@@ -1318,6 +1347,69 @@ mod tests {
         assert_eq!(ch.text_len, 17);
     }
 
+    /// Mono ruby (one `rt` per base) stays one pair per base, so each
+    /// reading sits by its own character; group ruby stays one pair. The
+    /// readings are never counted.
+    #[test]
+    fn mono_ruby_keeps_each_reading_with_its_base() {
+        let doc = scraper::Html::parse_document(
+            r#"<html><body><p><ruby>小<rt>こ</rt>柳<rt>やなぎ</rt>奈<rt>な</rt></ruby>さんと<ruby>図書室<rp>（</rp><rt>としょしつ</rt><rp>）</rp></ruby>へ<ruby>行<rt>い</rt>く</ruby></p></body></html>"#,
+        );
+        let ch = build_doc(
+            &doc,
+            &ua_rules(),
+            &RuleSet::default(),
+            Source::Epub {
+                base: String::new(),
+                path: String::new(),
+                duchinese: false,
+                lang: Lang::Ja,
+            },
+        );
+        fn walk(b: &Block, out: &mut Vec<(String, String)>) {
+            for c in &b.children {
+                match c {
+                    Child::Block(sub) => walk(sub, out),
+                    Child::Inline(items) => {
+                        let mut open: Option<(String, String)> = None;
+                        for it in items {
+                            match it {
+                                Inline::RubyStart { annotation, .. } => {
+                                    open = Some((String::new(), annotation.clone()));
+                                }
+                                Inline::RubyEnd => out.extend(open.take()),
+                                Inline::Text { text, .. } => {
+                                    if let Some((base, _)) = &mut open {
+                                        base.push_str(text);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut pairs = Vec::new();
+        walk(&ch.root, &mut pairs);
+        let pairs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(b, r)| (b.as_str(), r.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("小", "こ"),
+                ("柳", "やなぎ"),
+                ("奈", "な"),
+                ("図書室", "としょしつ"),
+                ("行", "い")
+            ]
+        );
+        // 小柳奈さんと図書室へ行く: readings and rp brackets left out.
+        assert_eq!(ch.han_len, 12);
+    }
+
     /// A Korean book counts Hangul syllables, not Chinese characters (a
     /// Han word in it is not read as Chinese); a Chinese book the reverse.
     #[test]
@@ -1325,7 +1417,7 @@ mod tests {
         let doc = scraper::Html::parse_document(
             r#"<html><body><p>해리 포터와 <span id="a">마법사의 돌</span> 魔法 ㅋㅋ</p></body></html>"#,
         );
-        let build = |korean| {
+        let build = |lang| {
             build_doc(
                 &doc,
                 &ua_rules(),
@@ -1334,20 +1426,20 @@ mod tests {
                     base: String::new(),
                     path: String::new(),
                     duchinese: false,
-                    korean,
+                    lang,
                 },
             )
         };
-        let ko = build(true);
-        assert!(ko.korean);
+        let ko = build(Lang::Ko);
+        assert!(ko.lang.is_ko());
         assert_eq!(
             ko.han_len, 10,
             "syllables only: not 魔法, not the jamo ㅋㅋ"
         );
         assert_eq!(ko.anchors.iter().find(|a| a.0 == "a").map(|a| a.2), Some(5));
         assert!(ko.counts('한') && !ko.counts('魔') && !ko.counts('ㅋ'));
-        let zh = build(false);
-        assert!(!zh.korean);
+        let zh = build(Lang::Zh);
+        assert!(zh.lang.is_zh());
         assert_eq!(zh.han_len, 2);
 
         use unicode_normalization::UnicodeNormalization;
@@ -1361,7 +1453,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
-                korean: true,
+                lang: Lang::Ko,
             },
         );
         assert_eq!(nfd.han_len, 5);
@@ -1395,7 +1487,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: true,
-                korean: false,
+                lang: Lang::Zh,
             },
         );
         assert_eq!(collect(&du), [Some(0), Some(1)]);
@@ -1407,7 +1499,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
-                korean: false,
+                lang: Lang::Zh,
             },
         );
         assert_eq!(collect(&other), []);
@@ -1425,7 +1517,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
-                korean: false,
+                lang: Lang::Zh,
             },
         );
         assert_eq!(ch.han_len, 12);

@@ -724,6 +724,41 @@ pub const QWEN_TTS_DESIGN: Model = Model {
     ],
 };
 
+/// SudachiDict core 20261015 (Works Applications, Apache-2.0; includes UniDic
+/// and part of NEologd), the system dictionary of Japanese analysis
+/// (`hanstat_analysis::japanese`). From the dictionary's GitHub release,
+/// checked against the SHA-256 GitHub reports for the asset.
+pub const SUDACHI: Model = Model {
+    id: "sudachidict-core-20261015",
+    title: "SudachiDict core 20261015",
+    description: "Japanese word analysis (Sudachi's dictionary).",
+    licence: "Apache-2.0",
+    homepage: "https://github.com/WorksApplications/SudachiDict/releases/tag/v20261015",
+    files: &[ModelFile {
+        name: "sudachi-dictionary-20261015-core.zip",
+        url: "https://github.com/WorksApplications/SudachiDict/releases/download/v20261015/sudachi-dictionary-20261015-core.zip",
+        sha256: "5cf5cb7f1ea943a988e2fb5d285a9a8b3538861faefa7a2604c2cd18c387f503",
+        size: 76_937_904,
+        unpack: Unpack::Zip(&[
+            Member {
+                path: "sudachi-dictionary-20261015/system_core.dic",
+                name: "system_core.dic",
+                size: 202_236_003,
+            },
+            Member {
+                path: "sudachi-dictionary-20261015/LICENSE-2.0.txt",
+                name: "LICENSE-2.0.txt",
+                size: 11_358,
+            },
+            Member {
+                path: "sudachi-dictionary-20261015/LEGAL",
+                name: "LEGAL",
+                size: 6_037,
+            },
+        ]),
+    }],
+};
+
 /// Every downloadable model supported on this platform, in display order.
 /// Some entries are runtimes or fonts rather than model weights; they share
 /// the same verified-download cache and are managed in the same place.
@@ -732,6 +767,7 @@ pub fn all() -> Vec<&'static Model> {
     if let Some(kiwi) = KIWI.as_ref() {
         models.push(kiwi);
     }
+    models.push(&SUDACHI);
     models.extend([
         &LLAMA_CPP,
         &STYLE_LLM,

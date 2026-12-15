@@ -1,9 +1,11 @@
 //! Turning files into a list of sections made of paragraphs.
 
+pub mod aozora;
 pub mod epub;
 pub mod html;
 pub mod txt;
 
+use crate::lang::Lang;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -39,7 +41,7 @@ impl Section {
 pub struct Book {
     pub title: Option<String>,
     pub format: &'static str,
-    pub korean: bool,
+    pub lang: Lang,
     pub sections: Vec<Section>,
     /// Human-readable notes about how the file was read (encoding, skipped items, ...).
     pub notes: Vec<String>,
@@ -117,24 +119,28 @@ pub enum LanguageChoice {
     Auto,
     Chinese,
     Korean,
+    Japanese,
 }
 
 impl LanguageChoice {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::Chinese, Self::Korean];
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Chinese, Self::Korean, Self::Japanese];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto-detect",
             Self::Chinese => "Chinese",
             Self::Korean => "Korean",
+            Self::Japanese => "Japanese",
         }
     }
 
-    pub fn korean(self, detected: bool) -> bool {
+    /// The book's language: the one chosen, or the `detected` one.
+    pub fn resolve(self, detected: Lang) -> Lang {
         match self {
             Self::Auto => detected,
-            Self::Chinese => false,
-            Self::Korean => true,
+            Self::Chinese => Lang::Zh,
+            Self::Korean => Lang::Ko,
+            Self::Japanese => Lang::Ja,
         }
     }
 }
@@ -160,7 +166,7 @@ pub fn load_for_language(
             return Err("File has .epub extension but is not a ZIP archive.".into());
         }
         let mut book = epub::load(bytes)?;
-        book.korean = language.korean(book.korean);
+        book.lang = language.resolve(book.lang);
         Ok(book)
     } else {
         Ok(txt::load_for_language(&bytes, enc, language))

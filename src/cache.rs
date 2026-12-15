@@ -438,7 +438,8 @@ mod tests {
         Book {
             title: None,
             format: "TXT",
-            korean: false,
+            lang: hanstat_reading_core::lang::Lang::Zh,
+
             sections: sections
                 .iter()
                 .map(|ps| Section {

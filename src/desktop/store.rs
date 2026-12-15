@@ -13,6 +13,7 @@ use hanstat::reading_stats::{self as rs, Summary};
 use hanstat::settings::{self, Settings};
 use hanstat_reading_core::epub::{Epub, TocEntry};
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
+use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::tree::{self, Block, BlockKind, Child, Inline, SheetCache};
 use image::Frame;
 use serde::{Deserialize, Serialize};
@@ -167,7 +168,7 @@ pub struct BookRow {
     pub id: String,
     pub title: String,
     pub path: PathBuf,
-    pub korean: bool,
+    pub lang: Lang,
     pub variant: String,
     pub format: String,
     pub segmenter: String,
@@ -262,7 +263,7 @@ pub struct OpenBook {
     pub id: String,
     pub title: String,
     pub path: PathBuf,
-    pub korean: bool,
+    pub lang: Lang,
     pub format: String,
     pub epub: Option<Arc<Epub>>,
     pub toc: Arc<Vec<TocItem>>,
@@ -333,7 +334,7 @@ impl OpenBook {
     /// Format the book's table of contents including per-chapter character counts
     /// (matching Android `ReaderContents::copyToc`).
     pub fn format_toc_with_counts(&self, counts: &[usize]) -> String {
-        let unit = if self.korean { "syl" } else { "chars" };
+        let unit = if self.lang.is_ko() { "syl" } else { "chars" };
         let mut out = String::new();
         out.push_str(self.title.trim());
         out.push('\n');
@@ -435,9 +436,9 @@ impl OpenBook {
             return false;
         };
         let spine_idx = ch.spine_idx;
-        let korean = self.korean;
         let mut sheets = SheetCache::default();
-        let hydrated = build_epub_chapter_view(&epub, spine_idx, &spine_href, korean, &mut sheets);
+        let hydrated =
+            build_epub_chapter_view(&epub, spine_idx, &spine_href, self.lang, &mut sheets);
         let chapters_mut = Arc::make_mut(&mut self.chapters);
         if let Some(slot) = chapters_mut.get_mut(ch_idx) {
             *slot = hydrated;
@@ -455,7 +456,7 @@ impl OpenBook {
     #[allow(clippy::type_complexity)]
     pub fn unloaded_chapter_targets(
         &self,
-    ) -> Option<(Arc<Epub>, bool, Vec<(usize, usize, String)>)> {
+    ) -> Option<(Arc<Epub>, Lang, Vec<(usize, usize, String)>)> {
         let epub = self.epub.clone()?;
         let targets: Vec<(usize, usize, String)> = self
             .chapters
@@ -469,7 +470,7 @@ impl OpenBook {
                 }
             })
             .collect();
-        (!targets.is_empty()).then_some((epub, self.korean, targets))
+        (!targets.is_empty()).then_some((epub, self.lang, targets))
     }
 
     /// Merge background-hydrated chapters into `self.chapters` (preserving any already-loaded ones).
@@ -533,6 +534,16 @@ pub struct ChapterView {
     /// files, image-only pages, and chapters with their own HTML heading.
     pub page_header: Option<String>,
     pub paragraphs: Vec<String>,
+    /// How the book sets each paragraph ([`ChapterView::layout_of`]): ruby,
+    /// emphasis, margins, indent, alignment. Shorter than `paragraphs` when
+    /// the last ones have nothing to say.
+    pub layout: Vec<ParaLayout>,
+    /// Indices into `blocks` of the blocks that start a new page (`break-before`,
+    /// Aozora 改ページ).
+    pub page_breaks: Vec<usize>,
+    /// Some paragraph of the chapter has a first-line indent of its own (CSS or
+    /// leading U+3000), so the book indents by itself.
+    pub has_indents: bool,
     pub blocks: Vec<ChapterBlock>,
     /// Exact counted characters (Han characters for Chinese, Hangul syllables for Korean,
     /// matching Library `han_total` and `tree::Chapter::han_len`).
@@ -550,6 +561,55 @@ pub struct ChapterView {
 }
 
 impl ChapterView {
+    /// The ruby of paragraph `para`, if its text is shown as the book has it
+    /// (the 简/繁 switch can change a paragraph's byte length).
+    pub fn ruby_of(&self, para: usize) -> &[RubySpan] {
+        if self.converted_len_differs(para) {
+            return &[];
+        }
+        self.layout.get(para).map_or(&[][..], |l| l.ruby.as_slice())
+    }
+
+    /// The emphasis marks of paragraph `para` (as [`ChapterView::ruby_of`]).
+    pub fn emphasis_of(&self, para: usize) -> &[EmphasisSpan] {
+        if self.converted_len_differs(para) {
+            return &[];
+        }
+        self.layout
+            .get(para)
+            .map_or(&[][..], |l| l.emphasis.as_slice())
+    }
+
+    /// How the book sets paragraph `para`; the default when it says nothing.
+    pub fn layout_of(&self, para: usize) -> &ParaLayout {
+        static NONE: std::sync::LazyLock<ParaLayout> =
+            std::sync::LazyLock::new(ParaLayout::default);
+        self.layout.get(para).unwrap_or(&NONE)
+    }
+
+    /// The first-line indent of paragraph `para` in a Japanese book, in em:
+    /// the book's own, else (a chapter that never indents, JLREQ default) one
+    /// em, except for a paragraph opening with a bracket or dash.
+    pub fn ja_indent_em(&self, para: usize) -> f32 {
+        let l = self.layout_of(para);
+        if self.has_indents || l.align != ParaAlign::Start {
+            return l.indent_em;
+        }
+        match self.paragraphs.get(para).and_then(|p| p.chars().next()) {
+            Some(c) if "「『（〔［｛〈《【〘〖“‘(―—…‥".contains(c) => 0.0,
+            Some(_) => 1.0,
+            None => 0.0,
+        }
+    }
+
+    /// The 简/繁 switch changed this paragraph's length, so byte ranges from
+    /// the book's own text no longer fit it.
+    fn converted_len_differs(&self, para: usize) -> bool {
+        self.original.as_ref().is_some_and(|o| {
+            o.paragraphs.get(para).map(String::len) != self.paragraphs.get(para).map(String::len)
+        })
+    }
+
     /// Convert a counted-character offset (`PageSlice::chars_before`) to a portable
     /// `hanstat_reading_core::tree::Chapter::chars` source index.
     pub fn source_for_counted_offset(&self, offset: usize) -> Option<u32> {
@@ -585,7 +645,7 @@ impl ChapterView {
     /// Paragraphs aligned by original `para_idx` with spoiler translations and
     /// non-target-language paragraphs blanked out so Read Aloud never reads
     /// English translations while keeping exact `para_idx` highlighting aligned.
-    pub fn speakable_paragraphs(&self, korean: bool) -> Vec<String> {
+    pub fn speakable_paragraphs(&self, lang: Lang) -> Vec<String> {
         let mut out = vec![String::new(); self.paragraphs.len()];
         for blk in &self.blocks {
             if let ChapterBlock::Paragraph {
@@ -595,7 +655,7 @@ impl ChapterView {
                 && let Some(text) = self.paragraphs.get(*para_idx)
                 && text
                     .chars()
-                    .any(|c| hanstat_reading_core::tree::counted(korean, c))
+                    .any(|c| hanstat_reading_core::tree::counted(lang, c))
             {
                 out[*para_idx] = text.clone();
             }
@@ -647,7 +707,7 @@ impl YeduStore {
         let marked_read_map: HashMap<&str, &known::ReadBook> =
             known.read.iter().map(|r| (r.id.as_str(), r)).collect();
         let mut books = Vec::new();
-        for entry in history.entries.iter().chain(history.korean.iter()) {
+        for entry in history.all() {
             let bs = book_stats_map.get(&entry.id);
             let place = places_map.get(&entry.id);
             books.push(build_book_row(
@@ -731,12 +791,7 @@ impl YeduStore {
         let marked_read_map: HashMap<&str, &known::ReadBook> =
             self.known.read.iter().map(|r| (r.id.as_str(), r)).collect();
         let mut books = Vec::new();
-        for entry in self
-            .history
-            .entries
-            .iter()
-            .chain(self.history.korean.iter())
-        {
+        for entry in self.history.all() {
             let bs = book_stats_map.get(&entry.id);
             let place = places_map.get(&entry.id);
             books.push(build_book_row(
@@ -848,9 +903,17 @@ impl YeduStore {
         list
     }
 
-    /// Books filtered by language (`korean`).
-    pub fn books_for_language(&self, korean: bool) -> Vec<&BookRow> {
-        self.books.iter().filter(|b| b.korean == korean).collect()
+    /// The books of language `lang`.
+    pub fn books_for_language(&self, lang: Lang) -> Vec<&BookRow> {
+        self.books.iter().filter(|b| b.lang == lang).collect()
+    }
+
+    /// The languages the Library has books in, in [`Lang::ALL`] order.
+    pub fn book_langs(&self) -> Vec<Lang> {
+        Lang::ALL
+            .into_iter()
+            .filter(|&l| self.books.iter().any(|b| b.lang == l))
+            .collect()
     }
 
     /// Resolve the on-disk path + metadata for a library book ID (instant, no file parsing).
@@ -968,8 +1031,9 @@ impl YeduStore {
                 })
                 .unwrap_or_default();
             next.set_read(known::ReadBook {
+                lang: None,
                 id: id.clone(),
-                korean: book.korean,
+                korean: book.lang.is_ko(),
                 title: book.title.clone(),
                 read: now,
                 percent,
@@ -1114,7 +1178,7 @@ pub fn compute_place_progress_blocking(path: &Path, spine: u32, offset: u64) -> 
         let len: u64 = sec
             .paragraphs
             .iter()
-            .map(|p| crate::reader_state::count_counted_chars(p, book.korean))
+            .map(|p| crate::reader_state::count_counted_chars(p, book.lang))
             .sum();
         if si < target_spine {
             chars_before += len;
@@ -1141,7 +1205,6 @@ fn build_book_row(
 ) -> BookRow {
     let marked_read_at = mark.map(|m| m.read);
     let marked_read = marked_read_at.is_some();
-    let korean = e.stats.language.is_korean();
     let known = e.stats.known.as_ref();
     let known_pct = known.map(|k| k.running_words);
     let difficulty = known.map(|k| k.difficulty());
@@ -1150,7 +1213,7 @@ fn build_book_row(
         id: e.id.clone(),
         title: e.title.clone(),
         path: e.path.clone(),
-        korean,
+        lang: e.stats.language.lang(),
         variant: e.stats.variant.clone(),
         format: e.stats.format.clone(),
         segmenter: e.stats.segmenter.clone(),
@@ -1218,7 +1281,7 @@ fn apply_reading(
         counted_chars,
         total_chars,
     );
-    let cpm = settings.effective_cpm(row.korean, rs::measured_now_of(row.korean));
+    let cpm = settings.effective_cpm_of(row.lang, rs::measured_now_of(row.lang));
     let rem_chars = (total_chars as f64 * (1.0 - row.progress as f64)).max(0.0);
     row.est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
 
@@ -1258,7 +1321,7 @@ pub fn load_open_book_blocking(
     let mut toc_items: Vec<TocItem> = Vec::new();
     let mut epub_arc: Option<Arc<Epub>> = None;
     let mut title_opt: Option<String> = title_override.map(str::to_owned);
-    let mut korean = false;
+    let mut lang = Lang::Zh;
     let mut format_str = if path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("epub"))
@@ -1274,7 +1337,7 @@ pub fn load_open_book_blocking(
     // Single-pass open (in-memory ZIP avoids 800+ BufReader<File> seek flushes across spine chapters;
     // still avoids double-parsing with InputOptions::load and skips count_preview_freq).
     if let Ok(epub) = Epub::open(path, input_opts.encoding, input_opts.language) {
-        korean = epub.korean;
+        lang = epub.lang;
         if title_opt.is_none() && !epub.title.trim().is_empty() {
             title_opt = Some(epub.title.clone());
         }
@@ -1311,7 +1374,7 @@ pub fn load_open_book_blocking(
                         &epub,
                         probe,
                         &epub.spine[probe],
-                        korean,
+                        lang,
                         &mut sheets,
                     );
                     if !ch.blocks.is_empty() {
@@ -1333,7 +1396,7 @@ pub fn load_open_book_blocking(
                         &epub,
                         si,
                         spine_path,
-                        korean,
+                        lang,
                         &mut sheets,
                     ));
                 } else {
@@ -1345,6 +1408,9 @@ pub fn load_open_book_blocking(
                         spine_href: Some(spine_path.clone()),
                         label,
                         page_header: None,
+                        layout: Vec::new(),
+                        page_breaks: Vec::new(),
+                        has_indents: false,
                         paragraphs: Vec::new(),
                         blocks: Vec::new(),
                         char_count: 0,
@@ -1359,7 +1425,7 @@ pub fn load_open_book_blocking(
         } else {
             let mut spine_to_chapter: HashMap<usize, usize> = HashMap::new();
             for (si, spine_path) in epub.spine.iter().enumerate() {
-                let mut ch = build_epub_chapter_view(&epub, si, spine_path, korean, &mut sheets);
+                let mut ch = build_epub_chapter_view(&epub, si, spine_path, lang, &mut sheets);
                 if ch.blocks.is_empty() {
                     continue;
                 }
@@ -1385,7 +1451,7 @@ pub fn load_open_book_blocking(
     // Fallback to plain extract::Book sections only if streaming EPUB DOM produced no chapters
     if chapters.is_empty() {
         let book: Book = input_opts.load(path, None)?;
-        korean = book.korean;
+        lang = book.lang;
         format_str = book.format.to_owned();
         if title_opt.is_none() {
             title_opt = book.title.clone();
@@ -1404,7 +1470,7 @@ pub fn load_open_book_blocking(
             let char_count: usize = sec
                 .paragraphs
                 .iter()
-                .map(|p| crate::reader_state::count_counted_chars(p, book.korean) as usize)
+                .map(|p| crate::reader_state::count_counted_chars(p, book.lang) as usize)
                 .sum();
             let blocks: Vec<ChapterBlock> = (0..sec.paragraphs.len())
                 .map(|i| ChapterBlock::Paragraph {
@@ -1427,6 +1493,9 @@ pub fn load_open_book_blocking(
                 spine_href: None,
                 label,
                 page_header,
+                layout: Vec::new(),
+                page_breaks: Vec::new(),
+                has_indents: false,
                 paragraphs: sec.paragraphs.clone(),
                 blocks,
                 char_count,
@@ -1448,6 +1517,9 @@ pub fn load_open_book_blocking(
             spine_href: None,
             label: "Chapter 1".to_owned(),
             page_header: None,
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: false,
             paragraphs: vec!["(No readable text sections found in this file.)".to_owned()],
             blocks: vec![ChapterBlock::Paragraph {
                 para_idx: 0,
@@ -1479,7 +1551,7 @@ pub fn load_open_book_blocking(
         id: id.clone(),
         title,
         path: path.to_path_buf(),
-        korean,
+        lang,
         format: format_str,
         epub: epub_arc,
         toc: Arc::new(toc_items),
@@ -1593,22 +1665,37 @@ pub fn build_epub_chapter_view(
     epub: &Epub,
     spine_idx: usize,
     spine_path: &str,
-    korean: bool,
+    lang: Lang,
     sheets: &mut SheetCache,
 ) -> ChapterView {
     let ch_dom = tree::build(epub, spine_path, sheets);
-    let mut blocks = Vec::new();
-    let mut paragraphs = Vec::new();
-    flatten_block(&ch_dom.root, false, false, &mut blocks, &mut paragraphs);
+    let mut flat = Flatten {
+        styles: &ch_dom.styles,
+        blocks: Vec::new(),
+        paras: Vec::new(),
+        layout: Vec::new(),
+        page_breaks: Vec::new(),
+        break_next: false,
+    };
+    flat.block(&ch_dom.root, false, false, true, (0.0, 0.0));
+    let Flatten {
+        blocks: flat_blocks,
+        paras: paragraphs,
+        layout,
+        page_breaks,
+        ..
+    } = flat;
+    let blocks = flat_blocks;
+    let has_indents = layout.iter().any(|l| l.own_indent);
 
-    let char_count = if korean == ch_dom.korean {
+    let char_count = if lang == ch_dom.lang {
         ch_dom.han_len as usize
     } else {
         blocks
             .iter()
             .map(|b| match b {
                 ChapterBlock::Heading { text, uncounted } if !uncounted => {
-                    crate::reader_state::count_counted_chars(text, korean) as usize
+                    crate::reader_state::count_counted_chars(text, lang) as usize
                 }
                 ChapterBlock::Paragraph {
                     para_idx,
@@ -1616,7 +1703,7 @@ pub fn build_epub_chapter_view(
                     spoiler,
                 } if !uncounted && !spoiler => paragraphs
                     .get(*para_idx)
-                    .map(|t| crate::reader_state::count_counted_chars(t, korean) as usize)
+                    .map(|t| crate::reader_state::count_counted_chars(t, lang) as usize)
                     .unwrap_or(0),
                 _ => 0,
             })
@@ -1660,7 +1747,7 @@ pub fn build_epub_chapter_view(
         .enumerate()
         .filter_map(|(src, &c)| {
             let src_u32 = src as u32;
-            (hanstat_reading_core::tree::counted(korean, c)
+            (hanstat_reading_core::tree::counted(lang, c)
                 && !hanstat_reading_core::tree::in_ranges(&ch_dom.uncounted_ranges, src_u32)
                 && !hanstat_reading_core::tree::in_ranges(&ch_dom.spoiler_ranges, src_u32))
             .then_some(src_u32)
@@ -1674,6 +1761,9 @@ pub fn build_epub_chapter_view(
         label,
         page_header,
         paragraphs,
+        layout,
+        page_breaks,
+        has_indents,
         blocks,
         char_count,
         loaded: true,
@@ -1686,13 +1776,13 @@ pub fn build_epub_chapter_view(
 /// Background-hydrate any remaining unloaded EPUB chapters in a single pass with a shared `SheetCache`.
 pub fn hydrate_unloaded_chapters_blocking(
     epub: &Epub,
-    korean: bool,
+    lang: Lang,
     targets: Vec<(usize, usize, String)>,
 ) -> Vec<(usize, ChapterView)> {
     let mut sheets = SheetCache::default();
     let mut out = Vec::with_capacity(targets.len());
     for (idx, spine_idx, spine_href) in targets {
-        let ch = build_epub_chapter_view(epub, spine_idx, &spine_href, korean, &mut sheets);
+        let ch = build_epub_chapter_view(epub, spine_idx, &spine_href, lang, &mut sheets);
         out.push((idx, ch));
     }
     out
@@ -1721,88 +1811,339 @@ fn count_preview_freq(
     }
 }
 
-fn flatten_block(
-    block: &Block,
-    parent_uncounted: bool,
-    parent_spoiler: bool,
-    out_blocks: &mut Vec<ChapterBlock>,
-    out_paras: &mut Vec<String>,
-) {
-    let uncounted = parent_uncounted || block.uncounted;
-    let spoiler = parent_spoiler || block.spoiler.is_some();
-
-    match &block.kind {
-        BlockKind::Rule => {
-            out_blocks.push(ChapterBlock::Rule);
-            return;
-        }
-        BlockKind::Image(img) => {
-            out_blocks.push(ChapterBlock::Image {
-                path: img.path.clone(),
-                fit_page: img.fit_page,
-            });
-            return;
-        }
-        BlockKind::Flow => {}
-    }
-
-    let mut pending_text = String::new();
-    let flush_text =
-        |text_buf: &mut String, out_blocks: &mut Vec<ChapterBlock>, out_paras: &mut Vec<String>| {
-            let cleaned = text_buf.trim().to_owned();
-            text_buf.clear();
-            if cleaned.is_empty() {
-                return;
-            }
-            if block.heading {
-                out_blocks.push(ChapterBlock::Heading {
-                    text: cleaned,
-                    uncounted: uncounted || spoiler,
-                });
-            } else {
-                let para_idx = out_paras.len();
-                out_paras.push(cleaned);
-                out_blocks.push(ChapterBlock::Paragraph {
-                    para_idx,
-                    uncounted,
-                    spoiler,
-                });
-            }
-        };
-
-    for child in &block.children {
-        match child {
-            Child::Block(sub) => {
-                flush_text(&mut pending_text, out_blocks, out_paras);
-                flatten_block(sub, uncounted, spoiler, out_blocks, out_paras);
-            }
-            Child::Inline(inlines) => {
-                collect_inlines(inlines, &mut pending_text, out_blocks);
-            }
-        }
-    }
-    flush_text(&mut pending_text, out_blocks, out_paras);
+/// Ruby over a paragraph's text: the base's byte range in the paragraph and
+/// the annotation. Drawn over the laid-out text; it never moves it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RubySpan {
+    pub bytes: std::ops::Range<usize>,
+    pub text: String,
 }
 
-fn collect_inlines(inlines: &[Inline], buf: &mut String, out_blocks: &mut Vec<ChapterBlock>) {
-    for inl in inlines {
-        match inl {
-            Inline::Text { text, .. } => buf.push_str(text),
-            Inline::Break => {
-                if !buf.ends_with('\n') && !buf.is_empty() {
-                    buf.push('\n');
-                }
+/// Emphasis marks (傍点, CSS `text-emphasis`) over a range of a paragraph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmphasisSpan {
+    pub bytes: std::ops::Range<usize>,
+    pub mark: hanstat_reading_core::style::Emphasis,
+    /// `text-emphasis-position: under` (horizontal text).
+    pub under: bool,
+    /// `text-emphasis-position: left` (vertical text).
+    pub left: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParaAlign {
+    #[default]
+    Start,
+    Center,
+    /// 地付き / 字上げ, `text-align: end`.
+    End,
+}
+
+/// How the book sets one paragraph. Lengths are in em of the reader's text size.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParaLayout {
+    pub ruby: Vec<RubySpan>,
+    pub emphasis: Vec<EmphasisSpan>,
+    /// `text-combine-upright` runs (縦中横): set side by side in one cell of
+    /// vertical text.
+    pub tcy: Vec<std::ops::Range<usize>>,
+    /// `margin-inline-start` of the paragraph and the blocks around it (字下げ).
+    pub start_em: f32,
+    /// `margin-inline-end` (字上げ).
+    pub end_em: f32,
+    /// First-line indent, from the start margin: negative hangs (折り返して).
+    pub indent_em: f32,
+    /// The book gave the indent (CSS `text-indent` or leading U+3000).
+    pub own_indent: bool,
+    pub align: ParaAlign,
+}
+
+impl ParaLayout {
+    fn is_default(&self) -> bool {
+        *self == ParaLayout::default()
+    }
+}
+
+/// Flattens a chapter tree into the reader's blocks and paragraphs.
+struct Flatten<'a> {
+    styles: &'a [hanstat_reading_core::style::Style],
+    blocks: Vec<ChapterBlock>,
+    paras: Vec<String>,
+    layout: Vec<ParaLayout>,
+    page_breaks: Vec<usize>,
+    /// The next block starts a new page.
+    break_next: bool,
+}
+
+/// Inline start and end margins of a block, in em.
+fn inline_margins(st: &hanstat_reading_core::style::Style) -> (f32, f32) {
+    use hanstat_reading_core::style::Len;
+    let em = |l: Len| match l {
+        Len::Base(x) if x.is_finite() => x.clamp(-20.0, 40.0),
+        _ => 0.0,
+    };
+    (em(st.margin[3]), em(st.margin[1]))
+}
+
+impl Flatten<'_> {
+    fn style(&self, id: tree::StyleId) -> Option<&hanstat_reading_core::style::Style> {
+        self.styles.get(id as usize)
+    }
+
+    fn mark_break(&mut self) {
+        if self.break_next {
+            self.break_next = false;
+            let at = self.blocks.len();
+            if at > 0 && self.page_breaks.last() != Some(&at) {
+                self.page_breaks.push(at);
             }
-            Inline::Image { img, .. } => {
-                out_blocks.push(ChapterBlock::Image {
+        }
+    }
+
+    /// `margins`: the inline start/end margins of the enclosing blocks, in em.
+    fn block(
+        &mut self,
+        block: &Block,
+        parent_uncounted: bool,
+        parent_spoiler: bool,
+        root: bool,
+        margins: (f32, f32),
+    ) {
+        let uncounted = parent_uncounted || block.uncounted;
+        let spoiler = parent_spoiler || block.spoiler.is_some();
+        let st = self.style(block.style).cloned();
+        if !root && st.as_ref().is_some_and(|s| s.break_before) {
+            self.break_next = true;
+        }
+
+        match &block.kind {
+            BlockKind::Rule => {
+                self.mark_break();
+                self.blocks.push(ChapterBlock::Rule);
+                return;
+            }
+            BlockKind::Image(img) => {
+                self.mark_break();
+                self.blocks.push(ChapterBlock::Image {
                     path: img.path.clone(),
                     fit_page: img.fit_page,
                 });
+                return;
             }
-            Inline::Box { items, .. } => collect_inlines(items, buf, out_blocks),
-            Inline::Anchor(_) | Inline::RubyStart { .. } | Inline::RubyEnd => {}
+            BlockKind::Flow => {}
+        }
+
+        let margins = match (&st, root) {
+            (Some(s), false) => {
+                let (a, b) = inline_margins(s);
+                (margins.0 + a, margins.1 + b)
+            }
+            _ => margins,
+        };
+        let mut pending = Pending::default();
+        for child in &block.children {
+            match child {
+                Child::Block(sub) => {
+                    self.flush(
+                        &mut pending,
+                        block,
+                        st.as_ref(),
+                        margins,
+                        uncounted,
+                        spoiler,
+                    );
+                    self.block(sub, uncounted, spoiler, false, margins);
+                }
+                Child::Inline(inlines) => self.inlines(inlines, &mut pending),
+            }
+        }
+        self.flush(
+            &mut pending,
+            block,
+            st.as_ref(),
+            margins,
+            uncounted,
+            spoiler,
+        );
+        if !root && st.as_ref().is_some_and(|s| s.break_after) {
+            self.break_next = true;
         }
     }
+
+    fn flush(
+        &mut self,
+        pending: &mut Pending,
+        block: &Block,
+        st: Option<&hanstat_reading_core::style::Style>,
+        margins: (f32, f32),
+        uncounted: bool,
+        spoiler: bool,
+    ) {
+        let raw = std::mem::take(&mut pending.text);
+        let ruby = std::mem::take(&mut pending.ruby);
+        let emphasis = std::mem::take(&mut pending.emphasis);
+        let tcy = std::mem::take(&mut pending.tcy);
+        pending.open_ruby = None;
+        // Leading U+3000 is the book's own indent: counted before trimming.
+        let after_ascii = raw.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let ideo = after_ascii.chars().take_while(|&c| c == '\u{3000}').count();
+        let lead = raw.len() - raw.trim_start().len();
+        let cleaned = raw.trim().to_owned();
+        if cleaned.is_empty() {
+            return;
+        }
+        self.mark_break();
+        if block.heading {
+            self.blocks.push(ChapterBlock::Heading {
+                text: cleaned,
+                uncounted: uncounted || spoiler,
+            });
+            return;
+        }
+        let para_idx = self.paras.len();
+        let len = cleaned.len();
+        let shift = |r: &std::ops::Range<usize>| -> Option<std::ops::Range<usize>> {
+            let start = r.start.max(lead) - lead;
+            let end = r.end.saturating_sub(lead).min(len);
+            (start < end).then_some(start..end)
+        };
+        let mut layout = ParaLayout {
+            ruby: ruby
+                .into_iter()
+                .filter(|r| r.bytes.start >= lead)
+                .filter_map(|r| {
+                    Some(RubySpan {
+                        bytes: shift(&r.bytes)?,
+                        text: r.text,
+                    })
+                })
+                .collect(),
+            emphasis: emphasis
+                .into_iter()
+                .filter_map(|e| {
+                    Some(EmphasisSpan {
+                        bytes: shift(&e.bytes)?,
+                        ..e
+                    })
+                })
+                .collect(),
+            tcy: tcy.iter().filter_map(shift).collect(),
+            start_em: margins.0,
+            end_em: margins.1,
+            ..Default::default()
+        };
+        if let Some(s) = st {
+            use hanstat_reading_core::style::{Align, Len};
+            layout.align = match s.align {
+                Align::Center => ParaAlign::Center,
+                Align::End => ParaAlign::End,
+                Align::Start | Align::Justify => ParaAlign::Start,
+            };
+            if let Some(Len::Base(x)) = s.indent
+                && x.is_finite()
+                && x != 0.0
+            {
+                layout.indent_em = x.clamp(-20.0, 20.0);
+                layout.own_indent = true;
+            }
+        }
+        if ideo > 0 {
+            // The spaces were the indent; a CSS indent on top of them would
+            // indent twice.
+            layout.indent_em = if layout.own_indent && layout.indent_em < 0.0 {
+                layout.indent_em + ideo as f32
+            } else {
+                ideo as f32
+            };
+            layout.own_indent = true;
+        }
+        if !layout.is_default() {
+            self.layout.resize(para_idx, ParaLayout::default());
+            self.layout.push(layout);
+        }
+        self.paras.push(cleaned);
+        self.blocks.push(ChapterBlock::Paragraph {
+            para_idx,
+            uncounted,
+            spoiler,
+        });
+    }
+
+    fn inlines(&mut self, inlines: &[Inline], p: &mut Pending) {
+        for inl in inlines {
+            match inl {
+                Inline::Text { text, style, .. } => {
+                    let start = p.text.len();
+                    p.text.push_str(text);
+                    if self.style(*style).is_some_and(|st| st.combine) && !text.trim().is_empty() {
+                        match p.tcy.last_mut() {
+                            Some(last) if last.end == start => last.end = p.text.len(),
+                            _ => p.tcy.push(start..p.text.len()),
+                        }
+                    }
+                    if let Some(st) = self.style(*style)
+                        && st.emphasis != hanstat_reading_core::style::Emphasis::None
+                        && !text.is_empty()
+                    {
+                        let end = p.text.len();
+                        match p.emphasis.last_mut() {
+                            Some(last)
+                                if last.bytes.end == start
+                                    && last.mark == st.emphasis
+                                    && last.under == st.emphasis_under
+                                    && last.left == st.emphasis_left =>
+                            {
+                                last.bytes.end = end;
+                            }
+                            _ => p.emphasis.push(EmphasisSpan {
+                                bytes: start..end,
+                                mark: st.emphasis.clone(),
+                                under: st.emphasis_under,
+                                left: st.emphasis_left,
+                            }),
+                        }
+                    }
+                }
+                Inline::Break => {
+                    if !p.text.ends_with('\n') && !p.text.is_empty() {
+                        p.text.push('\n');
+                    }
+                }
+                Inline::Image { img, .. } => {
+                    self.blocks.push(ChapterBlock::Image {
+                        path: img.path.clone(),
+                        fit_page: img.fit_page,
+                    });
+                }
+                Inline::Box { items, .. } => self.inlines(items, p),
+                Inline::RubyStart { annotation, .. } => {
+                    p.open_ruby = Some((p.text.len(), annotation.trim().to_owned()));
+                }
+                Inline::RubyEnd => {
+                    if let Some((start, text)) = p.open_ruby.take()
+                        && p.text.len() > start
+                        && !text.is_empty()
+                    {
+                        p.ruby.push(RubySpan {
+                            bytes: start..p.text.len(),
+                            text,
+                        });
+                    }
+                }
+                Inline::Anchor(_) => {}
+            }
+        }
+    }
+}
+
+/// Text gathered for the paragraph being built.
+#[derive(Default)]
+struct Pending {
+    text: String,
+    ruby: Vec<RubySpan>,
+    emphasis: Vec<EmphasisSpan>,
+    tcy: Vec<std::ops::Range<usize>>,
+    open_ruby: Option<(usize, String)>,
 }
 
 fn decode_chapter_image(bytes: &[u8]) -> Option<(Arc<RenderImage>, f32, f32)> {
@@ -2137,6 +2478,7 @@ pub(crate) mod tests {
         enclosing_toc_label, leading_paragraph_matches_label, load_open_book_blocking,
     };
     use hanstat_reading_core::epub::TocEntry;
+    use hanstat_reading_core::lang::Lang;
     use std::collections::HashMap;
     use std::io::Write;
     use std::sync::Arc;
@@ -2206,7 +2548,7 @@ pub(crate) mod tests {
             id: "test".into(),
             title: "Test".into(),
             path: std::path::PathBuf::new(),
-            korean: false,
+            lang: hanstat_reading_core::lang::Lang::Zh,
             format: "EPUB".into(),
             epub: None,
             toc: Arc::new(
@@ -2267,6 +2609,129 @@ pub(crate) mod tests {
                 "等了超过三十分钟。".into()
             ],
         ));
+    }
+
+    /// The book's paragraph layout reaches the reader: emphasis, 字下げ,
+    /// 地付き, its own indents, page breaks.
+    #[test]
+    fn aozora_layout_reaches_the_reader() {
+        use super::ParaAlign;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("雨.txt");
+        let text = concat!(
+            "雨の日\r\n\r\n",
+            "　その日は確かに雨が降っていた。［＃「確かに」に傍点］\r\n",
+            "「本当に、ここにいていいの？」\r\n",
+            "［＃改ページ］\r\n",
+            "［＃ここから２字下げ］\r\n",
+            "引用の文です。それは長い長い文で、ずっと続いていきます。\r\n",
+            "［＃ここで字下げ終わり］\r\n",
+            "［＃地付き］山田たろう\r\n",
+        );
+        std::fs::write(&path, text).unwrap();
+        let mut open = load_open_book_blocking(&path, Some("test-aozora-layout"), None, false)
+            .unwrap()
+            .0;
+        assert_eq!(open.lang, Lang::Ja);
+        let idx = open
+            .chapters
+            .iter()
+            .position(|c| c.paragraphs.iter().any(|p| p.contains("確かに")))
+            .unwrap();
+        open.ensure_chapter_loaded(idx);
+        let ch = &open.chapters[idx];
+        let find = |needle: &str| {
+            ch.paragraphs
+                .iter()
+                .position(|p| p.contains(needle))
+                .unwrap()
+        };
+
+        let p = find("確かに");
+        assert!(
+            !ch.paragraphs[p].starts_with('\u{3000}'),
+            "indent is layout, not text"
+        );
+        assert_eq!(ch.ja_indent_em(p), 1.0);
+        let em = ch.emphasis_of(p);
+        assert_eq!(em.len(), 1);
+        assert_eq!(&ch.paragraphs[p][em[0].bytes.clone()], "確かに");
+        assert_eq!(em[0].mark.mark(true), "﹅");
+
+        // The book indents by itself, so a line with no indent of its own gets none.
+        assert!(ch.has_indents);
+        assert_eq!(ch.ja_indent_em(find("本当に")), 0.0);
+
+        let quote = ch.layout_of(find("引用"));
+        assert_eq!(quote.start_em, 2.0);
+        let sign = ch.layout_of(find("山田"));
+        assert_eq!(sign.align, ParaAlign::End);
+
+        // 改ページ: the quote starts a page.
+        let quote_block = ch
+            .blocks
+            .iter()
+            .position(|b| matches!(b, ChapterBlock::Paragraph { para_idx, .. } if *para_idx == find("引用")))
+            .unwrap();
+        assert_eq!(ch.page_breaks, [quote_block]);
+    }
+
+    #[test]
+    fn aozora_ruby_reaches_the_reader_without_entering_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("雨.txt");
+        let text = concat!(
+            "雨の日\r\n\r\n",
+            "［＃３字下げ］一［＃「一」は中見出し］\r\n",
+            "　その日は朝から雨が降っていた。放課後の図書室《としょしつ》には誰もいなかった。\r\n",
+            "　古い硝子戸《ガラスど》の向こうで、｜校庭の水溜《みずたま》りが静かに広がっていく。\r\n",
+            "　私は窓際の席に座り、借りたばかりの本を開いた。ページをめくるたびに、紙の匂いがした。\r\n",
+        );
+        std::fs::write(&path, text).unwrap();
+        let mut open = load_open_book_blocking(&path, Some("test-aozora-ruby"), None, false)
+            .unwrap()
+            .0;
+        assert_eq!(open.lang, Lang::Ja);
+        let idx = open
+            .chapters
+            .iter()
+            .position(|c| c.paragraphs.iter().any(|p| p.contains("図書室")))
+            .unwrap();
+        open.ensure_chapter_loaded(idx);
+        let ch = &open.chapters[idx];
+        assert!(ch.loaded);
+        let mut seen = Vec::new();
+        for (p, para) in ch.paragraphs.iter().enumerate() {
+            assert!(!para.contains('《') && !para.contains("とし"), "{para}");
+            for r in ch.ruby_of(p) {
+                seen.push((para[r.bytes.clone()].to_owned(), r.text.clone()));
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                ("図書室".to_owned(), "としょしつ".to_owned()),
+                ("硝子戸".to_owned(), "ガラスど".to_owned()),
+                ("校庭の水溜".to_owned(), "みずたま".to_owned()),
+            ]
+        );
+        // The ruby is not counted: the chapter counts what its blocks show.
+        let shown: u64 = ch
+            .blocks
+            .iter()
+            .map(|b| match b {
+                ChapterBlock::Heading { text, uncounted } if !uncounted => {
+                    crate::reader_state::count_counted_chars(text, Lang::Ja)
+                }
+                ChapterBlock::Paragraph {
+                    para_idx,
+                    uncounted: false,
+                    spoiler: false,
+                } => crate::reader_state::count_counted_chars(&ch.paragraphs[*para_idx], Lang::Ja),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(ch.char_count as u64, shown);
     }
 
     pub(crate) fn multi_spine_epub(dir: &std::path::Path) -> OpenBook {

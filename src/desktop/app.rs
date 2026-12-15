@@ -60,6 +60,7 @@ use hanstat::library_columns::{FieldType, HistCol};
 use hanstat::plan as plan_core;
 use hanstat::reading_stats as rs;
 use hanstat::settings::Theme as SavedTheme;
+use hanstat_reading_core::lang::{Lang, PerLang};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -152,6 +153,27 @@ pub enum ReaderLayoutMode {
     ContinuousScroll,
     Vertical,
     VisualNovel,
+}
+
+fn layout_name(l: ReaderLayoutMode) -> &'static str {
+    match l {
+        ReaderLayoutMode::SinglePage => "Pages",
+        ReaderLayoutMode::TwoPageSpread => "Spread",
+        ReaderLayoutMode::ContinuousScroll => "Scroll",
+        ReaderLayoutMode::Vertical => "Vertical",
+        ReaderLayoutMode::VisualNovel => "VisualNovel",
+    }
+}
+
+fn layout_from_name(s: &str) -> Option<ReaderLayoutMode> {
+    Some(match s {
+        "Pages" => ReaderLayoutMode::SinglePage,
+        "Spread" => ReaderLayoutMode::TwoPageSpread,
+        "Scroll" => ReaderLayoutMode::ContinuousScroll,
+        "Vertical" => ReaderLayoutMode::Vertical,
+        "VisualNovel" => ReaderLayoutMode::VisualNovel,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -648,7 +670,7 @@ pub struct YeduApp {
     // Library state
     pub library_tab: LibraryTab,
     pub library_stats_sub: LibraryStatsSub,
-    pub library_korean: bool,
+    pub library_lang: Lang,
     pub library_diff_filter: Option<Difficulty>,
     pub library_sort: LibrarySort,
     pub library_sort_asc: bool,
@@ -681,10 +703,10 @@ pub struct YeduApp {
     pub book_export_open: bool,
     pub book_lookup: Option<(String, Vec<PopupGroup>)>,
     pub full_analysis: Option<FullBookAnalysis>,
-    pub reader_knowledge_zh: Option<std::sync::Arc<hanstat::anki::Knowledge>>,
-    pub reader_knowledge_ko: Option<std::sync::Arc<hanstat::anki::Knowledge>>,
-    pub lib_word_counts_zh: Option<std::sync::Arc<crate::dict_popup::WordCounts>>,
-    pub lib_word_counts_ko: Option<std::sync::Arc<crate::dict_popup::WordCounts>>,
+    /// What the reader counts as known, per language.
+    pub reader_knowledge: PerLang<Option<std::sync::Arc<hanstat::anki::Knowledge>>>,
+    /// Library word counts per language, for the popup.
+    pub lib_word_counts: PerLang<Option<std::sync::Arc<crate::dict_popup::WordCounts>>>,
     pub book_word_counts: Option<std::sync::Arc<crate::dict_popup::WordCounts>>,
     pub user_names: HashSet<String>,
     pub book_analyzing: bool,
@@ -698,6 +720,11 @@ pub struct YeduApp {
     // Reader state
     pub reader_theme_id: String,
     pub reader_layout: ReaderLayoutMode,
+    /// The layout Chinese and Korean books open in (the one saved in the
+    /// reader prefs and synced).
+    pub reader_layout_main: ReaderLayoutMode,
+    /// The layout Japanese books open in: vertical unless changed.
+    pub reader_layout_ja: ReaderLayoutMode,
     pub reader_font_size: f32,
     pub reader_line_height: f32,
     pub reader_contents_open: bool,
@@ -838,7 +865,7 @@ pub struct YeduApp {
     // Settings / Vocab / Extra modals state
     pub settings_page: SettingsPage,
     pub vocab_page: VocabPage,
-    pub vocab_korean: bool,
+    pub vocab_lang: Lang,
     pub anki_connect_status: Option<String>,
     pub anki_info: Option<hanstat::anki::CollectionInfo>,
     pub anki_error: Option<String>,
@@ -973,7 +1000,7 @@ impl YeduApp {
         let dark_mode = !matches!(store.settings.theme, SavedTheme::Light);
         let init_reduce_motion = store.settings.reduce_motion;
         let init_default_segmenter = store.settings.segmenter_kind();
-        let library_korean = store.settings.library_korean;
+        let library_lang = store.settings.library_lang();
         let goal_draft_mins = store.summary.goal.map(|g| g.minutes).unwrap_or(30);
         let goal_draft_chars = store.summary.goal.map(|g| g.chars).unwrap_or(0);
         let reader_prefs = crate::reader_state::ReaderPrefs::load();
@@ -1824,7 +1851,7 @@ impl YeduApp {
             pending_book_undo: None,
             library_tab: LibraryTab::Books,
             library_stats_sub: LibraryStatsSub::Collection,
-            library_korean,
+            library_lang,
             library_diff_filter: None,
             library_sort: LibrarySort::Recent,
             library_sort_asc: false,
@@ -1855,10 +1882,8 @@ impl YeduApp {
             book_export_open: false,
             book_lookup: None,
             full_analysis: None,
-            reader_knowledge_zh: None,
-            reader_knowledge_ko: None,
-            lib_word_counts_zh: None,
-            lib_word_counts_ko: None,
+            reader_knowledge: PerLang::default(),
+            lib_word_counts: PerLang::default(),
             book_word_counts: None,
             user_names,
             book_analyzing: false,
@@ -1870,6 +1895,13 @@ impl YeduApp {
             style_auto_started: false,
             reader_theme_id,
             reader_layout,
+            reader_layout_main: reader_layout,
+            reader_layout_ja: reader_prefs
+                .extra
+                .get("layout_ja")
+                .and_then(|v| v.as_str())
+                .and_then(layout_from_name)
+                .unwrap_or(ReaderLayoutMode::Vertical),
             reader_font_size,
             reader_line_height,
             reader_contents_open: false,
@@ -2004,7 +2036,7 @@ impl YeduApp {
             reader_turn_epoch: 1,
             settings_page: SettingsPage::Appearance,
             vocab_page: VocabPage::Overview,
-            vocab_korean: library_korean,
+            vocab_lang: library_lang,
             anki_connect_status: None,
             anki_info,
             anki_error: None,
@@ -2335,7 +2367,7 @@ impl YeduApp {
 
     fn lan_reader_state(&self) -> LanReaderState {
         LanReaderState {
-            layout: self.reader_layout,
+            layout: self.reader_layout_main,
             theme_id: self.reader_theme_id.clone(),
             font_size: self.reader_font_size,
             line_height: self.reader_line_height,
@@ -2462,12 +2494,8 @@ impl YeduApp {
         self.lib_stats_loading = true;
         self.load_missing_covers_async(cx);
 
-        let korean = self.library_korean;
-        let entries = if korean {
-            self.store.history.korean.clone()
-        } else {
-            self.store.history.entries.clone()
-        };
+        let lang = self.library_lang;
+        let entries = self.store.history.rows(lang).to_vec();
         let settings = self.store.settings.clone();
         let known_settings = self.store.known.clone();
         let left_out = self.store.left_out.clone();
@@ -2480,21 +2508,21 @@ impl YeduApp {
             .collect();
         let plan_settings = self.plan_settings.clone();
 
-        let all_books_for_counts: Vec<(String, bool)> = self
+        let all_books_for_counts: Vec<(String, Lang)> = self
             .store
             .books
             .iter()
-            .map(|b| (b.id.clone(), b.korean))
+            .map(|b| (b.id.clone(), b.lang))
             .collect();
 
         cx.spawn(async move |this, cx| {
             let known_for_reader = known_settings.clone();
-            let (stats, plan, know_zh, know_ko, counts_zh, counts_ko, fresh_names) = cx
+            let (stats, plan, know, counts, fresh_names) = cx
                 .background_executor()
                 .spawn(async move {
                     let (stats, plan, active_k, active_counts) = compute_library_stats_and_plan(
                         entries,
-                        korean,
+                        lang,
                         settings,
                         known_settings,
                         left_out,
@@ -2502,41 +2530,37 @@ impl YeduApp {
                         plan_settings,
                     );
                     let hist_path = hanstat::history::History::path();
-                    let other_ko = !korean;
-                    let other_paths: Vec<std::path::PathBuf> = all_books_for_counts
-                        .iter()
-                        .filter(|(_, ko)| *ko == other_ko)
-                        .map(|(id, _)| hanstat::profile::path_in(&hist_path, id))
-                        .collect();
-                    let (other_k, other_counts) = if other_paths.is_empty() {
-                        (
-                            std::sync::Arc::new(hanstat::anki::Knowledge::empty(!other_ko)),
-                            crate::dict_popup::WordCounts::default(),
-                        )
-                    } else {
-                        let (ok, _) = crate::stats_engine::load_combined_knowledge(
-                            &known_for_reader,
-                            other_ko,
-                        );
-                        (ok, crate::dict_popup::WordCounts::of_profiles(&other_paths))
-                    };
-                    let (k_zh, k_ko, c_zh, c_ko) = if korean {
-                        (
-                            other_k,
-                            active_k,
-                            std::sync::Arc::new(other_counts),
-                            std::sync::Arc::new(active_counts),
-                        )
-                    } else {
-                        (
-                            active_k,
-                            other_k,
-                            std::sync::Arc::new(active_counts),
-                            std::sync::Arc::new(other_counts),
-                        )
-                    };
+                    let mut know: PerLang<Option<Arc<hanstat::anki::Knowledge>>> =
+                        PerLang::default();
+                    let mut counts: PerLang<Option<Arc<crate::dict_popup::WordCounts>>> =
+                        PerLang::default();
+                    // The other languages' knowledge and counts, for books
+                    // opened from outside this Library list.
+                    for other in Lang::ALL.into_iter().filter(|&l| l != lang) {
+                        let paths: Vec<std::path::PathBuf> = all_books_for_counts
+                            .iter()
+                            .filter(|(_, l)| *l == other)
+                            .map(|(id, _)| hanstat::profile::path_in(&hist_path, id))
+                            .collect();
+                        let (k, c) = if paths.is_empty() {
+                            (
+                                Arc::new(hanstat::anki::Knowledge::empty(other.is_zh())),
+                                crate::dict_popup::WordCounts::default(),
+                            )
+                        } else {
+                            let (k, _) = crate::stats_engine::load_combined_knowledge(
+                                &known_for_reader,
+                                other,
+                            );
+                            (k, crate::dict_popup::WordCounts::of_profiles(&paths))
+                        };
+                        know[other] = Some(k);
+                        counts[other] = Some(Arc::new(c));
+                    }
+                    know[lang] = Some(active_k);
+                    counts[lang] = Some(Arc::new(active_counts));
                     let names: HashSet<String> = hanstat::load_user_dict().0.into_iter().collect();
-                    (stats, plan, k_zh, k_ko, c_zh, c_ko, names)
+                    (stats, plan, know, counts, names)
                 })
                 .await;
 
@@ -2545,10 +2569,8 @@ impl YeduApp {
                     app.store.known_words_total = stats.knowledge_summary.total_words;
                     app.lib_vocab_stats = Some(stats);
                     app.computed_plan = Some(plan);
-                    app.reader_knowledge_zh = Some(know_zh);
-                    app.reader_knowledge_ko = Some(know_ko);
-                    app.lib_word_counts_zh = Some(counts_zh);
-                    app.lib_word_counts_ko = Some(counts_ko);
+                    app.reader_knowledge = know;
+                    app.lib_word_counts = counts;
                     app.user_names = fresh_names;
                     crate::reader_state::invalidate_word_mark_cache();
                     app.lib_stats_loading = false;
@@ -2669,20 +2691,36 @@ impl YeduApp {
     /// fingerprint (`HANSTAT_LIBRARY_FINGERPRINT`, `HANSTAT_COVERAGE_FINGERPRINT`,
     /// user dict, Anki/known words, and analysis settings) and silently queue
     /// any stale books for background re-analysis — matching pre-GPUI behavior.
+    /// Each language's knowledge: the reader's, else loaded now.
+    fn lang_knowledge(&self) -> PerLang<Arc<hanstat::anki::Knowledge>> {
+        PerLang::from_fn(|l| {
+            self.reader_knowledge[l].clone().unwrap_or_else(|| {
+                crate::stats_engine::load_combined_knowledge(&self.store.known, l).0
+            })
+        })
+    }
+
+    /// Each language's analysis and coverage inputs.
+    fn lang_digests(&self) -> PerLang<InputsDigest> {
+        let know = self.lang_knowledge();
+        PerLang::from_fn(|l| {
+            lang_inputs_digest(l, &self.store.settings, &self.store.known, &know[l])
+        })
+    }
+
     pub fn start_auto_refresh_if_needed(&mut self, cx: &mut Context<Self>) {
-        let (Some(know_zh), Some(know_ko)) = (
-            self.reader_knowledge_zh.clone(),
-            self.reader_knowledge_ko.clone(),
-        ) else {
+        if self.reader_knowledge.iter().any(|(_, k)| k.is_none()) {
             return;
-        };
+        }
         if self.batch_cancel.is_some() {
             return;
         }
-        let zh_digest =
-            lang_inputs_digest(false, &self.store.settings, &self.store.known, &know_zh);
-        let ko_digest = lang_inputs_digest(true, &self.store.settings, &self.store.known, &know_ko);
-        let combined_key = format!("{}|{}", zh_digest.joined(), ko_digest.joined());
+        let digests = self.lang_digests();
+        let combined_key = digests
+            .iter()
+            .map(|(_, d)| d.joined())
+            .collect::<Vec<_>>()
+            .join("|");
         if self.auto_refresh_done_key.as_deref() == Some(combined_key.as_str()) {
             return;
         }
@@ -2692,8 +2730,7 @@ impl YeduApp {
         let books_dir = hanstat::books::dir_in(&hist_path);
         let mut jobs: Vec<BatchJob> = Vec::new();
         for e in self.store.history.all() {
-            let korean = e.stats.language.is_korean();
-            let d = if korean { &ko_digest } else { &zh_digest };
+            let d = &digests[e.stats.language.lang()];
             let joined = d.joined();
             let has_profile = self.store.history.profile(&e.id).is_file();
             let has_positions = self.store.history.positions(&e.id).is_file();
@@ -2727,15 +2764,7 @@ impl YeduApp {
             self.push_toast("A Library analysis batch is already running", cx);
             return;
         }
-        let know_zh = self.reader_knowledge_zh.clone().unwrap_or_else(|| {
-            crate::stats_engine::load_combined_knowledge(&self.store.known, false).0
-        });
-        let know_ko = self.reader_knowledge_ko.clone().unwrap_or_else(|| {
-            crate::stats_engine::load_combined_knowledge(&self.store.known, true).0
-        });
-        let zh_digest =
-            lang_inputs_digest(false, &self.store.settings, &self.store.known, &know_zh);
-        let ko_digest = lang_inputs_digest(true, &self.store.settings, &self.store.known, &know_ko);
+        let digests = self.lang_digests();
         let entries: Vec<hanstat::history::Entry> = match ids {
             Some(ref set) => self
                 .store
@@ -2744,16 +2773,12 @@ impl YeduApp {
                 .filter(|e| set.contains(&e.id))
                 .cloned()
                 .collect(),
-            None => self.store.history.rows(self.library_korean).to_vec(),
+            None => self.store.history.rows(self.library_lang).to_vec(),
         };
         let jobs: Vec<BatchJob> = entries
             .into_iter()
             .map(|entry| {
-                let joined = if entry.stats.language.is_korean() {
-                    ko_digest.joined()
-                } else {
-                    zh_digest.joined()
-                };
+                let joined = digests[entry.stats.language.lang()].joined();
                 BatchJob::Full {
                     entry,
                     inputs_joined: joined,
@@ -2874,12 +2899,7 @@ impl YeduApp {
         let seg_kind = self.default_segmenter;
         let settings = self.store.settings.clone();
         let known_settings = self.store.known.clone();
-        let know_zh = self.reader_knowledge_zh.clone().unwrap_or_else(|| {
-            crate::stats_engine::load_combined_knowledge(&self.store.known, false).0
-        });
-        let know_ko = self.reader_knowledge_ko.clone().unwrap_or_else(|| {
-            crate::stats_engine::load_combined_knowledge(&self.store.known, true).0
-        });
+        let know = self.lang_knowledge();
 
         self.batch_status = Some(format!("{label}: 1 of {total}…"));
         cx.notify();
@@ -2915,8 +2935,7 @@ impl YeduApp {
 
                 let s = settings.clone();
                 let k = known_settings.clone();
-                let kz = know_zh.clone();
-                let kk = know_ko.clone();
+                let kn = know.clone();
                 let c = cancel.clone();
                 let outcome: Option<(
                     hanstat::history::Entry,
@@ -2934,11 +2953,7 @@ impl YeduApp {
                                 entry,
                                 inputs_joined,
                             } => {
-                                let know = if entry.stats.language.is_korean() {
-                                    &kk
-                                } else {
-                                    &kz
-                                };
+                                let know = &kn[entry.stats.language.lang()];
                                 coverage_only_refresh(&entry, &s, know, &inputs_joined)
                                     .map(|e| (e, false, None, None))
                             }
@@ -2946,11 +2961,7 @@ impl YeduApp {
                                 entry,
                                 inputs_joined,
                             } => {
-                                let know = if entry.stats.language.is_korean() {
-                                    &kk
-                                } else {
-                                    &kz
-                                };
+                                let know = &kn[entry.stats.language.lang()];
                                 let orig_id = entry.id.clone();
                                 let had_large =
                                     hanstat::history::large_cover_path(&orig_id).is_file();
@@ -3181,7 +3192,7 @@ impl YeduApp {
                 rs::edit(|st| {
                     let b = st.books.entry(id.clone()).or_default();
                     b.title.clone_from(&book.title);
-                    b.korean = book.korean;
+                    b.lang = book.lang;
                     b.finished = Some(crate::store::now_unix());
                 });
                 rs::book_changed(id);
@@ -3216,23 +3227,16 @@ impl YeduApp {
         self.store.save_left_out(&mut self.plan_settings);
     }
 
-    pub fn mark_word_known_for(&mut self, word: &str, is_ko: bool, cx: &mut Context<Self>) {
-        if is_ko {
-            if !self.store.known.korean.marked.iter().any(|w| w == word) {
-                self.store.known.korean.marked.push(word.to_owned());
-            }
-            self.store.known.korean.unknown.retain(|w| w != word);
+    pub fn mark_word_known_for(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
+        if !lang.is_zh() {
+            self.store.known.mark_lang(lang, word, true);
         } else {
             self.store
                 .known
                 .set_known_by_hand(word, true, self.fold_trad_simp);
         }
         let _ = self.store.known.save();
-        if let Some(k_arc) = if is_ko {
-            self.reader_knowledge_ko.as_mut()
-        } else {
-            self.reader_knowledge_zh.as_mut()
-        } {
+        if let Some(k_arc) = self.reader_knowledge[lang].as_mut() {
             std::sync::Arc::make_mut(k_arc).add_listed([word], "Known".to_owned());
         }
         if let Some(a) = &mut self.full_analysis {
@@ -3243,11 +3247,12 @@ impl YeduApp {
         self.push_toast(format!("Marked “{word}” known"), cx);
     }
 
-    pub fn add_user_name(&mut self, word: &str, cx: &mut Context<Self>) {
-        let korean = self.full_analysis.as_ref().is_some_and(|a| a.book.korean);
-        if korean {
-            if !self.store.known.korean.names.iter().any(|w| w == word) {
-                self.store.known.korean.names.push(word.to_owned());
+    /// Force `word` as a name in `lang`: Chinese in the user dictionary file,
+    /// other languages in their own list in `known.json`.
+    fn save_forced_name(&mut self, lang: Lang, word: &str) {
+        if let Some(lw) = self.store.known.lang_words_mut(lang) {
+            if !lw.names.iter().any(|w| w == word) {
+                lw.names.push(word.to_owned());
                 let _ = self.store.known.save();
             }
         } else {
@@ -3258,6 +3263,14 @@ impl YeduApp {
                 crate::views::vocab_modal::invalidate_user_dict_cache();
             }
         }
+    }
+
+    pub fn add_user_name(&mut self, word: &str, cx: &mut Context<Self>) {
+        let lang = self
+            .full_analysis
+            .as_ref()
+            .map_or(Lang::Zh, |a| a.book.lang);
+        self.save_forced_name(lang, word);
         self.user_names.insert(word.to_owned());
         self.auto_refresh_done_key = None;
         crate::reader_state::invalidate_word_mark_cache();
@@ -3387,8 +3400,8 @@ impl YeduApp {
         let cancel = dialog.cancel.clone();
         let settings = &self.store.settings;
         let reader = personal.then(|| {
-            let ko = analysis.book.korean;
-            let style_offset = if settings.writing_style && !ko {
+            let lang = analysis.book.lang;
+            let style_offset = if settings.writing_style && lang.is_zh() {
                 analysis.style_score.map_or(0., |score| {
                     hanstat::style::target_offset(score, settings.style_weight)
                 })
@@ -3396,7 +3409,7 @@ impl YeduApp {
                 0.
             };
             Personal {
-                cpm: settings.effective_cpm(ko, rs::measured_now_of(ko)),
+                cpm: settings.effective_cpm_of(lang, rs::measured_now_of(lang)),
                 style_offset,
                 status_counts: analysis.overview.status_counts,
             }
@@ -4298,7 +4311,7 @@ impl YeduApp {
         if choice.direction
             && let Some(dir) = ps.direction
         {
-            self.reader_layout = if dir.vertical {
+            self.reader_layout_main = if dir.vertical {
                 ReaderLayoutMode::Vertical
             } else if dir.continuous_scroll {
                 ReaderLayoutMode::ContinuousScroll
@@ -4307,6 +4320,7 @@ impl YeduApp {
             } else {
                 ReaderLayoutMode::SinglePage
             };
+            self.apply_layout_for_open_book();
             prefs_dirty = true;
         }
         if choice.typography
@@ -4400,7 +4414,7 @@ impl YeduApp {
         let input = DropboxSyncInput {
             books,
             reader: LanReaderState {
-                layout: self.reader_layout,
+                layout: self.reader_layout_main,
                 theme_id: self.reader_theme_id.clone(),
                 font_size: self.reader_font_size,
                 line_height: self.reader_line_height,
@@ -5098,9 +5112,14 @@ impl YeduApp {
         self.reader_prefs.theme = self.reader_theme_id.clone();
         self.reader_prefs.size = self.reader_font_size;
         self.reader_prefs.line_spacing = self.reader_line_height;
-        self.reader_prefs.spread = matches!(self.reader_layout, ReaderLayoutMode::TwoPageSpread);
-        self.reader_prefs.vertical = matches!(self.reader_layout, ReaderLayoutMode::Vertical);
-        let vm = match self.reader_layout {
+        self.reader_prefs.spread =
+            matches!(self.reader_layout_main, ReaderLayoutMode::TwoPageSpread);
+        self.reader_prefs.vertical = matches!(self.reader_layout_main, ReaderLayoutMode::Vertical);
+        self.reader_prefs.extra.insert(
+            "layout_ja".to_owned(),
+            serde_json::Value::String(layout_name(self.reader_layout_ja).to_owned()),
+        );
+        let vm = match self.reader_layout_main {
             ReaderLayoutMode::ContinuousScroll => "Scroll",
             ReaderLayoutMode::VisualNovel => "VisualNovel",
             _ => "Pages",
@@ -5248,6 +5267,7 @@ impl YeduApp {
                 Ok((open, cover, stem, extracted_clips)) => {
                     app.active_modal = None;
                     app.store.install_open_book(open, cover);
+                    app.apply_layout_for_open_book();
                     app.restore_reader_script(cx);
                     app.spawn_hydrate_unloaded_chapters(cx);
                     app.trigger_book_analysis(cx);
@@ -5481,13 +5501,10 @@ impl YeduApp {
     }
 
     /// Resolve how `word` is currently known (for Reader popup buttons & hotkey).
-    pub fn word_known_state(&self, word: &str, korean: bool) -> WordKnownState {
-        let knowledge = if korean {
-            self.reader_knowledge_ko.as_deref()
-        } else {
-            self.reader_knowledge_zh.as_deref()
-        }
-        .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
+    pub fn word_known_state(&self, word: &str, lang: Lang) -> WordKnownState {
+        let knowledge = self.reader_knowledge[lang]
+            .as_deref()
+            .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
 
         if let Some(k) = knowledge {
             let status = k.word(word);
@@ -5507,8 +5524,8 @@ impl YeduApp {
 
         // Startup fallback before `reader_knowledge_*` finishes loading: check only
         // the small manual `marked` list (avoid O(N) full `Known::knows` scan on render).
-        if korean {
-            if self.store.known.korean.marked.iter().any(|w| w == word) {
+        if let Some(lw) = self.store.known.lang_words(lang) {
+            if lw.marked.iter().any(|w| w == word) {
                 return WordKnownState::RemovableKnown;
             }
         } else {
@@ -5527,12 +5544,12 @@ impl YeduApp {
         WordKnownState::Unknown
     }
 
-    pub fn mark_word_unknown(&mut self, word: &str, korean: bool, cx: &mut Context<Self>) {
-        if korean {
-            let was_marked = self.store.known.korean.marked.iter().any(|w| w == word);
-            self.store.known.korean.marked.retain(|w| w != word);
-            if !was_marked && !self.store.known.korean.unknown.iter().any(|w| w == word) {
-                self.store.known.korean.unknown.push(word.to_owned());
+    pub fn mark_word_unknown(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
+        if let Some(lw) = self.store.known.lang_words_mut(lang) {
+            let was_marked = lw.marked.iter().any(|w| w == word);
+            lw.marked.retain(|w| w != word);
+            if !was_marked && !lw.unknown.iter().any(|w| w == word) {
+                lw.unknown.push(word.to_owned());
             }
         } else {
             self.store
@@ -5540,16 +5557,12 @@ impl YeduApp {
                 .set_known_by_hand(word, false, self.fold_trad_simp);
         }
         let _ = self.store.known.save();
-        let folded = if korean {
-            word.to_owned()
-        } else {
+        let folded = if lang.is_zh() {
             hanstat::script::fold_t2s(word)
-        };
-        if let Some(k_arc) = if korean {
-            self.reader_knowledge_ko.as_mut()
         } else {
-            self.reader_knowledge_zh.as_mut()
-        } {
+            word.to_owned()
+        };
+        if let Some(k_arc) = self.reader_knowledge[lang].as_mut() {
             let k = std::sync::Arc::make_mut(k_arc);
             k.words.remove(word);
             k.words.remove(&folded);
@@ -5564,24 +5577,12 @@ impl YeduApp {
         self.push_toast(format!("Marked “{word}” unknown"), cx);
     }
 
-    pub fn force_word_name(&mut self, word: &str, korean: bool, cx: &mut Context<Self>) {
+    pub fn force_word_name(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
         let w = word.trim();
         if w.is_empty() {
             return;
         }
-        if korean {
-            if !self.store.known.korean.names.iter().any(|x| x == w) {
-                self.store.known.korean.names.push(w.to_owned());
-                let _ = self.store.known.save();
-            }
-        } else {
-            let (mut words, _) = hanstat::load_user_dict();
-            if !words.iter().any(|x| x == w) {
-                words.push(w.to_owned());
-                let _ = hanstat::save_user_dict(&words);
-                crate::views::vocab_modal::invalidate_user_dict_cache();
-            }
-        }
+        self.save_forced_name(lang, w);
         self.user_names.insert(w.to_owned());
         self.auto_refresh_done_key = None;
         crate::reader_state::invalidate_word_mark_cache();
@@ -5669,7 +5670,7 @@ impl YeduApp {
                 for blk in &chapter.blocks[hw..block_end] {
                     match blk {
                         crate::store::ChapterBlock::Heading { text, uncounted } if !*uncounted => {
-                            gained += crate::reader_state::count_counted_chars(text, open.korean);
+                            gained += crate::reader_state::count_counted_chars(text, open.lang);
                         }
                         crate::store::ChapterBlock::Paragraph {
                             para_idx,
@@ -5677,7 +5678,7 @@ impl YeduApp {
                             ..
                         } if !*uncounted => {
                             if let Some(p) = chapter.paragraphs.get(*para_idx) {
-                                gained += crate::reader_state::count_counted_chars(p, open.korean);
+                                gained += crate::reader_state::count_counted_chars(p, open.lang);
                             }
                         }
                         _ => {}
@@ -5722,7 +5723,7 @@ impl YeduApp {
 
         let book_id = open.id.clone();
         let title = open.title.clone();
-        let korean = open.korean;
+        let korean = open.lang.is_ko();
         let total_chars: u64 = open.book_total_chars();
         let now = crate::store::now_unix();
         let base_id = self.reader_timer.session_id.clone();
@@ -5748,7 +5749,7 @@ impl YeduApp {
                 b.title = title;
             }
             if korean {
-                b.korean = true;
+                b.lang = Lang::Ko;
             }
             if total_chars > 0 && b.han_total != total_chars {
                 b.han_total = total_chars;
@@ -5899,7 +5900,7 @@ impl YeduApp {
             .dict_engine
             .config
             .anki
-            .profile(book.korean)
+            .profile(book.lang.is_ko())
             .configured()
             || self.saved_words.contains(word)
             || self.saving_words.contains(word)
@@ -5959,12 +5960,9 @@ impl YeduApp {
         if self.popup_anki_dups.contains(&key) {
             return PopupAnkiState::Duplicate;
         }
-        let knowledge = if korean {
-            self.reader_knowledge_ko.as_deref()
-        } else {
-            self.reader_knowledge_zh.as_deref()
-        }
-        .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
+        let knowledge = self.reader_knowledge[Lang::from_korean(korean)]
+            .as_deref()
+            .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
         let in_local_anki = knowledge.is_some_and(|k| {
             let is_card = |s: hanstat::anki::Status| {
                 matches!(
@@ -6014,7 +6012,7 @@ impl YeduApp {
                 .min(open.chapters.len().saturating_sub(1));
             let ch = open.chapters.get(ch_idx);
             let chapter_paragraphs = ch
-                .map(|c| c.speakable_paragraphs(open.korean))
+                .map(|c| c.speakable_paragraphs(open.lang))
                 .unwrap_or_default();
             let native = ch.map(|c| crate::tts_engine::NativeAudioCtx {
                 book_path: open.path.clone(),
@@ -6022,7 +6020,7 @@ impl YeduApp {
                 spine_idx: c.spine_idx,
                 spine_href: c.spine_href.clone(),
             });
-            let traditional = !open.korean
+            let traditional = open.lang.is_zh()
                 && self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
             crate::tts_engine::CardAudioContext {
                 book_id: open.id.clone(),
@@ -6589,11 +6587,7 @@ impl YeduApp {
         korean: bool,
     ) -> Vec<crate::dict_popup::PopupGroupMeta> {
         let book_counts = self.book_word_counts.as_deref();
-        let lib_counts = if korean {
-            self.lib_word_counts_ko.as_deref()
-        } else {
-            self.lib_word_counts_zh.as_deref()
-        };
+        let lib_counts = self.lib_word_counts[Lang::from_korean(korean)].as_deref();
         let show_counts = self.dict_engine.config.show_counts;
         let show_lookups = self.dict_engine.config.show_lookups;
         groups
@@ -6607,7 +6601,7 @@ impl YeduApp {
                     })
                     .flatten();
                 let lookup_stats = show_lookups
-                    .then(|| rs::lookup_of(&g.book_word, korean))
+                    .then(|| rs::lookup_of(&g.book_word, Lang::from_korean(korean)))
                     .flatten()
                     .map(|l| (l.count, l.first, l.last));
                 crate::dict_popup::PopupGroupMeta {
@@ -6689,7 +6683,13 @@ impl YeduApp {
         {
             return;
         }
-        let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
+        let book_lang = self
+            .store
+            .open_book
+            .as_ref()
+            .map_or(hanstat_reading_core::lang::Lang::Zh, |b| b.lang);
+        let is_ko = book_lang.is_ko();
+        self.dict_engine.note_book_lang(book_lang);
         // Look up the book's own text while the 简/繁 switch shows it converted (same byte offsets).
         let original = self
             .store
@@ -6698,7 +6698,12 @@ impl YeduApp {
             .and_then(|b| b.chapters.get(chapter_idx))
             .map(|c| c.original_text(para_idx, byte_offset, text).to_owned());
         let text = original.as_deref().unwrap_or(text);
-        let word_len = crate::reader_state::segmented_word_len_at(text, byte_idx, is_ko);
+        // Japanese: no book word (the lookup is ranked by Sudachi instead).
+        let word_len = if book_lang.is_ja() {
+            0
+        } else {
+            crate::reader_state::segmented_word_len_at(text, byte_idx, is_ko)
+        };
 
         if let Some(hit) = self.dict_engine.lookup_cache_get(text, byte_idx, word_len) {
             self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
@@ -6741,16 +6746,23 @@ impl YeduApp {
         self.popup_lookup_latest
             .store(seq, std::sync::atomic::Ordering::Release);
         let latest = std::sync::Arc::clone(&self.popup_lookup_latest);
+        let para_ja = book_lang.is_ja().then(|| text.to_owned());
         cx.spawn(async move |this, cx| {
             let Some(rel) = cx
                 .background_executor()
                 .spawn(async move {
+                    // Sudachi's word at the pointer ranks the entries.
+                    let hint = para_ja
+                        .as_deref()
+                        .and_then(|p| hanstat::japanese::hint_at(p, byte_idx));
                     crate::dict_popup::lookup_slice_coalesced(
                         &shared,
                         &slice_owned,
                         word_len,
                         &latest,
                         seq,
+                        Some(book_lang),
+                        hint.as_ref(),
                     )
                 })
                 .await
@@ -6843,7 +6855,12 @@ impl YeduApp {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update(cx, |app, cx| {
                     if app.popup_dwell_seq == seq && app.active_lookup.is_some() {
-                        rs::looked_up(&w, &bid, crate::store::now_unix(), korean);
+                        rs::looked_up(
+                            &w,
+                            &bid,
+                            crate::store::now_unix(),
+                            Lang::from_korean(korean),
+                        );
                         if let Some(groups) =
                             app.active_lookup.as_ref().map(|cur| cur.groups.clone())
                         {
@@ -6931,6 +6948,8 @@ impl YeduApp {
                         0,
                         &latest,
                         seq,
+                        None,
+                        None,
                     )
                 })
                 .await
@@ -6992,7 +7011,11 @@ impl YeduApp {
             }
         }
         let child_idx = parent_level;
-        let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
+        let is_ko = self
+            .store
+            .open_book
+            .as_ref()
+            .is_some_and(|b| b.lang.is_ko());
         let dup_items: Vec<AnkiCardData> = groups
             .iter()
             .map(|g| AnkiCardData::for_duplicate_check(g, is_ko))
@@ -7625,7 +7648,7 @@ impl YeduApp {
     }
 
     pub fn import_word_list_dialog(&mut self, cx: &mut Context<Self>) {
-        let ko = self.vocab_korean;
+        let lang = self.vocab_lang;
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
                 .add_filter("Word lists (TXT, CSV)", &["txt", "csv"])
@@ -7643,11 +7666,7 @@ impl YeduApp {
                 .spawn(async move {
                     let mut lists = Vec::with_capacity(paths.len());
                     for path in paths {
-                        let wl = if ko {
-                            hanstat::known::read_korean_list(&path)?
-                        } else {
-                            hanstat::known::read_word_list(&path)?
-                        };
+                        let wl = hanstat::known::read_list_for(lang, &path)?;
                         lists.push(wl);
                     }
                     Ok::<_, String>(lists)
@@ -7659,10 +7678,9 @@ impl YeduApp {
                     let mut total_words = 0usize;
                     for wl in lists {
                         total_words += wl.words.len();
-                        let target = if ko {
-                            &mut app.store.known.korean.lists
-                        } else {
-                            &mut app.store.known.lists
+                        let target = match app.store.known.lang_words_mut(lang) {
+                            Some(lw) => &mut lw.lists,
+                            None => &mut app.store.known.lists,
                         };
                         target.retain(|l| l.path != wl.path);
                         target.push(wl);
@@ -8262,7 +8280,7 @@ impl YeduApp {
             .store
             .books
             .iter()
-            .filter(|b| style_store.get_for(&b.id, b.korean).is_none())
+            .filter(|b| style_store.get_for(&b.id, b.lang).is_none())
             .filter_map(|b| {
                 let path =
                     hanstat::books::stored(&books_dir, &b.id).unwrap_or_else(|| b.path.clone());
@@ -8270,7 +8288,7 @@ impl YeduApp {
                     id: b.id.clone(),
                     path,
                     title: b.title.clone(),
-                    korean: b.korean,
+                    lang: b.lang,
                 })
             })
             .collect();
@@ -8608,15 +8626,16 @@ impl YeduApp {
     }
 
     pub fn export_user_dict_dialog(&mut self, cx: &mut Context<Self>) {
-        let words: Vec<String> = if self.vocab_korean {
-            self.store.known.korean.names.clone()
-        } else {
+        let lang = self.vocab_lang;
+        let words: Vec<String> = if lang.is_zh() {
             hanstat::load_user_dict().0
-        };
-        let default_name = if self.vocab_korean {
-            "korean-names.txt"
         } else {
-            "names-and-terms.txt"
+            self.store.known.lang_words_or_empty(lang).names.clone()
+        };
+        let default_name = if lang.is_zh() {
+            "names-and-terms.txt".to_owned()
+        } else {
+            format!("{}-names.txt", lang.name().to_lowercase())
         };
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
@@ -8644,25 +8663,27 @@ impl YeduApp {
 
     pub fn export_manually_marked_dialog(
         &mut self,
-        korean: bool,
+        lang: Lang,
         unknown: bool,
         as_csv: bool,
         cx: &mut Context<Self>,
     ) {
-        let words: Vec<String> = match (korean, unknown) {
-            (true, false) => self.store.known.korean.marked.clone(),
-            (true, true) => self.store.known.korean.unknown.clone(),
-            (false, false) => self.store.known.marked.clone(),
-            (false, true) => self.store.known.unknown.clone(),
+        let known = &self.store.known;
+        let words: Vec<String> = match (known.lang_words(lang), unknown) {
+            (Some(lw), false) => lw.marked.clone(),
+            (Some(lw), true) => lw.unknown.clone(),
+            (None, false) if lang.is_zh() => known.marked.clone(),
+            (None, true) if lang.is_zh() => known.unknown.clone(),
+            (None, _) => Vec::new(),
         };
         if words.is_empty() {
             return;
         }
-        let stem = match (korean, unknown) {
-            (true, false) => "korean-manually-marked-known",
-            (true, true) => "korean-manually-marked-unknown",
-            (false, false) => "manually-marked-known",
-            (false, true) => "manually-marked-unknown",
+        let kind = if unknown { "unknown" } else { "known" };
+        let stem = if lang.is_zh() {
+            format!("manually-marked-{kind}")
+        } else {
+            format!("{}-manually-marked-{kind}", lang.name().to_lowercase())
         };
         let ext = if as_csv { "csv" } else { "txt" };
         let default_name = format!("{stem}.{ext}");
@@ -8726,7 +8747,7 @@ impl YeduApp {
             .current_chapter
             .min(open.chapters.len().saturating_sub(1));
         let ch = &open.chapters[ch_idx];
-        let paras = ch.speakable_paragraphs(open.korean);
+        let paras = ch.speakable_paragraphs(open.lang);
         let native = crate::tts_engine::NativeAudioCtx {
             book_path: open.path.clone(),
             epub: open.epub.clone(),
@@ -8734,7 +8755,7 @@ impl YeduApp {
             spine_href: ch.spine_href.clone(),
         };
         let book_id = open.id.clone();
-        let korean = open.korean;
+        let korean = open.lang.is_ko();
         let traditional =
             self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
         self.tts.config.pause_for_popup = self.tts_pause_for_popup;
@@ -8889,7 +8910,7 @@ impl YeduApp {
             .current_chapter
             .min(open.chapters.len().saturating_sub(1));
         let book_id = open.id.clone();
-        let korean = open.korean;
+        let korean = open.lang.is_ko();
         let traditional =
             self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
         self.tts.config.pause_for_popup = self.tts_pause_for_popup;
@@ -8975,7 +8996,7 @@ impl YeduApp {
                 })
                 .unwrap_or(0),
         };
-        let paras = ch.speakable_paragraphs(korean);
+        let paras = ch.speakable_paragraphs(Lang::from_korean(korean));
         let native = crate::tts_engine::NativeAudioCtx {
             book_path: open.path.clone(),
             epub: open.epub.clone(),
@@ -9455,7 +9476,7 @@ impl YeduApp {
             return;
         };
         let choices = crate::tts_engine::chapters::choices(open);
-        self.sync_tts_slot_for_book(open.korean, cx);
+        self.sync_tts_slot_for_book(open.lang.is_ko(), cx);
         if let Some(active) = choices.iter().position(|c| c.checked) {
             self.nested_list_scroll("tts-chapters")
                 .scroll_to_item(active, gpui::ScrollStrategy::Center);
@@ -9486,17 +9507,15 @@ impl YeduApp {
         chosen: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
+        let lang = self
+            .store
+            .open_book
+            .as_ref()
+            .map_or(hanstat_reading_core::lang::Lang::Zh, |b| b.lang);
         if let Some(ref name) = chosen {
             let _ = crate::fonts::ensure_reader_font_loaded(&mut self.reader_fonts, name, cx);
         }
-        match (slot, ko) {
-            (crate::fonts::ReaderFontSlot::Serif, false) => self.reader_prefs.serif = chosen,
-            (crate::fonts::ReaderFontSlot::Sans, false) => self.reader_prefs.sans = chosen,
-            (crate::fonts::ReaderFontSlot::Serif, true) => self.reader_prefs.ko_serif = chosen,
-            (crate::fonts::ReaderFontSlot::Sans, true) => self.reader_prefs.ko_sans = chosen,
-            (crate::fonts::ReaderFontSlot::Kai, _) => self.reader_prefs.kai = chosen,
-        }
+        *crate::fonts::slot_pref_mut(&mut self.reader_prefs, slot, lang) = chosen;
         self.save_reader_prefs();
         self.reader_pages_cache_key = None;
         self.reader_font_dropdown = None;
@@ -10120,7 +10139,7 @@ impl YeduApp {
         let Some(open) = &mut self.store.open_book else {
             return;
         };
-        if open.korean {
+        if !open.lang.is_zh() {
             return;
         }
         // Unknown while only the cover is loaded: the job decides from the whole book.
@@ -10164,7 +10183,7 @@ impl YeduApp {
             return;
         };
         let wanted = self.script_saved.shown(&open.id);
-        if open.korean || open.script.busy || open.script.shown == wanted {
+        if !open.lang.is_zh() || open.script.busy || open.script.shown == wanted {
             return;
         }
         if !wanted {
@@ -10245,7 +10264,7 @@ impl YeduApp {
         self.store.open_book_from_path(path, None, title)?;
         self.restore_reader_script(cx);
         let (ch_idx, is_ko, rid) = match &self.store.open_book {
-            Some(b) => (b.current_chapter, b.korean, b.id.clone()),
+            Some(b) => (b.current_chapter, b.lang.is_ko(), b.id.clone()),
             None => return Ok(()),
         };
         self.sync_tts_slot_for_book(is_ko, cx);
@@ -10293,7 +10312,7 @@ impl YeduApp {
             .open_book
             .as_ref()
             .filter(|b| b.id == id)
-            .map(|b| (b.current_chapter, b.korean))
+            .map(|b| (b.current_chapter, b.lang.is_ko()))
         {
             self.sync_tts_slot_for_book(is_ko, cx);
             self.reader_pages_cache_key = None;
@@ -10346,8 +10365,9 @@ impl YeduApp {
                 match book_res {
                     Ok((open, cover)) => {
                         let ch_idx = open.current_chapter;
-                        let is_ko = open.korean;
+                        let is_ko = open.lang.is_ko();
                         app.store.install_open_book(open, cover);
+                        app.apply_layout_for_open_book();
                         app.restore_reader_script(cx);
                         app.sync_tts_slot_for_book(is_ko, cx);
                         app.reader_pages_cache_key = None;
@@ -10420,6 +10440,7 @@ impl YeduApp {
                 match res {
                     Ok((open, cover)) => {
                         app.store.install_open_book(open, cover);
+                        app.apply_layout_for_open_book();
                         app.restore_reader_script(cx);
                         app.spawn_hydrate_unloaded_chapters(cx);
                         app.book_tab = BookTab::Overview;
@@ -10465,6 +10486,7 @@ impl YeduApp {
                     let _ = this.update(cx, |app, cx| match loaded {
                         Ok((open, cover)) => {
                             app.store.install_open_book(open, cover);
+                            app.apply_layout_for_open_book();
                             app.restore_reader_script(cx);
                             app.spawn_hydrate_unloaded_chapters(cx);
                             app.book_tab = BookTab::Overview;
@@ -10566,6 +10588,7 @@ impl YeduApp {
             let _ = this.update(cx, |app, cx| match loaded {
                 Ok((open, cover)) => {
                     app.store.install_open_book(open, cover);
+                    app.apply_layout_for_open_book();
                     app.restore_reader_script(cx);
                     app.spawn_hydrate_unloaded_chapters(cx);
                     app.book_tab = BookTab::Overview;
@@ -10593,7 +10616,7 @@ impl YeduApp {
         let Some(open) = &self.store.open_book else {
             return;
         };
-        let Some((epub, korean, targets)) = open.unloaded_chapter_targets() else {
+        let Some((epub, lang, targets)) = open.unloaded_chapter_targets() else {
             return;
         };
         let book_id = open.id.clone();
@@ -10601,7 +10624,7 @@ impl YeduApp {
             let hydrated = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::store::hydrate_unloaded_chapters_blocking(&epub, korean, targets)
+                    crate::store::hydrate_unloaded_chapters_blocking(&epub, lang, targets)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -10703,7 +10726,7 @@ impl YeduApp {
         let chapter = &open.chapters[ch_idx];
         self.reader_pages_cache = Arc::new(paginate_chapter(
             chapter,
-            open.korean,
+            open.lang,
             content_w,
             content_h,
             self.reader_font_size,
@@ -10835,7 +10858,7 @@ impl YeduApp {
         if !hit || self.vn_slides_cache.is_empty() {
             self.vn_slides_cache = Arc::new(crate::vn::build_vn_slides(
                 &open.chapters[ch_idx],
-                open.korean,
+                open.lang,
                 vn,
             ));
             self.vn_slides_cache_key =
@@ -11014,7 +11037,7 @@ impl YeduApp {
             spine_idx: ch.spine_idx,
             spine_href: ch.spine_href.clone(),
         };
-        let korean = open.korean;
+        let korean = open.lang.is_ko();
         let traditional =
             self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
         self.tts.config.pause_for_popup = self.tts_pause_for_popup;
@@ -11044,7 +11067,7 @@ impl YeduApp {
         let slide_idx = open
             .current_page
             .min(self.vn_slides_cache.len().saturating_sub(1));
-        let korean = open.korean;
+        let korean = open.lang.is_ko();
         if let Some(slide) = self.vn_slides_cache.get(slide_idx).cloned() {
             if !slide.spoilers().is_empty() {
                 let any_hidden = slide
@@ -11066,6 +11089,30 @@ impl YeduApp {
             {
                 self.translate_reader_sentence(txt.to_owned(), None, korean, None, cx);
             }
+        }
+    }
+
+    fn open_book_is_ja(&self) -> bool {
+        self.store
+            .open_book
+            .as_ref()
+            .is_some_and(|b| b.lang.is_ja())
+    }
+
+    /// Japanese books keep a layout of their own (vertical by default);
+    /// Chinese and Korean books share the one they always had.
+    pub fn apply_layout_for_open_book(&mut self) {
+        let want = if self.open_book_is_ja() {
+            self.reader_layout_ja
+        } else {
+            self.reader_layout_main
+        };
+        if self.reader_layout != want {
+            self.reader_layout = want;
+            self.reader_pages_cache_key = None;
+            self.vn_reveal_start = None;
+            self.vn_card_hidden = false;
+            self.vn_backlog_open = false;
         }
     }
 
@@ -11118,6 +11165,11 @@ impl YeduApp {
                 });
 
         self.reader_layout = next;
+        if self.open_book_is_ja() {
+            self.reader_layout_ja = next;
+        } else {
+            self.reader_layout_main = next;
+        }
         self.reader_pages_cache_key = None;
         self.vn_reveal_start = None;
         self.vn_card_hidden = false;
@@ -11247,7 +11299,7 @@ impl YeduApp {
         let can_count = self.reader_timer.can_count_chars(self.reader_tts_playing)
             && self.reader_peek_return.is_none();
         let tts_playing = self.reader_tts_playing;
-        let chapter_korean = open.korean;
+        let chapter_lang = open.lang;
 
         // Precompute page/block char counts before mutating `open_book` or un-idling.
         let page_chars_at = |idx: usize| -> u64 {
@@ -11279,7 +11331,7 @@ impl YeduApp {
             for blk in chapter.blocks.get(hw..).unwrap_or(&[]) {
                 match blk {
                     crate::store::ChapterBlock::Heading { text, uncounted } if !*uncounted => {
-                        rem += crate::reader_state::count_counted_chars(text, chapter_korean);
+                        rem += crate::reader_state::count_counted_chars(text, chapter_lang);
                     }
                     crate::store::ChapterBlock::Paragraph {
                         para_idx,
@@ -11287,7 +11339,7 @@ impl YeduApp {
                         ..
                     } if !*uncounted => {
                         if let Some(p) = chapter.paragraphs.get(*para_idx) {
-                            rem += crate::reader_state::count_counted_chars(p, chapter_korean);
+                            rem += crate::reader_state::count_counted_chars(p, chapter_lang);
                         }
                     }
                     _ => {}
@@ -11443,7 +11495,7 @@ impl YeduApp {
                             crate::store::ChapterBlock::Heading { text, uncounted }
                                 if !*uncounted =>
                             {
-                                rem += crate::reader_state::count_counted_chars(text, b.korean);
+                                rem += crate::reader_state::count_counted_chars(text, b.lang);
                             }
                             crate::store::ChapterBlock::Paragraph {
                                 para_idx,
@@ -11451,7 +11503,7 @@ impl YeduApp {
                                 ..
                             } if !*uncounted => {
                                 if let Some(p) = ch.paragraphs.get(*para_idx) {
-                                    rem += crate::reader_state::count_counted_chars(p, b.korean);
+                                    rem += crate::reader_state::count_counted_chars(p, b.lang);
                                 }
                             }
                             _ => {}
@@ -11770,12 +11822,18 @@ impl YeduApp {
                     let (txt, korean) = if let Some(sel) = &self.reader_selection {
                         (
                             sel.text.clone(),
-                            self.store.open_book.as_ref().is_some_and(|o| o.korean),
+                            self.store
+                                .open_book
+                                .as_ref()
+                                .is_some_and(|o| o.lang.is_ko()),
                         )
                     } else {
                         (
                             self.current_visible_paragraph().unwrap_or_default(),
-                            self.store.open_book.as_ref().is_some_and(|o| o.korean),
+                            self.store
+                                .open_book
+                                .as_ref()
+                                .is_some_and(|o| o.lang.is_ko()),
                         )
                     };
                     if !txt.is_empty() {
@@ -11808,8 +11866,8 @@ impl YeduApp {
                     .and_then(|l| l.groups.first())
                     .map(|g| g.book_word.clone())
                 {
-                    let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
-                    match self.word_known_state(&word, is_ko) {
+                    let lang = self.store.open_book.as_ref().map_or(Lang::Zh, |b| b.lang);
+                    match self.word_known_state(&word, lang) {
                         WordKnownState::FromAnki(st) => {
                             self.push_toast(
                                 format!("“{word}” is already known in Anki ({})", st.label()),
@@ -11817,11 +11875,11 @@ impl YeduApp {
                             );
                         }
                         WordKnownState::RemovableKnown => {
-                            self.mark_word_unknown(&word, is_ko, cx);
+                            self.mark_word_unknown(&word, lang, cx);
                             self.notify_dict_popup(cx);
                         }
                         WordKnownState::Unknown => {
-                            self.mark_word_known_for(&word, is_ko, cx);
+                            self.mark_word_known_for(&word, lang, cx);
                             self.notify_dict_popup(cx);
                         }
                     }

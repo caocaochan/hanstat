@@ -4,6 +4,7 @@
 
 use super::Known;
 use crate::analyze::Report;
+use hanstat_reading_core::lang::Lang;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -41,9 +42,7 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
     pub format: String,
-    /// Chinese or Korean. Japanese rows,
-    /// recorded by earlier builds, are dropped when the Library is read
-    /// (`History::load_from`).
+    /// The book's language, by its English name.
     #[serde(default)]
     pub language: RowLanguage,
     /// Simplified, Traditional, Mixed or Unknown (Chinese only).
@@ -61,9 +60,9 @@ pub struct Stats {
     pub known: Option<Known>,
 }
 
-/// The language a row was recorded in: `"Chinese"`, or `"Korean"` or
-/// `"Japanese"` in a row from a build that still analysed them. Still
-/// written, so the file stays readable by those builds.
+/// The language a row was recorded in, by its English name: `"Chinese"`,
+/// `"Korean"`, `"Japanese"` ([`Lang::name`]). Kept as names so the file
+/// stays readable by older builds. An unknown name reads as Chinese.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowLanguage(String);
 
@@ -74,25 +73,30 @@ impl Default for RowLanguage {
 }
 
 impl RowLanguage {
-    pub fn korean() -> RowLanguage {
-        RowLanguage("Korean".to_owned())
+    pub fn of(lang: Lang) -> RowLanguage {
+        RowLanguage(lang.name().to_owned())
+    }
+
+    pub fn lang(&self) -> Lang {
+        Lang::from_name(&self.0).unwrap_or(Lang::Zh)
     }
 
     pub fn is_chinese(&self) -> bool {
-        self.0 == "Chinese"
+        self.lang().is_zh()
     }
 
     pub fn is_korean(&self) -> bool {
-        self.0 == "Korean"
+        self.lang().is_ko()
     }
 }
 
 impl Stats {
-    /// A Korean book's: its format alone, nothing counted.
-    pub fn korean(format: &str) -> Stats {
+    /// A book's not analysed (yet): its format and language alone,
+    /// nothing counted.
+    pub fn uncounted(lang: Lang, format: &str) -> Stats {
         Stats {
             format: format.to_owned(),
-            language: RowLanguage::korean(),
+            language: RowLanguage::of(lang),
             variant: String::new(),
             segmenter: String::new(),
             sections_included: 0,
@@ -109,15 +113,11 @@ impl Stats {
     /// From the report the Overview shows.
     pub fn from_report(r: &Report) -> Stats {
         let known = r.anki.as_ref().map(Known::from_coverage);
-        let korean = r.segmenter.is_korean();
+        let lang = r.segmenter.lang();
         Stats {
             format: r.format.to_owned(),
-            language: if korean {
-                RowLanguage::korean()
-            } else {
-                RowLanguage::default()
-            },
-            variant: if korean {
+            language: RowLanguage::of(lang),
+            variant: if !lang.is_zh() {
                 String::new()
             } else {
                 format!("{:?}", r.variant)

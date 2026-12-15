@@ -45,14 +45,14 @@ fn sentences(open: &OpenBook, idx: usize, sheets: &mut SheetCache) -> Vec<String
         && let (Some(epub), Some(href)) = (&open.epub, &ch.spine_href)
     {
         hydrated =
-            crate::store::build_epub_chapter_view(epub, ch.spine_idx, href, open.korean, sheets);
+            crate::store::build_epub_chapter_view(epub, ch.spine_idx, href, open.lang, sheets);
         &hydrated
     } else {
         ch
     };
-    ch.speakable_paragraphs(open.korean)
+    ch.speakable_paragraphs(open.lang)
         .into_iter()
-        .flat_map(|p| split_spoken_sentences(&p, open.korean))
+        .flat_map(|p| split_spoken_sentences(&p, open.lang))
         .map(|(_, text)| text)
         .collect()
 }
@@ -92,7 +92,7 @@ pub(super) fn generate(
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if cfg.source == TtsSource::Local {
         let downloaded = hanstat::tts_core::local::downloaded();
-        let local = cfg.local_settings(open.korean);
+        let local = cfg.local_settings(open.lang.is_ko());
         let prefix = local.key_text();
         save_local_speech_profile(dir, &local);
         for text in queue {
@@ -311,7 +311,7 @@ pub fn scan(open: &OpenBook, cfg: &TtsConfig) -> Vec<Option<ChapterAudio>> {
 
 fn scan_in(open: &OpenBook, cfg: &TtsConfig, dir: &Path) -> Vec<Option<ChapterAudio>> {
     let clips = Clips::read(dir);
-    let voices = voices(dir, cfg, open.korean, &clips);
+    let voices = voices(dir, cfg, open.lang.is_ko(), &clips);
     let mut sheets = SheetCache::default();
     let mut result: Vec<_> = (0..open.chapters.len()).map(|_| None).collect();
     let has_native = dir.join("native").is_dir();

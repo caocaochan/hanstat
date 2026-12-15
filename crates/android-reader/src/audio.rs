@@ -307,7 +307,7 @@ pub(crate) fn split_sentences_chars(chars: &[char], korean: bool) -> Vec<Range<u
 }
 
 fn sentences_from_chapter(ch: &Chapter) -> Vec<Range<u32>> {
-    let mut out = split_sentences_chars(&ch.chars, ch.korean);
+    let mut out = split_sentences_chars(&ch.chars, ch.lang.is_ko());
     out.retain(|r| {
         let spoiler = !ch.spoiler_ranges.is_empty()
             && ch

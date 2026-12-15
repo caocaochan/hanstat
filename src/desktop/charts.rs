@@ -1058,7 +1058,9 @@ pub fn stacked_bar(segments: &[(String, u64, Hsla)], th: &YeduTheme) -> Div {
             "Very hard" => "Under 80% known — heavy unknown vocabulary",
             "Mature" => "Anki cards with interval ≥ 21 days",
             "Young" => "Anki review cards with interval < 21 days",
-            "Listed" => "Known from HSK/TOCFL levels, imported lists, manual words, or books read",
+            "Listed" => {
+                "Known from HSK/TOCFL/NIKL/JLPT levels, imported lists, manual words, or books read"
+            }
             "Learning" => "Anki cards currently in learning steps",
             "New" => "In your Anki deck but not yet studied",
             "Unknown" => "Not yet known or in Anki",

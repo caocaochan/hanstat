@@ -51,6 +51,7 @@ pub use crate::llm::{
 };
 use crate::models::{self, LLAMA_CPP, STYLE_LLM};
 use crate::script::{self, Variant};
+use hanstat_reading_core::lang::Lang;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -78,9 +79,9 @@ pub fn method() -> &'static str {
     METHOD.get_or_init(|| format!("{}/v{VERSION}", STYLE_LLM.id))
 }
 
-pub fn method_for(korean: bool) -> &'static str {
+pub fn method_for(lang: Lang) -> &'static str {
     static KOREAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if korean {
+    if lang.is_ko() {
         KOREAN.get_or_init(|| format!("{}/ko/v1", STYLE_LLM.id))
     } else {
         method()
@@ -118,7 +119,7 @@ fn script_prefix(s: &str, n: usize, letter: fn(char) -> bool) -> &str {
 /// text (the sections in reading order, after any short ones at the start:
 /// cover, contents, blurb). `None` if the body is shorter than [`MIN_HAN`].
 pub fn samples(book: &Book) -> Option<Vec<String>> {
-    let letter: fn(char) -> bool = if book.korean {
+    let letter: fn(char) -> bool = if book.lang.is_ko() {
         crate::korean::is_syllable
     } else {
         is_han
@@ -216,7 +217,7 @@ impl Rating {
     /// A word for where the rating falls among the 20 novels measured (5.4
     /// to 6.6): 5 of them plain, 7 typical, 4 literary, 4 very literary.
     pub fn label(&self) -> &'static str {
-        if self.method == method_for(true) {
+        if self.method == method_for(Lang::Ko) {
             "Korean prose"
         } else {
             label(self.score)
@@ -262,13 +263,11 @@ impl Store {
     pub fn get(&self, id: &str) -> Option<&Rating> {
         self.books
             .get(id)
-            .filter(|r| r.method == method() || r.method == method_for(true))
+            .filter(|r| r.method == method() || r.method == method_for(Lang::Ko))
     }
 
-    pub fn get_for(&self, id: &str, korean: bool) -> Option<&Rating> {
-        self.books
-            .get(id)
-            .filter(|r| r.method == method_for(korean))
+    pub fn get_for(&self, id: &str, lang: Lang) -> Option<&Rating> {
+        self.books.get(id).filter(|r| r.method == method_for(lang))
     }
 
     pub fn insert(&mut self, id: String, r: Rating) {
@@ -276,10 +275,10 @@ impl Store {
     }
 
     /// Ratings of the current method, by id.
-    pub fn current_for(&self, korean: bool) -> HashMap<&str, f32> {
+    pub fn current_for(&self, lang: Lang) -> HashMap<&str, f32> {
         self.books
             .iter()
-            .filter(|(_, r)| r.method == method_for(korean))
+            .filter(|(_, r)| r.method == method_for(lang))
             .map(|(id, r)| (id.as_str(), r.score))
             .collect()
     }
@@ -407,8 +406,8 @@ const KOREAN_QUESTIONS: [&str; 5] = [
     "생략된 주체, 사건의 순서, 직접 드러나지 않은 내용을 추론하기가 얼마나 어려운가요?",
 ];
 
-fn request(sample: &str, question: &str, korean: bool) -> serde_json::Value {
-    let (system, prompt) = if korean {
+fn request(sample: &str, question: &str, lang: Lang) -> serde_json::Value {
+    let (system, prompt) = if lang.is_ko() {
         (
             KOREAN_SYSTEM,
             format!("본문：\n{sample}\n\n{question} 숫자 한 자리만 출력하세요."),
@@ -474,11 +473,11 @@ fn expected_digit(resp: &serde_json::Value) -> Result<f32, String> {
 impl Server {
     /// One sample's rating, 1 to 9: the mean answer to [`QUESTIONS`].
     pub fn rate(&self, sample: &str) -> Result<f32, String> {
-        self.rate_for(sample, false)
+        self.rate_for(sample, Lang::Zh)
     }
 
-    fn rate_for(&self, mut sample: &str, korean: bool) -> Result<f32, String> {
-        if korean {
+    fn rate_for(&self, mut sample: &str, lang: Lang) -> Result<f32, String> {
+        if lang.is_ko() {
             // Reserve room for the rubric, chat template, and question.
             loop {
                 let count = self.token_count(sample)?;
@@ -492,7 +491,7 @@ impl Server {
                 sample = &sample[..end];
             }
         }
-        let questions = if korean {
+        let questions = if lang.is_ko() {
             &KOREAN_QUESTIONS
         } else {
             &QUESTIONS
@@ -500,7 +499,7 @@ impl Server {
         let mut answers = Vec::with_capacity(questions.len());
         for (k, q) in questions.iter().enumerate() {
             let v = self
-                .chat_json(&request(sample, q, korean))
+                .chat_json(&request(sample, q, lang))
                 .map_err(|e| format!("Question {}: {e}", k + 1))?;
             answers.push(expected_digit(&v).map_err(|e| format!("Question {}: {e}", k + 1))?);
         }
@@ -524,19 +523,19 @@ impl Server {
         let mut scores = Vec::with_capacity(samples.len());
         for (k, s) in samples.iter().enumerate() {
             log_sample(&self.log, k, samples.len(), s);
-            scores.push(self.rate_for(s, book.korean)?);
+            scores.push(self.rate_for(s, book.lang)?);
         }
         Ok(Some(Rating {
             score: scores.iter().sum::<f32>() / scores.len() as f32,
             samples: scores,
-            method: method_for(book.korean).to_owned(),
+            method: method_for(book.lang).to_owned(),
             rated: crate::history::now(),
         }))
     }
 }
 
 fn prepare_samples(book: &Book, log: &Log) -> Option<Vec<String>> {
-    if book.korean {
+    if book.lang.is_ko() {
         return samples(book);
     }
     let body: Vec<_> = book
@@ -582,7 +581,7 @@ pub struct Job {
     pub id: String,
     pub path: PathBuf,
     pub title: String,
-    pub korean: bool,
+    pub lang: Lang,
 }
 
 /// What became of a job.
@@ -842,7 +841,7 @@ fn run(
                 .load(&job.path, None)
                 .map_err(|e| format!("Cannot read the book: {e}"))
                 .map(|mut book| {
-                    book.korean = job.korean;
+                    book.lang = job.lang;
                     prepare_samples(&book, &log)
                 })
         }))
@@ -858,7 +857,7 @@ fn run(
         let samples = match extracted {
             Ok(Some(s)) => s,
             Ok(None) => {
-                let unit = if job.korean {
+                let unit = if job.lang.is_ko() {
                     "Hangul syllables"
                 } else {
                     "Chinese characters"
@@ -916,7 +915,7 @@ fn run(
                     drop(st);
                     notify();
                 },
-                |srv| srv.rate_for(sample, job.korean),
+                |srv| srv.rate_for(sample, job.lang),
             );
             owns_server.store(false, Ordering::Release);
 
@@ -972,7 +971,7 @@ fn run(
                 let r = Rating {
                     score: scores.iter().sum::<f32>() / scores.len() as f32,
                     samples: scores,
-                    method: method_for(job.korean).to_owned(),
+                    method: method_for(job.lang).to_owned(),
                     rated: crate::history::now(),
                 };
                 log.line(format!(
@@ -1019,7 +1018,8 @@ mod tests {
         Book {
             title: None,
             format: "TXT",
-            korean: false,
+            lang: Lang::Zh,
+
             sections: vec![
                 Section {
                     label: "cover".into(),

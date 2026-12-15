@@ -13,15 +13,19 @@
 //! sections included then, the segmenter used, and the known-word coverage
 //! from the Anki cards and word lists in use at the time.
 //!
-//! Chinese and Korean rows share a file and are kept in language-specific lists.
+//! Rows of every language share a file and are kept in one list per
+//! language ([`Lang`]).
 
+use hanstat_reading_core::lang::{Lang, PerLang};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Layout of the file; a file of a later layout is not overwritten.
-const FORMAT: u32 = 1;
+/// 2: rows may be Japanese. Builds of format 1 dropped Japanese rows when
+/// they read the file, so they must open it read-only.
+const FORMAT: u32 = 2;
 
 mod coverage;
 mod row;
@@ -38,10 +42,8 @@ struct File {
 /// The saved list, newest first.
 #[derive(Default)]
 pub struct History {
-    /// Chinese books, analysed.
-    pub entries: Vec<Entry>,
-    /// Korean books, including older rows awaiting analysis, newest first.
-    pub korean: Vec<Entry>,
+    /// Each language's books, newest first.
+    lists: PerLang<Vec<Entry>>,
     path: PathBuf,
     /// The file is of a later layout, or unreadable: it is left alone.
     read_only: bool,
@@ -59,8 +61,7 @@ impl History {
 
     pub fn load_from(path: PathBuf) -> (History, Option<String>) {
         let mut h = History {
-            entries: Vec::new(),
-            korean: Vec::new(),
+            lists: PerLang::default(),
             path,
             read_only: false,
         };
@@ -68,27 +69,29 @@ impl History {
             Err(_) => None,
             Ok(b) => match serde_json::from_slice::<File>(&b) {
                 Ok(f) if f.format <= FORMAT => {
-                    // Japanese books are no longer read (rows of earlier
-                    // builds); Korean ones are read, not analysed.
-                    let (zh, rest): (Vec<Entry>, Vec<Entry>) = f
-                        .books
-                        .into_iter()
-                        .partition(|e| e.stats.language.is_chinese());
-                    h.entries = zh;
-                    h.korean = rest
-                        .into_iter()
-                        .filter(|e| e.stats.language.is_korean())
-                        .map(|mut e| {
-                            if e.stats.segmenter != crate::segment::SegmenterKind::Kiwi.label() {
-                                e.stats = Stats::korean(&e.stats.format);
-                                e.sections = None;
-                                e.inputs.clear();
+                    for mut e in f.books {
+                        let lang = e.stats.language.lang();
+                        // Korean and Japanese rows of a build that analysed
+                        // them with another analyzer come back uncounted.
+                        let current = match lang {
+                            Lang::Zh => true,
+                            Lang::Ko => {
+                                e.stats.segmenter == crate::segment::SegmenterKind::Kiwi.label()
                             }
-                            e
-                        })
-                        .collect();
-                    h.entries.sort_by_key(|e| std::cmp::Reverse(e.analysed));
-                    h.korean.sort_by_key(|e| std::cmp::Reverse(e.analysed));
+                            Lang::Ja => {
+                                e.stats.segmenter == crate::segment::SegmenterKind::Sudachi.label()
+                            }
+                        };
+                        if !current {
+                            e.stats = Stats::uncounted(lang, &e.stats.format);
+                            e.sections = None;
+                            e.inputs.clear();
+                        }
+                        h.lists[lang].push(e);
+                    }
+                    for list in &mut h.lists.0 {
+                        list.sort_by_key(|e| std::cmp::Reverse(e.analysed));
+                    }
                     None
                 }
                 Ok(f) => {
@@ -133,8 +136,9 @@ impl History {
         for old in self.all().filter(|e| same(e) && e.id != entry.id) {
             self.delete_files(&old.id);
         }
-        self.entries.retain(|e| !same(e));
-        self.korean.retain(|e| !same(e));
+        for list in &mut self.lists.0 {
+            list.retain(|e| !same(e));
+        }
         self.list_for(&entry).insert(0, entry);
         self.save().map(|_| true)
     }
@@ -145,8 +149,8 @@ impl History {
     pub fn refresh(&mut self, mut entry: Entry) -> Result<bool, String> {
         self.keep_own_path(&mut entry);
         let same = |e: &Entry| e.id == entry.id || same_path(&e.path, &entry.path);
-        let korean = entry.stats.language.is_korean();
-        let Some(i) = self.rows(korean).iter().position(same) else {
+        let lang = entry.stats.language.lang();
+        let Some(i) = self.rows(lang).iter().position(same) else {
             if self.all().any(same) {
                 return self.record(entry, false);
             }
@@ -155,7 +159,7 @@ impl History {
         // Other entries of the same file or path (a book changed in place:
         // its old contents) go, with their covers and word data.
         let stale: Vec<String> = self
-            .rows(korean)
+            .rows(lang)
             .iter()
             .filter(|e| same(e) && e.id != entry.id)
             .map(|e| e.id.clone())
@@ -178,40 +182,50 @@ impl History {
         self.save().map(|_| true)
     }
 
-    /// Add Korean book `entry` ([`Stats::korean`]) at the top, replacing
-    /// any row for the same file or path, and save.
-    pub fn record_korean(&mut self, mut entry: Entry) -> Result<(), String> {
+    /// Add book `entry`, not analysed ([`Stats::uncounted`]), at the top of
+    /// its language's list, replacing any row for the same file or path, and save.
+    pub fn record_uncounted(&mut self, mut entry: Entry) -> Result<(), String> {
+        let lang = entry.stats.language.lang();
         let app = self.path.parent().unwrap_or(&self.path);
-        if let Some(e) = self.korean.iter().find(|e| e.id == entry.id)
+        if let Some(e) = self.lists[lang].iter().find(|e| e.id == entry.id)
             && crate::books::is_own_in(app, &e.path)
             && !crate::books::is_own_in(app, &entry.path)
         {
             entry.path = e.path.clone();
         }
-        self.korean
-            .retain(|e| e.id != entry.id && !same_path(&e.path, &entry.path));
-        self.korean.insert(0, entry);
+        self.lists[lang].retain(|e| e.id != entry.id && !same_path(&e.path, &entry.path));
+        self.lists[lang].insert(0, entry);
         self.save()
     }
 
-    /// Book `id`'s row, Chinese or Korean.
+    /// Book `id`'s row, of any language.
     pub fn find(&self, id: &str) -> Option<&Entry> {
-        self.entries.iter().chain(&self.korean).find(|e| e.id == id)
+        self.all().find(|e| e.id == id)
     }
 
-    /// Every row, Chinese then Korean (for what both languages share: the
+    /// Every row, language by language (for what the languages share: the
     /// Library, Home, covers, copies).
     pub fn all(&self) -> impl Iterator<Item = &Entry> {
-        self.entries.iter().chain(&self.korean)
+        self.lists.0.iter().flatten()
     }
 
-    pub fn rows(&self, korean: bool) -> &[Entry] {
-        if korean { &self.korean } else { &self.entries }
+    /// One language's rows, newest first.
+    pub fn rows(&self, lang: Lang) -> &[Entry] {
+        &self.lists[lang]
+    }
+
+    /// The languages that have rows, in [`Lang::ALL`] order.
+    pub fn langs(&self) -> impl Iterator<Item = Lang> + '_ {
+        self.lists
+            .iter()
+            .filter(|(_, l)| !l.is_empty())
+            .map(|(lang, _)| lang)
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
-        self.entries.retain(|e| e.id != id);
-        self.korean.retain(|e| e.id != id);
+        for list in &mut self.lists.0 {
+            list.retain(|e| e.id != id);
+        }
         if !self.read_only {
             self.delete_files(id);
         }
@@ -223,7 +237,7 @@ impl History {
     /// takes the new id, with its cover and word data, until it is analysed
     /// again. `false` if there is no such entry.
     pub fn rekey(&mut self, old: &str, new: &str) -> Result<bool, String> {
-        if old == new || self.read_only || self.entries.iter().any(|e| e.id == new) {
+        if old == new || self.read_only || self.lists[Lang::Zh].iter().any(|e| e.id == new) {
             return Ok(false);
         }
         let moves = [
@@ -231,7 +245,7 @@ impl History {
             (self.large_cover(old), self.large_cover(new)),
             (self.profile(old), self.profile(new)),
         ];
-        let Some(e) = self.entries.iter_mut().find(|e| e.id == old) else {
+        let Some(e) = self.lists[Lang::Zh].iter_mut().find(|e| e.id == old) else {
             return Ok(false);
         };
         e.id = new.to_owned();
@@ -293,14 +307,14 @@ impl History {
         Ok(taken.into_iter().next())
     }
 
-    /// Take a group of books, Chinese or Korean, and save the updated list
+    /// Take a group of books, of any language, and save the updated list
     /// once. Each comes with its place in its own list.
     pub fn take_matching(
         &mut self,
         mut matches: impl FnMut(&Entry) -> bool,
     ) -> Result<Vec<(usize, Entry)>, String> {
         let mut taken = Vec::new();
-        for list in [&mut self.entries, &mut self.korean] {
+        for list in &mut self.lists.0 {
             let mut index = 0;
             list.retain_mut(|e| {
                 let remove = matches(e);
@@ -323,13 +337,9 @@ impl History {
         Ok(taken)
     }
 
-    /// The list a row belongs in: Korean or Chinese.
+    /// The list a row belongs in: its language's.
     fn list_for(&mut self, e: &Entry) -> &mut Vec<Entry> {
-        if e.stats.language.is_korean() {
-            &mut self.korean
-        } else {
-            &mut self.entries
-        }
+        &mut self.lists[e.stats.language.lang()]
     }
 
     /// Put back an entry [`Self::take`] took, unless the book has been
@@ -356,8 +366,9 @@ impl History {
         if !inserted.is_empty()
             && let Err(err) = self.save()
         {
-            self.entries.retain(|e| !inserted.contains(&e.id));
-            self.korean.retain(|e| !inserted.contains(&e.id));
+            for list in &mut self.lists.0 {
+                list.retain(|e| !inserted.contains(&e.id));
+            }
             return Err(err);
         }
         Ok(())
@@ -415,12 +426,7 @@ impl History {
     pub fn relocate(&mut self, moved: &[(String, PathBuf)]) -> Result<(), String> {
         let mut changed = false;
         for (id, path) in moved {
-            if let Some(e) = self
-                .entries
-                .iter_mut()
-                .chain(self.korean.iter_mut())
-                .find(|e| e.id == *id)
-            {
+            if let Some(e) = self.lists.0.iter_mut().flatten().find(|e| e.id == *id) {
                 e.path = path.clone();
                 changed = true;
             }
@@ -603,7 +609,7 @@ mod tests {
 
     fn korean(id: &str, at: u64) -> Entry {
         Entry {
-            stats: Stats::korean("EPUB"),
+            stats: Stats::uncounted(Lang::Ko, "EPUB"),
             ..entry(id, &format!("C:/books/{id}.epub"), 0, at)
         }
     }
@@ -616,25 +622,30 @@ mod tests {
         let (mut h, _) = History::load_from(p.clone());
         h.record(entry("zh", "C:/books/zh.epub", 10, 1), true)
             .unwrap();
-        h.record_korean(korean("k1", 2)).unwrap();
-        h.record_korean(korean("k2", 3)).unwrap();
+        h.record_uncounted(korean("k1", 2)).unwrap();
+        h.record_uncounted(korean("k2", 3)).unwrap();
         // The same book again moves to the top, once.
-        h.record_korean(korean("k1", 4)).unwrap();
-        assert_eq!(h.entries.len(), 1);
-        let ids = |h: &History| h.korean.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        h.record_uncounted(korean("k1", 4)).unwrap();
+        assert_eq!(h.rows(Lang::Zh).len(), 1);
+        let ids = |h: &History| {
+            h.rows(Lang::Ko)
+                .iter()
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids(&h), ["k1", "k2"]);
         assert!(h.find("k2").is_some() && h.find("zh").is_some());
         // Saved together, read back apart.
         let (mut h, w) = History::load_from(p.clone());
         assert!(w.is_none());
-        assert_eq!(h.entries.len(), 1);
+        assert_eq!(h.rows(Lang::Zh).len(), 1);
         assert_eq!(ids(&h), ["k1", "k2"]);
         // Taken out with a Chinese book, and put back in their own lists.
         let taken = h.take_matching(|e| e.id == "k1" || e.id == "zh").unwrap();
-        assert!(h.entries.is_empty());
+        assert!(h.rows(Lang::Zh).is_empty());
         assert_eq!(ids(&h), ["k2"]);
         h.restore_taken(&taken).unwrap();
-        assert_eq!(h.entries.len(), 1);
+        assert_eq!(h.rows(Lang::Zh).len(), 1);
         assert_eq!(ids(&h), ["k1", "k2"]);
         h.remove("k2").unwrap();
         assert_eq!(ids(&h), ["k1"]);
@@ -642,9 +653,10 @@ mod tests {
     }
 
     /// A Korean row of a build that still analysed Korean comes back without
-    /// its counts; a Japanese one is dropped.
+    /// its counts, and so does a Japanese one (no Japanese analysis yet).
+    /// A file of format 1 is read and saved as format 2.
     #[test]
-    fn old_korean_rows_lose_their_counts() {
+    fn old_korean_and_japanese_rows_lose_their_counts() {
         let p = temp().with_file_name("old.json");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let row = |id: &str, lang: &str| {
@@ -653,14 +665,27 @@ mod tests {
             e
         };
         let file = serde_json::json!({
-            "format": FORMAT,
+            "format": 1,
             "books": [row("ko", "Korean"), row("ja", "Japanese"), row("zh", "Chinese")],
         });
         std::fs::write(&p, serde_json::to_vec(&file).unwrap()).unwrap();
-        let (h, _) = History::load_from(p.clone());
-        assert_eq!(h.entries.len(), 1);
-        assert_eq!(h.korean.len(), 1);
-        assert_eq!(h.korean[0].stats, Stats::korean("EPUB"));
+        let (mut h, w) = History::load_from(p.clone());
+        assert!(w.is_none());
+        assert_eq!(h.rows(Lang::Zh).len(), 1);
+        assert_eq!(h.rows(Lang::Ko).len(), 1);
+        assert_eq!(
+            h.rows(Lang::Ko)[0].stats,
+            Stats::uncounted(Lang::Ko, "EPUB")
+        );
+        assert_eq!(
+            h.rows(Lang::Ja)[0].stats,
+            Stats::uncounted(Lang::Ja, "EPUB")
+        );
+        assert_eq!(h.langs().collect::<Vec<_>>(), Lang::ALL);
+        h.remove("zh").unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(saved["format"], FORMAT);
+        assert_eq!(saved["books"].as_array().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
@@ -681,21 +706,24 @@ mod tests {
         e.sections = Some(vec![true, false]);
         assert!(h.refresh(e).unwrap());
         let got: Vec<(&str, u64, u64)> = h
-            .entries
+            .rows(Lang::Zh)
             .iter()
             .map(|e| (e.id.as_str(), e.stats.words_total, e.analysed))
             .collect();
         assert_eq!(got, [("c", 10, 2), ("b", 99, 1), ("a", 10, 0)]);
-        assert_eq!(h.entries[1].sections_for(2), Some(&[true, false][..]));
-        assert_eq!(h.entries[1].sections_for(3), None);
+        assert_eq!(
+            h.rows(Lang::Zh)[1].sections_for(2),
+            Some(&[true, false][..])
+        );
+        assert_eq!(h.rows(Lang::Zh)[1].sections_for(3), None);
         // The file changed in place: the new contents take the old row's place.
         assert!(h.refresh(entry("b2", "C:/books/b.epub", 7, 60)).unwrap());
-        let ids: Vec<&str> = h.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = h.rows(Lang::Zh).iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["c", "b2", "a"]);
         // Removed while it was being analysed: not brought back.
         h.remove("a").unwrap();
         assert!(!h.refresh(entry("a", "C:/books/a.epub", 1, 70)).unwrap());
-        assert_eq!(h.entries.len(), 2);
+        assert_eq!(h.rows(Lang::Zh).len(), 2);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
@@ -703,7 +731,7 @@ mod tests {
     fn replaces_same_file_or_path() {
         let p = temp();
         let (mut h, w) = History::load_from(p.clone());
-        assert!(w.is_none() && h.entries.is_empty());
+        assert!(w.is_none() && h.rows(Lang::Zh).is_empty());
         h.record(entry("a", "C:/books/a.epub", 10, 1), true)
             .unwrap();
         h.record(entry("b", "C:/books/b.epub", 20, 2), true)
@@ -717,7 +745,7 @@ mod tests {
             "C:/books/b.epub"
         };
         h.record(entry("c", b, 21, 4), true).unwrap();
-        let ids: Vec<&str> = h.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = h.rows(Lang::Zh).iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["c", "a"]);
         // Unchanged statistics are not rewritten unless touched.
         assert!(!h.record(entry("a", "D:/a.epub", 11, 9), false).unwrap());
@@ -726,7 +754,7 @@ mod tests {
         let (h2, w) = History::load_from(p.clone());
         assert!(w.is_none());
         let got: Vec<(&str, u64)> = h2
-            .entries
+            .rows(Lang::Zh)
             .iter()
             .map(|e| (e.id.as_str(), e.stats.words_total))
             .collect();
@@ -774,7 +802,12 @@ mod tests {
         let taken = h
             .take_matching(|e| matches!(e.id.as_str(), "a" | "c"))
             .unwrap();
-        let ids = |h: &History| h.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        let ids = |h: &History| {
+            h.rows(Lang::Zh)
+                .iter()
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids(&History::load_from(path.clone()).0), ["b", "d"]);
         h.restore_taken(&taken).unwrap();
         assert_eq!(ids(&History::load_from(path).0), ["a", "b", "c", "d"]);
@@ -792,8 +825,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
+    /// Rows go to their language's list by the name they were saved with.
     #[test]
-    fn korean_and_japanese_rows_are_dropped() {
+    fn rows_keep_their_language() {
         let p = temp().with_file_name("languages.json");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let (mut h, _) = History::load_from(p.clone());
@@ -813,8 +847,10 @@ mod tests {
         std::fs::write(&p, serde_json::to_vec(&json).unwrap()).unwrap();
         let (h, w) = History::load_from(p.clone());
         assert!(w.is_none());
-        let ids: Vec<&str> = h.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["zh"]);
+        for (lang, id) in [(Lang::Zh, "zh"), (Lang::Ko, "ko"), (Lang::Ja, "ja")] {
+            let ids: Vec<&str> = h.rows(lang).iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, [id]);
+        }
         let _ = std::fs::remove_file(&p);
     }
 
@@ -840,7 +876,7 @@ mod tests {
         assert_eq!(h.outside(), [(ib_id.clone(), b.clone())]);
         // A background analysis of the original keeps the copy.
         h.refresh(entry(&ia.id, a.to_str().unwrap(), 5, 9)).unwrap();
-        let e = h.entries.iter().find(|e| e.id == ia.id).unwrap();
+        let e = h.rows(Lang::Zh).iter().find(|e| e.id == ia.id).unwrap();
         assert_eq!((e.path.clone(), e.stats.words_total), (ia.path.clone(), 5));
         // Copied at start: the entry follows.
         let ib = crate::books::import(&books, &b, Some(&ib_id)).unwrap();

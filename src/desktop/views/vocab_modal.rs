@@ -25,8 +25,42 @@ use crate::theme::{YeduTheme, with_alpha};
 use gpui::{Context, CursorStyle, Div, FontWeight, Window, div, prelude::*, px};
 use hanstat::anki;
 use hanstat::known;
-use hanstat::korean;
 use hanstat::reading_stats as rs;
+use hanstat::{japanese, korean};
+use hanstat_reading_core::lang::Lang;
+
+/// The graded words of `lang` (not Chinese, which has several systems):
+/// Korean NIKL levels, JLPT (level 1 = N5).
+fn level_words(lang: Lang) -> Box<dyn Iterator<Item = (u8, &'static str)>> {
+    match lang {
+        Lang::Ko => Box::new(korean::curriculum_words()),
+        Lang::Ja => Box::new(japanese::curriculum_words()),
+        Lang::Zh => Box::new(std::iter::empty()),
+    }
+}
+
+fn level_list(lang: Lang) -> &'static [u8] {
+    match lang {
+        Lang::Ko => &korean::LEVELS,
+        Lang::Ja => &japanese::LEVELS,
+        Lang::Zh => &[],
+    }
+}
+
+/// How many words `lang`'s list has at `level`.
+fn level_count(lang: Lang, level: u8) -> usize {
+    match lang {
+        Lang::Ja => japanese::level_word_count(level),
+        _ => level_words(lang).filter(|(l, _)| *l == level).count(),
+    }
+}
+
+fn level_chip(lang: Lang, level: u8) -> String {
+    match lang {
+        Lang::Ja => format!("JLPT {}", japanese::level_name(level)),
+        _ => format!("NIKL Level {level}"),
+    }
+}
 
 pub fn render_vocab_modal(
     app: &YeduApp,
@@ -34,7 +68,7 @@ pub fn render_vocab_modal(
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let ko = app.vocab_korean;
+    let lang = app.vocab_lang;
     let pages: &[(VocabPage, &'static str)] = &[
         (VocabPage::Overview, "Known words"),
         (VocabPage::Anki, "Anki"),
@@ -73,28 +107,28 @@ pub fn render_vocab_modal(
                 .child(kicker("VOCABULARY", th.muted)),
         )
         .child(
-            div().pb(px(10.0)).child(
-                segmented_track(th)
-                    .w_full()
-                    .child(
-                        segmented_item("voc-lang-zh", "中文", !ko, th)
+            div()
+                .pb(px(10.0))
+                .child(
+                    segmented_track(th)
+                        .w_full()
+                        .children(Lang::ALL.iter().map(|&l| {
+                            segmented_item(
+                                gpui::SharedString::from(format!("voc-lang-{}", l.tag())),
+                                l.spec().native,
+                                l == lang,
+                                th,
+                            )
                             .flex_1()
                             .justify_center()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.vocab_korean = false;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        segmented_item("voc-lang-ko", "한국어", ko, th)
-                            .flex_1()
-                            .justify_center()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.vocab_korean = true;
-                                cx.notify();
-                            })),
-                    ),
-            ),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.vocab_lang = l;
+                                    cx.notify();
+                                },
+                            ))
+                        })),
+                ),
         );
 
     for &(page, label) in pages {
@@ -140,14 +174,14 @@ pub fn render_vocab_modal(
     }
 
     let content: Div = match app.vocab_page {
-        VocabPage::Overview => render_overview(app, ko, th, cx),
+        VocabPage::Overview => render_overview(app, lang, th, cx),
         VocabPage::Anki => render_anki(app, th, window, cx),
-        VocabPage::Levels => render_levels(app, ko, th, cx),
-        VocabPage::Lists => render_lists(app, ko, th, cx),
-        VocabPage::Manual => render_manual(app, ko, th, window, cx),
-        VocabPage::Learned => render_learned(app, ko, th, cx),
-        VocabPage::LookedUp => render_looked_up(app, ko, th, cx),
-        VocabPage::Names => render_names(app, ko, th, window, cx),
+        VocabPage::Levels => render_levels(app, lang, th, cx),
+        VocabPage::Lists => render_lists(app, lang, th, cx),
+        VocabPage::Manual => render_manual(app, lang, th, window, cx),
+        VocabPage::Learned => render_learned(app, lang, th, cx),
+        VocabPage::LookedUp => render_looked_up(app, lang, th, cx),
+        VocabPage::Names => render_names(app, lang, th, window, cx),
         VocabPage::Matching => render_matching(app, th, cx),
     };
 
@@ -195,9 +229,17 @@ pub fn render_vocab_modal(
                                         .child(page_title),
                                 )
                                 .child(pill_badge(
-                                    if ko { "Korean" } else { "Chinese" },
-                                    if ko { th.teal } else { th.mauve },
-                                    if ko { th.teal_ink } else { th.mauve_ink },
+                                    lang.name(),
+                                    match lang {
+                                        Lang::Zh => th.mauve,
+                                        Lang::Ko => th.teal,
+                                        Lang::Ja => th.peach,
+                                    },
+                                    match lang {
+                                        Lang::Zh => th.mauve_ink,
+                                        Lang::Ko => th.teal_ink,
+                                        Lang::Ja => th.peach_ink,
+                                    },
                                     th.dark,
                                 )),
                         )
@@ -233,26 +275,33 @@ pub fn render_vocab_modal(
         )
 }
 
-fn render_overview(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let ko = !lang.is_zh();
     let (level_words, list_words, marked_words, read_books): (
         usize,
         usize,
         usize,
         Vec<&known::ReadBook>,
     ) = if ko {
-        let lvl = korean::curriculum_words()
-            .filter(|(l, _)| app.store.known.korean.levels.contains(l))
+        let lvl = level_words(lang)
+            .filter(|(l, _)| app.store.known.lang_words_or_empty(lang).levels.contains(l))
             .count();
         let lst: usize = app
             .store
             .known
-            .korean
+            .lang_words_or_empty(lang)
             .lists
             .iter()
             .map(|l| l.words.len())
             .sum();
-        let mrk = app.store.known.korean.marked.len();
-        let rbs = app.store.known.read.iter().filter(|r| r.korean).collect();
+        let mrk = app.store.known.lang_words_or_empty(lang).marked.len();
+        let rbs = app
+            .store
+            .known
+            .read
+            .iter()
+            .filter(|r| r.lang() == lang)
+            .collect();
         (lvl, lst, mrk, rbs)
     } else {
         let mut lvl = 0usize;
@@ -270,7 +319,13 @@ fn render_overview(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yed
         }
         let lst: usize = app.store.known.lists.iter().map(|l| l.words.len()).sum();
         let mrk = app.store.known.marked.len();
-        let rbs = app.store.known.read.iter().filter(|r| !r.korean).collect();
+        let rbs = app
+            .store
+            .known
+            .read
+            .iter()
+            .filter(|r| r.lang().is_zh())
+            .collect();
         (lvl, lst, mrk, rbs)
     };
     let read_words: usize = read_books.iter().map(|r| r.words.len()).sum();
@@ -908,18 +963,22 @@ fn render_anki(app: &YeduApp, th: &YeduTheme, window: &Window, cx: &mut Context<
     root
 }
 
-fn render_levels(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let ko = !lang.is_zh();
     if ko {
         let mut chips = div().flex().flex_wrap().gap(px(8.0));
-        for &lvl in &korean::LEVELS {
-            let on = app.store.known.korean.levels.contains(&lvl);
-            let count = korean::curriculum_words()
-                .filter(|(l, _)| *l == lvl)
-                .count();
+        for &lvl in level_list(lang) {
+            let on = app
+                .store
+                .known
+                .lang_words_or_empty(lang)
+                .levels
+                .contains(&lvl);
+            let count = level_count(lang, lvl);
             chips = chips.child(
                 button(
                     ("ko-lvl", lvl as usize),
-                    format!("NIKL Level {lvl} ({})", fmt_int(count as u64)),
+                    format!("{} ({})", level_chip(lang, lvl), fmt_int(count as u64)),
                     None,
                     if on {
                         ButtonVariant::Primary
@@ -932,7 +991,12 @@ fn render_levels(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduA
                 .h(th.sz(30.0))
                 .px(px(12.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let v = &mut this.store.known.korean.levels;
+                    let v = &mut this
+                        .store
+                        .known
+                        .lang_words_mut(lang)
+                        .expect("not Chinese")
+                        .levels;
                     if let Some(pos) = v.iter().position(|&x| x == lvl) {
                         v.remove(pos);
                     } else {
@@ -945,11 +1009,15 @@ fn render_levels(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduA
             );
         }
         let mut quick = div().flex().flex_wrap().gap(px(6.0));
-        for &up_to in &korean::LEVELS {
+        for &up_to in level_list(lang) {
             quick = quick.child(
                 button(
                     ("ko-upto", up_to as usize),
-                    format!("Up to {up_to}"),
+                    if lang.is_ja() {
+                        format!("Up to {}", japanese::level_name(up_to))
+                    } else {
+                        format!("Up to {up_to}")
+                    },
                     None,
                     ButtonVariant::Ghost,
                     false,
@@ -959,7 +1027,11 @@ fn render_levels(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduA
                 .px(px(8.0))
                 .text_size(th.sz(11.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.known.korean.levels = (1..=up_to).collect();
+                    this.store
+                        .known
+                        .lang_words_mut(lang)
+                        .expect("not Chinese")
+                        .levels = (1..=up_to).collect();
                     let _ = this.store.known.save();
                     this.trigger_library_recompute(cx);
                 })),
@@ -971,7 +1043,14 @@ fn render_levels(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduA
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(kicker("KOREAN NIKL CURRICULUM LEVELS 1–6", th.subtext1))
+                .child(kicker(
+                    if lang.is_ja() {
+                        "JLPT N5–N1 (UNOFFICIAL LISTS, JONATHAN WALLER)"
+                    } else {
+                        "KOREAN NIKL CURRICULUM LEVELS 1–6"
+                    },
+                    th.subtext1,
+                ))
                 .child(chips)
                 .child(quick),
         );
@@ -1191,9 +1270,10 @@ fn render_levels(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduA
         )
 }
 
-fn render_lists(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let ko = !lang.is_zh();
     let lists = if ko {
-        &app.store.known.korean.lists
+        &app.store.known.lang_words_or_empty(lang).lists
     } else {
         &app.store.known.lists
     };
@@ -1275,7 +1355,12 @@ fn render_lists(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduAp
                         .text_size(th.sz(11.5))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if ko {
-                                this.store.known.korean.lists.retain(|l| l.path != path_rm);
+                                this.store
+                                    .known
+                                    .lang_words_mut(lang)
+                                    .expect("not Chinese")
+                                    .lists
+                                    .retain(|l| l.path != path_rm);
                             } else {
                                 this.store.known.lists.retain(|l| l.path != path_rm);
                             }
@@ -1292,18 +1377,19 @@ fn render_lists(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduAp
 
 fn render_manual(
     app: &YeduApp,
-    ko: bool,
+    lang: Lang,
     th: &YeduTheme,
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
+    let ko = !lang.is_zh();
     let marked: Vec<String> = if ko {
-        app.store.known.korean.marked.clone()
+        app.store.known.lang_words_or_empty(lang).marked.clone()
     } else {
         app.store.known.marked.clone()
     };
     let unknown: Vec<String> = if ko {
-        app.store.known.korean.unknown.clone()
+        app.store.known.lang_words_or_empty(lang).unknown.clone()
     } else {
         app.store.known.unknown.clone()
     };
@@ -1366,7 +1452,8 @@ fn render_manual(
                                                     if ko {
                                                         this.store
                                                             .known
-                                                            .korean
+                                                            .lang_words_mut(lang)
+                                                            .expect("not Chinese")
                                                             .marked
                                                             .retain(|x| x != &w_del);
                                                     } else {
@@ -1418,7 +1505,12 @@ fn render_manual(
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if ko {
-                                    this.store.known.korean.marked.retain(|x| x != &w_del);
+                                    this.store
+                                        .known
+                                        .lang_words_mut(lang)
+                                        .expect("not Chinese")
+                                        .marked
+                                        .retain(|x| x != &w_del);
                                 } else {
                                     this.store.known.marked.retain(|x| x != &w_del);
                                 }
@@ -1482,7 +1574,8 @@ fn render_manual(
                                                     if ko {
                                                         this.store
                                                             .known
-                                                            .korean
+                                                            .lang_words_mut(lang)
+                                                            .expect("not Chinese")
                                                             .unknown
                                                             .retain(|x| x != &w_del);
                                                     } else {
@@ -1534,7 +1627,12 @@ fn render_manual(
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if ko {
-                                    this.store.known.korean.unknown.retain(|x| x != &w_del);
+                                    this.store
+                                        .known
+                                        .lang_words_mut(lang)
+                                        .expect("not Chinese")
+                                        .unknown
+                                        .retain(|x| x != &w_del);
                                 } else {
                                     this.store.known.unknown.retain(|x| x != &w_del);
                                 }
@@ -1583,7 +1681,9 @@ fn render_manual(
                                     .text_size(th.sz(11.5))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            this.export_manually_marked_dialog(ko, false, true, cx);
+                                            this.export_manually_marked_dialog(
+                                                lang, false, true, cx,
+                                            );
                                         },
                                     )),
                                 )
@@ -1602,7 +1702,7 @@ fn render_manual(
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             this.export_manually_marked_dialog(
-                                                ko, false, false, cx,
+                                                lang, false, false, cx,
                                             );
                                         },
                                     )),
@@ -1622,7 +1722,12 @@ fn render_manual(
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             if ko {
-                                                this.store.known.korean.marked.clear();
+                                                this.store
+                                                    .known
+                                                    .lang_words_mut(lang)
+                                                    .expect("not Chinese")
+                                                    .marked
+                                                    .clear();
                                             } else {
                                                 this.store.known.marked.clear();
                                             }
@@ -1664,7 +1769,7 @@ fn render_manual(
                             let text = this.add_word_input.read(cx).value.trim().to_owned();
                             if !text.is_empty() {
                                 if ko {
-                                    this.store.known.mark_korean(&text, true);
+                                    this.store.known.mark_lang(lang, &text, true);
                                 } else {
                                     this.store.known.marked.retain(|w| w != &text);
                                     this.store.known.marked.push(text.clone());
@@ -1716,7 +1821,9 @@ fn render_manual(
                                     .text_size(th.sz(11.5))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            this.export_manually_marked_dialog(ko, true, true, cx);
+                                            this.export_manually_marked_dialog(
+                                                lang, true, true, cx,
+                                            );
                                         },
                                     )),
                                 )
@@ -1734,7 +1841,9 @@ fn render_manual(
                                     .text_size(th.sz(11.5))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            this.export_manually_marked_dialog(ko, true, false, cx);
+                                            this.export_manually_marked_dialog(
+                                                lang, true, false, cx,
+                                            );
                                         },
                                     )),
                                 ),
@@ -1746,16 +1855,17 @@ fn render_manual(
     col
 }
 
-fn render_learned(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_learned(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let ko = !lang.is_zh();
     let books: Vec<&known::ReadBook> = app
         .store
         .known
         .read
         .iter()
-        .filter(|r| r.korean == ko)
+        .filter(|r| r.lang() == lang)
         .collect();
     let taken_back = if ko {
-        &app.store.known.korean.taken_back
+        &app.store.known.lang_words_or_empty(lang).taken_back
     } else {
         &app.store.known.taken_back
     };
@@ -1866,7 +1976,12 @@ fn render_learned(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yedu
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let target = if ko {
-                                    &mut this.store.known.korean.taken_back
+                                    &mut this
+                                        .store
+                                        .known
+                                        .lang_words_mut(lang)
+                                        .expect("not Chinese")
+                                        .taken_back
                                 } else {
                                     &mut this.store.known.taken_back
                                 };
@@ -1920,7 +2035,12 @@ fn render_learned(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yedu
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if ko {
-                                    this.store.known.korean.taken_back.retain(|x| x != &w_res);
+                                    this.store
+                                        .known
+                                        .lang_words_mut(lang)
+                                        .expect("not Chinese")
+                                        .taken_back
+                                        .retain(|x| x != &w_res);
                                 } else {
                                     this.store.known.taken_back.retain(|x| x != &w_res);
                                 }
@@ -1951,15 +2071,16 @@ fn render_learned(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Yedu
     root
 }
 
-fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let mut lookups = rs::lookups(ko);
+fn render_looked_up(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let ko = !lang.is_zh();
+    let mut lookups = rs::lookups(lang);
     lookups.sort_by_key(|l| std::cmp::Reverse(l.count));
     let min_c = app.lookup_min_count;
     let hide_known = app.lookup_hide_known;
     let marked_set: std::collections::HashSet<&str> = if ko {
         app.store
             .known
-            .korean
+            .lang_words_or_empty(lang)
             .marked
             .iter()
             .map(String::as_str)
@@ -1971,7 +2092,7 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
         l.count >= min_c
             && (!hide_known
                 || (!marked_set.contains(l.word.as_str())
-                    && app.word_known_state(&l.word, ko) == crate::app::WordKnownState::Unknown))
+                    && app.word_known_state(&l.word, lang) == crate::app::WordKnownState::Unknown))
     });
 
     let mut c = card(th).p(px(18.0)).flex().flex_col().gap(px(10.0)).child(
@@ -2151,7 +2272,7 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
                                                             if ko {
                                                                 this.store
                                                                     .known
-                                                                    .mark_korean(&w_mark, true);
+                                                                    .mark_lang(lang, &w_mark, true);
                                                                 let _ = this.store.known.save();
                                                                 this.trigger_library_recompute(cx);
                                                                 this.push_toast(
@@ -2162,7 +2283,9 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
                                                                 );
                                                             } else {
                                                                 this.mark_word_known_for(
-                                                                    &w_mark, false, cx,
+                                                                    &w_mark,
+                                                                    Lang::Zh,
+                                                                    cx,
                                                                 );
                                                             }
                                                         });
@@ -2183,7 +2306,7 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
                                                 .text_size(th_c.sz(11.5))
                                                 .on_click(move |_, _, cx| {
                                                     ent_forget.update(cx, |this, cx| {
-                                                        rs::forget_lookup(&w_forget, ko);
+                                                        rs::forget_lookup(&w_forget, lang);
                                                         let _ = rs::save();
                                                         this.push_toast(
                                                             format!("Forgot lookup “{w_forget}”"),
@@ -2210,13 +2333,14 @@ fn render_looked_up(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<Ye
 
 fn render_names(
     app: &YeduApp,
-    ko: bool,
+    lang: Lang,
     th: &YeduTheme,
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
+    let ko = !lang.is_zh();
     let names: Vec<String> = if ko {
-        app.store.known.korean.names.clone()
+        app.store.known.lang_words_or_empty(lang).names.clone()
     } else {
         cached_user_dict_words()
     };
@@ -2275,7 +2399,8 @@ fn render_names(
                                                 if ko {
                                                     this.store
                                                         .known
-                                                        .korean
+                                                        .lang_words_mut(lang)
+                                                        .expect("not Chinese")
                                                         .names
                                                         .retain(|x| x != &w_del);
                                                     let _ = this.store.known.save();
@@ -2329,7 +2454,12 @@ fn render_names(
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if ko {
-                                    this.store.known.korean.names.retain(|x| x != &w_del);
+                                    this.store
+                                        .known
+                                        .lang_words_mut(lang)
+                                        .expect("not Chinese")
+                                        .names
+                                        .retain(|x| x != &w_del);
                                     let _ = this.store.known.save();
                                 } else {
                                     let (mut cur, _) = hanstat::load_user_dict();
@@ -2397,7 +2527,12 @@ fn render_names(
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if ko {
-                                            this.store.known.korean.names.clear();
+                                            this.store
+                                                .known
+                                                .lang_words_mut(lang)
+                                                .expect("not Chinese")
+                                                .names
+                                                .clear();
                                             let _ = this.store.known.save();
                                         } else {
                                             let _ = hanstat::save_user_dict(&[]);
@@ -2436,8 +2571,20 @@ fn render_names(
                         let text = this.add_word_input.read(cx).value.trim().to_owned();
                         if !text.is_empty() {
                             if ko {
-                                if !this.store.known.korean.names.contains(&text) {
-                                    this.store.known.korean.names.push(text.clone());
+                                if !this
+                                    .store
+                                    .known
+                                    .lang_words_mut(lang)
+                                    .expect("not Chinese")
+                                    .names
+                                    .contains(&text)
+                                {
+                                    this.store
+                                        .known
+                                        .lang_words_mut(lang)
+                                        .expect("not Chinese")
+                                        .names
+                                        .push(text.clone());
                                     let _ = this.store.known.save();
                                 }
                             } else {

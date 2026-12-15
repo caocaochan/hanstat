@@ -65,7 +65,7 @@ impl Activity {
                 summary.books.push((
                     m.id.clone(),
                     rs::BookRow {
-                        korean: m.korean,
+                        lang: hanstat_reading_core::lang::Lang::from_korean(m.korean),
                         ..Default::default()
                     },
                 ));

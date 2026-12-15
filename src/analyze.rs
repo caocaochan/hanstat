@@ -9,6 +9,7 @@ use crate::chars::{self, NormStats};
 use crate::extract::{Book, SectionKind};
 use crate::script::{self, Variant};
 use crate::segment::{self, SegmenterKind};
+use hanstat_reading_core::lang::Lang;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -155,8 +156,10 @@ fn analyze_book_impl(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Prepared, String> {
     let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
-    let korean = book.korean || kind.is_korean();
-    let variant = if korean {
+    let korean = book.lang.is_ko() || kind.is_korean();
+    let japanese = !korean && (book.lang.is_ja() || kind == SegmenterKind::Sudachi);
+
+    let variant = if korean || japanese {
         Variant::Unknown
     } else {
         variant.unwrap_or_else(|| {
@@ -164,7 +167,7 @@ fn analyze_book_impl(
             script::classify(tr, si)
         })
     };
-    let llm_review = options.llm_review && !korean;
+    let llm_review = options.llm_review && !korean && !japanese;
     let words = normalize_words(user_words);
     let known = normalize_words(known_words);
     let resolved = kind.for_book(book, variant);
@@ -222,6 +225,21 @@ fn analyze_book_impl(
         let stats = hanstat_analysis::korean::analyze_korean(
             book,
             &|text| analyzer.analyze(text),
+            &|done, _| progress(done, total),
+            &cancelled,
+        )?
+        .ok_or_else(|| CANCELLED.to_owned())?;
+        if let (Some(cache), Some(key)) = (cache, &base_key) {
+            let _ = cache.put(key, &stats, &[], None);
+        }
+        return Ok(prepared(stats, Vec::new(), false, None));
+    }
+    if japanese {
+        let analyzer = crate::japanese::shared(&words)?;
+        let stats = hanstat_analysis::japanese::analyze_japanese(
+            book,
+            &analyzer,
+            None,
             &|done, _| progress(done, total),
             &cancelled,
         )?
@@ -481,7 +499,9 @@ fn folded_freq(han: &HashMap<char, u32>) -> Vec<(char, u32)> {
 /// words and the Library do. Words are counted as written either way.
 pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool) -> Report {
     let korean = prep.segmenter_kind.is_korean();
-    let fold = fold && !korean;
+    let lang = prep.segmenter_kind.lang();
+    // Only Chinese folds traditional and simplified forms together.
+    let fold = fold && lang.is_zh();
     let mut total = SectionStats::default();
     let mut seen_c: std::collections::HashSet<char> = Default::default();
     let mut seen_w: std::collections::HashSet<&str> = Default::default();
@@ -538,12 +558,10 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
         wl[l.clamp(1, 5) - 1] += *n as u64;
         let count = w
             .chars()
-            .filter(|&c| {
-                if korean {
-                    crate::korean::is_syllable(c)
-                } else {
-                    chars::is_han(c)
-                }
+            .filter(|&c| match lang {
+                Lang::Ko => crate::korean::is_syllable(c),
+                Lang::Ja => crate::japanese::is_counted_char(c),
+                Lang::Zh => chars::is_han(c),
             })
             .count();
         han_in_words += count as u64 * *n as u64;
@@ -580,7 +598,7 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
         title: book.title.clone(),
         format: book.format,
         segmenter: prep.segmenter_kind,
-        language: if korean { "Korean" } else { "Chinese" },
+        language: lang.name(),
         hangul_syllables: korean.then_some(han_total),
         hanja: korean.then_some(total.hanja),
         eojeol: korean.then_some(total.eojeol),

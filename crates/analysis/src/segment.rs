@@ -57,7 +57,8 @@ pub fn load_ltp_file(path: &Path) -> Result<&'static ltp::CWSModel, String> {
 
 /// Whether a concrete segmenter folds text in `variant` to Simplified.
 fn folds_t2s(kind: SegmenterKind, variant: Variant) -> bool {
-    kind != SegmenterKind::Kiwi && matches!(variant, Variant::Traditional | Variant::Mixed)
+    !matches!(kind, SegmenterKind::Kiwi | SegmenterKind::Sudachi)
+        && matches!(variant, Variant::Traditional | Variant::Mixed)
 }
 
 /// Human-readable description of the script folding `kind` does for text in
@@ -76,6 +77,8 @@ pub enum SegmenterKind {
     Ltp,
     Jieba,
     Kiwi,
+    /// Japanese: Sudachi with SudachiDict core ([`crate::japanese`]).
+    Sudachi,
 }
 
 impl SegmenterKind {
@@ -87,6 +90,7 @@ impl SegmenterKind {
             Self::Ltp => "LTP perceptron",
             Self::Jieba => "jieba",
             Self::Kiwi => "Kiwi CoNg",
+            Self::Sudachi => "Sudachi",
         }
     }
     pub fn description(self) -> &'static str {
@@ -101,6 +105,9 @@ impl SegmenterKind {
                 "jieba dictionary segmentation (HMM off). Fastest, least accurate (SIGHAN F1 81–84); merges many compounds."
             }
             Self::Kiwi => "Korean morphology and dictionary forms with Kiwi 0.24.1 CoNg.",
+            Self::Sudachi => {
+                "Japanese morphology with Sudachi 0.7.0 and SudachiDict core: dictionary-sized words, normalized spellings."
+            }
         }
     }
     /// The concrete model `Auto` stands for. (The script no longer matters:
@@ -113,15 +120,25 @@ impl SegmenterKind {
     }
 
     pub fn for_book(self, book: &hanstat_reading_core::extract::Book, variant: Variant) -> Self {
-        if book.korean {
-            Self::Kiwi
-        } else {
-            self.resolve(variant)
+        match book.lang {
+            hanstat_reading_core::lang::Lang::Ko => Self::Kiwi,
+            hanstat_reading_core::lang::Lang::Ja => Self::Sudachi,
+            hanstat_reading_core::lang::Lang::Zh => self.resolve(variant),
         }
     }
 
     pub fn is_korean(self) -> bool {
         self == Self::Kiwi
+    }
+
+    /// The language this segmenter analyses.
+    pub fn lang(self) -> hanstat_reading_core::lang::Lang {
+        use hanstat_reading_core::lang::Lang;
+        match self {
+            Self::Kiwi => Lang::Ko,
+            Self::Sudachi => Lang::Ja,
+            Self::Auto | Self::Ltp | Self::Jieba => Lang::Zh,
+        }
     }
 }
 
@@ -157,6 +174,9 @@ impl Segmenter {
             }
             SegmenterKind::Jieba => Backend::Jieba(crate::lexicon::jieba()),
             SegmenterKind::Kiwi => return Err("Korean requires the morphology analyzer".into()),
+            SegmenterKind::Sudachi => {
+                return Err("Japanese requires the morphology analyzer".into());
+            }
         };
         let words: Vec<&str> = user_words
             .iter()

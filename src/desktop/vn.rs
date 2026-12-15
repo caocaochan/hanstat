@@ -7,6 +7,7 @@
 
 use crate::reader_state::count_counted_chars;
 use crate::store::{ChapterBlock, ChapterView};
+use hanstat_reading_core::lang::Lang;
 use serde::{Deserialize, Serialize};
 
 /// Maximum length of a single quote-grouped dialogue slide before allowing a
@@ -441,7 +442,7 @@ fn slice_range<'a>(s: &'a str, chars: &[(usize, char)], a: usize, b: usize) -> &
 }
 
 /// Build the full slide sequence for `chapter` under `settings`.
-pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSettings) -> Vec<VnSlide> {
+pub fn build_vn_slides(chapter: &ChapterView, lang: Lang, settings: &VnSettings) -> Vec<VnSlide> {
     let mut slides: Vec<VnSlide> = Vec::new();
     let mut chars_acc = 0u64;
     let mut pending_scene_break = false;
@@ -464,7 +465,7 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
             let count = if uncounted {
                 0
             } else {
-                count_counted_chars(&text, korean)
+                count_counted_chars(&text, lang)
             };
             slides.push(VnSlide {
                 kind: VnSlideKind::Text {
@@ -510,7 +511,7 @@ pub fn build_vn_slides(chapter: &ChapterView, korean: bool, settings: &VnSetting
                     let c = if *uncounted {
                         0
                     } else {
-                        count_counted_chars(trimmed, korean)
+                        count_counted_chars(trimmed, lang)
                     };
                     slides.push(VnSlide {
                         kind: VnSlideKind::Text {
@@ -673,6 +674,9 @@ mod tests {
             spine_href: None,
             label: "第一章".to_owned(),
             page_header: None,
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: false,
             paragraphs,
             blocks,
             char_count: 100,
@@ -693,7 +697,7 @@ mod tests {
                 spoiler: false,
             }],
         );
-        let slides = build_vn_slides(&ch, false, &VnSettings::default());
+        let slides = build_vn_slides(&ch, Lang::Zh, &VnSettings::default());
         assert_eq!(slides.len(), 3);
         assert_eq!(slides[0].text(), Some("天黑了。"));
         assert_eq!(slides[1].text(), Some("他轻声说：“别怕！我会一直在。”"));
@@ -722,7 +726,7 @@ mod tests {
                 },
             ],
         );
-        let slides = build_vn_slides(&ch, false, &VnSettings::default());
+        let slides = build_vn_slides(&ch, Lang::Zh, &VnSettings::default());
         assert_eq!(slides.len(), 2);
         assert!(matches!(slides[0].kind, VnSlideKind::Image { .. }));
         assert!(slides[1].scene_break);
@@ -746,7 +750,7 @@ mod tests {
             keep_dialogue: true,
             ..VnSettings::default()
         };
-        let slides = build_vn_slides(&ch, false, &set);
+        let slides = build_vn_slides(&ch, Lang::Zh, &set);
         assert_eq!(slides.len(), 2);
         assert_eq!(slides[0].text(), Some("第一句。第二句。"));
         assert_eq!(slides[1].text(), Some("“对话一。对话二。”第三句。"));
@@ -770,7 +774,7 @@ mod tests {
         ] {
             let slides = build_vn_slides(
                 &ch,
-                false,
+                Lang::Zh,
                 &VnSettings {
                     grouping,
                     ..Default::default()

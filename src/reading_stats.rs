@@ -11,6 +11,7 @@
 //! the local offset comes from the OS, through functions declared here, so
 //! no dependency (and no feature of one) is added.
 
+use hanstat_reading_core::lang::{Lang, PerLang};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -170,9 +171,14 @@ pub struct Session {
 #[serde(default)]
 pub struct BookStats {
     pub title: String,
-    /// A Korean book: its characters are Hangul syllables, and its reading
-    /// is kept out of the Chinese figures (time, characters, speed, goals).
-    pub korean: bool,
+    /// The book's language: what its characters are (Hangul syllables in
+    /// a Korean book), and whose figures its reading counts in (time,
+    /// characters, speed, goals). Older files have `korean`.
+    #[serde(
+        alias = "korean",
+        deserialize_with = "hanstat_reading_core::lang::de_lang_or_korean"
+    )]
+    pub lang: Lang,
     /// The book's Chinese characters (Hangul syllables in a Korean book),
     /// as the reader counts them.
     pub han_total: u64,
@@ -316,13 +322,13 @@ impl ReadingStats {
 
     /// Every Chinese book's days added up.
     pub fn days(&self) -> BTreeMap<i32, Day> {
-        self.days_of(false)
+        self.days_of(Lang::Zh)
     }
 
-    /// Every Chinese (`korean`: Korean) book's days added up.
-    pub fn days_of(&self, korean: bool) -> BTreeMap<i32, Day> {
+    /// Every `lang` book's days added up.
+    pub fn days_of(&self, lang: Lang) -> BTreeMap<i32, Day> {
         let mut out: BTreeMap<i32, Day> = BTreeMap::new();
-        for b in self.books.values().filter(|b| b.korean == korean) {
+        for b in self.books.values().filter(|b| b.lang == lang) {
             for (d, v) in &b.days {
                 out.entry(*d).or_default().add(v);
             }
@@ -334,14 +340,14 @@ impl ReadingStats {
     /// to `today` (read aloud included only with
     /// [`TrackerSettings::speed_audio`]), once there is enough reading.
     pub fn measured_speed(&self, today: i32) -> Option<f64> {
-        self.measured_speed_of(today, false)
+        self.measured_speed_of(today, Lang::Zh)
     }
 
-    /// [`ReadingStats::measured_speed`] of Chinese (`korean`: Korean,
-    /// syllables a minute) books.
-    pub fn measured_speed_of(&self, today: i32, korean: bool) -> Option<f64> {
+    /// [`ReadingStats::measured_speed`] of `lang` books, in its count unit
+    /// a minute (syllables for Korean).
+    pub fn measured_speed_of(&self, today: i32, lang: Lang) -> Option<f64> {
         let (mut chars, mut secs) = (0u64, 0.0);
-        for b in self.books.values().filter(|b| b.korean == korean) {
+        for b in self.books.values().filter(|b| b.lang == lang) {
             for (_, d) in b.days.range(today - SPEED_DAYS + 1..=today) {
                 let (c, t) = d.speed_parts(self.settings.speed_audio);
                 chars += c;
@@ -408,8 +414,9 @@ pub fn streaks(
 }
 
 /// What Library Stats and the stats panel show, made once per [`revision`].
-/// Its figures are Chinese books' ([`Summary::korean`] has Korean ones),
-/// except the reading streak, which counts days either was read.
+/// Its figures are one language's: Chinese, unless [`ReadingStats::summary_for`]
+/// is asked for another ([`Summary::langs`] has the others), except the
+/// reading streak, which counts days any was read.
 #[derive(Clone, Debug, Default)]
 pub struct Summary {
     pub today: i32,
@@ -432,10 +439,11 @@ pub struct Summary {
     /// Read aloud counts toward speed ([`TrackerSettings::speed_audio`]).
     pub speed_audio: bool,
     pub speed: Option<f64>,
-    /// Per book, Chinese and Korean: id, stats without the session lists.
+    /// Per book, of every language asked for: id, stats without the session lists.
     pub books: Vec<(String, BookRow)>,
-    /// Korean books' reading, never added into the Chinese figures.
-    pub korean: LanguageSummary,
+    /// The other languages' reading, never added into the main figures
+    /// (empty when a single language was asked for, and for the main one).
+    pub langs: PerLang<LanguageSummary>,
 }
 
 /// One language's reading: its days, totals, speed and books finished.
@@ -465,7 +473,7 @@ impl Summary {
 #[derive(Clone, Debug, Default)]
 pub struct BookRow {
     pub title: String,
-    pub korean: bool,
+    pub lang: Lang,
     pub totals: Day,
     pub first_read: Option<u64>,
     pub finished: Option<u64>,
@@ -479,30 +487,41 @@ impl ReadingStats {
         self.summary_for(today, None)
     }
 
-    pub fn summary_for(&self, today: i32, language: Option<bool>) -> Summary {
-        let korean = language.unwrap_or(false);
-        let days = if korean {
-            self.days_of(true)
-        } else {
-            self.days()
-        };
+    /// Chinese figures and every other language's apart (`language`
+    /// `None`), or one language's alone.
+    pub fn summary_for(&self, today: i32, language: Option<Lang>) -> Summary {
+        let main = language.unwrap_or(Lang::Zh);
+        let days = self.days_of(main);
         let mut totals = Day::default();
         for d in days.values() {
             totals.add(d);
         }
-        let ko_days = if language.is_none() {
-            self.days_of(true)
-        } else {
-            BTreeMap::new()
-        };
-        let mut ko_totals = Day::default();
-        for d in ko_days.values() {
-            ko_totals.add(d);
+        let mut langs: PerLang<LanguageSummary> = PerLang::default();
+        if language.is_none() {
+            for lang in Lang::ALL.into_iter().filter(|&l| l != main) {
+                let days = self.days_of(lang);
+                let mut totals = Day::default();
+                for d in days.values() {
+                    totals.add(d);
+                }
+                langs[lang] = LanguageSummary {
+                    days,
+                    totals,
+                    speed: self.measured_speed_of(today, lang),
+                    books_finished: self
+                        .books
+                        .values()
+                        .filter(|b| b.lang == lang && b.finished.is_some())
+                        .count(),
+                };
+            }
         }
-        // The streak counts a day read in either language.
-        let mut both = days.clone();
-        for (k, v) in &ko_days {
-            both.entry(*k).or_default().add(v);
+        // The streak counts a day read in any language.
+        let mut all = days.clone();
+        for (_, l) in langs.iter() {
+            for (k, v) in &l.days {
+                all.entry(*k).or_default().add(v);
+            }
         }
         let read = |_: i32, d: &Day| self.settings.goal_day(d).read_secs >= DAY_READ_SECS;
         let goal_ok = |day: i32, d: &Day| {
@@ -517,14 +536,14 @@ impl ReadingStats {
         let mut books: Vec<(String, BookRow)> = self
             .books
             .iter()
-            .filter(|(_, b)| language.is_none_or(|ko| b.korean == ko))
+            .filter(|(_, b)| language.is_none_or(|l| b.lang == l))
             .filter(|(_, b)| !b.totals().is_empty() || b.finished.is_some())
             .map(|(id, b)| {
                 (
                     id.clone(),
                     BookRow {
                         title: b.title.clone(),
-                        korean: b.korean,
+                        lang: b.lang,
                         totals: b.totals(),
                         first_read: b.first_read,
                         finished: b.finished,
@@ -541,38 +560,23 @@ impl ReadingStats {
             books_finished: self
                 .books
                 .values()
-                .filter(|b| b.korean == korean && b.finished.is_some())
+                .filter(|b| b.lang == main && b.finished.is_some())
                 .count(),
             days_read: days
                 .values()
                 .filter(|d| self.settings.goal_day(d).read_secs >= 1.0)
                 .count(),
-            read_streak: streaks(&both, today, read),
+            read_streak: streaks(&all, today, read),
             goal_streak: streaks(&days, today, goal_ok),
             goal: self.goal_on(today),
             goals: self.goals.clone(),
             goal_days,
             goal_listening: self.settings.goal_listening,
             speed_audio: self.settings.speed_audio,
-            speed: self.measured_speed_of(today, korean),
+            speed: self.measured_speed_of(today, main),
             days,
             books,
-            korean: LanguageSummary {
-                days: ko_days,
-                totals: ko_totals,
-                speed: language
-                    .is_none()
-                    .then(|| self.measured_speed_of(today, true))
-                    .flatten(),
-                books_finished: if language.is_none() {
-                    self.books
-                        .values()
-                        .filter(|b| b.korean && b.finished.is_some())
-                        .count()
-                } else {
-                    0
-                },
-            },
+            langs,
         }
     }
 }
@@ -600,7 +604,7 @@ struct Store {
     /// said once.
     broken: Option<(String, bool)>,
     /// [`measured_now`] for (revision, day), Chinese and Korean.
-    speed: [Option<(u64, i32, Option<f64>)>; 2],
+    speed: PerLang<Option<(u64, i32, Option<f64>)>>,
 }
 
 impl Store {
@@ -617,7 +621,7 @@ impl Store {
             lookups_dirty: BTreeSet::new(),
             lookups_removed: BTreeSet::new(),
             broken: None,
-            speed: [None; 2],
+            speed: PerLang::default(),
         }
     }
 
@@ -962,7 +966,8 @@ pub fn export_sync_sessions_from(
                 id,
                 book_id: book_id.clone(),
                 book_title: book_title.clone(),
-                korean: book.korean,
+                korean: book.lang.is_ko(),
+                lang: Some(book.lang),
                 day_epoch,
                 started_secs: sess.start,
                 ended_secs: sess.end.max(sess.start),
@@ -1031,8 +1036,8 @@ pub fn merge_sessions_into_counted(
         if book.title.is_empty() && !s.book_title.is_empty() {
             book.title = s.book_title.clone();
         }
-        if s.korean {
-            book.korean = true;
+        if !s.lang().is_zh() {
+            book.lang = s.lang();
         }
         if let Some(existing) = book
             .sessions
@@ -1342,7 +1347,7 @@ pub fn set_left_at_progress(
         s.revision += 1;
         let rev = s.revision;
         // Updating reading place does not change sessions or reading speed.
-        for slot in s.speed.iter_mut().flatten() {
+        for slot in s.speed.0.iter_mut().flatten() {
             slot.0 = rev;
         }
     }
@@ -1388,33 +1393,33 @@ pub fn update_place_source(id: &str, spine: u32, offset: u64, source: u32) -> bo
 /// over the last [`SPEED_DAYS`] days), once there is enough reading; kept
 /// until the stats or the day change, so it is cheap to ask every frame.
 pub fn measured_now() -> Option<f64> {
-    measured_now_of(false)
+    measured_now_of(Lang::Zh)
 }
 
-/// [`measured_now`] of Chinese (`korean`: Korean, syllables a minute) books.
-pub fn measured_now_of(korean: bool) -> Option<f64> {
+/// [`measured_now`] of `lang` books (syllables a minute for Korean).
+pub fn measured_now_of(lang: Lang) -> Option<f64> {
     let now = now();
     let mut s = store();
     let today = local_day(now, s.stats.settings.day_start_hour);
-    if let Some((rev, day, v)) = s.speed[korean as usize]
+    if let Some((rev, day, v)) = s.speed[lang]
         && rev == s.revision
         && day == today
     {
         return v;
     }
-    let v = s.stats.measured_speed_of(today, korean);
-    s.speed[korean as usize] = Some((s.revision, today, v));
+    let v = s.stats.measured_speed_of(today, lang);
+    s.speed[lang] = Some((s.revision, today, v));
     v
 }
 
 /// `word` (as the book wrote it) was looked up in book `book` at `now`
 /// (Unix time), its popup shown for a second (`reader` decides):
 /// counted. False for an empty word.
-pub fn looked_up(word: &str, book: &str, now: u64, korean: bool) -> bool {
+pub fn looked_up(word: &str, book: &str, now: u64, lang: Lang) -> bool {
     if word.is_empty() {
         return false;
     }
-    let key = lookup_key(word, korean);
+    let key = lookup_key(word, lang);
     let mut s = store();
     let e = s.stats.lookups.entry(key.clone()).or_default();
     if e.count == 0 {
@@ -1429,66 +1434,69 @@ pub fn looked_up(word: &str, book: &str, now: u64, korean: bool) -> bool {
     s.revision += 1;
     let rev = s.revision;
     // Counting a lookup does not change sessions or reading speed.
-    for slot in s.speed.iter_mut().flatten() {
+    for slot in s.speed.0.iter_mut().flatten() {
         slot.0 = rev;
     }
     true
 }
 
-const KOREAN_LOOKUP_PREFIX: &str = "\0ko:";
-
-fn lookup_key(word: &str, korean: bool) -> String {
-    if korean {
-        format!("{KOREAN_LOOKUP_PREFIX}{word}")
-    } else {
-        crate::script::fold_t2s(word)
+/// A lookup's key: a Chinese word folded to Simplified; another
+/// language's word as written, after `\0<tag>:` (`\0ko:`).
+fn lookup_key(word: &str, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => crate::script::fold_t2s(word),
+        _ => format!("\0{}:{word}", lang.tag()),
     }
 }
 
-/// How often `word` was looked up in this language.
-pub fn lookup_of(word: &str, korean: bool) -> Option<LookedUp> {
-    store()
-        .stats
-        .lookups
-        .get(&lookup_key(word, korean))
-        .cloned()
+/// The language of a lookup's key ([`lookup_key`]).
+fn key_lang(key: &str) -> Lang {
+    key.strip_prefix('\0')
+        .and_then(|k| k.split_once(':'))
+        .and_then(|(tag, _)| Lang::from_code(tag))
+        .unwrap_or(Lang::Zh)
 }
 
-/// Every word looked up.
-pub fn lookups(korean: bool) -> Vec<LookedUp> {
+/// How often `word` was looked up in this language.
+pub fn lookup_of(word: &str, lang: Lang) -> Option<LookedUp> {
+    store().stats.lookups.get(&lookup_key(word, lang)).cloned()
+}
+
+/// Every word looked up in `lang`.
+pub fn lookups(lang: Lang) -> Vec<LookedUp> {
     store()
         .stats
         .lookups
         .iter()
         .filter(|(key, value)| {
-            key.starts_with(KOREAN_LOOKUP_PREFIX) == korean
-                && (korean || !value.word.chars().any(crate::korean::is_syllable))
+            key_lang(key) == lang
+                && (!lang.is_zh() || !value.word.chars().any(crate::korean::is_syllable))
         })
         .map(|(_, value)| value.clone())
         .collect()
 }
 
-/// Every word looked up, with whether it is Korean (LAN sync).
-pub fn all_lookups() -> Vec<(bool, LookedUp)> {
+/// Every word looked up, with its language (LAN sync).
+pub fn all_lookups() -> Vec<(Lang, LookedUp)> {
     store()
         .stats
         .lookups
         .iter()
-        .map(|(key, value)| (key.starts_with(KOREAN_LOOKUP_PREFIX), value.clone()))
+        .map(|(key, value)| (key_lang(key), value.clone()))
         .collect()
 }
 
 /// Lookups from another device (LAN sync), merged per word: the larger count,
 /// the earliest first and the latest last lookup (word and book from the
 /// latest), so syncing the same records again changes nothing. How many changed.
-pub fn merge_lookups(incoming: &[(bool, LookedUp)]) -> usize {
+pub fn merge_lookups(incoming: &[(Lang, LookedUp)]) -> usize {
     let mut s = store();
     let mut changed = 0;
-    for (korean, l) in incoming {
+    for (lang, l) in incoming {
         if l.word.is_empty() || l.count == 0 {
             continue;
         }
-        let key = lookup_key(&l.word, *korean);
+        let key = lookup_key(&l.word, *lang);
         let cur = s.stats.lookups.get(&key).cloned().unwrap_or_default();
         let newer = if l.last > cur.last { l } else { &cur };
         let next = LookedUp {
@@ -1516,8 +1524,8 @@ pub fn merge_lookups(incoming: &[(bool, LookedUp)]) -> usize {
 }
 
 /// Forget a word's lookups.
-pub fn forget_lookup(word: &str, korean: bool) {
-    let key = lookup_key(word, korean);
+pub fn forget_lookup(word: &str, lang: Lang) {
+    let key = lookup_key(word, lang);
     let mut s = store();
     if s.stats.lookups.remove(&key).is_some() {
         s.lookups_dirty.remove(&key);
@@ -1687,6 +1695,18 @@ mod db {
             )
             .map_err(|e| e.to_string())?;
         }
+        // A book's language as a tag (`ja`), for languages after Korean.
+        // `korean` is still written: older builds read it, and a book they
+        // write again keeps `korean` and loses `lang` (NULL), reading back
+        // as Chinese or Korean.
+        let has_lang = c
+            .prepare("SELECT 1 FROM pragma_table_info('books') WHERE name = 'lang'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(|e| e.to_string())?;
+        if !has_lang {
+            c.execute("ALTER TABLE books ADD COLUMN lang TEXT", [])
+                .map_err(|e| e.to_string())?;
+        }
         let has_source = c
             .prepare("SELECT 1 FROM pragma_table_info('places') WHERE name = 'source'")
             .and_then(|mut q| q.exists([]))
@@ -1785,7 +1805,9 @@ mod db {
             .collect::<Result<_, _>>()
             .map_err(e)?;
         let mut q = c
-            .prepare("SELECT id, title, han_total, first_read, finished, debt, korean FROM books")
+            .prepare(
+                "SELECT id, title, han_total, first_read, finished, debt, korean, lang FROM books",
+            )
             .map_err(e)?;
         let books = q
             .query_map([], |r| {
@@ -1797,7 +1819,12 @@ mod db {
                         first_read: r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
                         finished: r.get::<_, Option<i64>>(4)?.map(|v| v as u64),
                         debt: r.get::<_, i64>(5)? as u64,
-                        korean: r.get::<_, i64>(6)? != 0,
+                        lang: r
+                            .get::<_, Option<String>>(7)?
+                            .and_then(|t| hanstat_reading_core::lang::Lang::from_code(&t))
+                            .unwrap_or(hanstat_reading_core::lang::Lang::from_korean(
+                                r.get::<_, i64>(6)? != 0,
+                            )),
                         ..BookStats::default()
                     },
                 ))
@@ -1923,8 +1950,8 @@ mod db {
         }
         for (id, book) in &b.books {
             t.execute(
-                "INSERT OR REPLACE INTO books (id, title, han_total, first_read, finished, debt, korean)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR REPLACE INTO books (id, title, han_total, first_read, finished, debt, korean, lang)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id,
                     book.title,
@@ -1932,7 +1959,8 @@ mod db {
                     book.first_read.map(|v| v as i64),
                     book.finished.map(|v| v as i64),
                     book.debt as i64,
-                    book.korean as i64
+                    book.lang.is_ko() as i64,
+                    book.lang.tag()
                 ],
             )?;
             t.execute("DELETE FROM days WHERE book = ?1", [id])?;
@@ -2700,7 +2728,7 @@ mod tests {
         zh.days.insert(100, day(20.0, 6000)); // 300/min
         zh.finished = Some(1);
         let ko = s.books.entry("ko".into()).or_default();
-        ko.korean = true;
+        ko.lang = Lang::Ko;
         ko.days.insert(99, day(10.0, 5000)); // 500/min
         ko.days.insert(100, day(10.0, 5000));
         ko.finished = Some(2);
@@ -2708,33 +2736,33 @@ mod tests {
         assert_eq!(s.days().len(), 1);
         assert_eq!(s.days()[&100], day(20.0, 6000));
         assert_eq!(s.measured_speed(100), Some(300.0));
-        assert_eq!(s.measured_speed_of(100, true), Some(500.0));
+        assert_eq!(s.measured_speed_of(100, Lang::Ko), Some(500.0));
         let sum = s.summary(100);
         assert_eq!(sum.totals, day(20.0, 6000));
         assert_eq!(sum.books_finished, 1);
         assert_eq!(sum.speed, Some(300.0));
-        assert_eq!(sum.korean.totals, day(20.0, 10_000));
-        assert_eq!(sum.korean.books_finished, 1);
-        assert_eq!(sum.korean.speed, Some(500.0));
-        assert!(!sum.korean.is_empty());
+        assert_eq!(sum.langs[Lang::Ko].totals, day(20.0, 10_000));
+        assert_eq!(sum.langs[Lang::Ko].books_finished, 1);
+        assert_eq!(sum.langs[Lang::Ko].speed, Some(500.0));
+        assert!(!sum.langs[Lang::Ko].is_empty());
         // The streak counts day 99, read in Korean alone.
         assert_eq!(sum.read_streak, (2, 2));
         // Both books are listed, each with its language.
         assert_eq!(sum.books.len(), 2);
-        assert!(sum.books.iter().any(|(id, b)| id == "ko" && b.korean));
-        let zh_only = s.summary_for(100, Some(false));
+        assert!(sum.books.iter().any(|(id, b)| id == "ko" && b.lang.is_ko()));
+        let zh_only = s.summary_for(100, Some(Lang::Zh));
         assert_eq!(zh_only.totals, day(20.0, 6000));
         assert_eq!(zh_only.read_streak, (1, 1));
         assert_eq!(zh_only.books.len(), 1);
         assert_eq!(zh_only.books[0].0, "zh");
-        let ko_only = s.summary_for(100, Some(true));
+        let ko_only = s.summary_for(100, Some(Lang::Ko));
         assert_eq!(ko_only.totals, day(20.0, 10_000));
         assert_eq!(ko_only.read_streak, (2, 2));
         assert_eq!(ko_only.books.len(), 1);
         assert_eq!(ko_only.books[0].0, "ko");
         // No Korean reading: empty.
         s.books.remove("ko");
-        assert!(s.summary(100).korean.is_empty());
+        assert!(s.summary(100).langs[Lang::Ko].is_empty());
     }
 
     #[test]
@@ -2755,13 +2783,14 @@ mod tests {
         }
         let mut c = db::open(&p).unwrap();
         let read = db::read(&c).unwrap();
-        assert!(!read.books["old"].korean);
+        assert!(read.books["old"].lang.is_zh());
         let mut s = sample();
-        s.books.get_mut("lib-1").unwrap().korean = true;
+        s.books.get_mut("lib-1").unwrap().lang = Lang::Ko;
+        s.books.get_mut("C:\\书\\b.epub").unwrap().lang = Lang::Ja;
         db::write(&mut c, &batch_all(&s)).unwrap();
         let back = db::read(&db::open(&p).unwrap()).unwrap();
-        assert!(back.books["lib-1"].korean);
-        assert!(!back.books["C:\\书\\b.epub"].korean);
+        assert!(back.books["lib-1"].lang.is_ko());
+        assert!(back.books["C:\\书\\b.epub"].lang.is_ja());
         // Still format 1: builds before it read and write it as they did.
         let v: i32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -2975,26 +3004,50 @@ mod tests {
     fn every_lookup_counts_in_either_script() {
         // Words of their own: the store is shared with other tests.
         let t = 1_800_000_000;
-        assert!(looked_up("鬱悶測試", "book-a", t, false));
+        assert!(looked_up("鬱悶測試", "book-a", t, Lang::from_korean(false)));
         assert!(
-            looked_up("郁闷测试", "book-a", t + 60, false),
+            looked_up("郁闷测试", "book-a", t + 60, Lang::from_korean(false)),
             "a minute later too"
         );
-        assert!(looked_up("郁闷测试", "book-b", t + 61, false));
-        assert!(!looked_up("", "book-b", t + 62, false));
-        let l = lookup_of("鬱悶測試", false).unwrap();
+        assert!(looked_up(
+            "郁闷测试",
+            "book-b",
+            t + 61,
+            Lang::from_korean(false)
+        ));
+        assert!(!looked_up("", "book-b", t + 62, Lang::from_korean(false)));
+        let l = lookup_of("鬱悶測試", Lang::from_korean(false)).unwrap();
         assert_eq!(
             (l.word.as_str(), l.count, l.first, l.last, l.book.as_str()),
             ("郁闷测试", 3, t, t + 61, "book-b")
         );
-        assert!(lookups(false).iter().any(|l| l.word == "郁闷测试"));
-        assert!(looked_up("鬱悶測試", "ko-book", t + 62, true));
-        assert_eq!(lookup_of("鬱悶測試", true).unwrap().count, 1);
-        assert_eq!(lookup_of("鬱悶測試", false).unwrap().count, 3);
-        forget_lookup("郁闷测试", false);
-        assert!(lookup_of("郁闷测试", false).is_none());
-        assert!(lookup_of("鬱悶測試", true).is_some());
-        forget_lookup("鬱悶測試", true);
+        assert!(
+            lookups(Lang::from_korean(false))
+                .iter()
+                .any(|l| l.word == "郁闷测试")
+        );
+        assert!(looked_up(
+            "鬱悶測試",
+            "ko-book",
+            t + 62,
+            Lang::from_korean(true)
+        ));
+        assert_eq!(
+            lookup_of("鬱悶測試", Lang::from_korean(true))
+                .unwrap()
+                .count,
+            1
+        );
+        assert_eq!(
+            lookup_of("鬱悶測試", Lang::from_korean(false))
+                .unwrap()
+                .count,
+            3
+        );
+        forget_lookup("郁闷测试", Lang::from_korean(false));
+        assert!(lookup_of("郁闷测试", Lang::from_korean(false)).is_none());
+        assert!(lookup_of("鬱悶測試", Lang::from_korean(true)).is_some());
+        forget_lookup("鬱悶測試", Lang::from_korean(true));
     }
 
     #[test]
@@ -3156,6 +3209,7 @@ mod tests {
             book_id: book_id.clone(),
             book_title: "雾渡".into(),
             korean: false,
+            lang: None,
             day_epoch: 20_500,
             started_secs: 1_770_000_000,
             ended_secs: 1_770_000_120,
@@ -3376,6 +3430,7 @@ mod tests {
             book_id: book_a.clone(),
             book_title: "Book A".into(),
             korean: false,
+            lang: None,
             day_epoch: 20_500,
             started_secs: 1_700_000_000,
             ended_secs: 1_700_000_120,
@@ -3392,6 +3447,7 @@ mod tests {
             book_id: book_a.clone(),
             book_title: "Book A".into(),
             korean: false,
+            lang: None,
             day_epoch: 20_501,
             started_secs: 1_700_005_000,
             ended_secs: 1_700_005_180,
@@ -3408,6 +3464,7 @@ mod tests {
             book_id: book_b.clone(),
             book_title: "Book B".into(),
             korean: false,
+            lang: None,
             day_epoch: 20_500,
             started_secs: 1_700_000_000,
             ended_secs: 1_700_000_100,

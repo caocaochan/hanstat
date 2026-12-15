@@ -140,7 +140,7 @@ pub fn render_book(
                         .child(
                             div()
                                 .when_some(
-                                    (!open.korean)
+                                    (open.lang.is_zh())
                                         .then(|| app.chinese_ui_font_family())
                                         .flatten(),
                                     |d, f| d.font_family(f),
@@ -158,7 +158,7 @@ pub fn render_book(
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(pill_badge(
-                                    if open.korean { "Korean" } else { "Chinese" },
+                                    open.lang.name(),
                                     th.blue,
                                     th.blue_ink,
                                     th.dark,
@@ -185,7 +185,7 @@ pub fn render_book(
                 .flex_wrap()
                 .items_center()
                 .gap(th.sz(10.0))
-                .when(!open.korean, |d| {
+                .when(open.lang.is_zh(), |d| {
                     let cur = app.default_segmenter;
                     d.child(
                         segmented_track(&th)
@@ -554,7 +554,7 @@ pub fn render_book(
                 cx.notify();
             })),
         )
-        .when(!open.korean, |d| {
+        .when(!open.lang.is_ko(), |d| {
             d.child(
                 sub_tab(
                     "btab-names",
@@ -599,7 +599,7 @@ pub fn render_book(
                 div()
                     .text_size(gpui::rems(13.0 / 16.0))
                     .text_color(th.muted)
-                    .child("Using your cached LTP / Kiwi / Jieba segmentation and Anki + HSK/TOCFL vocabulary."),
+                    .child("Using your cached LTP / Kiwi / Sudachi / Jieba segmentation and Anki + HSK/TOCFL/NIKL/JLPT vocabulary."),
             )
     };
 
@@ -646,9 +646,9 @@ fn render_full_overview(
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let r = &a.report;
-    let cpm = app.store.settings.effective_cpm(
-        a.book.korean,
-        hanstat::reading_stats::measured_now_of(a.book.korean),
+    let cpm = app.store.settings.effective_cpm_of(
+        a.book.lang,
+        hanstat::reading_stats::measured_now_of(a.book.lang),
     );
     let est_mins = r.han_total as f64 / cpm;
 
@@ -718,7 +718,7 @@ fn render_full_overview(
                 th.mauve_ink,
             ))
             .child(kpi(
-                if a.book.korean {
+                if a.book.lang.is_ko() {
                     "SYLLABLES"
                 } else {
                     "CHARACTERS"
@@ -789,6 +789,38 @@ fn render_full_overview(
                 )
                 .child(stacked_bar(&segs, th)),
         );
+    }
+
+    // Japanese: running words by JLPT level and running kanji by school grade.
+    if let Some(c) = a.overview.jlpt {
+        let segs: Vec<(String, u64, gpui::Hsla)> = vec![
+            ("N5".to_owned(), c[1], th.green),
+            ("N4".to_owned(), c[2], th.teal),
+            ("N3".to_owned(), c[3], th.blue),
+            ("N2".to_owned(), c[4], th.mauve),
+            ("N1".to_owned(), c[5], th.peach),
+            ("Not in the JLPT lists".to_owned(), c[0], th.overlay0),
+        ];
+        out = out.child(level_card(
+            "JLPT LEVELS (RUNNING WORDS)",
+            "Unofficial lists by Jonathan Waller",
+            &segs,
+            th,
+        ));
+    }
+    if let Some(c) = a.overview.kanji_grades {
+        let segs: Vec<(String, u64, gpui::Hsla)> = vec![
+            ("School grades 1–6".to_owned(), c[0], th.green),
+            ("Other jōyō".to_owned(), c[1], th.blue),
+            ("Name kanji (jinmeiyō)".to_owned(), c[2], th.mauve),
+            ("Other kanji".to_owned(), c[3], th.peach),
+        ];
+        out = out.child(level_card(
+            "KANJI BY GRADE (RUNNING KANJI)",
+            "Grades from KANJIDIC2",
+            &segs,
+            th,
+        ));
     }
 
     // Precomputed coverage milestones (how many unique words reach 80 / 90 / 95 / 98 / 99%)
@@ -921,6 +953,36 @@ fn render_full_overview(
     )
 }
 
+/// A card with a kicker, a muted note on the right and a stacked bar.
+fn level_card(
+    title: &'static str,
+    note: &'static str,
+    segs: &[(String, u64, gpui::Hsla)],
+    th: &YeduTheme,
+) -> Div {
+    card(th)
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(kicker(title, th.subtext1))
+                .child(
+                    div()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(th.muted)
+                        .child(note),
+                ),
+        )
+        .child(stacked_bar(segs, th))
+}
+
 fn render_full_words(
     app: &YeduApp,
     a: &FullBookAnalysis,
@@ -931,7 +993,7 @@ fn render_full_words(
     let raw_q = app.book_word_search.read(cx).value.trim().to_lowercase();
     let fold_q = hanstat::anki::fold(&raw_q, app.fold_trad_simp);
     let filter = app.book_word_filter;
-    let korean = a.book.korean;
+    let book_lang = a.book.lang;
     let search_bar = app.book_word_search.update(cx, |input, cx| {
         input.render_with_theme(th, window, cx).into_any_element()
     });
@@ -1028,7 +1090,7 @@ fn render_full_words(
             WordFilter::Listed,
             "wf-lst",
             "Listed",
-            "Known from HSK/TOCFL/NIKL levels, imported lists, manual words, or books read",
+            "Known from HSK/TOCFL/NIKL/JLPT levels, imported lists, manual words, or books read",
         ),
         (
             WordFilter::Known,
@@ -1244,7 +1306,7 @@ fn render_full_words(
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.mark_word_known_for(&word_mark, korean, cx);
+                                    this.mark_word_known_for(&word_mark, book_lang, cx);
                                 },
                             ))
                         } else {
@@ -1261,7 +1323,7 @@ fn render_full_words(
                             .text_size(gpui::rems(11.0 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.mark_word_unknown(&word_unmark, korean, cx);
+                                    this.mark_word_unknown(&word_unmark, book_lang, cx);
                                 },
                             ))
                         }),

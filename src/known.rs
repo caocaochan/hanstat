@@ -22,6 +22,7 @@
 
 use crate::anki::{self, Knowledge};
 use crate::chars;
+use hanstat_reading_core::lang::Lang;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -342,8 +343,12 @@ pub struct WordList {
 pub struct ReadBook {
     /// The History entry's id (the SHA-256 of the book's file).
     pub id: String,
+    /// A Korean book; written for older builds, see [`ReadBook::lang`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub korean: bool,
+    /// The book's language, for languages after Korean ([`ReadBook::lang`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Lang>,
     /// The book's title when it was marked, shown once it has left the Library.
     pub title: String,
     /// When it was marked read, in seconds since the Unix epoch.
@@ -375,6 +380,20 @@ pub struct ReadBook {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+impl ReadBook {
+    /// The book's language: `lang`, or `korean` from an older build.
+    pub fn lang(&self) -> Lang {
+        self.lang.unwrap_or(Lang::from_korean(self.korean))
+    }
+
+    /// Sets `lang` and `korean` both. Older builds read a book of another
+    /// language as Chinese.
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.korean = lang.is_ko();
+        self.lang = (!lang.is_zh() && !lang.is_ko()).then_some(lang);
+    }
 }
 
 /// The words a read book teaches: of its words occurring at least
@@ -444,6 +463,10 @@ pub enum WordSource {
 #[serde(default)]
 pub struct Settings {
     pub korean: KoreanSettings,
+    /// The languages after Korean, by language tag (`ja`), as `korean`.
+    /// Chinese is kept in the fields below. See [`Settings::lang_words`].
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub langs: std::collections::BTreeMap<String, LangWords>,
     /// Ticked HSK 3.0 bands (see [`BANDS`]). Saved as `hsk` in old files.
     #[serde(alias = "hsk")]
     pub levels: Vec<u8>,
@@ -482,9 +505,11 @@ pub struct Settings {
     pub unknown: Vec<String>,
 }
 
+/// The words known in a language other than Chinese (Chinese has its own
+/// fields in [`Settings`], with its several level systems).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct KoreanSettings {
+pub struct LangWords {
     pub levels: Vec<u8>,
     pub lists: Vec<WordList>,
     pub marked: Vec<String>,
@@ -494,28 +519,68 @@ pub struct KoreanSettings {
     pub taken_back: Vec<String>,
 }
 
+/// The name Korean's words had before other languages.
+pub type KoreanSettings = LangWords;
+
 impl Settings {
+    /// `lang`'s words, if it keeps them in a [`LangWords`] (all but Chinese).
+    pub fn lang_words(&self, lang: Lang) -> Option<&LangWords> {
+        match lang {
+            Lang::Zh => None,
+            Lang::Ko => Some(&self.korean),
+            _ => self.langs.get(lang.tag()),
+        }
+    }
+
+    /// [`Settings::lang_words`] to change, made empty when missing.
+    pub fn lang_words_mut(&mut self, lang: Lang) -> Option<&mut LangWords> {
+        match lang {
+            Lang::Zh => None,
+            Lang::Ko => Some(&mut self.korean),
+            _ => Some(self.langs.entry(lang.tag().to_owned()).or_default()),
+        }
+    }
+
     pub fn korean_knowledge(&self, base: Option<&Knowledge>) -> Option<Knowledge> {
-        let ko = &self.korean;
-        let unknown: HashSet<&str> = ko.unknown.iter().map(String::as_str).collect();
-        let taken_back: HashSet<&str> = ko.taken_back.iter().map(String::as_str).collect();
+        self.lang_knowledge(Lang::Ko, base)
+    }
+
+    /// `base` with the words known in `lang` (not Chinese, which has
+    /// [`Settings::words`]): its levels, lists, + marks, books read and the
+    /// words across them, less those taken back or marked not known.
+    pub fn lang_knowledge(&self, lang: Lang, base: Option<&Knowledge>) -> Option<Knowledge> {
+        let Some(lw) = self.lang_words(lang) else {
+            return base.cloned();
+        };
+        let unknown: HashSet<&str> = lw.unknown.iter().map(String::as_str).collect();
+        let taken_back: HashSet<&str> = lw.taken_back.iter().map(String::as_str).collect();
         let reading = self
             .read
             .iter()
-            .filter(|b| b.korean && !b.no_words)
+            .filter(|b| b.lang() == lang && !b.no_words)
             .flat_map(|b| &b.words)
-            .chain(&ko.across)
+            .chain(&lw.across)
             .map(String::as_str)
             .filter(|w| !taken_back.contains(w));
-        let words: Vec<&str> = crate::korean::curriculum_words()
-            .filter(|(level, _)| ko.levels.contains(level))
-            .map(|(_, lemma)| lemma)
+        let levels: Vec<&str> = match lang {
+            Lang::Ko => crate::korean::curriculum_words()
+                .filter(|(level, _)| lw.levels.contains(level))
+                .map(|(_, lemma)| lemma)
+                .collect(),
+            Lang::Ja => crate::japanese::curriculum_words()
+                .filter(|(level, _)| lw.levels.contains(level))
+                .map(|(_, key)| key)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let words: Vec<&str> = levels
+            .into_iter()
             .chain(
-                ko.lists
+                lw.lists
                     .iter()
                     .flat_map(|l| l.words.iter().map(String::as_str)),
             )
-            .chain(ko.marked.iter().map(String::as_str))
+            .chain(lw.marked.iter().map(String::as_str))
             .chain(reading)
             .filter(|w| !unknown.contains(w))
             .collect();
@@ -523,20 +588,42 @@ impl Settings {
             return base.cloned();
         }
         let mut knowledge = base.cloned().unwrap_or_else(|| Knowledge::empty(false));
-        knowledge.add_listed(words, "Korean vocabulary".to_owned());
+        knowledge.add_listed(words, format!("{} vocabulary", lang.name()));
         Some(knowledge)
     }
 
     pub fn mark_korean(&mut self, word: &str, on: bool) -> bool {
-        let words = &mut self.korean.marked;
-        let had = words.iter().any(|w| w == word);
+        self.mark_lang(Lang::Ko, word, on)
+    }
+
+    /// Mark `word` known (or not) in `lang`, which keeps its words in a
+    /// [`LangWords`]; false for Chinese or when nothing changed.
+    pub fn mark_lang(&mut self, lang: Lang, word: &str, on: bool) -> bool {
+        let Some(lw) = self.lang_words_mut(lang) else {
+            return false;
+        };
+        let had = lw.marked.iter().any(|w| w == word);
         if on && !had {
-            words.push(word.to_owned());
-            self.korean.unknown.retain(|w| w != word);
+            lw.marked.push(word.to_owned());
+            lw.unknown.retain(|w| w != word);
         } else if !on && had {
-            words.retain(|w| w != word);
+            lw.marked.retain(|w| w != word);
         }
         had != on
+    }
+
+    /// [`Settings::lang_words`], or an empty set when `lang` has none.
+    pub fn lang_words_or_empty(&self, lang: Lang) -> &LangWords {
+        static EMPTY: LangWords = LangWords {
+            levels: Vec::new(),
+            lists: Vec::new(),
+            marked: Vec::new(),
+            unknown: Vec::new(),
+            across: Vec::new(),
+            names: Vec::new(),
+            taken_back: Vec::new(),
+        };
+        self.lang_words(lang).unwrap_or(&EMPTY)
     }
 }
 
@@ -796,7 +883,7 @@ impl Settings {
         }
         self.read
             .iter()
-            .filter(|b| !b.korean)
+            .filter(|b| b.lang().is_zh())
             .any(|b| b.words.iter().any(|x| eq(x)))
             || self.across.iter().any(|x| eq(x))
     }
@@ -865,7 +952,7 @@ impl Settings {
             .chain(
                 self.read
                     .iter()
-                    .filter(|b| !b.korean)
+                    .filter(|b| b.lang().is_zh())
                     .flat_map(|b| b.words.iter())
                     .chain(self.across.iter())
                     .map(String::as_str)
@@ -917,7 +1004,7 @@ impl Settings {
         match self
             .read
             .iter()
-            .filter(|b| !b.korean && !b.no_words)
+            .filter(|b| b.lang().is_zh() && !b.no_words)
             .count()
         {
             0 => {}
@@ -1004,6 +1091,51 @@ pub fn read_korean_list(path: &Path) -> Result<WordList, String> {
         path: path.to_owned(),
         words,
     })
+}
+
+/// A Japanese word list: each line's first field, cut by Sudachi into
+/// analysis keys ([`crate::japanese::field_keys`]), so 分かった counts as 分かる.
+pub fn read_japanese_list(path: &Path) -> Result<WordList, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let (text, _, _, _) = crate::extract::txt::decode(&bytes, crate::extract::EncodingChoice::Auto);
+    let analyzer = crate::japanese::shared(&[])?;
+    let mut words = Vec::new();
+    let mut seen = HashSet::new();
+    let mut norm = chars::NormStats::default();
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+    {
+        let item = line.split(['\t', ',', ';']).next().unwrap_or_default();
+        let cleaned = anki::clean_field(item, &mut norm);
+        for word in crate::japanese::field_keys(&analyzer, &cleaned)? {
+            if seen.insert(word.clone()) {
+                words.push(word);
+            }
+        }
+    }
+    if words.is_empty() {
+        return Err(format!("No Japanese words found in {}", path.display()));
+    }
+    Ok(WordList {
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path: path.to_owned(),
+        words,
+    })
+}
+
+/// A word list for `lang`, keyed as that language's analysis keys its words.
+pub fn read_list_for(lang: Lang, path: &Path) -> Result<WordList, String> {
+    match lang {
+        Lang::Zh => read_word_list(path),
+        Lang::Ko => read_korean_list(path),
+        Lang::Ja => read_japanese_list(path),
+    }
 }
 
 /// Distinct Chinese words (runs of Han characters), in file order.
@@ -1610,5 +1742,104 @@ mod tests {
         assert!(!k.word("学习").is_known());
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
+    }
+
+    /// A Japanese book read keeps its language; older builds see `korean`
+    /// false (Chinese). A Korean one still writes `korean` alone.
+    #[test]
+    fn each_language_knows_only_its_own_words() {
+        let read = |lang: Lang, word: &str| {
+            let mut b = ReadBook {
+                id: format!("{}-book", lang.tag()),
+                words: vec![word.to_owned()],
+                ..ReadBook::default()
+            };
+            b.set_lang(lang);
+            b
+        };
+        let mut s = Settings {
+            levels: vec![1],
+            marked: vec!["猫咪".into()],
+            ..Settings::default()
+        };
+        s.read = vec![
+            read(Lang::Zh, "书架"),
+            read(Lang::Ko, "책장"),
+            read(Lang::Ja, "本棚"),
+        ];
+        let ko = s.lang_words_mut(Lang::Ko).unwrap();
+        ko.levels = vec![1];
+        ko.marked = vec!["먹다".into()];
+        let ja = s.lang_words_mut(Lang::Ja).unwrap();
+        ja.levels = vec![1];
+        ja.marked = vec!["食べる".into()];
+        ja.lists = vec![WordList {
+            name: "ja.txt".into(),
+            path: "ja.txt".into(),
+            words: vec!["猫".into()],
+        }];
+        assert!(!s.mark_lang(Lang::Zh, "猫", true));
+
+        let zh = s.apply(None, false).unwrap();
+        let ko = s.lang_knowledge(Lang::Ko, None).unwrap();
+        let ja = s.lang_knowledge(Lang::Ja, None).unwrap();
+        let knows = |k: &Knowledge, w: &str| k.word(w).is_known();
+        // Each language's own words: a level-1 word, a + mark, a book read.
+        assert!(knows(&zh, "我") && knows(&zh, "猫咪") && knows(&zh, "书架"));
+        assert!(knows(&ko, "먹다") && knows(&ko, "책장"));
+        assert!(knows(&ja, "会う") && knows(&ja, "食べる") && knows(&ja, "本棚"));
+        assert!(knows(&ja, "猫"));
+        // None of the other two's.
+        for w in ["会う", "食べる", "本棚", "먹다", "책장"] {
+            assert!(!knows(&zh, w), "{w} known in Chinese");
+        }
+        for w in ["我", "猫咪", "书架", "会う", "食べる", "本棚", "猫"] {
+            assert!(!knows(&ko, w), "{w} known in Korean");
+        }
+        for w in ["我", "猫咪", "书架", "먹다", "책장"] {
+            assert!(!knows(&ja, w), "{w} known in Japanese");
+        }
+    }
+
+    #[test]
+    fn read_books_and_words_by_language() {
+        let mut ja = ReadBook::default();
+        ja.set_lang(Lang::Ja);
+        let mut ko = ReadBook::default();
+        ko.set_lang(Lang::Ko);
+        let j = serde_json::to_value(&ja).unwrap();
+        assert_eq!(j["lang"], "ja");
+        assert!(j.get("korean").is_none());
+        let k = serde_json::to_value(&ko).unwrap();
+        assert_eq!(k["korean"], true);
+        assert!(k.get("lang").is_none());
+        assert_eq!(
+            serde_json::from_value::<ReadBook>(j).unwrap().lang(),
+            Lang::Ja
+        );
+        assert_eq!(
+            serde_json::from_value::<ReadBook>(k).unwrap().lang(),
+            Lang::Ko
+        );
+
+        let mut s = Settings::default();
+        assert!(s.lang_words(Lang::Zh).is_none());
+        assert!(s.lang_words(Lang::Ja).is_none());
+        s.lang_words_mut(Lang::Ja)
+            .unwrap()
+            .marked
+            .push("食べる".into());
+        s.lang_words_mut(Lang::Ko)
+            .unwrap()
+            .marked
+            .push("먹다".into());
+        assert_eq!(s.korean.marked, ["먹다"]);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.lang_words(Lang::Ja).unwrap().marked, ["食べる"]);
+        assert!(
+            !serde_json::to_string(&Settings::default())
+                .unwrap()
+                .contains("langs")
+        );
     }
 }

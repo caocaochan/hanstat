@@ -56,6 +56,10 @@ pub struct TypographyOpts {
     pub justify: bool,
     pub centered: bool,
     pub ko_syllables: bool,
+    /// Lines set flush to the end (地付き, `text-align: end`).
+    pub end_aligned: bool,
+    /// A Japanese book: Japanese fonts first in the fallback chain.
+    pub japanese: bool,
 }
 
 impl TypographyOpts {
@@ -66,6 +70,8 @@ impl TypographyOpts {
             | (u8::from(self.justify) << 3)
             | (u8::from(self.ko_syllables) << 4)
             | (u8::from(self.centered) << 5)
+            | (u8::from(self.end_aligned) << 6)
+            | (u8::from(self.japanese) << 7)
     }
 }
 
@@ -247,7 +253,7 @@ struct ParaCacheKey {
     font_size_10: u32,
     line_height_10: u32,
     wrap_w_10: u32,
-    indent_10: u32,
+    indent_10: i32,
     opts_bits: u8,
 }
 
@@ -322,7 +328,7 @@ pub fn typeset_paragraph_cached(
         font_size_10: (f32::from(font_size) * 10.0).round() as u32,
         line_height_10: (f32::from(line_height) * 10.0).round() as u32,
         wrap_w_10: (wrap_width * 10.0).round() as u32,
-        indent_10: (first_line_indent * 10.0).round() as u32,
+        indent_10: (first_line_indent * 10.0).round() as i32,
         opts_bits: opts.bits(),
     };
 
@@ -512,7 +518,8 @@ fn typeset_paragraph(
 
     // 3. Compose lines via optimal backward DP (Knuth-Plass-style).
     let korean_mode = opts.korean.then_some(opts.ko_syllables);
-    let justify = opts.justify && (opts.korean || atoms.iter().any(|a| cjk(a.ch)));
+    let justify =
+        opts.justify && !opts.end_aligned && (opts.korean || atoms.iter().any(|a| cjk(a.ch)));
     let can_break = |a: &Atom, b: &Atom| match korean_mode {
         Some(syllables) => ko_break_ok(a, b, syllables),
         None => break_ok(a, b),
@@ -644,6 +651,8 @@ fn typeset_paragraph(
         let mut x = line_indent
             + if opts.centered {
                 room.max(0.0) * 0.5
+            } else if opts.end_aligned {
+                room.max(0.0)
             } else {
                 0.0
             };
@@ -790,8 +799,11 @@ fn western_mark(c: char) -> bool {
     matches!(c, '\u{2018}'..='\u{201F}' | '\u{2026}' | '\u{2014}')
 }
 
+/// Pairs never split across lines: doubled dashes and leaders (JLREQ cl-08),
+/// and digits of one number, half or full width (２０２６ is one word).
 pub fn paired_chars(a: char, b: char) -> bool {
-    a == b && matches!(a, '—' | '…' | '‥' | '─' | '―')
+    let digit = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
+    (a == b && matches!(a, '—' | '…' | '‥' | '─' | '―')) || (digit(a) && digit(b))
 }
 
 fn paired(a: &Atom, b: &Atom) -> bool {
@@ -1253,6 +1265,39 @@ mod tests {
                     !paired_chars(prev, next),
                     "width={cols}em split paired '{prev}{next}'"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn never_splits_a_number() {
+        let text = "それは２０２６年１２月１５日、午後12時のことだった。";
+        let em = 20.0;
+        for cols in 4..=16 {
+            let (atoms, classes) = make_test_atoms(text, em);
+            let plan = plan_lines(
+                &atoms,
+                &classes,
+                cols as f32 * em,
+                0.0,
+                em,
+                true,
+                None,
+                break_ok,
+            );
+            for win in plan.windows(2) {
+                let prev = atoms[win[0].end - 1].ch;
+                let next = atoms[win[1].start].ch;
+                assert!(
+                    !paired_chars(prev, next),
+                    "width={cols}em split '{prev}{next}'"
+                );
+            }
+        }
+        let chars: Vec<char> = text.chars().collect();
+        for cap in 4..=12 {
+            for w in split_vertical_ranges(&chars, cap).windows(2) {
+                assert!(!paired_chars(chars[w[0].end - 1], chars[w[1].start]));
             }
         }
     }

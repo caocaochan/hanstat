@@ -289,7 +289,7 @@ fn sections_for_reader(
         .enumerate()
         .filter(|(_, (s, _))| s.kind != SectionKind::Nav)
         .map(|(i, (section, st))| {
-            let index = if parsed.korean && parsed.format == "TXT" {
+            let index = if parsed.lang.is_ko() && parsed.format == "TXT" {
                 // Analysis selection uses logical section IDs even when chapters share a spine item.
                 i as u32
             } else {

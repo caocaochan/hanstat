@@ -11,6 +11,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use hanstat::secret::Slot;
+use hanstat_reading_core::lang::Lang;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
@@ -733,14 +734,14 @@ pub fn split_sentences(para: &str) -> Vec<(std::ops::Range<usize>, String)> {
 }
 
 /// Split a paragraph into spoken sentences in the book's target language
-/// (Han characters for Chinese books, Hangul syllables for Korean books),
-/// skipping English translations, notes, and pure-punctuation fragments.
-pub fn split_spoken_sentences(para: &str, korean: bool) -> Vec<(std::ops::Range<usize>, String)> {
+/// (the characters `lang` counts), skipping English translations, notes,
+/// and pure-punctuation fragments.
+pub fn split_spoken_sentences(para: &str, lang: Lang) -> Vec<(std::ops::Range<usize>, String)> {
     split_sentences(para)
         .into_iter()
         .filter(|(_, s)| {
             s.chars()
-                .any(|c| hanstat_reading_core::tree::counted(korean, c))
+                .any(|c| hanstat_reading_core::tree::counted(lang, c))
         })
         .collect()
 }
@@ -1067,7 +1068,7 @@ impl TtsController {
             if !use_native && matches!(scope, PlaybackScope::Only(p) if p != p_idx) {
                 continue;
             }
-            for (range, sent) in split_spoken_sentences(text, korean) {
+            for (range, sent) in split_spoken_sentences(text, Lang::from_korean(korean)) {
                 flat_sents.push((p_idx, range, sent));
             }
         }
@@ -1247,7 +1248,10 @@ impl TtsController {
 
                     let delta = skip_req.swap(0, Ordering::SeqCst);
                     if delta == 0 && !stop_flag.load(Ordering::Relaxed) {
-                        let chars = crate::reader_state::count_counted_chars(trimmed, korean);
+                        let chars = crate::reader_state::count_counted_chars(
+                            trimmed,
+                            Lang::from_korean(korean),
+                        );
                         if chars > 0
                             && played_dur > 0.05
                             && let Ok(mut g) = completed_sentences.lock()
@@ -2577,7 +2581,7 @@ fn push_completed_native_cue(
             }
         })
         .unwrap_or("");
-    let chars = crate::reader_state::count_counted_chars(clip_text, korean);
+    let chars = crate::reader_state::count_counted_chars(clip_text, Lang::from_korean(korean));
     let samples = cue.end_sample.saturating_sub(cue.start_sample);
     let audio_secs = (samples as f64 / f64::from(rate.max(1))) / f64::from(speed.clamp(0.6, 2.0));
     if chars > 0
@@ -3429,7 +3433,7 @@ pub fn resolve_card_native_sentence_audio(
     }
     let mut flat_sents = Vec::new();
     for (pi, p) in ctx.chapter_paragraphs.iter().enumerate() {
-        for (range, text) in split_spoken_sentences(p, ctx.korean) {
+        for (range, text) in split_spoken_sentences(p, Lang::from_korean(ctx.korean)) {
             flat_sents.push((pi, range, text));
         }
     }
@@ -3602,12 +3606,15 @@ mod tests {
     fn spoken_sentences_skip_english_and_keep_closing_quotes() {
         let zh = split_spoken_sentences(
             "爸爸笑了，说：“一块钱。”\nWhen I was small, my dad opened a restaurant.",
-            false,
+            Lang::from_korean(false),
         );
         assert_eq!(zh.len(), 1);
         assert_eq!(zh[0].1, "爸爸笑了，说：“一块钱。”");
 
-        let en_only = split_spoken_sentences("Click to reveal translation. Hello world!", false);
+        let en_only = split_spoken_sentences(
+            "Click to reveal translation. Hello world!",
+            Lang::from_korean(false),
+        );
         assert!(en_only.is_empty());
 
         assert_eq!(
@@ -3650,7 +3657,7 @@ mod tests {
         let paras = ["中国吃辣".to_owned(), "说起2026年。很辣。".to_owned()];
         let mut flat = Vec::new();
         for (pi, p) in paras.iter().enumerate() {
-            for (r, s) in split_spoken_sentences(p, false) {
+            for (r, s) in split_spoken_sentences(p, Lang::from_korean(false)) {
                 flat.push((pi, r, s));
             }
         }

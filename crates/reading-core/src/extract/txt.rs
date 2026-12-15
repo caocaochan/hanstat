@@ -2,6 +2,7 @@
 
 use super::{Book, EncodingChoice, LanguageChoice, Section, SectionKind};
 use crate::chars::{is_han, is_sentence_end};
+use crate::lang::Lang;
 use encoding_rs::Encoding;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -137,8 +138,12 @@ pub fn load_for_language(bytes: &[u8], choice: EncodingChoice, language: Languag
     load_with_encoding(bytes, choice, Some(language)).0
 }
 
-/// Preserve the synthetic spine used for saved reader positions.
-pub(crate) fn load_reader_parts(bytes: &[u8], choice: EncodingChoice) -> (Book, &'static Encoding) {
+/// Preserve the synthetic spine used for saved reader positions. The flag
+/// says the paragraphs are XHTML elements (an Aozora Bunko text), not text.
+pub(crate) fn load_reader_parts(
+    bytes: &[u8],
+    choice: EncodingChoice,
+) -> (Book, &'static Encoding, bool) {
     load_with_encoding(bytes, choice, None)
 }
 
@@ -146,19 +151,30 @@ fn load_with_encoding(
     bytes: &[u8],
     choice: EncodingChoice,
     analysis_language: Option<LanguageChoice>,
-) -> (Book, &'static Encoding) {
+) -> (Book, &'static Encoding, bool) {
     let (text, enc, how, _) = decode(bytes, choice);
-    let detected_korean = enc == encoding_rs::EUC_KR
-        || super::epub::mostly_hangul(std::iter::once(text.chars().take(16_384).collect()));
-    let korean = analysis_language
-        .unwrap_or_default()
-        .korean(detected_korean);
+    let detected = if enc == encoding_rs::EUC_KR {
+        Lang::Ko
+    } else if enc == encoding_rs::SHIFT_JIS || enc == encoding_rs::EUC_JP {
+        Lang::Ja
+    } else {
+        super::epub::script_lang(std::iter::once(text.chars().take(16_384).collect()))
+    };
+    let lang = analysis_language.unwrap_or_default().resolve(detected);
     let decode_errors = text.chars().filter(|&c| c == '\u{FFFD}').count() as u64;
     let mut notes = vec![format!("Encoding: {} ({how}).", enc.name())];
     if decode_errors > 0 {
         notes.push(format!(
             "{decode_errors} undecodable byte sequences became U+FFFD; if this is large, try another encoding."
         ));
+    }
+
+    if lang.is_ja() && super::aozora::detect(&text) {
+        let markup = analysis_language.is_none();
+        let doc = super::aozora::parse(&text);
+        notes.push("Aozora Bunko notation: ruby, emphasis, headings and indents read from the text's notes.".into());
+        let book = aozora_book(doc, lang, notes, markup);
+        return (book, enc, markup);
     }
 
     let lines: Vec<&str> = text.lines().collect();
@@ -204,7 +220,7 @@ fn load_with_encoding(
             flush(&mut para, &mut cur);
             continue;
         }
-        let heading = (analysis_language.is_some() && korean && is_korean_heading(trimmed))
+        let heading = (analysis_language.is_some() && lang.is_ko() && is_korean_heading(trimmed))
             || (CHAPTER_RE.is_match(trimmed) && trimmed.chars().take(41).count() <= 40);
         if heading {
             flush(&mut para, &mut cur);
@@ -256,12 +272,71 @@ fn load_with_encoding(
     let book = Book {
         title: None,
         format: "TXT",
-        korean,
+        lang,
         sections,
         notes,
         cover: None,
     };
-    (book, enc)
+    (book, enc, false)
+}
+
+/// An Aozora text as sections: a heading starts a chapter. `markup` gives
+/// each paragraph as an XHTML element for the reader (the colophon included,
+/// marked uncounted); otherwise the plain text analysis counts, without the
+/// colophon.
+fn aozora_book(doc: super::aozora::Doc, lang: Lang, mut notes: Vec<String>, markup: bool) -> Book {
+    let mut sections: Vec<Section> = Vec::new();
+    let mut cur = Section {
+        label: "Front matter".into(),
+        href: None,
+        kind: SectionKind::FrontMatter,
+        paragraphs: Vec::new(),
+    };
+    for b in &doc.blocks {
+        let plain = b.plain();
+        if b.heading.is_some() && cur.paragraphs.is_empty() {
+            cur.label = plain.trim_matches(|c: char| c.is_whitespace()).to_owned();
+            cur.kind = SectionKind::Body;
+        } else if b.heading.is_some() {
+            let label = plain.trim_matches(|c: char| c.is_whitespace()).to_owned();
+            let done = std::mem::replace(
+                &mut cur,
+                Section {
+                    label,
+                    href: None,
+                    kind: SectionKind::Body,
+                    paragraphs: Vec::new(),
+                },
+            );
+            sections.push(done);
+        }
+        cur.paragraphs
+            .push(if markup { b.xhtml(false) } else { plain });
+    }
+    if markup {
+        cur.paragraphs
+            .extend(doc.colophon.iter().map(|b| b.xhtml(true)));
+    }
+    if !cur.paragraphs.is_empty() {
+        sections.push(cur);
+    }
+    if sections.len() == 1 && sections[0].kind == SectionKind::FrontMatter {
+        sections[0].label = "Full text".into();
+        sections[0].kind = SectionKind::Body;
+    } else if sections.len() > 1 {
+        notes.push(format!(
+            "{} chapters detected from headings.",
+            sections.len() - 1
+        ));
+    }
+    Book {
+        title: doc.title,
+        format: "TXT",
+        lang,
+        sections,
+        notes,
+        cover: None,
+    }
 }
 
 #[cfg(test)]

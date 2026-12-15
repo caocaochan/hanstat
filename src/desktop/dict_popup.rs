@@ -7,8 +7,9 @@
 
 use gpui::{Bounds, Pixels};
 use hanstat::anki_connect::{Client as AnkiClient, DEFAULT_URL, Note};
-use hanstat::dict::lookup::{Engine, Group};
+use hanstat::dict::lookup::{Engine, Group, JaHint};
 use hanstat::dict::{format as dict_format, import as dict_import, manage as dict_manage, split};
+use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::pinyin;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -493,6 +494,8 @@ pub struct DictPopupEngine {
     installed_titles: Vec<String>,
     lookup_clock: u64,
     lookup_cache: std::collections::HashMap<(String, usize), (u64, CachedLookup)>,
+    /// The book language the cached lookups were made for.
+    lookup_lang: Option<Lang>,
     pub config: PopupConfig,
     pub modifier: LookupModifier,
     pub dict_count: usize,
@@ -635,6 +638,7 @@ impl DictPopupEngine {
             installed_titles: Vec::new(),
             lookup_clock: 0,
             lookup_cache: std::collections::HashMap::with_capacity(256),
+            lookup_lang: None,
             config,
             modifier,
             dict_count: 0,
@@ -889,6 +893,15 @@ impl DictPopupEngine {
     }
 
     /// Store a background lookup result into the bounded LRU cache.
+    /// Forget cached lookups when the open book's language changes (kanji
+    /// text is looked up in that language).
+    pub fn note_book_lang(&mut self, lang: Lang) {
+        if self.lookup_lang != Some(lang) {
+            self.lookup_lang = Some(lang);
+            self.lookup_cache.clear();
+        }
+    }
+
     pub fn lookup_cache_put(&mut self, cache_key: (String, usize), rel: CachedLookup) {
         if self.lookup_cache.len() >= LOOKUP_CACHE_CAP
             && !self.lookup_cache.contains_key(&cache_key)
@@ -941,6 +954,8 @@ pub fn lookup_slice_coalesced(
     book_word_chars: usize,
     latest_seq: &std::sync::atomic::AtomicU64,
     my_seq: u64,
+    book_lang: Option<Lang>,
+    ja_hint: Option<&JaHint>,
 ) -> Option<CachedLookup> {
     use std::sync::atomic::Ordering;
     if latest_seq.load(Ordering::Acquire) != my_seq {
@@ -958,7 +973,13 @@ pub fn lookup_slice_coalesced(
     if latest_seq.load(Ordering::Acquire) != my_seq {
         return None;
     }
-    Some(lookup_slice_locked(&mut guard, slice, book_word_chars))
+    Some(lookup_slice_locked(
+        &mut guard,
+        slice,
+        book_word_chars,
+        book_lang,
+        ja_hint,
+    ))
 }
 
 /// Run an uncached dictionary lookup against the shared engine (safe on background threads!).
@@ -975,18 +996,32 @@ pub fn lookup_slice_with_inner(
     let Ok(mut guard) = inner.lock() else {
         return None;
     };
-    lookup_slice_locked(&mut guard, slice, book_word_chars)
+    lookup_slice_locked(&mut guard, slice, book_word_chars, None, None)
 }
 
+/// `book_lang`: the open book's language (kanji text is looked up as it);
+/// `ja_hint`: the book's analysis of the Japanese word there.
 fn lookup_slice_locked(
     guard: &mut DictEngineInner,
     slice: &str,
     book_word_chars: usize,
+    book_lang: Option<Lang>,
+    ja_hint: Option<&JaHint>,
 ) -> CachedLookup {
     let first = slice.chars().next()?;
-    let mut res = guard.engine.lookup_limit(slice, 5, true);
+    if let Some(lang) = book_lang {
+        guard.engine.set_book_lang(lang);
+    }
+    let mut res = match ja_hint {
+        Some(h) => guard.engine.lookup_ja_hinted(slice, h, 5, true),
+        None => guard.engine.lookup_limit(slice, 5, true),
+    };
     // Also check separable verbs & doubled forms (e.g. 说了梦话 → 说梦话, 高高兴兴 → 高兴)
-    if guard.dict_count > 0 && !first.is_ascii() && !hanstat::korean::is_syllable(first) {
+    if guard.dict_count > 0
+        && !first.is_ascii()
+        && !hanstat::korean::is_syllable(first)
+        && guard.engine.lang_of(slice) == Lang::Zh
+    {
         let chars: Vec<char> = slice.chars().take(split::SCAN).collect();
         if split::may_start(&chars) {
             let ends: Vec<usize> = (1..=chars.len()).collect();
@@ -2427,7 +2462,17 @@ fn build_popup_group(
         .chars()
         .filter(|&c| hanstat::chars::is_han(c))
         .count();
-    let reading_tones = split_reading_with_tones(&g.reading, headword_han);
+    // Japanese: the reading as one kana run (no tones), none when the
+    // headword is already kana.
+    let reading_tones = if g.reading.chars().any(hanstat_reading_core::chars::is_kana) {
+        if g.reading == g.headword {
+            Vec::new()
+        } else {
+            vec![(g.reading.clone(), 5)]
+        }
+    } else {
+        split_reading_with_tones(&g.reading, headword_han)
+    };
 
     let mut freqs_full = Vec::new();
     for fb in &g.freqs {

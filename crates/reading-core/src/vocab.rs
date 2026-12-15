@@ -10,6 +10,7 @@ static HSK2021_TSV: &str = include_str!("../../../data/HSK30-2021.tsv");
 static HSK2_TSV: &str = include_str!("../../../data/HSK20-2012.tsv");
 static TOCFL_TSV: &str = include_str!("../../../data/TOCFL-2024.tsv");
 static KOREAN_TSV: &str = include_str!("../../../data/Korean-curriculum-words.tsv");
+static JLPT_TSV: &str = include_str!("../../../data/JLPT-Waller.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Curriculum {
@@ -18,6 +19,8 @@ pub enum Curriculum {
     Hsk2,
     Tocfl,
     Korean,
+    /// Unofficial JLPT lists; level 1 = N5 … 5 = N1.
+    Jlpt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +50,7 @@ static HSK2021: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(H
 static HSK2: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(HSK2_TSV));
 static TOCFL: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(TOCFL_TSV));
 static KOREAN: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(KOREAN_TSV));
+static JLPT: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(JLPT_TSV));
 
 fn build_folded_map(entries: &[(u8, &'static str)], fold: bool) -> HashMap<String, u8> {
     let mut map = HashMap::with_capacity(entries.len());
@@ -70,6 +74,12 @@ static HSK2_MAP: LazyLock<HashMap<String, u8>> = LazyLock::new(|| build_folded_m
 static TOCFL_MAP: LazyLock<HashMap<String, u8>> = LazyLock::new(|| build_folded_map(&TOCFL, true));
 static KOREAN_MAP: LazyLock<HashMap<String, u8>> =
     LazyLock::new(|| build_folded_map(&KOREAN, false));
+static JLPT_MAP: LazyLock<HashMap<String, u8>> = LazyLock::new(|| build_folded_map(&JLPT, false));
+
+/// "N5" for JLPT level 1 … "N1" for level 5.
+pub fn jlpt_name(level: u8) -> String {
+    format!("N{}", 6u8.saturating_sub(level))
+}
 
 pub fn tocfl_level_name(level: u8) -> &'static str {
     match level {
@@ -103,6 +113,7 @@ pub fn level_label(curriculum: Curriculum, level: u8) -> String {
         Curriculum::Hsk2 => format!("HSK 2.0 {level}"),
         Curriculum::Tocfl => format!("TOCFL {}", tocfl_level_name(level)),
         Curriculum::Korean => format!("TOPIK / Level {level}"),
+        Curriculum::Jlpt => format!("JLPT {}", jlpt_name(level)),
     }
 }
 
@@ -118,6 +129,7 @@ pub fn short_level_label(curriculum: Curriculum, level: u8) -> String {
         Curriculum::Hsk2 => format!("Level {level}"),
         Curriculum::Tocfl => tocfl_level_name(level).to_owned(),
         Curriculum::Korean => format!("Level {level}"),
+        Curriculum::Jlpt => jlpt_name(level),
     }
 }
 
@@ -128,6 +140,7 @@ fn raw_entries(curriculum: Curriculum) -> &'static [(u8, &'static str)] {
         Curriculum::Hsk2 => &HSK2,
         Curriculum::Tocfl => &TOCFL,
         Curriculum::Korean => &KOREAN,
+        Curriculum::Jlpt => &JLPT,
     }
 }
 
@@ -135,6 +148,7 @@ pub fn curriculum_levels(curriculum: Curriculum) -> Vec<CurriculumLevel> {
     let levels: &[u8] = match curriculum {
         Curriculum::Hsk2025 | Curriculum::Hsk2021 | Curriculum::Tocfl => &[1, 2, 3, 4, 5, 6, 7],
         Curriculum::Hsk2 | Curriculum::Korean => &[1, 2, 3, 4, 5, 6],
+        Curriculum::Jlpt => &[1, 2, 3, 4, 5],
     };
     let entries = raw_entries(curriculum);
     levels
@@ -142,7 +156,16 @@ pub fn curriculum_levels(curriculum: Curriculum) -> Vec<CurriculumLevel> {
         .map(|&lvl| CurriculumLevel {
             level: lvl,
             label: short_level_label(curriculum, lvl),
-            word_count: entries.iter().filter(|(b, _)| *b == lvl).count(),
+            word_count: if curriculum == Curriculum::Jlpt {
+                // Other spellings of a listed word are marked `alt`.
+                JLPT_TSV
+                    .lines()
+                    .filter(|l| !l.starts_with('#') && !l.ends_with("\talt"))
+                    .filter(|l| l.split('\t').next() == Some(&*lvl.to_string()))
+                    .count()
+            } else {
+                entries.iter().filter(|(b, _)| *b == lvl).count()
+            },
         })
         .collect()
 }
@@ -166,6 +189,7 @@ pub fn word_level(curriculum: Curriculum, word: &str) -> Option<u8> {
         Curriculum::Hsk2 => HSK2_MAP.get(&fold_t2s(trimmed)).copied(),
         Curriculum::Tocfl => TOCFL_MAP.get(&fold_t2s(trimmed)).copied(),
         Curriculum::Korean => KOREAN_MAP.get(trimmed).copied(),
+        Curriculum::Jlpt => JLPT_MAP.get(trimmed).copied(),
     }
 }
 
@@ -180,15 +204,21 @@ pub fn warm_tables() {
 }
 
 /// Concise level badges shown in dictionary lookup & word lists (e.g. `["HSK 1", "TOCFL Novice 1"]`).
-pub fn word_level_badges(word: &str, korean: bool) -> Vec<String> {
+pub fn word_level_badges(word: &str, lang: crate::lang::Lang) -> Vec<String> {
     let trimmed = word.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
     let mut badges = Vec::new();
-    if korean {
+    if lang.is_ko() {
         if let Some(&level) = KOREAN_MAP.get(trimmed) {
             badges.push(format!("Korean {level}"));
+        }
+        return badges;
+    }
+    if lang.is_ja() {
+        if let Some(&level) = JLPT_MAP.get(trimmed) {
+            badges.push(level_label(Curriculum::Jlpt, level));
         }
         return badges;
     }

@@ -1,0 +1,13 @@
+data/Kanji-grades.tsv
+
+Kanji grades from KANJIDIC2, a project of the Electronic Dictionary Research
+and Development Group (EDRDG), https://www.edrdg.org/wiki/index.php/KANJIDIC_Project
+Database version 2026-348, downloaded 2026-12-14 from
+http://www.edrdg.org/kanjidic/kanjidic2.xml.gz
+Used in conformance with the Group's licence,
+https://www.edrdg.org/edrdg/licence.html
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+(https://creativecommons.org/licenses/by-sa/4.0/).
+
+Changes: only each kanji's <grade> field is kept. This extract is shared
+under the same licence, CC BY-SA 4.0.

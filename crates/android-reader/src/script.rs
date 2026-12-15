@@ -164,7 +164,7 @@ impl ReaderBook {
     /// The script the 简/繁 button switches to; `None` when the book has too
     /// little Chinese text (or is Korean). Reads chapters until it knows: call off the main thread.
     pub fn script_target(&self) -> Option<ScriptTarget> {
-        if self.epub_ref().korean {
+        if self.epub_ref().lang.is_ko() {
             return None;
         }
         if let Some(known) = self.known_direction() {
@@ -200,7 +200,7 @@ impl ReaderBook {
         cache_dir: String,
         key: String,
     ) -> Result<Option<ScriptTarget>, ReaderError> {
-        if self.epub_ref().korean {
+        if self.epub_ref().lang.is_ko() {
             return Ok(None);
         }
         if let Ok(slot) = self.script.lock()

@@ -387,7 +387,7 @@ pub fn analyse_file(
         kind,
         included,
         words,
-        &[],
+        &|_| Vec::new(),
         known,
         crate::analyze::AnalysisOptions::default(),
         cache,
@@ -403,7 +403,7 @@ pub fn analyse_file_ext(
     kind: crate::segment::SegmenterKind,
     included: Option<&[bool]>,
     words: &[String],
-    korean_names: &[String],
+    lang_names: &dyn Fn(hanstat_reading_core::lang::Lang) -> Vec<String>,
     known: &[String],
     options: crate::analyze::AnalysisOptions,
     cache: Option<&crate::cache::Cache>,
@@ -419,22 +419,23 @@ pub fn analyse_file_ext(
     {
         m.ensure(&|_, _| {})?;
     }
-    if options.llm_review
-        && !book.korean
-        && crate::seg_llm::supported()
-        && !crate::seg_llm::models_ready()
-    {
+    let zh = book.lang.is_zh();
+    if options.llm_review && zh && crate::seg_llm::supported() && !crate::seg_llm::models_ready() {
         // Best-effort download in background batch; if offline, seg_llm::review
         // falls back gracefully to baseline segmentation.
         let _ = crate::seg_llm::ensure_models(&|_, _| {});
     }
-    let user = if book.korean { korean_names } else { words }.to_vec();
+    let user = if zh {
+        words.to_vec()
+    } else {
+        lang_names(book.lang)
+    };
     let prep = analyze::analyze_book_with_variant_ext(
         &book,
         kind,
         variant,
         &user,
-        if book.korean { &[] } else { known },
+        if zh { known } else { &[] },
         options,
         cache,
         &|_, _| {},
@@ -450,7 +451,7 @@ pub fn analyse_file_ext(
     have.extend(report.auto_names.iter().cloned());
     let mut names = user;
     names.extend(report.auto_names.iter().cloned());
-    if !book.korean {
+    if !book.lang.is_ko() {
         names.extend(
             discover::discover(
                 &book,
@@ -529,7 +530,8 @@ mod tests {
             crate::extract::Book {
                 title: None,
                 format: "epub",
-                korean: false,
+                lang: hanstat_reading_core::lang::Lang::Zh,
+
                 sections,
                 notes: Vec::new(),
                 cover: None,

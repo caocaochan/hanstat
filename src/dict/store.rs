@@ -3,6 +3,7 @@
 
 use super::bloom::Bloom;
 use super::format::{self, Bytes, Meta, TermRecord, get_str, lower_bound, u32_at, u64_at};
+use hanstat_reading_core::lang::Lang;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -11,10 +12,11 @@ use std::time::SystemTime;
 pub struct Store {
     pub dir: PathBuf,
     pub meta: Meta,
-    /// A Korean dictionary: by its `sourceLanguage`, or, for one imported
-    /// before that was kept, by a Hangul headword. Korean dictionaries serve
-    /// only Korean lookups, the others only Chinese ones.
-    pub korean: bool,
+    /// The language it serves: by its `sourceLanguage`, or, for one that
+    /// names none (or was imported before it was kept), Korean for a Hangul
+    /// headword, Japanese for a kana reading, else Chinese. A dictionary
+    /// serves only lookups of its own language.
+    pub lang: Lang,
     bloom: Option<Bloom>,
     freq_bloom: Option<Bloom>,
     keys: Bytes,
@@ -75,17 +77,42 @@ impl Store {
             freq_idx: Bytes::map(&dir.join(format::FREQ_IDX))?,
             freq: Bytes::map(&dir.join(format::FREQ))?,
             dec,
-            korean: false,
+            lang: Lang::Zh,
             meta,
         };
-        s.korean = match &s.meta.source_language {
-            Some(_) => s.meta.is_korean(),
-            None => s
-                .first_headword()
-                .and_then(|h| h.chars().next())
-                .is_some_and(super::hangul::is_hangul),
+        s.lang = match s.meta.declared_lang() {
+            Some(l) => l,
+            None => s.guess_lang(),
         };
         Ok(s)
+    }
+
+    /// The language of a dictionary that names none: Korean for a Hangul
+    /// headword, Japanese for a kana reading (Chinese ones read pinyin).
+    fn guess_lang(&self) -> Lang {
+        let Some(h) = self.first_headword() else {
+            return Lang::Zh;
+        };
+        if h.chars().next().is_some_and(super::hangul::is_hangul) {
+            return Lang::Ko;
+        }
+        let reading = u64_at(&self.keys, 8)
+            .and_then(|at| TermRecord::read(&self.terms, at as usize))
+            .map(|r| r.reading.to_owned())
+            .or_else(|| {
+                let mut p = u64_at(&self.freq_idx, 8)? as usize;
+                get_str(&self.freq, &mut p)?;
+                get_str(&self.freq, &mut p).map(str::to_owned)
+            })
+            .unwrap_or_default();
+        if h.chars()
+            .chain(reading.chars())
+            .any(hanstat_reading_core::chars::is_kana)
+        {
+            Lang::Ja
+        } else {
+            Lang::Zh
+        }
     }
 
     /// A headword of the dictionary (the one with the smallest key), from
@@ -119,6 +146,29 @@ impl Store {
             };
             if r.expr == expr {
                 out.push(TermRef { offset: at });
+            }
+        }
+    }
+
+    /// Terms whose headword or, in a dictionary indexed by reading
+    /// ([`super::format::Meta::by_reading`]), reading is `text` (`key` its
+    /// hash), in file order; `true` with those found by reading.
+    pub fn terms_or_reading(&self, text: &str, key: u64, out: &mut Vec<(TermRef, bool)>) {
+        if !self.may_have(key) {
+            return;
+        }
+        let n = self.keys.len() / 16;
+        let mut i = lower_bound(&self.keys, key);
+        while i < n && u64_at(&self.keys, i * 16) == Some(key) {
+            let at = u64_at(&self.keys, i * 16 + 8).unwrap_or(u64::MAX);
+            i += 1;
+            let Some(r) = TermRecord::read(&self.terms, at as usize) else {
+                continue;
+            };
+            if r.expr == text {
+                out.push((TermRef { offset: at }, false));
+            } else if self.meta.by_reading && r.reading == text {
+                out.push((TermRef { offset: at }, true));
             }
         }
     }

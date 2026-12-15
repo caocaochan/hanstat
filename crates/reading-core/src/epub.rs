@@ -7,6 +7,7 @@
 //! chapter, so the rest of the reader sees an EPUB like any other.
 
 use crate::extract::{self, EncodingChoice, LanguageChoice, SectionKind};
+use crate::lang::Lang;
 use std::collections::HashMap;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::Mutex;
@@ -94,8 +95,11 @@ struct TextBook {
 }
 
 struct TextChapter {
+    /// Text, or XHTML elements when [`TextChapter::markup`].
     paragraphs: Vec<String>,
     first_is_heading: bool,
+    /// The paragraphs are XHTML elements (an Aozora Bunko text).
+    markup: bool,
     /// Paragraph indices of Korean headings within this portion of the spine.
     korean_headings: Vec<usize>,
 }
@@ -137,9 +141,8 @@ pub struct Epub {
     pub slow_chinese: bool,
     /// Imported from 두루책방 (Duru Korean picture books).
     pub duru: bool,
-    /// A Korean book ([`extract::epub::is_korean`]): read, not
-    /// analysed, with the Chinese-only reading aids off.
-    pub korean: bool,
+    /// The book's language ([`extract::epub::detect_lang`]).
+    pub lang: Lang,
     /// EPUB 3 media overlay document keyed by its spine document.
     pub overlays: HashMap<String, String>,
     entry_limit: Option<u64>,
@@ -168,7 +171,7 @@ impl Epub {
             ));
         }
         let mut epub = Self::from_zip(Box::new(Cursor::new(bytes)), None)?;
-        epub.korean = language.korean(epub.korean);
+        epub.lang = language.resolve(epub.lang);
         if epub.title.is_empty()
             && let Some(stem) = path.file_stem()
         {
@@ -200,7 +203,7 @@ impl Epub {
                 return Err("The EPUB exceeds the 128 MiB import limit".into());
             }
             let mut epub = Self::from_zip(Box::new(file), Some(MAX_ENTRY))?;
-            epub.korean = language.korean(epub.korean);
+            epub.lang = language.resolve(epub.lang);
             return Ok(epub);
         }
         let mut bytes = Vec::new();
@@ -237,7 +240,7 @@ impl Epub {
             duchinese_course: None,
             slow_chinese: false,
             duru: false,
-            korean: false,
+            lang: Lang::Zh,
             overlays: HashMap::new(),
             entry_limit,
         };
@@ -291,15 +294,15 @@ impl Epub {
         language: LanguageChoice,
     ) -> Epub {
         const PART_CHARS: usize = 20_000;
-        let (book, decoded_as) = extract::txt::load_reader_parts(bytes, encoding);
-        let korean = language.korean(book.korean);
+        let (book, decoded_as, markup) = extract::txt::load_reader_parts(bytes, encoding);
+        let lang = language.resolve(book.lang);
         let title = stem.trim().to_owned();
         let mut chapters = Vec::new();
         let mut spine: Vec<String> = Vec::new();
         let mut toc = Vec::new();
         let mut doc = |spine: &mut Vec<String>, paragraphs: Vec<String>, heading: bool| {
             let name = format!("text/{:05}.xhtml", spine.len() + 1);
-            let korean_headings = if korean {
+            let korean_headings = if lang.is_ko() {
                 paragraphs
                     .iter()
                     .enumerate()
@@ -310,8 +313,9 @@ impl Epub {
             };
             chapters.push(TextChapter {
                 paragraphs,
-                first_is_heading: heading,
+                first_is_heading: heading && !markup,
                 korean_headings,
+                markup,
             });
             spine.push(name);
         };
@@ -385,7 +389,7 @@ impl Epub {
             duchinese_course: None,
             slow_chinese: false,
             duru: false,
-            korean,
+            lang,
             overlays: HashMap::new(),
             entry_limit: None,
         }
@@ -524,8 +528,8 @@ impl Epub {
             .filter_map(|n| n.text())
             .collect();
         self.language = langs.first().map(|lang| lang.trim().to_owned());
-        self.korean =
-            extract::epub::is_korean(langs, self.spine.iter().filter_map(|p| self.read_text(p)));
+        self.lang =
+            extract::epub::detect_lang(langs, self.spine.iter().filter_map(|p| self.read_text(p)));
         let index: HashMap<&str, usize> = self
             .spine
             .iter()
@@ -646,6 +650,21 @@ fn chapter_xhtml(title: &str, chapter: &TextChapter) -> String {
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>",
     );
     escape(title, &mut out);
+    if chapter.markup {
+        // Aozora texts write their indents (a leading U+3000) and headings'
+        // placement themselves.
+        out.push_str(
+            "</title><style>p { margin: 0; text-indent: 0 } \
+             h2, h3, h4 { margin: 1em 0; font-weight: bold } h2 { font-size: 1.4em } \
+             h3 { font-size: 1.2em } h4 { font-size: 1.05em }</style></head><body>\n",
+        );
+        for p in &chapter.paragraphs {
+            out.push_str(p);
+            out.push('\n');
+        }
+        out.push_str("</body></html>\n");
+        return out;
+    }
     out.push_str(
         "</title><style>p { margin: 0 0 0.4em; text-indent: 2em } \
          h2 { font-size: 1.3em; margin: 0.5em 0 1.5em; text-align: center }</style></head><body>\n",
@@ -893,7 +912,7 @@ mod tests {
             LanguageChoice::Chinese,
         );
         let book = Epub::from_text(text.as_bytes(), "소설");
-        assert!(book.korean);
+        assert!(book.lang.is_ko());
         assert_eq!(book.spine, legacy.spine);
         let toc: Vec<_> = book
             .toc
@@ -919,6 +938,59 @@ mod tests {
                 assert!(text.starts_with(&entry.label), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn aozora_text_reads_like_a_typeset_book() {
+        let text = "羅生門\n芥川龍之介\n\n-------------------------------------------------------\n【テキスト中に現れる記号について】\n\n《》：ルビ\n（例）下人《げにん》\n-------------------------------------------------------\n\n［＃３字下げ］一［＃「一」は中見出し］\n\n　或日《あるひ》の暮方の事である。一人の下人《げにん》が、確かに［＃「確かに」に傍点］羅生門の下で雨やみを待っていた。\n［＃改ページ］\n［＃３字下げ］二［＃「二」は中見出し］\n　下人は※［＃「巢」の異体、U+5DE2、1-2］を見た。\n\n底本：「芥川龍之介全集１」ちくま文庫、筑摩書房\n";
+        let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode(text);
+        let e = Epub::from_text(&bytes, "rashomon");
+        assert!(e.lang.is_ja());
+        let labels: Vec<_> = e.toc.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["Front matter", "一", "二"]);
+        let one = e.read_text(&e.spine[1]).unwrap();
+        assert!(
+            one.contains(
+                "<h3 style=\"margin-inline-start: 3em; margin-block-start: 1em;\">一</h3>"
+            ),
+            "{one}"
+        );
+        assert!(one.contains("<ruby>下人<rt>げにん</rt></ruby>"), "{one}");
+        assert!(
+            one.contains("text-emphasis: filled sesame;\">確かに</span>"),
+            "{one}"
+        );
+        assert!(!one.contains('［') && !one.contains('《'), "{one}");
+        let two = e.read_text(&e.spine[2]).unwrap();
+        assert!(
+            two.contains("break-before: page") && two.contains("巢"),
+            "{two}"
+        );
+        assert!(two.contains("data-yedu-uncounted"), "{two}");
+
+        // The reader counts what analysis counts: base text, no ruby, no colophon.
+        let book = extract::txt::load(&bytes, EncodingChoice::Auto);
+        assert_eq!(book.title.as_deref(), Some("羅生門"));
+        let analysed: usize = book
+            .sections
+            .iter()
+            .flat_map(|s| &s.paragraphs)
+            .flat_map(|p| p.chars())
+            .filter(|&c| crate::tree::counted(Lang::Ja, c))
+            .count();
+        let read: u32 = e
+            .spine
+            .iter()
+            .map(|p| crate::tree::build(&e, p, &mut Default::default()).han_len)
+            .sum();
+        assert_eq!(read as usize, analysed);
+        assert!(
+            !book
+                .sections
+                .iter()
+                .flat_map(|s| &s.paragraphs)
+                .any(|p| p.contains("底本"))
+        );
     }
 
     #[test]

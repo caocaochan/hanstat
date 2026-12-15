@@ -28,6 +28,7 @@ use hanstat::library_columns::{DEFAULTS, FieldType, HistCol, Key, STATS, Value a
 use hanstat::plan::{Mode as PlanMode, Objective as PlanObjective};
 use hanstat::reading_stats as rs;
 use hanstat::search::Query as SearchQuery;
+use hanstat_reading_core::lang::Lang;
 use std::rc::Rc;
 
 mod book_columns;
@@ -53,10 +54,10 @@ const MONTHS_FULL: [&str; 12] = [
 
 pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>) -> Div {
     let th = app.theme();
-    let korean = app.library_korean;
+    let lang = app.library_lang;
     let books: Vec<BookRow> = app
         .store
-        .books_for_language(korean)
+        .books_for_language(lang)
         .into_iter()
         .cloned()
         .collect();
@@ -126,31 +127,35 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                 .flex_wrap()
                 .items_center()
                 .gap(th.sz(12.0))
-                .child(
-                    segmented_track(&th)
-                        .child(segmented_item("lang-zh", "Chinese", !korean, &th).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if this.library_korean {
-                                    this.library_korean = false;
+                .child({
+                    // The languages with books, and the one shown.
+                    let mut langs = app.store.book_langs();
+                    if !langs.contains(&lang) {
+                        langs.push(lang);
+                        langs.sort();
+                    }
+                    let mut track = segmented_track(&th);
+                    for l in langs {
+                        track = track.child(
+                            segmented_item(
+                                gpui::SharedString::from(format!("lang-{}", l.tag())),
+                                l.name(),
+                                l == lang,
+                                &th,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.library_lang != l {
+                                    this.library_lang = l;
                                     this.lib_selected_ids.clear();
-                                    this.store.settings.library_korean = false;
+                                    this.store.settings.set_library_lang(l);
                                     let _ = this.store.settings.save();
                                     this.trigger_library_recompute(cx);
                                 }
-                            }),
-                        ))
-                        .child(segmented_item("lang-ko", "Korean", korean, &th).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if !this.library_korean {
-                                    this.library_korean = true;
-                                    this.lib_selected_ids.clear();
-                                    this.store.settings.library_korean = true;
-                                    let _ = this.store.settings.save();
-                                    this.trigger_library_recompute(cx);
-                                }
-                            }),
-                        )),
-                )
+                            })),
+                        );
+                    }
+                    track
+                })
                 .when(!books.is_empty(), |d| {
                     let batch_busy = app.batch_cancel.is_some();
                     let sel_n = app.lib_selected_ids.len();
@@ -312,7 +317,7 @@ fn render_books_tab(
     let vocab_stats = app
         .lib_vocab_stats
         .as_ref()
-        .filter(|s| s.korean == app.library_korean);
+        .filter(|s| s.lang == app.library_lang);
     let style_on = app.store.settings.writing_style;
     let columns = &app.store.columns;
     let sort_col = match app.library_sort {
@@ -322,13 +327,13 @@ fn render_books_tab(
 
     // Series come from the titles, worked out only while the column is in use.
     let need_series = columns.is_shown(HistCol::Series) || sort_col == Some(HistCol::Series);
-    type SeriesCacheKey = (u64, bool, usize);
+    type SeriesCacheKey = (u64, Lang, usize);
     thread_local! {
         static SERIES_CACHE: std::cell::RefCell<Option<(SeriesCacheKey, Rc<SeriesMap>)>> =
             const { std::cell::RefCell::new(None) };
     }
     let series = if need_series {
-        let key: SeriesCacheKey = (app.store.books_rev, app.library_korean, books.len());
+        let key: SeriesCacheKey = (app.store.books_rev, app.library_lang, books.len());
         SERIES_CACHE.with(|c| {
             if let Some((k, m)) = c.borrow().as_ref()
                 && *k == key
@@ -353,7 +358,7 @@ fn render_books_tab(
 
     type LibFilterCacheKey = (
         u64,
-        bool,
+        Lang,
         String,
         Option<Difficulty>,
         LibrarySort,
@@ -371,7 +376,7 @@ fn render_books_tab(
     }
     let filter_cache_key: LibFilterCacheKey = (
         app.store.books_rev,
-        app.library_korean,
+        app.library_lang,
         query.clone(),
         app.library_diff_filter,
         app.library_sort,
@@ -1539,7 +1544,7 @@ fn render_books_tab(
                     .child(
                         div()
                             .when_some(
-                                (!book.korean)
+                                (book.lang.is_zh())
                                     .then(|| app.chinese_ui_font_family())
                                     .flatten(),
                                 |d, f| d.font_family(f),
@@ -2117,7 +2122,7 @@ fn render_path_tab(
     let plan = app
         .computed_plan
         .as_ref()
-        .filter(|p| p.korean == app.library_korean);
+        .filter(|p| p.lang == app.library_lang);
     let learn_mode = matches!(app.plan_settings.mode, PlanMode::Read);
     let left_out_books: Vec<&BookRow> = books
         .iter()
@@ -2335,7 +2340,7 @@ fn render_path_tab(
         }
 
         let ps = &app.plan_settings;
-        let has_manual = ps.manual_order(app.library_korean).is_some();
+        let has_manual = ps.manual_order(app.library_lang).is_some();
         header = header.child(
             div()
                 .pt(px(10.0))
@@ -2438,7 +2443,7 @@ fn render_path_tab(
                                 .text_size(gpui::rems(11.5 / 16.0))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.plan_settings.clear_manual_order(this.library_korean);
+                                        this.plan_settings.clear_manual_order(this.library_lang);
                                         let _ = this.plan_settings.save();
                                         this.trigger_library_recompute(cx);
                                     },
@@ -2592,7 +2597,7 @@ fn render_path_tab(
                                                 .collect();
                                             ord.swap(i, i - 1);
                                             this.plan_settings
-                                                .set_manual_order(this.library_korean, ord);
+                                                .set_manual_order(this.library_lang, ord);
                                             let _ = this.plan_settings.save();
                                             this.trigger_library_recompute(cx);
                                         }
@@ -2622,7 +2627,7 @@ fn render_path_tab(
                                                 .collect();
                                             ord.swap(i, i + 1);
                                             this.plan_settings
-                                                .set_manual_order(this.library_korean, ord);
+                                                .set_manual_order(this.library_lang, ord);
                                             let _ = this.plan_settings.save();
                                             this.trigger_library_recompute(cx);
                                         }
@@ -2681,7 +2686,7 @@ fn render_path_tab(
                                     .child(
                                         div()
                                             .when_some(
-                                                (!app.library_korean)
+                                                (app.library_lang.is_zh())
                                                     .then(|| app.chinese_ui_font_family())
                                                     .flatten(),
                                                 |d, f| d.font_family(f),
@@ -2994,8 +2999,11 @@ fn render_collection_stats(
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let korean = app.library_korean;
-    let vocab = app.lib_vocab_stats.as_ref().filter(|s| s.korean == korean);
+    let korean = app.library_lang.is_ko();
+    let vocab = app
+        .lib_vocab_stats
+        .as_ref()
+        .filter(|s| s.lang == app.library_lang);
     let style_on = app.store.settings.writing_style;
 
     let total_books = books.len();
@@ -3212,7 +3220,7 @@ fn render_collection_stats(
                         .justify_between()
                         .gap(px(8.0))
                         .child(kicker(
-                            if style_on && !korean {
+                            if style_on && app.library_lang.is_zh() {
                                 "DIFFICULTY NOW (WITH WRITING STYLE)"
                             } else {
                                 "DIFFICULTY NOW"
@@ -3268,7 +3276,7 @@ fn render_collection_stats(
                         .flex_col()
                         .gap(px(10.0))
                         .child(kicker(
-                            if style_on && !korean {
+                            if style_on && app.library_lang.is_zh() {
                                 "LENGTH VS. ADJUSTED COVERAGE"
                             } else {
                                 "LENGTH VS. COVERAGE"
@@ -3335,18 +3343,18 @@ mod activity;
 use activity::Activity;
 
 pub(super) fn reading_activity(app: &YeduApp) -> std::sync::Arc<Activity> {
-    let korean = app.library_korean;
+    let lang = app.library_lang;
     let now = crate::store::now_unix();
     let rs_rev = rs::revision();
     let minute_bucket = now / 60;
-    type ActivityCacheKey = (bool, u64, u64, u64);
+    type ActivityCacheKey = (Lang, u64, u64, u64);
     type ActivityCacheVal = std::sync::Arc<Activity>;
     thread_local! {
         static READING_ACTIVITY_CACHE: std::cell::RefCell<Option<(ActivityCacheKey, ActivityCacheVal)>> =
             const { std::cell::RefCell::new(None) };
     }
     READING_ACTIVITY_CACHE.with(|c| {
-        let key = (korean, rs_rev, minute_bucket, app.store.books_rev);
+        let key = (lang, rs_rev, minute_bucket, app.store.books_rev);
         if let Some((k, v)) = c.borrow().as_ref()
             && *k == key
         {
@@ -3355,9 +3363,9 @@ pub(super) fn reading_activity(app: &YeduApp) -> std::sync::Arc<Activity> {
         let built = std::sync::Arc::new(rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
             Activity::new(
-                st.summary_for(today, Some(korean)),
+                st.summary_for(today, Some(lang)),
                 st.settings.clone(),
-                app.store.known.read.iter().filter(|m| m.korean == korean),
+                app.store.known.read.iter().filter(|m| m.lang() == lang),
                 &app.store.books,
             )
         }));
@@ -3372,7 +3380,7 @@ fn render_reading_activity_stats(
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let korean = app.library_korean;
+    let korean = app.library_lang.is_ko();
     let activity = reading_activity(app);
     let summary = &activity.summary;
     let tracker_settings = &activity.settings;
@@ -4713,8 +4721,12 @@ fn render_reading_activity_stats(
 }
 
 fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let korean = app.library_korean;
-    let Some(stats) = app.lib_vocab_stats.as_ref().filter(|s| s.korean == korean) else {
+    let korean = app.library_lang.is_ko();
+    let Some(stats) = app
+        .lib_vocab_stats
+        .as_ref()
+        .filter(|s| s.lang == app.library_lang)
+    else {
         return card(th)
             .p(px(28.0))
             .text_size(gpui::rems(13.5 / 16.0))
@@ -4993,8 +5005,8 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                         .on_click(
                                             move |_, _, cx| {
                                                 ent_c.update(cx, |this, cx| {
-                                                    let is_ko = this.library_korean;
-                                                    this.mark_word_known_for(&word_mark, is_ko, cx);
+                                                    let lang = this.library_lang;
+                                                    this.mark_word_known_for(&word_mark, lang, cx);
                                                 });
                                             },
                                         ),
@@ -5079,7 +5091,7 @@ mod tests {
             id: title.to_owned(),
             title: title.to_owned(),
             path: PathBuf::new(),
-            korean: false,
+            lang: hanstat_reading_core::lang::Lang::Zh,
             variant: String::new(),
             format: "EPUB".to_owned(),
             segmenter: String::new(),

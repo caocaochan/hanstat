@@ -1003,7 +1003,7 @@ impl Collection {
 
         // Sentences and long phrases, segmented together afterwards.
         let korean = seg.kind.is_korean();
-        let fold_on = !korean && s.match_across_scripts;
+        let fold_on = seg.kind.lang().is_zh() && s.match_across_scripts;
         let mut words: HashMap<String, Status> = HashMap::new();
         let mut add = |w: &str, st: Status| {
             let e = words.entry(fold(w, fold_on)).or_default();

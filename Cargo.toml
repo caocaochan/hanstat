@@ -11,6 +11,8 @@ default-run = "hanstat"
 
 [workspace]
 members = ["crates/analysis", "crates/android-reader", "crates/hanconv", "crates/reading-core"]
+# Vendored crates are dependencies, not members (their own tests are not run).
+exclude = ["third_party"]
 default-members = ["."]
 resolver = "3"
 

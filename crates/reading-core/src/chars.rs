@@ -13,6 +13,20 @@ pub fn is_hangul_syllable(c: char) -> bool {
     ('\u{ac00}'..='\u{d7a3}').contains(&c)
 }
 
+/// A kana letter: hiragana, katakana (with the prolonged sound mark ー and
+/// the iteration marks ゝゞヽヾ), the small katakana extension and
+/// half-width katakana. Not the combining voicing marks, nor ・ or ゠.
+pub fn is_kana(c: char) -> bool {
+    matches!(c,
+        '\u{3041}'..='\u{3096}'
+        | '\u{309D}'..='\u{309F}'
+        | '\u{30A1}'..='\u{30FA}'
+        | '\u{30FC}'..='\u{30FF}'
+        | '\u{31F0}'..='\u{31FF}'
+        | '\u{FF66}'..='\u{FF9D}'
+    )
+}
+
 /// What was changed by [`normalize`]; reported so the user can see it.
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NormStats {

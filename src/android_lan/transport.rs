@@ -1069,6 +1069,7 @@ mod tests {
         };
 
         let desktop_sessions = vec![SyncSession {
+            lang: None,
             id: "desk-sess-1".into(),
             book_id: desktop_id.clone(),
             book_title: "雾渡".into(),
@@ -1275,6 +1276,7 @@ mod tests {
                 },
                 download_sessions: true,
                 upload_sessions: vec![SyncSession {
+                    lang: None,
                     id: "phone-sess-1".into(),
                     book_id: phone_id_copy.clone(),
                     book_title: "岸灯".into(),

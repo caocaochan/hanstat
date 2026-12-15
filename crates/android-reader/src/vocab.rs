@@ -1,5 +1,6 @@
 use crate::ReaderBook;
 use hanstat_reading_core::chars::{is_han, is_hangul_syllable};
+use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::pinyin;
 use hanstat_reading_core::script::{fold_s2t, fold_t2s, fold_t2s_char};
 use hanstat_reading_core::vocab::{self, Curriculum};
@@ -258,7 +259,7 @@ pub fn warm_vocab_tables() {
 
 #[uniffi::export]
 pub fn word_level_badges(word: String, korean: bool) -> Vec<String> {
-    vocab::word_level_badges(&word, korean)
+    vocab::word_level_badges(&word, Lang::from_korean(korean))
 }
 
 #[uniffi::export]
@@ -1410,7 +1411,7 @@ impl BookAnalysisSession {
                 }
             }
             if word_rows.len() < limit {
-                let badges = vocab::word_level_badges(&w, self.korean);
+                let badges = vocab::word_level_badges(&w, Lang::from_korean(self.korean));
                 word_rows.push(AnalyzedWordRow {
                     word: w,
                     count,

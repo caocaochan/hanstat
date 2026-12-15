@@ -11,12 +11,13 @@ use std::path::Path;
 
 /// The `epub-text` folder is trimmed to this size after each new entry.
 pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
-const VERSION: &str = "2";
+/// 3: the book's language is `lang` (a tag), no longer a `korean` flag.
+const VERSION: &str = "3";
 
 #[derive(Deserialize)]
 struct Snapshot {
     title: Option<String>,
-    korean: bool,
+    lang: hanstat_reading_core::lang::Lang,
     sections: Vec<SavedSection>,
     notes: Vec<String>,
 }
@@ -113,7 +114,8 @@ fn get(path: &Path) -> io::Result<Book> {
     Ok(Book {
         title: snapshot.title,
         format: "EPUB",
-        korean: snapshot.korean,
+        lang: snapshot.lang,
+
         sections: snapshot
             .sections
             .into_iter()

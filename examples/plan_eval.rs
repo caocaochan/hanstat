@@ -40,7 +40,7 @@ fn main() {
     }
     let (hist, _) = History::load();
     let books: Vec<(String, Profile)> = hist
-        .entries
+        .rows(hanstat_reading_core::lang::Lang::Zh)
         .iter()
         .filter_map(|e| Profile::load(&hist.profile(&e.id)).map(|p| (e.title.clone(), p)))
         .collect();

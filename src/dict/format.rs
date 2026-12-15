@@ -20,6 +20,7 @@
 //!
 //! All numbers little-endian; strings are a u16 length and UTF-8.
 
+use hanstat_reading_core::lang::Lang;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -76,6 +77,10 @@ pub struct Meta {
     /// display string the transcription), not frequencies.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pron: bool,
+    /// Its headword index also holds the readings (a Japanese dictionary:
+    /// かく finds 書く, as Yomitan matches readings).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_reading: bool,
 }
 
 impl Meta {
@@ -91,9 +96,25 @@ impl Meta {
     }
     /// A Korean dictionary, by `sourceLanguage`.
     pub fn is_korean(&self) -> bool {
-        self.source_language
-            .as_deref()
-            .is_some_and(|l| l == "ko" || l.starts_with("ko-"))
+        self.declared_lang() == Some(Lang::Ko)
+    }
+    /// A Japanese dictionary, by `sourceLanguage`.
+    pub fn is_japanese(&self) -> bool {
+        self.declared_lang() == Some(Lang::Ja)
+    }
+    /// The language its `sourceLanguage` names, if one of the reader's.
+    pub fn declared_lang(&self) -> Option<Lang> {
+        let l = self.source_language.as_deref()?;
+        let is = |code: &str| l == code || l.starts_with(&format!("{code}-"));
+        if is("ko") {
+            Some(Lang::Ko)
+        } else if is("ja") {
+            Some(Lang::Ja)
+        } else if is("zh") {
+            Some(Lang::Zh)
+        } else {
+            None
+        }
     }
 }
 

@@ -11,6 +11,7 @@
 use super::bloom::Bloom;
 use super::format::{self, Meta, SourceZip, TermRecord, UpdateUrls, put_str};
 use super::xxh64;
+use hanstat_reading_core::lang::Lang;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
@@ -340,8 +341,9 @@ fn term_bank(
     b: &Bank,
     c: &mut zstd::bulk::Compressor,
     claims: &Claims,
-    korean: bool,
+    lang: Option<Lang>,
 ) -> Result<BankOut, String> {
+    let japanese = lang == Some(Lang::Ja);
     let rows: Vec<TermRow> = b.rows(name)?;
     let mut o = BankOut {
         terms: Vec::with_capacity(rows.len() * 48),
@@ -368,9 +370,9 @@ fn term_bank(
             &r.reading
         };
         let at = o.terms.len() as u64;
-        // Rules only for a Korean dictionary's deinflection: the others'
+        // Rules only for Korean and Japanese deinflection: the others'
         // records stay as they always were.
-        let rules: Cow<str> = if korean {
+        let rules: Cow<str> = if matches!(lang, Some(Lang::Ko | Lang::Ja)) {
             serde_json::from_str(r.rules.get()).unwrap_or_default()
         } else {
             Cow::Borrowed("")
@@ -388,6 +390,11 @@ fn term_bank(
         .write(&mut o.terms);
         o.keys.push((xxh64::key(&r.expr), at));
         o.max_len = o.max_len.max(r.expr.chars().count() as u32);
+        // Japanese: kana text finds the kanji headword by its reading.
+        if japanese && reading != &*r.expr {
+            o.keys.push((xxh64::key(reading), at));
+            o.max_len = o.max_len.max(reading.chars().count() as u32);
+        }
     }
     Ok(o)
 }
@@ -673,7 +680,8 @@ fn build(
         source_language: index.source_language.clone(),
         ..Default::default()
     };
-    let korean = meta.is_korean();
+    let lang = meta.declared_lang();
+    meta.by_reading = lang == Some(Lang::Ja);
     let stop = AtomicBool::new(false);
     let (send, recv) = std::sync::mpsc::sync_channel::<Result<BankOut, String>>(32);
     let mut failed: Option<String> = None;
@@ -695,7 +703,7 @@ fn build(
                             return;
                         }
                         let r = source.bank(*i).and_then(|(name, b)| match kind {
-                            Kind::Term => term_bank(&name, &b, c, claims, korean),
+                            Kind::Term => term_bank(&name, &b, c, claims, lang),
                             Kind::Meta => meta_bank(&name, &b),
                         });
                         let _ = send.send(r);

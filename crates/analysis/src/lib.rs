@@ -1,11 +1,12 @@
 //! Book analysis shared by the desktop app and Android: Chinese word
-//! segmentation ([`segment`]), the dictionary checks that clean its output
+//! segmentation ([`segment`]), Japanese morphology ([`japanese`]), the dictionary checks that clean its output
 //! ([`lexicon`]), name discovery ([`discover`]) and counting ([`analyze`]).
 //! Korean (Kiwi), the analysis cache and the optional local-LLM review stay
 //! on the desktop.
 
 pub mod analyze;
 pub mod discover;
+pub mod japanese;
 pub mod korean;
 pub mod lexicon;
 pub mod segment;

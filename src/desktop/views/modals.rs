@@ -5007,7 +5007,7 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
         .store
         .books
         .iter()
-        .filter(|b| style_store.get_for(&b.id, b.korean).is_some())
+        .filter(|b| style_store.get_for(&b.id, b.lang).is_some())
         .count();
     let total_books = app.store.books.len();
     let weight = app.store.settings.style_weight;

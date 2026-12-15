@@ -499,7 +499,8 @@ impl ReaderBook {
         BookInfo {
             title: self.epub.title.clone(),
             author: self.epub.author.clone(),
-            korean: self.epub.korean,
+            korean: self.epub.lang.is_ko(),
+
             traditional: self.epub.language.as_deref().is_some_and(|tag| {
                 tag.split(['-', '_']).any(|part| {
                     ["Hant", "TW", "HK", "MO"]

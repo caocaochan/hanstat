@@ -1438,11 +1438,12 @@ mod tests {
     use hanstat::anki::{Knowledge, Status};
     use hanstat::extract::{Book, Section, SectionKind};
     use hanstat::segment::SegmenterKind;
+    use hanstat_reading_core::lang::Lang;
 
     fn book() -> Book {
         Book {
             title: Some("通往夏天的隧道，再见的出口".to_owned()),
-            korean: false,
+            lang: Lang::Zh,
             format: "EPUB",
             notes: vec![],
             cover: None,

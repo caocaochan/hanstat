@@ -65,6 +65,34 @@ pub fn cjk_sans_fallbacks(korean: bool) -> gpui::FontFallbacks {
     .clone()
 }
 
+/// The fallback chain for text in `lang`: as [`cjk_sans_fallbacks`], but a
+/// Japanese book gets Japanese fonts first, so a character its font lacks is
+/// never drawn in a Chinese face's shape.
+pub fn cjk_fallbacks(lang: hanstat_reading_core::lang::Lang) -> gpui::FontFallbacks {
+    use std::sync::OnceLock;
+    if !lang.is_ja() {
+        return cjk_sans_fallbacks(lang.is_ko());
+    }
+    static JA: OnceLock<gpui::FontFallbacks> = OnceLock::new();
+    JA.get_or_init(|| {
+        #[cfg(windows)]
+        let list: &[&str] = &[
+            "Yu Gothic",
+            "Meiryo",
+            "MS Gothic",
+            "Microsoft YaHei",
+            "Segoe UI Symbol",
+        ];
+        // See `cjk_sans_fallbacks`: macOS uses CoreText's own cascade.
+        #[cfg(target_os = "macos")]
+        let list: &[&str] = &[];
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let list: &[&str] = &["Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK KR"];
+        gpui::FontFallbacks::from_fonts(list.iter().map(|s| (*s).to_owned()).collect())
+    })
+    .clone()
+}
+
 /// Fast CJK-capable primary UI font for the Reader dictionary popup so Windows
 /// DirectWrite doesn't walk a custom `IDWriteFontFallback` table on every CJK line
 /// (~4.6× faster than using Latin-only `Inter` with fallbacks).

@@ -57,7 +57,7 @@ mod tests {
                 path: "text/chapter.xhtml".into(),
                 base: "text".into(),
                 duchinese: false,
-                korean: false,
+                lang: crate::lang::Lang::Zh,
             },
         );
         assert!(chapter.chars.contains(&'\0'));
@@ -84,7 +84,7 @@ mod tests {
                 path: "text/image.xhtml".into(),
                 base: "text".into(),
                 duchinese: false,
-                korean: false,
+                lang: crate::lang::Lang::Zh,
             },
         );
         assert!(chapter.chars.iter().all(|&c| c == '\0'));

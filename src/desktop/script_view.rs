@@ -6,6 +6,7 @@
 //! Conversion keeps one character for one character with the same UTF-8 length, so every byte
 //! offset the reader keeps (pages, places, search hits, read-aloud ranges) stays valid. Lookups,
 //! word marks and saved words read the original text ([`ChapterView::original_text`]).
+use hanstat_reading_core::lang::Lang;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -256,7 +257,7 @@ impl Job {
             official,
             chapters: Arc::clone(&open.chapters),
             epub: open.epub.clone(),
-            korean: open.korean,
+            korean: open.lang.is_ko(),
             toc: Arc::clone(open.script.toc_original.as_ref().unwrap_or(&open.toc)),
         }
     }
@@ -278,7 +279,7 @@ impl Job {
                         epub,
                         ch.spine_idx,
                         &href,
-                        self.korean,
+                        Lang::from_korean(self.korean),
                         &mut sheets,
                     );
                     hydrated.push((i, ch.clone()));
@@ -529,6 +530,9 @@ mod tests {
             spine_href: None,
             label: heading.to_owned(),
             page_header: None,
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: false,
             paragraphs: paragraphs.iter().map(|s| (*s).to_owned()).collect(),
             blocks: std::iter::once(ChapterBlock::Heading {
                 text: heading.to_owned(),

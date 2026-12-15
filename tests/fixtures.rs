@@ -503,24 +503,36 @@ fn epub_package_language_and_cover() {
         ])
     };
     let p = extract::epub::package(book("<dc:language>ko-KR</dc:language>", zh_text)).unwrap();
-    assert!(p.korean, "dc:language wins");
+    assert!(p.lang.is_ko(), "dc:language wins");
     assert_eq!(p.title.as_deref(), Some("책"));
     assert_eq!(p.cover.as_deref(), Some(&b"PNG"[..]));
     // No language, or a wrong one: by the text.
-    assert!(extract::epub::package(book("", ko_text)).unwrap().korean);
+    assert!(
+        extract::epub::package(book("", ko_text))
+            .unwrap()
+            .lang
+            .is_ko()
+    );
     assert!(
         extract::epub::package(book("<dc:language>en</dc:language>", ko_text))
             .unwrap()
-            .korean
+            .lang
+            .is_ko()
     );
     assert!(
         !extract::epub::package(book("<dc:language>zh</dc:language>", zh_text))
             .unwrap()
-            .korean
+            .lang
+            .is_ko()
     );
-    assert!(!extract::epub::package(book("", zh_text)).unwrap().korean);
+    assert!(
+        !extract::epub::package(book("", zh_text))
+            .unwrap()
+            .lang
+            .is_ko()
+    );
     // Too little text to tell: not Korean.
-    assert!(!extract::epub::package(book("", "")).unwrap().korean);
+    assert!(!extract::epub::package(book("", "")).unwrap().lang.is_ko());
 }
 
 /// Every EPUB in the folder `HANSTAT_KO_EPUBS` is found Korean (skipped
@@ -537,7 +549,7 @@ fn real_korean_epubs_are_korean() {
             .is_some_and(|e| e.eq_ignore_ascii_case("epub"))
         {
             let pkg = extract::epub::package(std::fs::read(&p).unwrap()).unwrap();
-            assert!(pkg.korean, "{}", p.display());
+            assert!(pkg.lang.is_ko(), "{}", p.display());
             assert!(pkg.cover.is_some(), "{}", p.display());
             n += 1;
         }
