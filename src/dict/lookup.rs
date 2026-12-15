@@ -127,12 +127,17 @@ pub struct JaHint {
     /// it (the で of 呼んでいた). A longer match from there (でく) is then
     /// a guess, and goes below the unit itself.
     pub inner: bool,
+    /// The word's analysis key (呼んでいた → 呼ぶ): what the book counts,
+    /// so what the popup marks known.
+    pub key: String,
+    /// No units inflect it (`len` is the unit alone).
+    pub plain: bool,
 }
 
 impl JaHint {
     /// Whether `g` is the word the hint names: the same span and a
     /// dictionary form as headword (or, for a kana form, as reading).
-    fn fits(&self, g: &Group) -> bool {
+    pub fn fits(&self, g: &Group) -> bool {
         g.matched == self.len
             && self.forms.iter().any(|f| {
                 *f == g.headword

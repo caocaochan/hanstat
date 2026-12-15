@@ -428,7 +428,12 @@ fn harmonic_rank(ranks: impl Iterator<Item = i64>) -> Option<i64> {
 #[derive(Clone, Debug)]
 pub struct PopupGroup {
     pub headword: String,
+    /// What is marked known, counted and looked up in the history: the text
+    /// as written for Chinese and Korean, the analysis key for Japanese
+    /// (呼んでいた → 呼ぶ; [`ja_book_word`]).
     pub book_word: String,
+    /// The matched text as the book writes it (cloze, forced names).
+    pub written: String,
     /// Raw dictionary reading before tone splitting (e.g. Pinyin or Korean reading).
     pub raw_reading: String,
     /// Dictionary-named Simplified/Traditional forms (from `gl.scripts`), when specified.
@@ -1029,6 +1034,13 @@ fn lookup_slice_locked(
     if let Some(lang) = book_lang {
         guard.engine.set_book_lang(lang);
     }
+    // Japanese: the book word is Sudachi's word at the pointer, when it
+    // stands alone (not inflected, not inside another word).
+    let ja_plain = ja_hint.filter(|h| h.plain && !h.inner);
+    let book_word_chars = match ja_plain {
+        Some(h) if book_word_chars == 0 => h.len,
+        _ => book_word_chars,
+    };
     let mut res = match ja_hint {
         Some(h) => guard.engine.lookup_ja_hinted(slice, h, 5, true),
         None => guard.engine.lookup_limit(slice, 5, true),
@@ -1078,7 +1090,14 @@ fn lookup_slice_locked(
 
     // Insert an unlisted group directly without re-running `engine.lookup(&word)` (since
     // `engine.lookup(slice)` already checked every prefix up to `scan_len()`).
-    if book_word_chars > 0 && !res.groups.iter().any(|g| g.matched == book_word_chars) {
+    // (Japanese: only when no match is as long, so a dictionary word that
+    // runs past Sudachi's never gets a guess above it.)
+    let has_book_word = if ja_plain.is_some() {
+        res.groups.iter().any(|g| g.matched >= book_word_chars)
+    } else {
+        res.groups.iter().any(|g| g.matched == book_word_chars)
+    };
+    if book_word_chars > 0 && !has_book_word {
         let word: String = slice.chars().take(book_word_chars).collect();
         if word.chars().count() == book_word_chars {
             let mut merged = (*res).clone();
@@ -1106,14 +1125,21 @@ fn lookup_slice_locked(
             let word = slice[..len_bytes].to_owned();
             let rel_ranges: Vec<Range<usize>> = std::iter::once(0..len_bytes).collect();
             // A kanji no dictionary has as a word still gets its kanji entry.
-            let kanji = if guard.engine.lang_of(slice) == Lang::Ja {
+            let ja = guard.engine.lang_of(slice) == Lang::Ja;
+            let kanji = if ja {
                 kanji_entries(&guard.engine, &guard.collapsed_titles, &word)
             } else {
                 Vec::new()
             };
+            let book_word = if ja {
+                ja_book_word(&Group::unlisted(&word), ja_hint)
+            } else {
+                word.clone()
+            };
             let groups = std::sync::Arc::new(vec![PopupGroup {
                 headword: word.clone(),
-                book_word: word,
+                written: word,
+                book_word,
                 raw_reading: String::new(),
                 scripts_simp: None,
                 scripts_trad: None,
@@ -1138,26 +1164,29 @@ fn lookup_slice_locked(
         return None;
     }
 
+    let ja = guard.engine.lang_of(slice) == Lang::Ja;
     let mut groups: Vec<PopupGroup> = res
         .groups
         .iter()
         .take(5)
         .enumerate()
         .map(|(gi, g)| {
-            build_popup_group(
+            let mut pg = build_popup_group(
                 &guard.engine,
                 &guard.sheets,
                 &guard.collapsed_titles,
                 g,
                 slice,
                 gi < 3,
-            )
+            );
+            if ja {
+                pg.book_word = ja_book_word(g, ja_hint);
+            }
+            pg
         })
         .collect();
     // The first word's kanji, from kanji dictionaries (Japanese only).
-    if guard.engine.lang_of(slice) == Lang::Ja
-        && let Some(g0) = groups.first_mut()
-    {
+    if ja && let Some(g0) = groups.first_mut() {
         let k = kanji_entries(&guard.engine, &guard.collapsed_titles, &g0.headword);
         g0.entries.extend(k);
     }
@@ -2435,6 +2464,27 @@ pub fn update_dict_blocking(
     }
 }
 
+/// Download a dictionary not installed yet from `url` and install it under
+/// a new id ([`update_dict_blocking`]'s download, import and reload).
+pub fn install_dict_blocking(
+    shared_inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
+    title: &str,
+    url: &str,
+    freq_sort: Option<&str>,
+    on_status: impl Fn(String),
+) -> (Result<String, String>, Option<LoadedDictEngine>) {
+    let id = dict_format::new_id();
+    let (r, loaded) = update_dict_blocking(shared_inner, &id, title, url, "", freq_sort, on_status);
+    let r = r.map(|_| {
+        let root = hanstat::dict::root();
+        match dict_manage::read_meta(&root.join(&id)) {
+            Some(m) => format!("Installed {}", m.title),
+            None => format!("Installed {title}"),
+        }
+    });
+    (r, loaded)
+}
+
 const POPUP_LINE_LIMIT: usize = 140;
 
 fn parse_entry_glossaries(
@@ -2523,6 +2573,7 @@ fn build_popup_group(
     eager_parse: bool,
 ) -> PopupGroup {
     let book_word = g.book_word(slice);
+    let written = book_word.clone();
     let headword_han = g
         .headword
         .chars()
@@ -2659,6 +2710,7 @@ fn build_popup_group(
     PopupGroup {
         headword: g.headword.clone(),
         book_word,
+        written,
         raw_reading: g.reading.clone(),
         scripts_simp,
         scripts_trad,
@@ -2671,6 +2723,24 @@ fn build_popup_group(
         freqs_full,
         entries,
     }
+}
+
+/// What a Japanese group marks known: Sudachi's key for the word at the
+/// pointer when the group is that word (or the unlisted entry for it), else
+/// the headword's own key when Sudachi reads it as one word, else the
+/// headword (一緒に).
+fn ja_book_word(g: &Group, hint: Option<&JaHint>) -> String {
+    if let Some(h) = hint {
+        let same = if g.is_unlisted() {
+            h.plain && !h.inner && g.matched == h.len
+        } else {
+            h.fits(g)
+        };
+        if same {
+            return h.key.clone();
+        }
+    }
+    hanstat::japanese::word_key(&g.headword).unwrap_or_else(|| g.headword.clone())
 }
 
 /// At most this many kanji of a headword get kanji entries.
@@ -3423,57 +3493,23 @@ mod lookup_key_close_tests {
         );
     }
 
-    /// A Japanese word gets its kanji from a kanji dictionary after its own
-    /// entries (not on Anki cards); a kanji no dictionary has as a word gets
-    /// its kanji entry alone.
-    #[test]
-    fn japanese_popup_lists_the_word_kanji() {
+    /// Dictionaries made from `(id, files)` zips under `dir`, imported and
+    /// enabled in order, as the popup's engine.
+    fn test_engine(dir: &std::path::Path, dicts: &[(&str, &[(&str, &str)])]) -> DictEngineInner {
         use std::io::Write as _;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("dicts");
-        let zip_of = |name: &str, files: &[(&str, &str)]| {
-            let p = tmp.path().join(name);
-            let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
-            for (n, body) in files {
-                z.start_file(*n, zip::write::SimpleFileOptions::default())
-                    .unwrap();
-                z.write_all(body.as_bytes()).unwrap();
-            }
-            z.finish().unwrap();
-            p
-        };
-        let terms = zip_of(
-            "terms.zip",
-            &[
-                (
-                    "index.json",
-                    r#"{"title":"JA terms","revision":"1","format":3,"sourceLanguage":"ja"}"#,
-                ),
-                (
-                    "term_bank_1.json",
-                    r#"[["先生","せんせい","","",0,["teacher"],1,""]]"#,
-                ),
-            ],
-        );
-        let kanji = zip_of(
-            "kanji.zip",
-            &[
-                (
-                    "index.json",
-                    r#"{"title":"KANJIDIC test","revision":"1","format":3}"#,
-                ),
-                (
-                    "kanji_bank_1.json",
-                    r#"[["先","セン","さき","",["before"],{"strokes":"6","jlpt":"4"}],
-                        ["生","セイ ショウ","い.きる","",["life"],{"strokes":"5"}],
-                        ["鬱","ウツ","","",["gloom"],{"strokes":"29"}]]"#,
-                ),
-            ],
-        );
+        let root = dir.join("dicts");
         let mut entries = Vec::new();
-        for (id, z) in [("terms", &terms), ("kanji", &kanji)] {
+        for (id, files) in dicts {
+            let z = dir.join(format!("{id}.zip"));
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&z).unwrap());
+            for (n, body) in *files {
+                w.start_file(*n, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                w.write_all(body.as_bytes()).unwrap();
+            }
+            w.finish().unwrap();
             dict_import::import(
-                z,
+                &z,
                 &dict_manage::tmp_dir(&root, id),
                 &dict_import::Progress::default(),
                 &std::sync::atomic::AtomicBool::new(false),
@@ -3481,7 +3517,7 @@ mod lookup_key_close_tests {
             .unwrap();
             dict_manage::swap(&root, id).unwrap();
             entries.push(dict_format::Entry {
-                id: id.into(),
+                id: (*id).into(),
                 enabled: true,
                 check: None,
                 collapsed: false,
@@ -3492,17 +3528,59 @@ mod lookup_key_close_tests {
             last_auto_check: 0,
             default_installed: true,
             ko_default_installed: false,
+            ja_default_installed: false,
         }
         .save(&root)
         .unwrap();
         let (engine, errors) = Engine::load(&root, None);
         assert!(errors.is_empty(), "{errors:?}");
-        let mut inner = DictEngineInner {
+        DictEngineInner {
             dict_count: engine.dicts.len(),
             engine,
             sheets: std::sync::Arc::new(Vec::new()),
             collapsed_titles: std::collections::HashSet::new(),
-        };
+        }
+    }
+
+    /// A Japanese word gets its kanji from a kanji dictionary after its own
+    /// entries (not on Anki cards); a kanji no dictionary has as a word gets
+    /// its kanji entry alone.
+    #[test]
+    fn japanese_popup_lists_the_word_kanji() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut inner = test_engine(
+            tmp.path(),
+            &[
+                (
+                    "terms",
+                    &[
+                        (
+                            "index.json",
+                            r#"{"title":"JA terms","revision":"1","format":3,"sourceLanguage":"ja"}"#,
+                        ),
+                        (
+                            "term_bank_1.json",
+                            r#"[["先生","せんせい","","",0,["teacher"],1,""]]"#,
+                        ),
+                    ],
+                ),
+                (
+                    "kanji",
+                    &[
+                        (
+                            "index.json",
+                            r#"{"title":"KANJIDIC test","revision":"1","format":3}"#,
+                        ),
+                        (
+                            "kanji_bank_1.json",
+                            r#"[["先","セン","さき","",["before"],{"strokes":"6","jlpt":"4"}],
+                        ["生","セイ ショウ","い.きる","",["life"],{"strokes":"5"}],
+                        ["鬱","ウツ","","",["gloom"],{"strokes":"29"}]]"#,
+                        ),
+                    ],
+                ),
+            ],
+        );
 
         let (_, groups) =
             lookup_slice_locked(&mut inner, "先生が来た", 0, Some(Lang::Ja), None).unwrap();
@@ -3537,5 +3615,57 @@ mod lookup_key_close_tests {
                 .iter()
                 .any(|l| l.spans.iter().any(|s| s.text.contains("gloom")))
         );
+    }
+
+    /// A Japanese group marks the word the book counts (呼んでいた → 呼ぶ),
+    /// keeps the text as written for cloze and names, and a word no
+    /// dictionary has gets an unlisted entry from Sudachi's word. Needs the
+    /// Sudachi dictionary (`HANSTAT_MODEL_DIR`); skipped without it.
+    #[test]
+    fn japanese_popup_marks_the_analysis_key() {
+        let para = "彼を呼んでいた。鉛筆を買った。";
+        let Some(hint) = hanstat::japanese::hint_at(para, "彼を".len()) else {
+            eprintln!("no Sudachi dictionary: skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut inner = test_engine(
+            tmp.path(),
+            &[(
+                "terms",
+                &[
+                    (
+                        "index.json",
+                        r#"{"title":"JA terms","revision":"1","format":3,"sourceLanguage":"ja"}"#,
+                    ),
+                    (
+                        "term_bank_1.json",
+                        r#"[["呼ぶ","よぶ","","v5",0,["to call"],1,""],
+                            ["買う","かう","","v5",0,["to buy"],2,""]]"#,
+                    ),
+                ],
+            )],
+        );
+        assert_eq!(hint.key, "呼ぶ");
+        let at = "彼を".len();
+        let (_, groups) =
+            lookup_slice_locked(&mut inner, &para[at..], 0, Some(Lang::Ja), Some(&hint)).unwrap();
+        let g = &groups[0];
+        assert_eq!(
+            (
+                g.headword.as_str(),
+                g.book_word.as_str(),
+                g.written.as_str()
+            ),
+            ("呼ぶ", "呼ぶ", "呼んでいた")
+        );
+
+        let at = para.find("鉛筆").unwrap();
+        let hint = hanstat::japanese::hint_at(para, at).unwrap();
+        let (_, groups) =
+            lookup_slice_locked(&mut inner, &para[at..], 0, Some(Lang::Ja), Some(&hint)).unwrap();
+        assert!(groups[0].unlisted);
+        assert_eq!(groups[0].book_word, "鉛筆");
+        assert_eq!(groups[0].written, "鉛筆");
     }
 }

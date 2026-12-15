@@ -189,23 +189,26 @@ fn build() -> Rules {
     r("じ", "ずる", NSTEM, VZ, "");
     r("ぜ", "ずる", NSTEM, VZ, "");
     for [u, i, a, e, o, te, ta] in GODAN {
-        r(i, u, MSTEM, V5, "");
-        r(a, u, NSTEM, V5, "");
+        // A く verb's forms other than いて/いた may be 行く's (ていく, てく
+        // need it: 呼んでいた is ている's past, never ていく's).
+        let v5 = if u == "く" { V5 | V5KS } else { V5 };
+        r(i, u, MSTEM, v5, "");
+        r(a, u, NSTEM, v5, "");
         r(te, u, TE, V5, "-te");
         r(ta, u, TA, V5, "past");
         // Godan potential (書ける), imperative (書け), volitional (書こう),
         // conditional (書けば).
-        r(&format!("{e}る"), u, V1, V5, "potential");
-        r(e, u, 0, V5, "imperative");
-        r(&format!("{o}う"), u, 0, V5, "volitional");
+        r(&format!("{e}る"), u, V1, v5, "potential");
+        r(e, u, 0, v5, "imperative");
+        r(&format!("{o}う"), u, 0, v5, "volitional");
         // 行こ, 帰ろ: volitional without う.
-        r(o, u, 0, V5, "volitional");
-        r(&format!("{e}ば"), u, 0, V5, "-ba");
+        r(o, u, 0, v5, "volitional");
+        r(&format!("{e}ば"), u, 0, v5, "-ba");
         // 書きゃ: a contraction of 書けば.
         if let Some(c) = i.chars().next()
             && let Some(ya) = small_ya(c)
         {
-            r(&ya, u, 0, V5, "-ba");
+            r(&ya, u, 0, v5, "-ba");
         }
     }
     // て and た forms.
@@ -265,8 +268,9 @@ fn build() -> Rules {
         ("しまう", V5, "-te shimau"),
         ("おく", V5, "-te oku"),
         ("ある", V5, "-te aru"),
-        ("いく", V5 | V5KS, "-te iku"),
-        ("く", V5, "-te iku"),
+        // 行く-type only: ていった, never ていいた.
+        ("いく", V5KS, "-te iku"),
+        ("く", V5KS, "-te iku"),
         ("くる", VK, "-te kuru"),
     ] {
         r(&format!("て{aux}"), "て", cin, TE, label);
@@ -723,6 +727,38 @@ mod tests {
             .into_iter()
             .find(|c| c.text == dict && c.cls != ANY && c.accepts(flags))
             .map(|c| c.trace)
+    }
+
+    /// ていた is ている's past: ていく's is ていった (行く-type), so no
+    /// candidate goes through ていく (呼んでいた once read past ← -te iku).
+    #[test]
+    fn te_iku_takes_only_iku_forms() {
+        let all = |w: &str| -> Vec<Vec<&'static str>> {
+            deinflect(w)
+                .into_iter()
+                .filter(|c| c.text == "呼ぶ")
+                .map(|c| c.trace)
+                .collect()
+        };
+        let te_ita = all("呼んでいた");
+        assert!(
+            te_ita.contains(&vec!["past", "-te iru", "-te"]),
+            "{te_ita:?}"
+        );
+        assert!(!te_ita.iter().any(|t| t.contains(&"-te iku")), "{te_ita:?}");
+        for w in [
+            "呼んでいった",
+            "呼んでった",
+            "呼んでいかない",
+            "呼んでいきます",
+            "呼んでいく",
+        ] {
+            assert!(
+                all(w).iter().any(|t| t.contains(&"-te iku")),
+                "{w}: {:?}",
+                all(w)
+            );
+        }
     }
 
     #[test]

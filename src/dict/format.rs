@@ -163,6 +163,24 @@ pub struct Manifest {
     /// once, with the first Korean book: never again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ko_default_installed: bool,
+    /// The Japanese defaults ([`super::jobs::JA_DEFAULTS`]) were installed
+    /// once, with the first Japanese book: never again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ja_default_installed: bool,
+}
+
+impl Manifest {
+    /// Marks `lang`'s default dictionaries as installed and says whether
+    /// they hadn't been: each language's defaults come once ever, so a
+    /// deleted one stays deleted.
+    pub fn take_default(&mut self, lang: Lang) -> bool {
+        let flag = match lang {
+            Lang::Zh => &mut self.default_installed,
+            Lang::Ko => &mut self.ko_default_installed,
+            Lang::Ja => &mut self.ja_default_installed,
+        };
+        !std::mem::replace(flag, true)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

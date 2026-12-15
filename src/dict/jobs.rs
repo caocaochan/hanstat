@@ -37,6 +37,40 @@ pub const KO_DEFAULTS: [(&str, &str); 2] = [
     ),
 ];
 
+/// The dictionary installed with the first Japanese book when there is no
+/// Japanese one: Jitendex (Stephen Kraus, CC BY-SA 4.0; JMdict and Tatoeba),
+/// the link its own `index.json` gives as `downloadUrl` (it also names an
+/// update index, so updates work as for CC-CEDICT).
+pub const JA_DEFAULTS: [(&str, &str); 1] = [(
+    "Jitendex",
+    "https://github.com/stephenmk/stephenmk.github.io/releases/latest/download/jitendex-yomitan.zip",
+)];
+
+/// The dictionaries `lang` gets when its first book opens without one of
+/// its own ([`super::format::Manifest::take_default`]).
+pub fn defaults(lang: hanstat_reading_core::lang::Lang) -> &'static [(&'static str, &'static str)] {
+    use hanstat_reading_core::lang::Lang;
+    match lang {
+        Lang::Zh => std::slice::from_ref(&DEFAULT),
+        Lang::Ko => &KO_DEFAULTS,
+        Lang::Ja => &JA_DEFAULTS,
+    }
+}
+
+/// Whether `lang` has a dictionary of words installed (frequency, pitch and
+/// kanji dictionaries don't count). One that names no language counts as
+/// Chinese, as the dictionaries from before languages were kept.
+pub fn has_words_for(root: &Path, lang: hanstat_reading_core::lang::Lang) -> bool {
+    manage::list(root).iter().any(|(_, m)| {
+        m.as_ref().is_some_and(|m| {
+            m.terms > 0
+                && m.declared_lang()
+                    .unwrap_or(hanstat_reading_core::lang::Lang::Zh)
+                    == lang
+        })
+    })
+}
+
 pub enum Task {
     /// Download a dictionary from `url` and install it (as a new one, or
     /// replacing the same one if installed).

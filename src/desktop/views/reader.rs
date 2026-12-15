@@ -10090,7 +10090,7 @@ fn render_popup_row(
             };
             let gi = *gi;
             let level_lists = app.store.known.level_lists();
-            let lib_counts = app.lib_word_counts[Lang::from_korean(pctx.korean)].as_ref();
+            let lib_counts = app.lib_word_counts[app.popup_lang(pctx.korean)].as_ref();
             let book_counts = app.book_word_counts.as_ref();
 
             let known_state = app.word_known_state(
@@ -10102,7 +10102,8 @@ fn render_popup_row(
             );
             let word_for_known = g.book_word.clone();
             let word_for_unknown = g.book_word.clone();
-            let word_for_name = g.book_word.clone();
+            // A name is forced as written (a Japanese key may be another word's).
+            let word_for_name = g.written.clone();
             let korean_for_word = pctx.korean;
             let lang_for_word = app
                 .store
@@ -10403,7 +10404,7 @@ fn render_popup_row(
                             let cloze_for_anki = crate::dict_popup::extract_surrounding_cloze(
                                 &pctx.para_excerpt,
                                 pctx.source_byte_start,
-                                &g.book_word,
+                                &g.written,
                                 korean_for_word,
                             );
                             let title_for_anki = pctx.book_title.clone();
@@ -10598,8 +10599,13 @@ fn render_popup_row(
                 pop_cfg
                     .show_counts
                     .then(|| {
-                        let in_book = book_counts.and_then(|c| c.get(&g.headword)).map(|c| c.0);
-                        let in_lib = lib_counts.and_then(|c| c.get(&g.headword));
+                        let key = if app.popup_lang(pctx.korean).is_ja() {
+                            &g.book_word
+                        } else {
+                            &g.headword
+                        };
+                        let in_book = book_counts.and_then(|c| c.get(key)).map(|c| c.0);
+                        let in_lib = lib_counts.and_then(|c| c.get(key));
                         crate::dict_popup::counts_line(in_book, in_lib)
                     })
                     .flatten()

@@ -233,6 +233,7 @@ fn import_and_look_up() {
         last_auto_check: 0,
         default_installed: false,
         ko_default_installed: false,
+        ja_default_installed: false,
     }
     .save(&root)
     .unwrap();
@@ -422,6 +423,7 @@ fn save_manifest(root: &std::path::Path, ids: &[&str]) {
         last_auto_check: 0,
         default_installed: false,
         ko_default_installed: false,
+        ja_default_installed: false,
     }
     .save(root)
     .unwrap();
@@ -929,4 +931,51 @@ fn kanji_dictionary() {
     assert_eq!(e.kanji('生')[0].1.meanings, ["life", "genuine", "birth"]);
     assert_eq!(e.kanji('彁')[0].1.meanings, ["ghost character"]);
     assert!(e.kanji('死').is_empty());
+}
+
+/// Each language's default dictionaries come once ever, and only when the
+/// language has no dictionary of words (a pitch list doesn't count; one
+/// naming no language counts as Chinese).
+#[test]
+fn default_dictionaries_once_per_language() {
+    use super::jobs::{defaults, has_words_for};
+    let root = temp_dir("defaults");
+    let mut m = Manifest::default();
+    assert!(m.take_default(Lang::Ja));
+    assert!(!m.take_default(Lang::Ja));
+    assert!(m.take_default(Lang::Zh) && m.take_default(Lang::Ko));
+    assert!(defaults(Lang::Ja)[0].1.contains("jitendex"));
+    assert_eq!(defaults(Lang::Ko).len(), 2);
+
+    let pitch = root.join("pitch.zip");
+    make_zip(
+        &pitch,
+        &[
+            (
+                "index.json",
+                br#"{"title":"P","revision":"1","format":3,"sourceLanguage":"ja"}"#,
+            ),
+            (
+                "term_meta_bank_1.json",
+                r#"[["箸","pitch",{"reading":"はし","pitches":[{"position":1}]}]]"#.as_bytes(),
+            ),
+        ],
+    );
+    import_as(&root, &pitch, "pitch");
+    let words = root.join("words.zip");
+    make_zip(
+        &words,
+        &[
+            ("index.json", br#"{"title":"W","revision":"1","format":3}"#),
+            (
+                "term_bank_1.json",
+                r#"[["书","shu1","","",0,["book"],1,""]]"#.as_bytes(),
+            ),
+        ],
+    );
+    import_as(&root, &words, "words");
+    save_manifest(&root, &["pitch", "words"]);
+    assert!(!has_words_for(&root, Lang::Ja));
+    assert!(has_words_for(&root, Lang::Zh));
+    assert!(!has_words_for(&root, Lang::Ko));
 }

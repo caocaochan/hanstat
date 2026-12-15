@@ -5504,6 +5504,14 @@ impl YeduApp {
     }
 
     /// Resolve how `word` is currently known (for Reader popup buttons & hotkey).
+    /// The language of popup lookups: the open book's, else by the flag.
+    pub fn popup_lang(&self, korean: bool) -> Lang {
+        self.store
+            .open_book
+            .as_ref()
+            .map_or(Lang::from_korean(korean), |b| b.lang)
+    }
+
     pub fn word_known_state(&self, word: &str, lang: Lang) -> WordKnownState {
         let knowledge = self.reader_knowledge[lang]
             .as_deref()
@@ -5965,7 +5973,7 @@ impl YeduApp {
         if self.popup_anki_dups.contains(&key) {
             return PopupAnkiState::Duplicate;
         }
-        let knowledge = self.reader_knowledge[Lang::from_korean(korean)]
+        let knowledge = self.reader_knowledge[self.popup_lang(korean)]
             .as_deref()
             .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
         let in_local_anki = knowledge.is_some_and(|k| {
@@ -6631,7 +6639,8 @@ impl YeduApp {
         korean: bool,
     ) -> Vec<crate::dict_popup::PopupGroupMeta> {
         let book_counts = self.book_word_counts.as_deref();
-        let lib_counts = self.lib_word_counts[Lang::from_korean(korean)].as_deref();
+        let lang = self.popup_lang(korean);
+        let lib_counts = self.lib_word_counts[lang].as_deref();
         let show_counts = self.dict_engine.config.show_counts;
         let show_lookups = self.dict_engine.config.show_lookups;
         groups
@@ -6639,13 +6648,19 @@ impl YeduApp {
             .map(|g| {
                 let counts_line = show_counts
                     .then(|| {
-                        let in_book = book_counts.and_then(|c| c.get(&g.headword)).map(|c| c.0);
-                        let in_lib = lib_counts.and_then(|c| c.get(&g.headword));
+                        // Japanese counts are by analysis key (the group's book word).
+                        let key = if lang.is_ja() {
+                            &g.book_word
+                        } else {
+                            &g.headword
+                        };
+                        let in_book = book_counts.and_then(|c| c.get(key)).map(|c| c.0);
+                        let in_lib = lib_counts.and_then(|c| c.get(key));
                         crate::dict_popup::counts_line(in_book, in_lib)
                     })
                     .flatten();
                 let lookup_stats = show_lookups
-                    .then(|| rs::lookup_of(&g.book_word, Lang::from_korean(korean)))
+                    .then(|| rs::lookup_of(&g.book_word, lang))
                     .flatten()
                     .map(|l| (l.count, l.first, l.last));
                 crate::dict_popup::PopupGroupMeta {
@@ -6877,6 +6892,7 @@ impl YeduApp {
             .map(|g| AnkiCardData::for_duplicate_check(g, korean))
             .collect();
         let dwell_word = lookup.groups.first().map(|g| g.book_word.clone());
+        let dwell_lang = self.popup_lang(korean);
         let dwell_book = self.store.open_book.as_ref().map(|b| b.id.clone());
 
         self.reader_timer.note_activity();
@@ -6899,12 +6915,7 @@ impl YeduApp {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update(cx, |app, cx| {
                     if app.popup_dwell_seq == seq && app.active_lookup.is_some() {
-                        rs::looked_up(
-                            &w,
-                            &bid,
-                            crate::store::now_unix(),
-                            Lang::from_korean(korean),
-                        );
+                        rs::looked_up(&w, &bid, crate::store::now_unix(), dwell_lang);
                         if let Some(groups) =
                             app.active_lookup.as_ref().map(|cur| cur.groups.clone())
                         {
@@ -7406,6 +7417,110 @@ impl YeduApp {
                 let msg = res.unwrap_or_else(|e| format!("Import failed: {e}"));
                 app.dict_update_status = Some(msg.clone());
                 app.push_toast(msg, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// With a book open whose language has no dictionary of words, that
+    /// language's defaults are downloaded (CC-CEDICT; KRDICT and Korean
+    /// pronunciations; Jitendex), once ever per language: a deleted default
+    /// stays deleted ([`hanstat::dict::format::Manifest::take_default`]).
+    /// Off with `HANSTAT_NO_UPDATE`.
+    pub fn ensure_default_dicts(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("HANSTAT_NO_UPDATE").is_some()
+            || self.dict_importing
+            || self.dict_checking_updates
+            || !self.dict_updating_ids.is_empty()
+        {
+            return;
+        }
+        let Some(lang) = self.store.open_book.as_ref().map(|b| b.lang) else {
+            return;
+        };
+        let shared_inner = self.dict_engine.shared_inner();
+        let freq_sort = self.dict_engine.config.freq_sort.clone();
+        cx.spawn(async move |this, cx| {
+            // Which defaults to fetch: decided off the UI thread (reads every
+            // dictionary's meta) and recorded before the download starts.
+            let todo = cx
+                .background_executor()
+                .spawn(async move {
+                    let root = hanstat::dict::root();
+                    if hanstat::dict::jobs::has_words_for(&root, lang) {
+                        return Vec::new();
+                    }
+                    let mut first = false;
+                    let _ = hanstat::dict::manage::edit_manifest(&root, |m| {
+                        first = m.take_default(lang);
+                    });
+                    if first {
+                        hanstat::dict::jobs::defaults(lang).to_vec()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .await;
+            if todo.is_empty() {
+                return;
+            }
+            let ok = this.update(cx, |app, cx| {
+                if app.dict_importing {
+                    return false;
+                }
+                app.dict_importing = true;
+                let names: Vec<&str> = todo.iter().map(|(t, _)| *t).collect();
+                let msg = format!(
+                    "Downloading the default {} dictionar{} ({})…",
+                    lang.name(),
+                    if todo.len() == 1 { "y" } else { "ies" },
+                    names.join(", ")
+                );
+                app.dict_update_status = Some(msg.clone());
+                app.push_toast(msg, cx);
+                true
+            });
+            if !matches!(ok, Ok(true)) {
+                return;
+            }
+            let mut done: Vec<String> = Vec::new();
+            for (title, url) in todo {
+                let inner_c = std::sync::Arc::clone(&shared_inner);
+                let freq_c = freq_sort.clone();
+                let task = cx.background_executor().spawn(async move {
+                    crate::dict_popup::install_dict_blocking(
+                        &inner_c,
+                        title,
+                        url,
+                        freq_c.as_deref(),
+                        |_| {},
+                    )
+                });
+                let (res, loaded) = task.await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(loaded) = loaded {
+                        app.dict_engine.install_loaded(loaded);
+                        app.notify_dict_popup(cx);
+                    }
+                    match res {
+                        Ok(msg) => done.push(msg),
+                        Err(e) => {
+                            let msg = format!("{title}: download failed ({e})");
+                            app.push_toast(msg.clone(), cx);
+                            app.dict_update_status = Some(msg);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.dict_importing = false;
+                if !done.is_empty() {
+                    let msg = done.join("; ");
+                    app.dict_update_status = Some(msg.clone());
+                    app.push_toast(msg, cx);
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -10312,6 +10427,7 @@ impl YeduApp {
             None => return Ok(()),
         };
         self.sync_tts_slot_for_book(is_ko, cx);
+        self.ensure_default_dicts(cx);
         self.reader_pages_cache_key = None;
         self.vn_slides_cache_key = None;
         self.reader_scroll_list = None;
@@ -10359,6 +10475,7 @@ impl YeduApp {
             .map(|b| (b.current_chapter, b.lang.is_ko()))
         {
             self.sync_tts_slot_for_book(is_ko, cx);
+            self.ensure_default_dicts(cx);
             self.reader_pages_cache_key = None;
             self.vn_slides_cache_key = None;
             self.vn_reveal_start = None;
@@ -10414,6 +10531,7 @@ impl YeduApp {
                         app.apply_layout_for_open_book();
                         app.restore_reader_script(cx);
                         app.sync_tts_slot_for_book(is_ko, cx);
+                        app.ensure_default_dicts(cx);
                         app.reader_pages_cache_key = None;
                         app.reader_scroll_list = None;
                         app.vn_slides_cache_key = None;

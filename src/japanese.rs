@@ -81,7 +81,8 @@ pub fn hint_at(para: &str, at: usize) -> Option<crate::dict::lookup::JaHint> {
     if !u.normalized_form.is_empty() && u.normalized_form != u.dictionary_form {
         forms.push(u.normalized_form.clone());
     }
-    let reading = if bytes.len() == u.bytes.len() && u.surface == u.dictionary_form {
+    let plain = bytes.len() == u.bytes.len();
+    let reading = if plain && u.surface == u.dictionary_form {
         hanstat_reading_core::ja::to_hiragana(&u.reading)
     } else {
         String::new()
@@ -91,5 +92,20 @@ pub fn hint_at(para: &str, at: usize) -> Option<crate::dict::lookup::JaHint> {
         forms,
         reading,
         inner,
+        key: u.key().to_owned(),
+        plain,
     })
+}
+
+/// The analysis key of `word` when Sudachi reads it as one word (分かった →
+/// 分かる, いる → いる), so a dictionary headword is marked known under the
+/// key the book's counts use. `None` for several words (一緒に) or when the
+/// dictionary isn't downloaded.
+pub fn word_key(word: &str) -> Option<String> {
+    let tokens = shared_any()?.tokens(word).ok()?;
+    let units = mode_b_units(&tokens);
+    match units.as_slice() {
+        [u] if matches!(u.kind(), Kind::Word | Kind::Name) => Some(u.key().to_owned()),
+        _ => None,
+    }
 }

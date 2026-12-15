@@ -372,6 +372,7 @@ mod tests {
             kanji: false,
         };
         let group = PopupGroup {
+            written: "书".into(),
             book_word: "书".into(),
             headword: "书".into(),
             raw_reading: "shū".into(),

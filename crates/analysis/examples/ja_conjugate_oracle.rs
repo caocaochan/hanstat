@@ -120,7 +120,12 @@ fn te_ta(w: &W, te: bool) -> String {
         C::V1 | C::Vk | C::Vs | C::Vz => format!("{}{t}", stem_i(w)),
         C::V5 => {
             let b = base(w);
-            if w.text.ends_with("行く") || w.text == "いく" {
+            // 行く, and ていく / でいく built on it: 行って, ていった.
+            if w.text.ends_with("行く")
+                || w.text == "いく"
+                || w.text.ends_with("ていく")
+                || w.text.ends_with("でいく")
+            {
                 format!("{b}っ{t}")
             } else if w.text.ends_with("問う") {
                 format!("{b}う{t}")
