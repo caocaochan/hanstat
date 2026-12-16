@@ -39,7 +39,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.caocaochan.hanstat.readerbridge.RubyRunInput
+import io.github.caocaochan.hanstat.readerbridge.typesetIsPinyinReading
 import io.github.caocaochan.hanstat.readerbridge.typesetPlaceRuby
+import io.github.caocaochan.hanstat.readerbridge.typesetRubySize
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
@@ -1269,7 +1271,8 @@ internal class NativePageView(context: Context) : View(context) {
                         line.drawHorizontal(canvas, textPaint)
                     }
                     if (line.ruby.isNotEmpty()) {
-                        val rSize = line.fontSize * 0.50f
+                        val gap = (line.height - line.fontSize).coerceAtLeast(line.fontSize * 0.55f)
+                        val rSize = typesetRubySize(line.fontSize, gap) ?: (line.fontSize * 0.45f)
                         if (rSize != lastRubySize) {
                             rubyPaint.textSize = rSize
                             lastRubySize = rSize
@@ -1292,7 +1295,16 @@ internal class NativePageView(context: Context) : View(context) {
                             }
                             charLists.add(chars)
                             val adv = chars.map { ch -> rubyPaint.measureText(ch) }
-                            runInputs.add(RubyRunInput(b0, b1, adv))
+                            val solid = typesetIsPinyinReading(run.reading)
+                            val maxL = if (run.baseStart > 0) {
+                                val prevCp = line.text.codePointBefore(run.baseStart)
+                                if (isHanIdeograph(prevCp)) 0f else rSize
+                            } else -1f
+                            val maxR = if (run.baseEnd < line.text.length) {
+                                val nextCp = line.text.codePointAt(run.baseEnd)
+                                if (isHanIdeograph(nextCp)) 0f else rSize
+                            } else -1f
+                            runInputs.add(RubyRunInput(b0, b1, adv, solid, maxL, maxR))
                         }
                         val lineLo = line.x
                         val lineHi = line.x + (line.charOffsets.lastOrNull() ?: 0f)
@@ -1558,10 +1570,13 @@ internal class NativePageView(context: Context) : View(context) {
         return faded(raw, alpha)
     }
 
-    private fun resolveEmphasisMark(code: String, vertical: Boolean): String = when (code) {
+    private fun isChineseLanguage(): Boolean =
+        language == BookLanguage.Simplified || language == BookLanguage.Traditional
+
+    private fun resolveEmphasisMark(code: String, vertical: Boolean, chinese: Boolean = isChineseLanguage()): String = when (code) {
         "" -> ""
-        "\u0001" -> if (vertical) "﹅" else "●"
-        "\u0002" -> if (vertical) "﹆" else "○"
+        "\u0001" -> if (vertical && !chinese) "﹅" else "●"
+        "\u0002" -> if (vertical && !chinese) "﹆" else "○"
         else -> code
     }
 
@@ -1649,40 +1664,74 @@ internal class NativePageView(context: Context) : View(context) {
         fontSize: Float,
         inkColor: Int,
         underline: Boolean,
+        underlineWavy: Boolean,
         strike: Boolean,
         emphasis: String,
         emphasisColorArgb: Int?,
-        emphasisUnder: Boolean,
+        emphasisUnder: Int,
+        adjUnderlineLeft: Boolean = false,
+        adjUnderlineRight: Boolean = false,
     ) {
-        val left = line.x + line.charOffsets[start]
-        val right = line.x + line.charOffsets[end]
+        val trimL = if (adjUnderlineLeft) maxOf(1f * density, fontSize * 0.0625f) else 0f
+        val trimR = if (adjUnderlineRight) maxOf(1f * density, fontSize * 0.0625f) else 0f
+        val left = line.x + line.charOffsets[start] + trimL
+        val right = maxOf(left + 2f, line.x + line.charOffsets[end] - trimR)
         if (underline) {
             rulePaint.color = inkColor
-            rulePaint.strokeWidth = maxOf(1f * density, fontSize * 0.06f)
+            val sw = maxOf(1f * density, fontSize * 0.06f)
+            rulePaint.strokeWidth = sw
             val uy = baseline + fontSize * 0.14f
-            canvas.drawLine(left, uy, right, uy, rulePaint)
+            if (underlineWavy) {
+                val step = (fontSize * 0.16f).coerceIn(3f, 6f)
+                val amp = (sw * 1.1f).coerceIn(1f, 2.5f)
+                var wx = left
+                var up = false
+                while (wx < right) {
+                    val nx = min(wx + step, right)
+                    val y0 = if (up) uy - amp else uy + amp * 0.5f
+                    val y1 = if (up) uy + amp * 0.5f else uy - amp
+                    canvas.drawLine(wx, y0, nx, y1, rulePaint)
+                    wx = nx
+                    up = !up
+                }
+            } else {
+                canvas.drawLine(left, uy, right, uy, rulePaint)
+            }
             rulePaint.strokeWidth = 1f * density
         }
         if (strike) {
             rulePaint.color = inkColor
             rulePaint.strokeWidth = maxOf(1f * density, fontSize * 0.06f)
             val sy = baseline - fontSize * 0.32f
-            canvas.drawLine(left, sy, right, sy, rulePaint)
+            canvas.drawLine(line.x + line.charOffsets[start], sy, line.x + line.charOffsets[end], sy, rulePaint)
             rulePaint.strokeWidth = 1f * density
         }
-        val mark = resolveEmphasisMark(emphasis, vertical = false)
+        val chinese = isChineseLanguage()
+        val mark = resolveEmphasisMark(emphasis, vertical = false, chinese = chinese)
         if (mark.isNotEmpty()) {
-            rubyPaint.textSize = fontSize * 0.38f
+            val gap = (line.height - fontSize).coerceAtLeast(fontSize * 0.55f)
+            val emSize = typesetRubySize(fontSize, gap) ?: (fontSize * 0.45f)
+            rubyPaint.textSize = emSize
             rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
             rubyPaint.color = if (BuildConfig.EREADER_BUILD) inkColor else emphasisColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: inkColor
-            val ey = if (emphasisUnder) baseline + fontSize * 0.34f else baseline - fontSize * 0.94f
+            val rfm = rubyPaint.fontMetrics
+            val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
+            val defaultUnder = when (emphasisUnder) {
+                1 -> true
+                -1 -> false
+                else -> chinese // CLREQ §5.3.1: Chinese emphasis dots go UNDER in horizontal mode.
+            }
             var i = start
             while (i < end) {
                 val cp = line.text.codePointAt(i)
                 val len = Character.charCount(cp)
                 if (NativeTypeset.takesEmphasis(cp)) {
+                    val hasRuby = line.ruby.any { i in it.baseStart until it.baseEnd }
+                    // Prevent ruby + emphasis overlap (JLREQ §3.3.9): flip to under if ruby sits above.
+                    val isUnder = defaultUnder || hasRuby
+                    val eyCenter = if (isUnder) baseline + fontSize * 0.28f + emSize * 0.4f else baseline - fontSize * 0.88f - emSize * 0.35f
                     val cx = line.x + (line.charOffsets[i] + line.charOffsets[i + len]) * 0.5f
-                    canvas.drawText(mark, cx, ey, rubyPaint)
+                    canvas.drawText(mark, cx, eyCenter + rCenter, rubyPaint)
                 }
                 i += len
             }
@@ -1706,7 +1755,7 @@ internal class NativePageView(context: Context) : View(context) {
         if (line.underline || line.strike || line.emphasis.isNotEmpty()) {
             drawHorizontalDecorations(
                 canvas, line, 0, line.text.length, line.baseline + yShift, line.fontSize, textPaint.color,
-                line.underline, line.strike, line.emphasis, line.emphasisColorArgb, line.emphasisUnder,
+                line.underline, line.underlineWavy, line.strike, line.emphasis, line.emphasisColorArgb, line.emphasisUnder,
             )
         }
     }
@@ -1721,7 +1770,9 @@ internal class NativePageView(context: Context) : View(context) {
 
     /** A line with inline runs in other looks (the book's `<b>`, `<span style>`), each drawn in its own. */
     private fun drawStyledRuns(canvas: Canvas, line: NativeTextLine) {
-        for (run in line.runs.orEmpty()) {
+        val runList = line.runs.orEmpty()
+        for (ri in runList.indices) {
+            val run = runList[ri]
             if (run.end <= run.start) continue
             val runLeft = line.x + line.charOffsets[run.start]
             val runRight = line.x + line.charOffsets[run.end]
@@ -1748,9 +1799,12 @@ internal class NativePageView(context: Context) : View(context) {
             }
             line.drawHorizontalRange(canvas, textPaint, run.start, run.end, line.baseline + yShift)
             if (run.underline || run.strike || run.emphasis.isNotEmpty()) {
+                val adjL = run.underline && ri > 0 && runList[ri - 1].underline && runList[ri - 1].end == run.start
+                val adjR = run.underline && ri + 1 < runList.size && runList[ri + 1].underline && runList[ri + 1].start == run.end
                 drawHorizontalDecorations(
                     canvas, line, run.start, run.end, line.baseline + yShift, run.fontSize, textPaint.color,
-                    run.underline, run.strike, run.emphasis, run.emphasisColorArgb, run.emphasisUnder,
+                    run.underline, run.underlineWavy, run.strike, run.emphasis, run.emphasisColorArgb, run.emphasisUnder,
+                    adjUnderlineLeft = adjL, adjUnderlineRight = adjR,
                 )
             }
         }
@@ -1773,7 +1827,8 @@ internal class NativePageView(context: Context) : View(context) {
         val lineHasLinks = links.isNotEmpty() && links.any { it.start < line.utf16End && it.end > line.utf16Start }
         val baseTf = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language, line.family)
         val baseColor = resolveBookTextColor(line.colorArgb, line.muted, line.alpha)
-        val baseMark = resolveEmphasisMark(line.emphasis, vertical = true)
+        val chinese = isChineseLanguage()
+        val baseMark = resolveEmphasisMark(line.emphasis, vertical = true, chinese = chinese)
         val centerOffsets = line.verticalCenterOffsets
         val sidewaysAt = line.verticalSideways
         val across = line.verticalAcross
@@ -1781,14 +1836,23 @@ internal class NativePageView(context: Context) : View(context) {
         textPaint.textSize = line.fontSize
         textPaint.typeface = baseTf
         textPaint.color = baseColor
+        textPaint.fontFeatureSettings = null
         var curSize = line.fontSize
         var curTf = baseTf
         var curColor = baseColor
+        var curVert = false
         var fm = textPaint.fontMetrics
         var centerOffset = -(fm.ascent + fm.descent) * 0.5f
         val rubyTf = if (line.ruby.isNotEmpty() || baseMark.isNotEmpty() || runs != null) {
             NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
         } else null
+
+        fun setVert(on: Boolean) {
+            if (curVert != on) {
+                textPaint.fontFeatureSettings = if (on) "'vert' 1" else null
+                curVert = on
+            }
+        }
 
         var i = 0
         while (i < text.length) {
@@ -1800,14 +1864,22 @@ internal class NativePageView(context: Context) : View(context) {
             val effAlpha = run?.alpha ?: line.alpha
             val effColor = run?.colorArgb ?: line.colorArgb
             val effUnderline = run?.underline ?: line.underline
+            val effUnderlineWavy = run?.underlineWavy ?: line.underlineWavy
             val effStrike = run?.strike ?: line.strike
             val effEmphasis = run?.emphasis ?: line.emphasis
             val effEmphasisColor = run?.emphasisColorArgb ?: line.emphasisColorArgb
+            val effValign = run?.valign ?: line.valign
+            val drawSize = if (effValign != 0) (effFontSize * 0.68f).coerceAtLeast(8f) else effFontSize
+            val xShift = when (effValign) {
+                1 -> effFontSize * 0.24f
+                2 -> -effFontSize * 0.24f
+                else -> 0f
+            }
 
             var metricsDirty = false
-            if (effFontSize != curSize) {
-                textPaint.textSize = effFontSize
-                curSize = effFontSize
+            if (drawSize != curSize) {
+                textPaint.textSize = drawSize
+                curSize = drawSize
                 metricsDirty = true
             }
             val tf = if (run == null) baseTf else NativeReaderLayoutEngine.typefaceFor(font, effBold, effItalic, language, effFamily)
@@ -1849,16 +1921,40 @@ internal class NativePageView(context: Context) : View(context) {
                 else -> -1
             }
             if (acrossEnd > i) {
+                setVert(false)
                 val top = line.y + line.charOffsets[i]
                 val bot = line.y + line.charOffsets[acrossEnd]
                 val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
                 val sub = text.substring(i, acrossEnd)
-                val combinedSize = (effFontSize * (if (sub.length <= 2) 0.72f else 0.54f)).coerceAtLeast(8f)
-                textPaint.textSize = combinedSize
-                curSize = combinedSize
+                // CLREQ §5.1.1.3 / JLREQ: paired `！？`/`！！`/`？？`/`？！` use the native 1-em
+                // Unicode ligature (`⁉`/`‼`/`⁇`/`⁈`) at full body size when available, else halfwidth.
+                val bangQ = when (sub) {
+                    "！！", "!!" -> "‼" to "!!"
+                    "？？", "??" -> "⁇" to "??"
+                    "？！", "?!" -> "⁈" to "?!"
+                    "！？", "!?" -> "⁉" to "!?"
+                    else -> null
+                }
+                val drawSub: String
+                val drawSize: Float
+                if (bangQ != null && textPaint.hasGlyph(bangQ.first)) {
+                    drawSub = bangQ.first
+                    drawSize = effFontSize
+                } else {
+                    drawSub = bangQ?.second ?: sub
+                    var sz = (effFontSize * (if (drawSub.length <= 2) 0.72f else 0.54f)).coerceAtLeast(8f)
+                    textPaint.textSize = sz
+                    val measured = textPaint.measureText(drawSub)
+                    if (measured > effFontSize) {
+                        sz = (sz * effFontSize / measured).coerceAtLeast(8f)
+                    }
+                    drawSize = sz
+                }
+                textPaint.textSize = drawSize
+                curSize = drawSize
                 val cfm = textPaint.fontMetrics
                 val cCenter = -(cfm.ascent + cfm.descent) * 0.5f
-                canvas.drawText(sub, line.x, midY + cCenter, textPaint)
+                canvas.drawText(drawSub, line.x + xShift, midY + cCenter, textPaint)
                 i = acrossEnd
                 continue
             }
@@ -1868,30 +1964,105 @@ internal class NativePageView(context: Context) : View(context) {
             val top = line.y + line.charOffsets[i]
             val bot = line.y + line.charOffsets[i + len]
             val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
-            // The font's vertical form (shared with the composer, which squeezes the blank it
-            // leaves): brackets turned, 、。， where the font's region puts them.
-            val vertForm = EastAsianTypography.verticalForm(cp, textPaint)
-            when {
-                vertForm != null -> {
-                    canvas.drawText(vertForm, line.x, midY + centerOffset, textPaint)
-                }
-                // Latin runs turn sideways; a lone letter stays upright (shared rule).
-                if (cp in 0x21..0x7E) sidewaysAt?.getOrNull(i) == true else shouldRotateVertical(cp) -> {
-                    canvas.save()
-                    canvas.translate(line.x, midY)
-                    canvas.rotate(90f)
-                    canvas.drawText(text, i, i + len, 0f, centerOffset, textPaint)
-                    canvas.restore()
-                }
-                else -> {
-                    canvas.drawText(text, i, i + len, line.x, midY + centerOffset, textPaint)
+            val drawX = line.x + xShift
+
+            // Check `sidewaysAt` BEFORE `verticalForm` so ASCII `()[]`, accented Latin, etc.
+            // inside sideways runs rotate cleanly at their proportional advance (UAX #50 §3.1).
+            val isSideways = sidewaysAt?.getOrNull(i) == true
+            if (isSideways) {
+                setVert(false)
+                canvas.save()
+                canvas.translate(drawX, midY)
+                canvas.rotate(90f)
+                canvas.drawText(text, i, i + len, 0f, centerOffset, textPaint)
+                canvas.restore()
+            } else {
+                val vo = NativeTypeset.verticalOrientation(cp) // 0=U, 1=R, 2=Tu, 3=Tr
+                val isJoiningDash = cp == 0x2014 || cp == 0x2015 || cp == 0x2500
+                // For connecting dashes (`—`, `―`, `─`), skip gapped `︱` (`U+FE31`) and prefer
+                // native OpenType `vert` or 90° CW rotation so `——` / `――` join seamlessly.
+                val vertForm = if (isJoiningDash) null else EastAsianTypography.verticalForm(cp, textPaint, language)
+                when {
+                    vertForm != null -> {
+                        setVert(false)
+                        canvas.drawText(vertForm, drawX, midY + centerOffset, textPaint)
+                    }
+                    isJoiningDash && hasVertSubstitution(textPaint, cp) -> {
+                        setVert(true)
+                        canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
+                    }
+                    // UAX #50 Tu (small kana, `、。，`, squared words): apply OpenType `vert` natively.
+                    vo == 2 -> {
+                        setVert(true)
+                        canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
+                    }
+                    // UAX #50 Tr (`ー`, `〜`, `～`, `〰`, `゠`, `〝〟`, `：`, `；`):
+                    // Traditional Chinese centered `：`/`；` stay upright centered (CLREQ §5.1.1);
+                    // otherwise use OpenType `vert` if the font actually substitutes it, else 90° CW!
+                    vo == 3 -> {
+                        if (language == BookLanguage.Traditional &&
+                            (cp == '：'.code || cp == '；'.code) &&
+                            EastAsianTypography.inkCentred(textPaint, cp.toChar())
+                        ) {
+                            setVert(false)
+                            canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
+                        } else if (hasVertSubstitution(textPaint, cp)) {
+                            setVert(true)
+                            canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
+                        } else {
+                            setVert(false)
+                            canvas.save()
+                            canvas.translate(drawX, midY)
+                            canvas.rotate(90f)
+                            canvas.drawText(text, i, i + len, 0f, centerOffset, textPaint)
+                            canvas.restore()
+                        }
+                    }
+                    // UAX #50 R (not marked sideways: e.g. lone ASCII letter/digit stays upright
+                    // per JLREQ §3.2.3; non-alnum R rotates 90° CW).
+                    vo == 1 && !(cp in 0x21..0x7E && (Character.isLetterOrDigit(cp) || cp == '!'.code || cp == '?'.code)) -> {
+                        setVert(false)
+                        canvas.save()
+                        canvas.translate(drawX, midY)
+                        canvas.rotate(90f)
+                        canvas.drawText(text, i, i + len, 0f, centerOffset, textPaint)
+                        canvas.restore()
+                    }
+                    else -> {
+                        setVert(false)
+                        canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
+                    }
                 }
             }
             if (effUnderline) {
                 rulePaint.color = textPaint.color
-                rulePaint.strokeWidth = maxOf(1f * density, effFontSize * 0.06f)
+                val sw = maxOf(1f * density, effFontSize * 0.06f)
+                rulePaint.strokeWidth = sw
                 val ux = line.x - effFontSize * 0.54f
-                canvas.drawLine(ux, top, ux, bot, rulePaint)
+                val adjT = run != null && i == run.start && runs != null &&
+                    runs.any { it !== run && it.underline && it.end == run.start }
+                val adjB = run != null && i + len == run.end && runs != null &&
+                    runs.any { it !== run && it.underline && it.start == run.end }
+                val trimT = if (adjT) maxOf(1f * density, effFontSize * 0.0625f) else 0f
+                val trimB = if (adjB) maxOf(1f * density, effFontSize * 0.0625f) else 0f
+                val uy0 = top + trimT
+                val uy1 = maxOf(uy0 + 2f, bot - trimB)
+                if (effUnderlineWavy) {
+                    val step = (effFontSize * 0.16f).coerceIn(3f, 6f)
+                    val amp = (sw * 1.1f).coerceIn(1f, 2.5f)
+                    var wy = uy0
+                    var leftS = false
+                    while (wy < uy1) {
+                        val ny = min(wy + step, uy1)
+                        val x0 = if (leftS) ux - amp else ux + amp * 0.5f
+                        val x1 = if (leftS) ux + amp * 0.5f else ux - amp
+                        canvas.drawLine(x0, wy, x1, ny, rulePaint)
+                        wy = ny
+                        leftS = !leftS
+                    }
+                } else {
+                    canvas.drawLine(ux, uy0, ux, uy1, rulePaint)
+                }
                 rulePaint.strokeWidth = 1f * density
             }
             if (effStrike) {
@@ -1900,51 +2071,108 @@ internal class NativePageView(context: Context) : View(context) {
                 canvas.drawLine(line.x, top, line.x, bot, rulePaint)
                 rulePaint.strokeWidth = 1f * density
             }
-            val mark = if (run == null) baseMark else resolveEmphasisMark(effEmphasis, vertical = true)
+            val mark = if (run == null) baseMark else resolveEmphasisMark(effEmphasis, vertical = true, chinese = chinese)
             if (mark.isNotEmpty() && NativeTypeset.takesEmphasis(cp)) {
-                rubyPaint.textSize = effFontSize * 0.38f
+                val emSize = typesetRubySize(effFontSize, effFontSize * 0.55f) ?: (effFontSize * 0.45f)
+                rubyPaint.textSize = emSize
                 rubyPaint.typeface = rubyTf
+                rubyPaint.fontFeatureSettings = null
                 rubyPaint.color = if (BuildConfig.EREADER_BUILD) textPaint.color else effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
                 val rfm = rubyPaint.fontMetrics
                 val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
-                val empLeft = run?.emphasisLeft ?: line.emphasisLeft
+                val hasRuby = line.ruby.any { i in it.baseStart until it.baseEnd }
+                val empLeft = (run?.emphasisLeft ?: line.emphasisLeft) || hasRuby
                 val ex = if (empLeft) line.x - effFontSize * 0.66f else line.x + effFontSize * 0.66f
                 canvas.drawText(mark, ex, midY + rCenter, rubyPaint)
             }
             i += len
         }
+        setVert(false)
         if (runs != null) applyLineLook(line)
         if (line.ruby.isNotEmpty()) {
-            rubyPaint.textSize = line.fontSize * 0.44f
+            val rSize = typesetRubySize(line.fontSize, line.fontSize * 0.55f) ?: (line.fontSize * 0.44f)
+            rubyPaint.textSize = rSize
             rubyPaint.typeface = rubyTf
             rubyPaint.color = mutedArgb
             val rfm = rubyPaint.fontMetrics
             val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
             val rx = line.x + line.fontSize * 0.66f
-            for (run in line.ruby) {
-                val baseTop = line.y + line.charOffsets[run.baseStart]
-                val baseBot = line.y + line.charOffsets[run.baseEnd]
-                val reading = run.reading
-                if (reading.isEmpty()) continue
-                val step = max(rubyPaint.textSize * 0.95f, (baseBot - baseTop) / reading.length)
-                var ry = baseTop + step * 0.5f
-                var j = 0
-                while (j < reading.length) {
-                    val rcp = reading.codePointAt(j)
-                    val rlen = Character.charCount(rcp)
-                    if (shouldRotateVertical(rcp)) {
-                        canvas.save()
-                        canvas.translate(rx, ry)
-                        canvas.rotate(90f)
-                        canvas.drawText(reading, j, j + rlen, 0f, rCenter, rubyPaint)
-                        canvas.restore()
-                    } else {
-                        canvas.drawText(reading, j, j + rlen, rx, ry + rCenter, rubyPaint)
+            val orderedRuns = line.ruby.sortedBy { it.baseStart }
+            val charLists = ArrayList<List<String>>(orderedRuns.size)
+            val runInputs = ArrayList<RubyRunInput>(orderedRuns.size)
+            for (run in orderedRuns) {
+                val b0 = line.y + line.charOffsets[run.baseStart]
+                val b1 = line.y + line.charOffsets[run.baseEnd]
+                val chars = buildList {
+                    var ci = 0
+                    while (ci < run.reading.length) {
+                        val rcp = run.reading.codePointAt(ci)
+                        val rlen = Character.charCount(rcp)
+                        add(run.reading.substring(ci, ci + rlen))
+                        ci += rlen
                     }
-                    ry += step
-                    j += rlen
+                }
+                charLists.add(chars)
+                val solid = typesetIsPinyinReading(run.reading)
+                val adv = chars.map { ch ->
+                    val rcp = ch.codePointAt(0)
+                    if (solid || NativeTypeset.verticalOrientation(rcp) == 1) {
+                        rubyPaint.measureText(ch).coerceAtLeast(rSize * 0.5f)
+                    } else {
+                        rSize
+                    }
+                }
+                val maxL = if (run.baseStart > 0) {
+                    val prevCp = text.codePointBefore(run.baseStart)
+                    if (isHanIdeograph(prevCp)) 0f else rSize
+                } else -1f
+                val maxR = if (run.baseEnd < text.length) {
+                    val nextCp = text.codePointAt(run.baseEnd)
+                    if (isHanIdeograph(nextCp)) 0f else rSize
+                } else -1f
+                runInputs.add(RubyRunInput(b0, b1, adv, solid, maxL, maxR))
+            }
+            val colLo = line.y
+            val colHi = line.y + maxOf(line.height, line.fontSize)
+            val placed = typesetPlaceRuby(runInputs, colLo, colHi)
+            val prevAlign = rubyPaint.textAlign
+            rubyPaint.textAlign = Paint.Align.CENTER
+            for (ri in orderedRuns.indices) {
+                val ys = placed.getOrNull(ri) ?: continue
+                val chars = charLists[ri]
+                val advs = runInputs[ri].advances
+                for (ci in chars.indices) {
+                    val ch = chars[ci]
+                    val ryTop = ys.getOrNull(ci) ?: continue
+                    val ryMid = ryTop + (advs.getOrNull(ci) ?: rSize) * 0.5f
+                    val rcp = ch.codePointAt(0)
+                    val rvo = NativeTypeset.verticalOrientation(rcp)
+                    when {
+                        rvo == 2 -> {
+                            rubyPaint.fontFeatureSettings = "'vert' 1"
+                            canvas.drawText(ch, rx, ryMid + rCenter, rubyPaint)
+                        }
+                        rvo == 3 && hasVertSubstitution(rubyPaint, rcp) -> {
+                            rubyPaint.fontFeatureSettings = "'vert' 1"
+                            canvas.drawText(ch, rx, ryMid + rCenter, rubyPaint)
+                        }
+                        rvo == 1 || rvo == 3 -> {
+                            rubyPaint.fontFeatureSettings = null
+                            canvas.save()
+                            canvas.translate(rx, ryMid)
+                            canvas.rotate(90f)
+                            canvas.drawText(ch, 0f, rCenter, rubyPaint)
+                            canvas.restore()
+                        }
+                        else -> {
+                            rubyPaint.fontFeatureSettings = null
+                            canvas.drawText(ch, rx, ryMid + rCenter, rubyPaint)
+                        }
+                    }
                 }
             }
+            rubyPaint.fontFeatureSettings = null
+            rubyPaint.textAlign = prevAlign
         }
     }
 
@@ -2649,15 +2877,49 @@ internal class NativePageView(context: Context) : View(context) {
 
         private const val CONTINUOUS_BAND_HEIGHT_PX = 1024
         private const val CONTINUOUS_BAND_PAD_X_PX = 64
-        private fun shouldRotateVertical(cp: Int): Boolean =
-            cp in 0x21..0x7E || cp == '「'.code || cp == '」'.code || cp == '『'.code || cp == '』'.code ||
-                cp == '（'.code || cp == '）'.code || cp == '【'.code || cp == '】'.code ||
-                cp == '《'.code || cp == '》'.code || cp == '〈'.code || cp == '〉'.code ||
-                cp == '〔'.code || cp == '〕'.code || cp == '［'.code || cp == '］'.code ||
-                cp == '｛'.code || cp == '｝'.code || cp == '〖'.code || cp == '〗'.code ||
-                cp == '〘'.code || cp == '〙'.code || cp == '—'.code || cp == '…'.code ||
-                cp == '‥'.code || cp == '─'.code || cp == '―'.code || cp == '⋯'.code ||
-                cp == '－'.code || cp == '～'.code || cp == '〜'.code || cp == '–'.code
+
+        private fun isHanIdeograph(cp: Int): Boolean =
+            (cp in 0x4E00..0x9FFF) || (cp in 0x3400..0x4DBF) || (cp in 0x20000..0x3FFFF) ||
+                (cp in 0xF900..0xFAFF) || cp == 0x3005 || cp == 0x3007
+
+        private data class VertProbeKey(
+            val typeface: android.graphics.Typeface?,
+            val locale: Locale?,
+            val cp: Int,
+        )
+
+        private val vertSubCache = HashMap<VertProbeKey, Boolean>()
+
+        /**
+         * Probes whether the active font's OpenType `vert` table actually substitutes a
+         * vertical glyph for UAX #50 `Tr` character [cp] (so we rotate 90° CW if not).
+         */
+        private fun hasVertSubstitution(paint: Paint, cp: Int): Boolean {
+            val key = VertProbeKey(paint.typeface, paint.textLocale, cp)
+            synchronized(vertSubCache) { vertSubCache[key]?.let { return it } }
+            val probe = Paint(paint).apply {
+                textSize = 200f
+                letterSpacing = 0f
+                fontFeatureSettings = null
+            }
+            val s = String(Character.toChars(cp))
+            val bH = android.graphics.Rect()
+            val bV = android.graphics.Rect()
+            probe.getTextBounds(s, 0, s.length, bH)
+            probe.fontFeatureSettings = "'vert' 1"
+            probe.getTextBounds(s, 0, s.length, bV)
+            val changed = !bV.isEmpty && (
+                kotlin.math.abs(bV.width() - bH.width()) > 4 ||
+                    kotlin.math.abs(bV.height() - bH.height()) > 4 ||
+                    kotlin.math.abs(bV.left - bH.left) > 4 ||
+                    kotlin.math.abs(bV.top - bH.top) > 4
+                )
+            synchronized(vertSubCache) {
+                if (vertSubCache.size > 1024) vertSubCache.clear()
+                vertSubCache[key] = changed
+            }
+            return changed
+        }
     }
 }
 

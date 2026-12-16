@@ -27,10 +27,12 @@ internal data class NativeStyleRun(
     val colorArgb: Int? = null,
     val backgroundArgb: Int? = null,
     val underline: Boolean = false,
+    val underlineWavy: Boolean = false,
     val strike: Boolean = false,
     val emphasis: String = "",
     val emphasisColorArgb: Int? = null,
-    val emphasisUnder: Boolean = false,
+    /** 0 = language default (under for Chinese, over for JA/KO), 1 = explicit under, -1 = explicit over. */
+    val emphasisUnder: Int = 0,
     val emphasisLeft: Boolean = false,
     val valign: Int = 0,
     val family: Int = 0,
@@ -70,10 +72,11 @@ internal data class NativeTextLine(
     val runs: List<NativeStyleRun>? = null,
     val colorArgb: Int? = null,
     val underline: Boolean = false,
+    val underlineWavy: Boolean = false,
     val strike: Boolean = false,
     val emphasis: String = "",
     val emphasisColorArgb: Int? = null,
-    val emphasisUnder: Boolean = false,
+    val emphasisUnder: Int = 0,
     val emphasisLeft: Boolean = false,
     val valign: Int = 0,
     val family: Int = 0,
@@ -597,7 +600,12 @@ internal object NativeReaderLayoutEngine {
 
         val baseLineHeight = bodyPx * layout.effectiveLineSpacing
         val paraGap = if (layout.bookDefaultParagraphSpacing) 0f else bodyPx * layout.effectiveParagraphSpacing
-        val rubyExtra = bodyPx * 0.34f
+        val scriptCode = EastAsianTypography.scriptLangCode(language)
+        val koIndentCode = when (layout.koIndent) {
+            KoreanParagraphIndent.None -> 0
+            KoreanParagraphIndent.AfterHeading -> 1
+            KoreanParagraphIndent.EveryParagraph -> 2
+        }
 
         val pages = mutableListOf<NativePage>()
         var lines = mutableListOf<NativeTextLine>()
@@ -677,6 +685,8 @@ internal object NativeReaderLayoutEngine {
         val illustrations = imported?.illustrations.orEmpty()
         val rules = imported?.rules.orEmpty()
         val styles = imported?.paragraphStyles.orEmpty()
+        val hasChapterIndents = styles.values.any { it.ownIndent && kotlin.math.abs(it.indentEm) > 0.05f } ||
+            chapter.paragraphs.any { it.startsWith('\u3000') }
         var imageCursor = 0
         var ruleCursor = 0
 
@@ -760,6 +770,7 @@ internal object NativeReaderLayoutEngine {
             y += thickness
             marginsAtTop = false
             offgrid = true
+            koAfterHeading = true
         }
 
         // Fixture chapters (no native source) show their chapter title header.
@@ -816,7 +827,6 @@ internal object NativeReaderLayoutEngine {
             val isHeading = style?.heading == true
             val isQuote = style?.quote == true
             val align = style?.align ?: TextAlign.START
-            val indent = if (style != null) style.indent else true
             val look = style?.look ?: TextStyleLook.Plain
             val readerGap = style?.readerGap != false
             val paint = paintFor(look)
@@ -837,15 +847,25 @@ internal object NativeReaderLayoutEngine {
             val quoteLeft = if (isQuote) bodyPx * 1.6f else 0f
             val leftEdge = insetL + quoteLeft + boxPadH
             val availLineW = (pageWidth - leftEdge - insetR - boxPadH).coerceAtLeast(fontSize * 2f)
-            val firstIndent = when {
-                isHeading || isQuote || align != TextAlign.START -> 0f
-                language == BookLanguage.Korean && style?.indent == false -> when (layout.koIndent) {
-                    KoreanParagraphIndent.None -> 0f
-                    KoreanParagraphIndent.EveryParagraph -> fontSize
-                    KoreanParagraphIndent.AfterHeading -> if (koParagraphSeen && !koAfterHeading) fontSize else 0f
-                }
-                indent -> if (language == BookLanguage.Korean) fontSize else bodyPx * 2f
-                else -> 0f
+            val alignCode = when (align) {
+                TextAlign.CENTER -> 1
+                TextAlign.END -> 2
+                TextAlign.START -> 0
+            }
+            val firstCp = if (paragraph.isNotEmpty()) paragraph.codePointAt(0) else 0
+            val firstIndent = if (isHeading || isQuote || style?.listItem == true) {
+                0f
+            } else {
+                NativeTypeset.paraIndentEm(
+                    scriptLang = scriptCode,
+                    align = alignCode,
+                    ownIndent = style?.ownIndent == true,
+                    indentEm = style?.indentEm ?: 0f,
+                    hasIndents = hasChapterIndents,
+                    firstCp = firstCp,
+                    koIndent = koIndentCode,
+                    prevIsBodyPara = koParagraphSeen && !koAfterHeading,
+                ) * fontSize
             }
             if (isHeading) {
                 koAfterHeading = true
@@ -900,8 +920,25 @@ internal object NativeReaderLayoutEngine {
                 }
             }
             val rawWidths = allWidths ?: FloatArray(paragraph.length).also { paint.getTextWidths(paragraph, it) }
-            val effectiveIndent = if (paragraph.startsWith('\u3000')) 0f else firstIndent
+            val effectiveIndent = firstIndent
             val justifyParagraph = align == TextAlign.START && !isHeading
+            val effectiveKoBreaks = when (style?.wordBreak) {
+                1 -> KoreanLineBreaks.Words
+                2 -> KoreanLineBreaks.Syllables
+                else -> layout.koBreaks
+            }
+            val keepRanges = buildList<IntRange> {
+                for ((rs, re, _) in readings) {
+                    if (re > rs) add(rs until re)
+                }
+                // KLREQ §7.1.4 #6: bind sup/sub to its preceding base character.
+                for (span in spans) {
+                    if (span.look.valign != 0 && span.start > 0 && span.end <= paragraph.length) {
+                        val prevStart = Character.offsetByCodePoints(paragraph, span.start, -1)
+                        add(prevStart until span.end)
+                    }
+                }
+            }
 
             // Compose the paragraph with optimal Knuth–Plass backward DP, pre-wrap optical
             // punctuation squeeze, CJK–Latin quarter-em spacing, and full East Asian / Korean
@@ -917,12 +954,49 @@ internal object NativeReaderLayoutEngine {
                 squeezePunct = layout.squeezePunct,
                 latinGap = layout.latinGap,
                 justify = justifyParagraph,
-                koBreaks = layout.koBreaks,
+                koBreaks = effectiveKoBreaks,
                 piecePaints = piecePaints,
                 styleBoundaries = styleBoundaries,
-                keep = readings.map { (rs, re, _) -> rs until re },
+                keep = keepRanges,
                 japanese = language == BookLanguage.Japanese,
             )
+
+            // Pre-split any ruby whose base wraps across multiple lines (JLREQ §3.3.7).
+            val rubyByLine = Array<MutableList<NativeRubyRun>>(composedLines.size) { ArrayList() }
+            if (readings.isNotEmpty() && composedLines.isNotEmpty()) {
+                for ((rs, re, rt) in readings) {
+                    val hits = ArrayList<Triple<Int, Int, Float>>()
+                    val spansPerLine = ArrayList<Pair<Int, Int>>()
+                    for (li in composedLines.indices) {
+                        val cl = composedLines[li]
+                        if (re > cl.utf16Start && rs < cl.utf16End) {
+                            val bs = (rs - cl.utf16Start).coerceAtLeast(0)
+                            val be = (re - cl.utf16Start).coerceAtMost(cl.utf16End - cl.utf16Start)
+                            val w = (cl.offsets[be] - cl.offsets[bs]).coerceAtLeast(1f)
+                            hits.add(Triple(li, bs, w))
+                            spansPerLine.add(bs to be)
+                        }
+                    }
+                    if (hits.size == 1) {
+                        val li = hits[0].first
+                        val (bs, be) = spansPerLine[0]
+                        rubyByLine[li].add(NativeRubyRun(bs, be, rt))
+                    } else if (hits.size > 1) {
+                        val parts = io.github.caocaochan.hanstat.readerbridge.typesetSplitRuby(
+                            rt,
+                            hits.map { it.third },
+                        )
+                        for (hi in hits.indices) {
+                            val part = parts.getOrNull(hi).orEmpty()
+                            if (part.isNotEmpty()) {
+                                val li = hits[hi].first
+                                val (bs, be) = spansPerLine[hi]
+                                rubyByLine[li].add(NativeRubyRun(bs, be, part))
+                            }
+                        }
+                    }
+                }
+            }
 
             // Build PendingLines so heading break-after:avoid & page-bottom orphan avoidance can inspect height.
             data class PendingLine(
@@ -966,6 +1040,7 @@ internal object NativeReaderLayoutEngine {
                         colorArgb = piece.look.color,
                         backgroundArgb = piece.look.background,
                         underline = piece.look.underline,
+                        underlineWavy = piece.look.underlineWavy,
                         strike = piece.look.strike,
                         emphasis = piece.look.emphasis,
                         emphasisColorArgb = piece.look.emphasisColor,
@@ -978,18 +1053,11 @@ internal object NativeReaderLayoutEngine {
                 }
                 val lineW = cl.width
                 val inkW = if (lineEnd == paragraph.length) (lineW - trailing).coerceAtLeast(0f) else lineW
-                val lineRuby = if (readings.isEmpty()) emptyList() else readings.mapNotNull { (rs, re, rt) ->
-                    if (re > cursor && rs < lineEnd) {
-                        NativeRubyRun(
-                            baseStart = (rs - cursor).coerceAtLeast(0),
-                            baseEnd = (re - cursor).coerceAtMost(lineText.length),
-                            reading = rt,
-                        )
-                    } else null
-                }
-                val topPad = if (lineRuby.isNotEmpty() || look.emphasis.isNotEmpty() || lineRuns?.any { it.emphasis.isNotEmpty() } == true) rubyExtra else 0f
+                val lineRuby = rubyByLine[lineIdx]
+                // JLREQ §2.4.2 Note 4 & CLREQ §5.6.1: keep line spacing constant; do not inject
+                // extra per-line top padding for ruby or emphasis marks.
                 val ownH = lineHeight * sizeRatio
-                val totalH = ownH + topPad
+                val totalH = ownH
                 val x = leftEdge + when (align) {
                     TextAlign.CENTER -> ((availLineW - inkW) / 2f).coerceAtLeast(0f)
                     TextAlign.END -> (availLineW - inkW).coerceAtLeast(0f)
@@ -997,7 +1065,7 @@ internal object NativeReaderLayoutEngine {
                 }
                 val ascent = fm.ascent * sizeRatio
                 val descent = fm.descent * sizeRatio
-                val baselineOffset = topPad + ((ownH - (descent - ascent)) / 2f).coerceAtLeast(0f) - ascent
+                val baselineOffset = ((ownH - (descent - ascent)) / 2f).coerceAtLeast(0f) - ascent
                 pending.add(
                     PendingLine(
                         text = lineText,
@@ -1069,8 +1137,14 @@ internal object NativeReaderLayoutEngine {
                 boxBottomOnPage = Float.NaN
             }
 
-            for (pl in pending) {
-                if (!continuous && y > 0f && y + pl.lineH > pageHeight) {
+            for (li in pending.indices) {
+                val pl = pending[li]
+                // Widow avoidance: if breaking after `pl` would leave only the final line alone
+                // on the next page (for a >=3-line paragraph with at least 1 line already placed),
+                // push `pl` to the next page too so the next page starts with 2 lines.
+                val wouldWidow = !continuous && y > 0f && li == pending.size - 2 && pending.size >= 3 &&
+                    y + pl.lineH <= pageHeight && y + pl.lineH + pending[li + 1].lineH > pageHeight
+                if (!continuous && y > 0f && (y + pl.lineH > pageHeight || wouldWidow)) {
                     commitQuoteBar()
                     commitBlockBox()
                     flushPage(start + pl.localStart)
@@ -1101,6 +1175,7 @@ internal object NativeReaderLayoutEngine {
                         runs = pl.runs,
                         colorArgb = look.color,
                         underline = look.underline,
+                        underlineWavy = look.underlineWavy,
                         strike = look.strike,
                         emphasis = look.emphasis,
                         emphasisColorArgb = look.emphasisColor,
@@ -1194,9 +1269,26 @@ internal object NativeReaderLayoutEngine {
         }
         val colStride = bodyPx * layout.effectiveLineSpacing
         val paraGap = if (layout.bookDefaultParagraphSpacing) 0f else bodyPx * layout.effectiveParagraphSpacing
+        val imported = chapter.source
+        val illustrations = imported?.illustrations.orEmpty()
+        val rules = imported?.rules.orEmpty()
+        val styles = imported?.paragraphStyles.orEmpty()
         val hasRuby = layout.showRuby && chapter.rubyByParagraph.values.any { it.isNotEmpty() }
-        val rubyBand = if (hasRuby) bodyPx * 0.36f else 0f
+        val hasEmphasis = styles.values.any { st ->
+            st.look.emphasis.isNotEmpty() || st.runs.any { it.look.emphasis.isNotEmpty() }
+        }
+        val rubyBand = if (hasRuby || hasEmphasis) bodyPx * 0.36f else 0f
         val colGridPitch = colStride + rubyBand
+        val scriptCode = EastAsianTypography.scriptLangCode(language)
+        val koIndentCode = when (layout.koIndent) {
+            KoreanParagraphIndent.None -> 0
+            KoreanParagraphIndent.AfterHeading -> 1
+            KoreanParagraphIndent.EveryParagraph -> 2
+        }
+        val hasChapterIndents = styles.values.any { it.ownIndent && kotlin.math.abs(it.indentEm) > 0.05f } ||
+            chapter.paragraphs.any { it.startsWith('\u3000') }
+        var koParagraphSeen = false
+        var koAfterHeading = true
 
         val pages = mutableListOf<NativePage>()
         var lines = mutableListOf<NativeTextLine>()
@@ -1245,10 +1337,6 @@ internal object NativeReaderLayoutEngine {
             }
         }
 
-        val imported = chapter.source
-        val illustrations = imported?.illustrations.orEmpty()
-        val rules = imported?.rules.orEmpty()
-        val styles = imported?.paragraphStyles.orEmpty()
         var imageCursor = 0
         var ruleCursor = 0
 
@@ -1307,6 +1395,7 @@ internal object NativeReaderLayoutEngine {
             colRight = x - thickness / 2f
             marginsAtTop = false
             offgrid = true
+            koAfterHeading = true
         }
 
         chapter.forEachParagraph { index, start, paragraph ->
@@ -1331,7 +1420,6 @@ internal object NativeReaderLayoutEngine {
             val isHeading = style?.heading == true
             val isQuote = style?.quote == true
             val align = style?.align ?: TextAlign.START
-            val indent = if (style != null) style.indent else true
             val look = style?.look ?: TextStyleLook.Plain
             val fontSize = (bodyPx * look.scale).coerceAtLeast(8f)
             val readerGap = style?.readerGap != false
@@ -1346,8 +1434,32 @@ internal object NativeReaderLayoutEngine {
             pendingGap = 0f
             carriedBook = 0f
             snapVerticalGrid(isBody)
-            val rawFirstIndent = if (indent && !isHeading && !isQuote && align == TextAlign.START) bodyPx * 2f else 0f
-            val firstIndent = if (paragraph.startsWith('\u3000')) 0f else rawFirstIndent
+            val alignCode = when (align) {
+                TextAlign.CENTER -> 1
+                TextAlign.END -> 2
+                TextAlign.START -> 0
+            }
+            val firstCp = if (paragraph.isNotEmpty()) paragraph.codePointAt(0) else 0
+            val firstIndent = if (isHeading || isQuote || style?.listItem == true) {
+                0f
+            } else {
+                NativeTypeset.paraIndentEm(
+                    scriptLang = scriptCode,
+                    align = alignCode,
+                    ownIndent = style?.ownIndent == true,
+                    indentEm = style?.indentEm ?: 0f,
+                    hasIndents = hasChapterIndents,
+                    firstCp = firstCp,
+                    koIndent = koIndentCode,
+                    prevIsBodyPara = koParagraphSeen && !koAfterHeading,
+                ) * fontSize
+            }
+            if (isHeading) {
+                koAfterHeading = true
+            } else if (!isQuote && readerGap) {
+                koParagraphSeen = true
+                koAfterHeading = false
+            }
             val topPad = (if (isQuote) bodyPx * 1.2f else 0f) +
                 ((style?.insetStart ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
             val bottomPad = ((style?.insetEnd ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
@@ -1370,9 +1482,33 @@ internal object NativeReaderLayoutEngine {
                 }
                 if (at < paragraph.length) add(StyledSpan(at, paragraph.length, look))
             }
+            val piecePaints: Array<Paint>? = pieces?.let { list ->
+                Array(paragraph.length) { paintFor(look) }.also { arr ->
+                    for (piece in list) {
+                        val p = paintFor(piece.look)
+                        for (k in piece.start until piece.end) arr[k] = p
+                    }
+                }
+            }
             val combineRanges = pieces?.mapNotNull { piece ->
                 if (piece.look.combine && piece.end - piece.start in 1..4) piece.start until piece.end else null
             }?.takeIf { it.isNotEmpty() }
+            val effectiveKoBreaks = when (style?.wordBreak) {
+                1 -> KoreanLineBreaks.Words
+                2 -> KoreanLineBreaks.Syllables
+                else -> layout.koBreaks
+            }
+            val keepRanges = buildList<IntRange> {
+                for ((rs, re, _) in readings) {
+                    if (re > rs) add(rs until re)
+                }
+                for (span in spans) {
+                    if (span.look.valign != 0 && span.start > 0 && span.end <= paragraph.length) {
+                        val prevStart = Character.offsetByCodePoints(paragraph, span.start, -1)
+                        add(prevStart until span.end)
+                    }
+                }
+            }
 
             val availColH = (pageHeight - topPad - bottomPad).coerceAtLeast(fontSize)
             val composedCols = EastAsianTypography.composeVertical(
@@ -1380,36 +1516,75 @@ internal object NativeReaderLayoutEngine {
                 basePaint = paintFor(look),
                 em = fontSize,
                 availHeight = availColH,
-                firstColIndent = firstIndent,
-                korean = language == BookLanguage.Korean,
+                firstColIndent = firstIndent.coerceAtLeast(-topPad),
+                language = language,
                 squeezePunct = layout.squeezePunct,
                 latinGap = layout.latinGap,
                 justify = align == TextAlign.START && !isHeading,
                 combineRanges = combineRanges,
-                koBreaks = layout.koBreaks,
-                keep = readings.map { (rs, re, _) -> rs until re },
-                japanese = language == BookLanguage.Japanese,
+                koBreaks = effectiveKoBreaks,
+                keep = keepRanges,
+                piecePaints = piecePaints,
             )
+
+            // Pre-split any ruby whose base wraps across multiple columns (JLREQ §3.3.7).
+            val rubyByCol = Array<MutableList<NativeRubyRun>>(composedCols.size) { ArrayList() }
+            if (readings.isNotEmpty() && composedCols.isNotEmpty()) {
+                for ((rs, re, rt) in readings) {
+                    val hits = ArrayList<Triple<Int, Int, Float>>()
+                    val spansPerCol = ArrayList<Pair<Int, Int>>()
+                    for (ci in composedCols.indices) {
+                        val cc = composedCols[ci]
+                        if (re > cc.utf16Start && rs < cc.utf16End) {
+                            val bs = (rs - cc.utf16Start).coerceAtLeast(0)
+                            val be = (re - cc.utf16Start).coerceAtMost(cc.utf16End - cc.utf16Start)
+                            val h = (cc.offsets[be] - cc.offsets[bs]).coerceAtLeast(1f)
+                            hits.add(Triple(ci, bs, h))
+                            spansPerCol.add(bs to be)
+                        }
+                    }
+                    if (hits.size == 1) {
+                        val ci = hits[0].first
+                        val (bs, be) = spansPerCol[0]
+                        rubyByCol[ci].add(NativeRubyRun(bs, be, rt))
+                    } else if (hits.size > 1) {
+                        val parts = io.github.caocaochan.hanstat.readerbridge.typesetSplitRuby(
+                            rt,
+                            hits.map { it.third },
+                        )
+                        for (hi in hits.indices) {
+                            val part = parts.getOrNull(hi).orEmpty()
+                            if (part.isNotEmpty()) {
+                                val ci = hits[hi].first
+                                val (bs, be) = spansPerCol[hi]
+                                rubyByCol[ci].add(NativeRubyRun(bs, be, part))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Vertical pagination: heading keep-with-next and orphan avoidance (matching horizontal).
+            if (isHeading && colRight < pageWidth) {
+                val headingTotal = composedCols.size * step + bodyPx * 0.6f + colStride
+                if (colRight - headingTotal < 0f) flushPage(start)
+            } else if (composedCols.size >= 2 && colRight < pageWidth * 0.35f) {
+                if (colRight - step * 2f < 0f) flushPage(start)
+            }
 
             for (colIdx in composedCols.indices) {
                 val cc = composedCols[colIdx]
-                if (colRight < pageWidth && colRight - step < 0f) {
+                val wouldWidow = colRight < pageWidth && colIdx == composedCols.size - 2 &&
+                    composedCols.size >= 3 && colRight - step >= 0f && colRight - step * 2f < 0f
+                if (colRight < pageWidth && (colRight - step < 0f || wouldWidow)) {
                     flushPage(start + cc.utf16Start)
                 }
                 val colStart = cc.utf16Start
                 val cursor = cc.utf16End
                 val colY = cc.height
                 val colText = paragraph.substring(colStart, cursor)
-                val colTopBase = topPad + if (colIdx == 0) firstIndent else 0f
-                val colRuby = if (readings.isEmpty()) emptyList() else readings.mapNotNull { (rs, re, rt) ->
-                    if (re > colStart && rs < cursor) {
-                        NativeRubyRun(
-                            baseStart = (rs - colStart).coerceAtLeast(0),
-                            baseEnd = (re - colStart).coerceAtMost(colText.length),
-                            reading = rt,
-                        )
-                    } else null
-                }
+                val colTopBase = (topPad + if (colIdx == 0) firstIndent else 0f).coerceAtLeast(0f)
+                val colRuby = rubyByCol[colIdx]
                 val colRuns = pieces?.mapNotNull { piece ->
                     val s = maxOf(piece.start, colStart)
                     val e = minOf(piece.end, cursor)
@@ -1425,6 +1600,7 @@ internal object NativeReaderLayoutEngine {
                         colorArgb = piece.look.color,
                         backgroundArgb = piece.look.background,
                         underline = piece.look.underline,
+                        underlineWavy = piece.look.underlineWavy,
                         strike = piece.look.strike,
                         emphasis = piece.look.emphasis,
                         emphasisColorArgb = piece.look.emphasisColor,
@@ -1462,6 +1638,7 @@ internal object NativeReaderLayoutEngine {
                         runs = colRuns,
                         colorArgb = look.color,
                         underline = look.underline,
+                        underlineWavy = look.underlineWavy,
                         strike = look.strike,
                         emphasis = look.emphasis,
                         emphasisColorArgb = look.emphasisColor,

@@ -37,6 +37,7 @@ pub mod theme;
 pub mod tree;
 pub mod tts_split;
 pub mod typeset;
+pub mod uax50;
 pub mod update;
 pub mod vn;
 pub mod vocab;

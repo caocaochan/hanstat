@@ -230,12 +230,16 @@ pub struct TextLook {
     /// Inline CSS `background-color` as 0xAARRGGBB; None = transparent.
     pub background: Option<u32>,
     pub underline: bool,
+    /// `text-decoration-style: wavy` (CLREQ §5.2 书名号甲式).
+    pub underline_wavy: bool,
     pub strike: bool,
     /// CSS `text-emphasis`: "" = none, "\u{0001}" = auto filled, "\u{0002}" = auto open, else mark.
     pub emphasis: String,
     /// CSS `text-emphasis-color` as 0xAARRGGBB; None = current text color.
     pub emphasis_color: Option<u32>,
-    pub emphasis_under: bool,
+    /// CSS `text-emphasis-position` horizontal side: 0 = language default (under for Chinese,
+    /// over for JA/KO), 1 = explicit `under`, -1 = explicit `over`.
+    pub emphasis_under: i8,
     pub emphasis_left: bool,
     /// CSS `vertical-align`: 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
@@ -263,6 +267,7 @@ impl TextLook {
             color: l.color,
             background: l.background,
             underline: l.underline,
+            underline_wavy: l.underline_wavy,
             strike: l.strike,
             emphasis: l.emphasis.clone(),
             emphasis_color: l.emphasis_color,
@@ -297,6 +302,7 @@ impl From<hanstat_reading_core::chapter::TextLook> for TextLook {
             color: l.color,
             background: l.background,
             underline: l.underline,
+            underline_wavy: l.underline_wavy,
             strike: l.strike,
             emphasis: l.emphasis,
             emphasis_color: l.emphasis_color,
@@ -380,6 +386,9 @@ impl From<hanstat_reading_core::chapter::ParagraphStyle> for ParagraphStyle {
             heading: p.heading,
             align: p.align.into(),
             indent: p.indent,
+            indent_em: p.indent_em,
+            own_indent: p.own_indent,
+            word_break: p.word_break,
             quote: p.quote,
             break_before: p.break_before,
             look: p.look.into(),
@@ -422,6 +431,12 @@ pub struct ParagraphStyle {
     pub heading: bool,
     pub align: TextAlign,
     pub indent: bool,
+    /// Exact CSS `text-indent` in em (may be negative for hanging indents; 0 when unset).
+    pub indent_em: f32,
+    /// Whether the book explicitly set CSS `text-indent` (including `text-indent: 0`).
+    pub own_indent: bool,
+    /// CSS `word-break`: 0 = auto/unset, 1 = keep-all (Words), 2 = break-all (Syllables).
+    pub word_break: u8,
     pub quote: bool,
     pub break_before: bool,
     /// The paragraph's own text look; `runs` differ from it.

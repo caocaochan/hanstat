@@ -28,7 +28,9 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
-use hanstat_reading_core::typeset::{self as ts, CLOSE_PUNCT, Cell, OPEN_PUNCT, PunctClass};
+use hanstat_reading_core::typeset::{
+    self as ts, CENTERED_PUNCT, CLOSE_PUNCT, Cell, OPEN_PUNCT, PunctClass,
+};
 pub use hanstat_reading_core::typeset::{KoBreaks, NO_END, NO_START, paired_chars};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,6 +45,8 @@ pub struct TypographyOpts {
     pub end_aligned: bool,
     /// A Japanese book: Japanese fonts first in the fallback chain.
     pub japanese: bool,
+    /// A Traditional Chinese book (or 繁 view): Traditional fonts first in the fallback chain.
+    pub traditional: bool,
 }
 
 impl TypographyOpts {
@@ -55,6 +59,7 @@ impl TypographyOpts {
             | (u16::from(self.centered) << 6)
             | (u16::from(self.end_aligned) << 7)
             | (u16::from(self.japanese) << 8)
+            | (u16::from(self.traditional) << 9)
     }
 }
 
@@ -101,8 +106,11 @@ pub struct StyledTextSpan {
     pub color: Option<Hsla>,
     pub background: Option<Hsla>,
     pub underline: bool,
+    pub underline_wavy: bool,
     pub strike: bool,
     pub opacity: f32,
+    /// 0 = baseline, 1 = super, 2 = sub.
+    pub valign: u8,
 }
 
 impl TypesetParagraph {
@@ -185,6 +193,7 @@ impl TypesetParagraph {
             for atom in &line.atoms {
                 let mut glyph_color = default_color;
                 let mut opacity = 1.0_f32;
+                let mut valign = 0u8;
                 for span in spans {
                     if atom.byte_range.start < span.bytes.end
                         && atom.byte_range.end > span.bytes.start
@@ -193,25 +202,29 @@ impl TypesetParagraph {
                             glyph_color = c;
                         }
                         opacity *= span.opacity.clamp(0.0, 1.0);
+                        if span.valign != 0 {
+                            valign = span.valign;
+                        }
                     }
                 }
                 glyph_color.a *= opacity;
+                let fs = f32::from(self.font_size);
+                let (draw_fs, y_shift) = match valign {
+                    1 => (px((fs * 0.68).max(8.0)), px(-fs * 0.32)),
+                    2 => (px((fs * 0.68).max(8.0)), px(fs * 0.22)),
+                    _ => (self.font_size, px(0.0)),
+                };
                 for g in &atom.glyphs {
                     let gx = origin.x + px(atom.draw_x + g.rel_x);
-                    let gy = line_top + baseline_y + px(g.rel_y);
+                    let gy = line_top + baseline_y + y_shift + px(g.rel_y);
                     if g.is_emoji {
-                        let _ = window.paint_emoji(
-                            point(gx, gy),
-                            g.font_id,
-                            g.glyph_id,
-                            self.font_size,
-                        );
+                        let _ = window.paint_emoji(point(gx, gy), g.font_id, g.glyph_id, draw_fs);
                     } else {
                         let _ = window.paint_glyph(
                             point(gx, gy),
                             g.font_id,
                             g.glyph_id,
-                            self.font_size,
+                            draw_fs,
                             glyph_color,
                         );
                     }
@@ -219,21 +232,58 @@ impl TypesetParagraph {
             }
         }
 
-        // 3. Inline underlines and strikethroughs.
-        let rule_h = (f32::from(self.font_size) * 0.065).clamp(1.0, 2.0);
-        for span in spans {
+        // 3. Inline underlines (solid & wavy 书名号甲式, shortening touching spans per CLREQ §5.6.1)
+        // and strikethroughs.
+        let fs = f32::from(self.font_size);
+        let rule_h = (fs * 0.065).clamp(1.0, 2.0);
+        for (si, span) in spans.iter().enumerate() {
             if !span.underline && !span.strike {
                 continue;
             }
             let mut stroke = span.color.unwrap_or(default_color);
             stroke.a *= span.opacity.clamp(0.0, 1.0);
-            for rect in self.highlight_rects(bounds, &span.bytes) {
+            let adj_left = span.underline
+                && spans
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| j != si && o.underline && o.bytes.end == span.bytes.start);
+            let adj_right = span.underline
+                && spans
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| j != si && o.underline && o.bytes.start == span.bytes.end);
+            let inset_unit = (fs * 0.0625).max(1.0); // 1/16 em per side = 1/8 em gap between adjacent spans
+            let rects = self.highlight_rects(bounds, &span.bytes);
+            let rcount = rects.len();
+            for (ri, rect) in rects.into_iter().enumerate() {
                 if span.underline {
-                    let ul = Bounds::new(
-                        point(rect.origin.x, rect.bottom() - px(rule_h + 0.5)),
-                        size(rect.size.width, px(rule_h)),
-                    );
-                    window.paint_quad(gpui::fill(ul, stroke));
+                    let trim_l = if ri == 0 && adj_left { inset_unit } else { 0.0 };
+                    let trim_r = if ri + 1 == rcount && adj_right {
+                        inset_unit
+                    } else {
+                        0.0
+                    };
+                    let x0 = f32::from(rect.origin.x) + trim_l;
+                    let w = (f32::from(rect.size.width) - trim_l - trim_r).max(2.0);
+                    let base_y = f32::from(rect.bottom()) - rule_h - 0.5;
+                    if span.underline_wavy {
+                        // Subtle wavy underline for Chinese book title marks (书名号甲式, CLREQ §5.2).
+                        let step = (fs * 0.14).clamp(2.5, 4.5);
+                        let amp = (rule_h * 0.85).clamp(0.8, 1.8);
+                        let mut x = x0;
+                        let mut up = false;
+                        while x < x0 + w {
+                            let seg_w = step.min(x0 + w - x);
+                            let y = if up { base_y - amp } else { base_y + amp * 0.4 };
+                            let seg = Bounds::new(point(px(x), px(y)), size(px(seg_w), px(rule_h)));
+                            window.paint_quad(gpui::fill(seg, stroke));
+                            x += seg_w;
+                            up = !up;
+                        }
+                    } else {
+                        let ul = Bounds::new(point(px(x0), px(base_y)), size(px(w), px(rule_h)));
+                        window.paint_quad(gpui::fill(ul, stroke));
+                    }
                 }
                 if span.strike {
                     let mid_y = rect.origin.y + rect.size.height * 0.52;
@@ -554,7 +604,7 @@ fn typeset_paragraph(
     }
 
     // `keep`: byte ranges never broken inside (a group ruby's base, JLREQ
-    // 3.3.4: 頭文字《かしらもじ》 stays on one line), as cell ranges.
+    // §3.3.6: 頭文字《かしらもじ》 stays on one line), as cell ranges.
     let keep: Vec<Range<usize>> = keep
         .iter()
         .map(|r| {
@@ -613,7 +663,7 @@ fn typeset_paragraph(
     }
 }
 
-/// A punctuation mark's squeezable blank, from its glyph's typographic bounds.
+/// A punctuation mark's squeezable blank(s), from its glyph's typographic bounds.
 fn measure_punct_class(
     ch: char,
     cell: f32,
@@ -621,8 +671,7 @@ fn measure_punct_class(
     fp: f32,
     cx: &App,
 ) -> PunctClass {
-    let open = OPEN_PUNCT.contains(ch);
-    if !open && !CLOSE_PUNCT.contains(ch) {
+    if !OPEN_PUNCT.contains(ch) && !CLOSE_PUNCT.contains(ch) && !CENTERED_PUNCT.contains(ch) {
         return None;
     }
     let font_id = font_id?;
@@ -637,7 +686,7 @@ fn measure_punct_class(
         .and_then(|b| {
             let lo = f32::from(b.origin.x);
             let hi = lo + f32::from(b.size.width);
-            hanstat_reading_core::typeset::probe_punct_room(open, cell, fp, lo, hi)
+            hanstat_reading_core::typeset::probe_punct_room_2d(ch, cell, fp, lo, hi)
         });
     PUNCT_CACHE.with(|c| {
         let mut map = c.borrow_mut();

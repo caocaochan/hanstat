@@ -21,7 +21,8 @@ Sections the code cites most:
 - Punctuation squeeze and adjacent marks: JLREQ §3.1, CLREQ §6.3.2.
 - CJK–Latin spacing: JLREQ §3.2.6 (Latin next to 、。， and brackets is set
   solid, not a quarter em), CLREQ §6.3.3.
-- Vertical Latin and tate-chu-yoko: JLREQ §3.2.3, §3.4.
+- Vertical Latin and tate-chu-yoko: JLREQ §3.2.3, §3.2.5 (cl-30).
+- Ruby and emphasis dots: JLREQ §3.3 (group-ruby §3.3.6, jukugo-ruby §3.3.7, overhang §3.3.8, emphasis dots §3.3.9).
 - Korean justification and breaks: KLREQ §7.
 
 Licences: W3C documents are under the W3C Document License

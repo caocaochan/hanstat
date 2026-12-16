@@ -1064,11 +1064,13 @@ internal fun ReadingAppearancePanel(
         layout.squeezePunct,
         { onLayout(layout.copy(squeezePunct = it)) },
     )
-    ReaderSwitch(
-        "Space around Latin and digits",
-        layout.latinGap,
-        { onLayout(layout.copy(latinGap = it)) },
-    )
+    if (language != BookLanguage.Korean) {
+        ReaderSwitch(
+            "Space around Latin and digits",
+            layout.latinGap,
+            { onLayout(layout.copy(latinGap = it)) },
+        )
+    }
     if (language == BookLanguage.Korean || language == null) {
         Text("Korean line breaks", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

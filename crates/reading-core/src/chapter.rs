@@ -55,13 +55,16 @@ pub struct TextLook {
     /// Inline CSS `background-color` as 0xAARRGGBB; None = transparent.
     pub background: Option<u32>,
     pub underline: bool,
+    /// `text-decoration-style: wavy` (CLREQ §5.2 书名号甲式).
+    pub underline_wavy: bool,
     pub strike: bool,
     /// CSS `text-emphasis`: "" = none, "\u{0001}" = auto filled, "\u{0002}" = auto open, else mark.
     pub emphasis: String,
     /// CSS `text-emphasis-color` as 0xAARRGGBB; None = current text color.
     pub emphasis_color: Option<u32>,
-    /// CSS `text-emphasis-position: under` (horizontal text).
-    pub emphasis_under: bool,
+    /// CSS `text-emphasis-position` horizontal side: 0 = language default (under for Chinese,
+    /// over for JA/KO), 1 = explicit `under`, -1 = explicit `over`.
+    pub emphasis_under: i8,
     /// CSS `text-emphasis-position: left` (vertical text).
     pub emphasis_left: bool,
     /// CSS `vertical-align`: 0 = baseline, 1 = super, 2 = sub.
@@ -83,10 +86,11 @@ impl Default for TextLook {
             color: None,
             background: None,
             underline: false,
+            underline_wavy: false,
             strike: false,
             emphasis: String::new(),
             emphasis_color: None,
-            emphasis_under: false,
+            emphasis_under: 0,
             emphasis_left: false,
             valign: 0,
             family: 0,
@@ -150,10 +154,15 @@ impl TextLook {
                 None
             },
             underline: style.underline,
+            underline_wavy: style.underline_wavy,
             strike: style.strike,
             emphasis: emphasis_code(&style.emphasis),
             emphasis_color: style.emphasis_color.map(color_argb),
-            emphasis_under: style.emphasis_under,
+            emphasis_under: match style.emphasis_under {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => -1,
+            },
             emphasis_left: style.emphasis_left,
             valign,
             family,
@@ -170,6 +179,7 @@ impl TextLook {
             && self.color == other.color
             && self.background == other.background
             && self.underline == other.underline
+            && self.underline_wavy == other.underline_wavy
             && self.strike == other.strike
             && self.emphasis == other.emphasis
             && self.emphasis_color == other.emphasis_color
@@ -194,6 +204,12 @@ pub struct ParagraphStyle {
     pub heading: bool,
     pub align: TextAlign,
     pub indent: bool,
+    /// Exact CSS `text-indent` in em (may be negative for hanging indents; 0 when unset).
+    pub indent_em: f32,
+    /// Whether the book explicitly set CSS `text-indent` (including `text-indent: 0`).
+    pub own_indent: bool,
+    /// CSS `word-break`: 0 = auto/unset, 1 = keep-all (Words), 2 = break-all (Syllables).
+    pub word_break: u8,
     pub quote: bool,
     pub break_before: bool,
     pub look: TextLook,
@@ -244,6 +260,9 @@ pub struct BlockContext {
     pub heading: bool,
     pub align: TextAlign,
     pub indent: bool,
+    pub indent_em: f32,
+    pub own_indent: bool,
+    pub word_break: u8,
     pub quote: bool,
     pub break_before: bool,
     pub break_after: bool,
@@ -270,6 +289,9 @@ impl Default for BlockContext {
             heading: false,
             align: TextAlign::Start,
             indent: true,
+            indent_em: 0.0,
+            own_indent: false,
+            word_break: 0,
             quote: false,
             break_before: false,
             break_after: false,
@@ -471,6 +493,9 @@ impl ChapterDetails {
             heading: ctx.heading,
             align: ctx.align,
             indent: ctx.indent,
+            indent_em: ctx.indent_em,
+            own_indent: ctx.own_indent,
+            word_break: ctx.word_break,
             quote: ctx.quote,
             break_before,
             look: look.clone(),
@@ -542,6 +567,7 @@ impl ChapterDetails {
         if let Some(last) = paragraph.runs.last_mut()
             && last.end == start
             && last.look.same(&look)
+            && !look.underline
         {
             last.end = end;
             return;
@@ -637,14 +663,28 @@ impl ChapterDetails {
                     && !heading
                     && matches!(style.margin[3], Len::Base(v) if v >= 1.2)));
         let quote = parent.quote || own_quote;
-        let indent = if heading || align == TextAlign::Center || quote || list_item {
-            false
-        } else {
-            match style.indent {
-                Some(Len::Base(v)) => v > 0.05,
-                Some(Len::Pct(v)) => v > 0.5,
-                _ => block.paragraph || parent.indent,
-            }
+        let (indent, indent_em, own_indent) =
+            if heading || align == TextAlign::Center || quote || list_item {
+                (false, 0.0, false)
+            } else {
+                match style.indent {
+                    Some(Len::Base(v)) if v.is_finite() => (v > 0.05, v.clamp(-6.0, 12.0), true),
+                    Some(Len::Pct(v)) if v.is_finite() => {
+                        let em = (v / 5.0).clamp(-6.0, 12.0);
+                        (v > 0.5, em, true)
+                    }
+                    _ => (
+                        block.paragraph || parent.indent,
+                        parent.indent_em,
+                        parent.own_indent,
+                    ),
+                }
+            };
+        let word_break = match style.word_break {
+            Some(crate::style::WordBreak::Normal) => 0,
+            Some(crate::style::WordBreak::KeepAll) => 1,
+            Some(crate::style::WordBreak::BreakAll) => 2,
+            None => parent.word_break,
         };
         if style.break_before {
             self.pending_break = true;
@@ -695,6 +735,9 @@ impl ChapterDetails {
             heading,
             align,
             indent,
+            indent_em,
+            own_indent,
+            word_break,
             quote,
             break_before: false,
             break_after: parent.break_after || style.break_after,

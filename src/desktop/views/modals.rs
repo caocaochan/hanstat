@@ -2196,29 +2196,36 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     th,
                 ))
                 .child(setting_row(
-                    "Squeeze adjacent CJK punctuation",
-                    "Tighten pairs like 。」 and ，「 for cleaner line breaks",
+                    "Squeeze adjacent punctuation",
+                    "Tighten CJK pairs like 。」 and ，「, or Korean brackets & middle dots",
                     toggle_switch("sr-squeeze", app.reader_prefs.squeeze_punct, th).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.reader_prefs.squeeze_punct = !this.reader_prefs.squeeze_punct;
+                            this.reader_pages_cache_key = None;
                             this.save_reader_prefs();
                             cx.notify();
                         }),
                     ),
                     th,
                 ))
-                .child(setting_row(
-                    "Space around Latin letters & digits",
-                    "Insert a subtle quarter-em gap between CJK and Latin text",
-                    toggle_switch("sr-latin", app.reader_prefs.latin_gap, th).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.reader_prefs.latin_gap = !this.reader_prefs.latin_gap;
-                            this.save_reader_prefs();
-                            cx.notify();
-                        }),
-                    ),
-                    th,
-                ))
+                .when(
+                    !app.store.open_book.as_ref().is_some_and(|b| b.lang.is_ko()),
+                    |el| {
+                        el.child(setting_row(
+                            "Space around Latin letters & digits",
+                            "Insert a subtle quarter-em gap between Chinese/Japanese and Latin text",
+                            toggle_switch("sr-latin", app.reader_prefs.latin_gap, th).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reader_prefs.latin_gap = !this.reader_prefs.latin_gap;
+                                    this.reader_pages_cache_key = None;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                }),
+                            ),
+                            th,
+                        ))
+                    },
+                )
                 .child(setting_row(
                     "Korean line breaks",
                     "Auto breaks between words, inside one only when that sets much better",
@@ -2235,6 +2242,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.reader_prefs.ko_breaks = mode;
+                                        this.reader_pages_cache_key = None;
                                         this.save_reader_prefs();
                                         cx.notify();
                                     },

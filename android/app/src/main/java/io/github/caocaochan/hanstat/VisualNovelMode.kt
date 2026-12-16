@@ -469,6 +469,8 @@ private fun sliceVnStyle(chapter: ReaderChapter, slide: VnSlide.Text, visibleLen
     return (origStyle ?: ParagraphLayout()).copy(
         align = if (centered) TextAlign.CENTER else origStyle?.align ?: TextAlign.START,
         indent = false,
+        indentEm = 0f,
+        ownIndent = true,
         quote = false,
         breakBefore = false,
         breakAfter = false,

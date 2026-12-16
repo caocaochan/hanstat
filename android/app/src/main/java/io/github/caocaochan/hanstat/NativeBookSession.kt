@@ -14,8 +14,8 @@ import kotlinx.coroutines.sync.withLock
 
 private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextStyleLook =
     if (scale == 1f && !bold && !italic && opacity == 1f && letterSpacing == 0f &&
-        color == null && background == null && !underline && !strike &&
-        emphasis.isEmpty() && emphasisColor == null && !emphasisUnder && !emphasisLeft &&
+        color == null && background == null && !underline && !underlineWavy && !strike &&
+        emphasis.isEmpty() && emphasisColor == null && emphasisUnder == 0.toByte() && !emphasisLeft &&
         valign == 0.toUByte() && family == 0.toUByte() && !combine
     ) {
         TextStyleLook.Plain
@@ -29,10 +29,11 @@ private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextS
             color = color?.toInt(),
             background = background?.toInt(),
             underline = underline,
+            underlineWavy = underlineWavy,
             strike = strike,
             emphasis = emphasis,
             emphasisColor = emphasisColor?.toInt(),
-            emphasisUnder = emphasisUnder,
+            emphasisUnder = emphasisUnder.toInt(),
             emphasisLeft = emphasisLeft,
             valign = valign.toInt(),
             family = family.toInt(),
@@ -67,11 +68,13 @@ internal data class TextStyleLook(
     /** Inline CSS `background-color` as 0xAARRGGBB. */
     val background: Int? = null,
     val underline: Boolean = false,
+    val underlineWavy: Boolean = false,
     val strike: Boolean = false,
     /** CSS `text-emphasis` code ("" none, "\u0001" auto filled, "\u0002" auto open, else literal). */
     val emphasis: String = "",
     val emphasisColor: Int? = null,
-    val emphasisUnder: Boolean = false,
+    /** 0 = language default (under for Chinese, over for JA/KO), 1 = explicit under, -1 = explicit over. */
+    val emphasisUnder: Int = 0,
     val emphasisLeft: Boolean = false,
     /** CSS `vertical-align`: 0 baseline, 1 super, 2 sub. */
     val valign: Int = 0,
@@ -92,6 +95,10 @@ internal data class ParagraphLayout(
     val heading: Boolean = false,
     val align: TextAlign = TextAlign.START,
     val indent: Boolean = true,
+    val indentEm: Float = 0f,
+    val ownIndent: Boolean = false,
+    /** CSS `word-break`: 0 = auto/unset, 1 = keep-all (Words), 2 = break-all (Syllables). */
+    val wordBreak: Int = 0,
     val quote: Boolean = false,
     val breakBefore: Boolean = false,
     val look: TextStyleLook = TextStyleLook.Plain,
@@ -350,6 +357,9 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                             heading = style.heading,
                             align = style.align,
                             indent = style.indent,
+                            indentEm = style.indentEm,
+                            ownIndent = style.ownIndent,
+                            wordBreak = style.wordBreak.toInt(),
                             quote = style.quote,
                             breakBefore = style.breakBefore,
                             look = style.look.toLayout(),

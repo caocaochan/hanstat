@@ -33,8 +33,7 @@ use crate::theme::{
     READER_THEMES, ReaderTheme, ReaderThemeGpui, YeduTheme, hex, resolve_reader_theme, with_alpha,
 };
 use crate::typography::{
-    StyledTextSpan, TypesetParagraph, TypographyOpts, split_vertical_ranges,
-    typeset_paragraph_cached,
+    StyledTextSpan, TypesetParagraph, TypographyOpts, typeset_paragraph_cached,
 };
 use crate::vn::{VnGrouping, VnPlacement, VnSlideKind, VnStyle};
 use gpui::{
@@ -541,14 +540,24 @@ impl VCellBase {
 }
 
 /// Marks whose blank half may be squeezed in vertical text: closing marks
-/// (JLREQ cl-02, cl-06, cl-07) then opening brackets (cl-01). How much each
-/// gives is measured from where the font's vertical form puts its ink
+/// (JLREQ cl-02, cl-06, cl-07), opening brackets (cl-01), and middle dots (cl-05).
+/// How much each gives is measured from where the font's vertical form puts its ink
 /// ([`measure_vertical`]): the corner of the cell for mainland and Japanese
-/// fonts, the middle (nothing to give) for Taiwan-style centred `，。`.
-const V_CLOSE: &str = "、。，．」』）】〕〉》〙〗”’］｝";
-const V_OPEN: &str = "「『（【〔〈《〘〖“‘［｛";
-/// `V_CLOSE.chars().count() + V_OPEN.chars().count()`.
-const V_SQUEEZE_LEN: usize = 30;
+/// fonts, symmetric two-sided for centered Taiwan `，。` and `・`.
+const V_CLOSE: &str = "、。，．」』）】〕〉》〙〗〟｠⦆”’］｝";
+const V_OPEN: &str = "「『（【〔〈《〘〖〝｟⦅“‘［｛";
+const V_CENTERED: &str = "・·";
+/// `V_CLOSE.chars().count() + V_OPEN.chars().count() + V_CENTERED.chars().count()`.
+const V_SQUEEZE_LEN: usize = 38;
+
+/// Maps desktop [`Lang`] to shared [`hanstat_reading_core::typeset::ScriptLang`].
+fn vertical_script_lang(lang: Lang) -> hanstat_reading_core::typeset::ScriptLang {
+    match lang {
+        Lang::Zh => hanstat_reading_core::typeset::ScriptLang::ZhHans,
+        Lang::Ja => hanstat_reading_core::typeset::ScriptLang::Ja,
+        Lang::Ko => hanstat_reading_core::typeset::ScriptLang::Ko,
+    }
+}
 
 /// The reader's typography settings that shape vertical columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -556,22 +565,36 @@ struct VerticalTypo {
     squeeze_punct: bool,
     latin_gap: bool,
     ko_breaks: crate::typography::KoBreaks,
+    ko_indent: hanstat_reading_core::typeset::KoIndent,
     /// Advances of `' '..='~'` in thousandths of a cell (`row_step`), for
     /// Latin set sideways.
     latin_adv: [u16; 95],
-    /// The squeezable blank of each `V_CLOSE` then `V_OPEN` mark's vertical
-    /// form, in hundredths of a cell (0: none).
-    punct_room: [u8; V_SQUEEZE_LEN],
+    /// The squeezable blank `(left, right)` of each `V_CLOSE`, `V_OPEN`, then `V_CENTERED`
+    /// mark's vertical form, in hundredths of a cell (0: none).
+    punct_room: [(u8, u8); V_SQUEEZE_LEN],
 }
 
 impl Default for VerticalTypo {
     fn default() -> Self {
+        let mut punct_room = [(0u8, 0u8); V_SQUEEZE_LEN];
+        let close_n = V_CLOSE.chars().count();
+        let open_n = V_OPEN.chars().count();
+        for r in &mut punct_room[..close_n] {
+            *r = (0, 50);
+        }
+        for r in &mut punct_room[close_n..close_n + open_n] {
+            *r = (50, 0);
+        }
+        for r in &mut punct_room[close_n + open_n..] {
+            *r = (25, 25);
+        }
         Self {
             squeeze_punct: true,
             latin_gap: true,
             ko_breaks: crate::typography::KoBreaks::Auto,
+            ko_indent: hanstat_reading_core::typeset::KoIndent::None,
             latin_adv: [500; 95],
-            punct_room: [50; V_SQUEEZE_LEN],
+            punct_room,
         }
     }
 }
@@ -579,15 +602,17 @@ impl Default for VerticalTypo {
 impl VerticalTypo {
     /// The reader's settings, with the font's measures from [`measure_vertical`].
     fn of(app: &YeduApp) -> Self {
+        let def = Self::default();
         let (latin_adv, punct_room) = VERTICAL_MEASURES.with(|c| {
             c.borrow()
                 .as_ref()
-                .map_or(([500; 95], [50; V_SQUEEZE_LEN]), |(_, a, p)| (*a, *p))
+                .map_or((def.latin_adv, def.punct_room), |(_, a, p)| (*a, *p))
         });
         Self {
             squeeze_punct: app.reader_prefs.squeeze_punct,
             latin_gap: app.reader_prefs.latin_gap,
             ko_breaks: app.reader_prefs.ko_breaks,
+            ko_indent: app.reader_prefs.ko_indent,
             latin_adv,
             punct_room,
         }
@@ -595,21 +620,35 @@ impl VerticalTypo {
 
     /// A sideways letter's advance in cells.
     fn latin(&self, ch: char) -> f32 {
-        let i = (ch as usize).wrapping_sub(0x20);
-        f32::from(self.latin_adv.get(i).copied().unwrap_or(500)) / 1000.0
+        let cp = ch as usize;
+        if (0x20..=0x7E).contains(&cp) {
+            f32::from(self.latin_adv[cp - 0x20]) / 1000.0
+        } else if ch.is_alphanumeric() {
+            // Non-ASCII rotated Latin/Greek/Cyrillic (e.g. `é`, `ō`, `α`, `Я`): approximate lowercase advance.
+            f32::from(self.latin_adv[b'n' as usize - 0x20]) / 1000.0
+        } else {
+            // Rotated symbols/dashes (`–`, `→`, `≤`, `«`, `－`, `＝`).
+            0.85
+        }
     }
 
-    /// A mark's squeezable blank in cells: (opening, room), or `None`.
-    fn punct(&self, ch: char) -> Option<(bool, f32)> {
-        let (open, i) = match V_CLOSE.chars().position(|c| c == ch) {
-            Some(i) => (false, i),
-            None => (
-                true,
-                V_CLOSE.chars().count() + V_OPEN.chars().position(|c| c == ch)?,
-            ),
+    /// A mark's squeezable blank(s) in cells.
+    fn punct(&self, ch: char) -> hanstat_reading_core::typeset::PunctClass {
+        let close_n = V_CLOSE.chars().count();
+        let open_n = V_OPEN.chars().count();
+        let idx = if let Some(i) = V_CLOSE.chars().position(|c| c == ch) {
+            i
+        } else if let Some(i) = V_OPEN.chars().position(|c| c == ch) {
+            close_n + i
+        } else {
+            let i = V_CENTERED.chars().position(|c| c == ch)?;
+            close_n + open_n + i
         };
-        let room = self.punct_room[i];
-        (room > 0).then(|| (open, f32::from(room) / 100.0))
+        let (l, r) = self.punct_room[idx];
+        (l > 0 || r > 0).then(|| hanstat_reading_core::typeset::PunctRoom {
+            left: f32::from(l) / 100.0,
+            right: f32::from(r) / 100.0,
+        })
     }
 }
 
@@ -618,7 +657,7 @@ impl VerticalTypo {
 type VerticalMeasures = (
     (SharedString, u16, u32, Lang),
     [u16; 95],
-    [u8; V_SQUEEZE_LEN],
+    [(u8, u8); V_SQUEEZE_LEN],
 );
 
 thread_local! {
@@ -635,7 +674,7 @@ fn vertical_text_runs(
     text: &str,
     family: &SharedString,
     weight: FontWeight,
-    lang: Lang,
+    script: hanstat_reading_core::typeset::ScriptLang,
 ) -> Vec<gpui::TextRun> {
     let presentation = |c: char| ('\u{FE10}'..='\u{FE4F}').contains(&c);
     let mut runs: Vec<gpui::TextRun> = Vec::new();
@@ -647,7 +686,7 @@ fn vertical_text_runs(
             _ => {
                 let mut f = font(family.clone());
                 f.weight = weight;
-                f.fallbacks = Some(crate::icons::cjk_fallbacks(lang));
+                f.fallbacks = Some(crate::icons::cjk_fallbacks_for(script));
                 if !p {
                     f.features = gpui::FontFeatures(std::sync::Arc::new(vec![("vert".into(), 1)]));
                 }
@@ -700,9 +739,15 @@ fn measure_vertical(
     }
 
     // The marks shaped as the page shapes them, one run each.
-    let marks: Vec<char> = V_CLOSE.chars().chain(V_OPEN.chars()).collect();
-    let text: String = marks.iter().map(|&c| vertical_punct(c)).collect();
-    let runs = vertical_text_runs(&text, family, weight, lang);
+    let close_n = V_CLOSE.chars().count();
+    let open_n = V_OPEN.chars().count();
+    let marks: Vec<char> = V_CLOSE
+        .chars()
+        .chain(V_OPEN.chars())
+        .chain(V_CENTERED.chars())
+        .collect();
+    let text: String = marks.iter().map(|&c| vertical_punct_for(c, lang)).collect();
+    let runs = vertical_text_runs(&text, family, weight, vertical_script_lang(lang));
     let shaped = ts.shape_line(SharedString::from(text.clone()), px(font_size), &runs, None);
     // Ink extent (top, bottom) per mark, y down from the baseline.
     let starts: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
@@ -723,23 +768,47 @@ fn measure_vertical(
     let ascent = f32::from(shaped.ascent);
     let descent = f32::from(shaped.descent);
     let baseline = ((row_step - 2.0).max(2.0) - ascent - descent) * 0.5 + ascent;
-    let mut rooms = [0u8; V_SQUEEZE_LEN];
+    let mut rooms = [(0u8, 0u8); V_SQUEEZE_LEN];
     for (k, room) in rooms.iter_mut().enumerate() {
         let (top, bottom) = ink[k];
         if !top.is_finite() {
             continue;
         }
         let (top, bottom) = ((baseline + top) / row_step, (baseline + bottom) / row_step);
-        let open = k >= V_CLOSE.chars().count();
-        let blank = if open && top >= 0.42 {
-            top.min(0.5)
-        } else if !open && bottom <= 0.58 {
-            (1.0 - bottom).min(0.5)
-        } else {
-            0.0
-        };
-        if blank > 0.2 {
-            *room = (blank * 100.0).round() as u8;
+        if k >= close_n + open_n {
+            // Centered mark (`・`, `·`)
+            let l = top.max(0.0);
+            let r = (1.0 - bottom).max(0.0);
+            if l >= 0.18 && r >= 0.18 && (bottom - top) <= 0.64 {
+                *room = (
+                    (l.min(0.25) * 100.0).round() as u8,
+                    (r.min(0.25) * 100.0).round() as u8,
+                );
+            }
+        } else if k >= close_n {
+            // Opening bracket
+            if top >= 0.42 {
+                let b = top.min(0.5);
+                if b > 0.2 {
+                    *room = ((b * 100.0).round() as u8, 0);
+                }
+            }
+        } else if bottom <= 0.58 {
+            // Closing mark
+            let b = (1.0 - bottom).min(0.5);
+            if b > 0.2 {
+                *room = (0, (b * 100.0).round() as u8);
+            }
+        } else if matches!(marks[k], '，' | '。' | '、') {
+            // Centered Traditional `，。、`: symmetric two-sided 0.25 em blanks.
+            let l = top.max(0.0);
+            let r = (1.0 - bottom).max(0.0);
+            if l >= 0.18 && r >= 0.18 && (bottom - top) <= 0.64 {
+                *room = (
+                    (l.min(0.25) * 100.0).round() as u8,
+                    (r.min(0.25) * 100.0).round() as u8,
+                );
+            }
         }
     }
     VERTICAL_MEASURES.with(|c| *c.borrow_mut() = Some((key, latin, rooms)));
@@ -767,7 +836,7 @@ fn compose_columns(
     use hanstat_reading_core::typeset as ts;
     // Cells in hundredths, so the composer's pixel tolerances stay small.
     const U: f32 = 100.0;
-    let squeeze = typo.squeeze_punct && !korean;
+    let squeeze = typo.squeeze_punct;
     let cells: Vec<ts::Cell> = body
         .iter()
         .map(|c| ts::Cell {
@@ -778,10 +847,23 @@ fn compose_columns(
             } else {
                 c.ch
             },
-            w: if c.sideways { typo.latin(c.ch) * U } else { U },
+            w: if c.sideways {
+                typo.latin(c.ch) * U
+            } else if c.tcy.is_none() && matches!(c.ch, '—' | '―' | '─') {
+                // Seamless vertical dash joining: `row_step ≈ 1.16 * fs`, so 0.86 cells ≈ 1.00em
+                // lets consecutive `——` / `――` touch without a hairline gap.
+                0.86 * U
+            } else {
+                U
+            },
             em: U,
             punct: (squeeze && c.tcy.is_none() && !c.sideways)
-                .then(|| typo.punct(c.ch).map(|(open, room)| (open, room * U)))
+                .then(|| {
+                    typo.punct(c.ch).map(|r| ts::PunctRoom {
+                        left: r.left * U,
+                        right: r.right * U,
+                    })
+                })
                 .flatten(),
         })
         .collect();
@@ -996,117 +1078,146 @@ fn cached_vertical_columns(
         out
     };
 
+    // Unified vertical layout across all languages (JA, ZH, KO): walks `chapter.blocks`
+    // so Chinese & Korean also keep headings, page breaks, alignment, margins, exact
+    // indents (no 4 em ZH double-indent or 2 em KO indent), word-break, and ruby `keep`.
     let mut all_columns: Vec<Vec<VCellBase>> = Vec::new();
-    if !lang.is_ja() {
-        // Chinese and Korean: the reader's own two-em indent, paragraphs only.
-        for (p_idx, para) in chapter.paragraphs.iter().enumerate() {
-            let mut buf = vec![blank(p_idx), blank(p_idx)];
-            buf.extend(upright_and_sideways(
-                para_cells(p_idx, para),
-                para,
-                &chapter.layout_of(p_idx).tcy,
-            ));
-            all_columns.extend(compose_columns(
-                &buf,
-                col_chars as f32,
-                0.0,
-                0.0,
-                ParaAlign::Start,
-                lang,
-                typo,
-                &[],
-            ));
+    let per_page = cols_per_page.max(1);
+    let to_page_start = |cols: &mut Vec<Vec<VCellBase>>| {
+        while !cols.len().is_multiple_of(per_page) {
+            cols.push(Vec::new());
         }
-    } else {
-        // Japanese: set as the book says (indents, 字下げ, 地付き, page breaks,
-        // headings), JLREQ defaults otherwise.
-        let per_page = cols_per_page.max(1);
-        let to_page_start = |cols: &mut Vec<Vec<VCellBase>>| {
-            while !cols.len().is_multiple_of(per_page) {
-                cols.push(Vec::new());
-            }
-        };
-        for (bi, blk) in chapter.blocks.iter().enumerate() {
-            if !all_columns.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
-                to_page_start(&mut all_columns);
-            }
-            match blk {
-                ChapterBlock::Heading { text, start_em, .. } => {
-                    let text = text.trim();
-                    if text.is_empty() {
-                        continue;
-                    }
-                    // A blank column around it, three cells down (中見出し),
-                    // or as far as the book indents it (［＃５字下げ］).
-                    let down = if lang.is_ja() && *start_em > 0.0 {
-                        (start_em.round() as usize).min(col_chars / 2)
-                    } else {
-                        3
-                    };
-                    if !all_columns.len().is_multiple_of(per_page) {
-                        all_columns.push(Vec::new());
-                    }
-                    let chars: Vec<char> = text.chars().filter(|c| *c != '\n').collect();
-                    for range in split_vertical_ranges(&chars, col_chars.saturating_sub(down)) {
-                        let mut col = vec![blank(VERT_HEADING); down];
-                        col.extend(
-                            chars[range]
-                                .iter()
-                                .map(|&ch| VCellBase::new(VERT_HEADING, None, ch, None)),
-                        );
-                        for (i, c) in col.iter_mut().enumerate() {
-                            c.pos = i as f32;
-                        }
-                        all_columns.push(col);
-                    }
+    };
+    for (bi, blk) in chapter.blocks.iter().enumerate() {
+        if !all_columns.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
+            to_page_start(&mut all_columns);
+        }
+        match blk {
+            ChapterBlock::Heading { text, start_em, .. } => {
+                let text = text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let down = if *start_em > 0.0 {
+                    (start_em.round() as usize).min(col_chars / 2)
+                } else {
+                    3
+                };
+                if !all_columns.len().is_multiple_of(per_page) {
                     all_columns.push(Vec::new());
                 }
-                ChapterBlock::Paragraph { para_idx, .. } => {
-                    let Some(para) = chapter.paragraphs.get(*para_idx) else {
-                        continue;
-                    };
-                    let lay = chapter.layout_of(*para_idx);
-                    let indent = chapter.ja_indent_em(*para_idx).round() as isize;
-                    let start = lay.start_em.round().max(0.0) as usize;
-                    let end = lay.end_em.round().max(0.0) as usize;
-                    let cap = col_chars.saturating_sub(start + end).max(4) as f32;
-                    // Cells: tate-chu-yoko runs merged into one, punctuation
-                    // compressed.
-                    let mut body: Vec<VCellBase> =
-                        (0..indent.max(0)).map(|_| blank(*para_idx)).collect();
-                    body.extend(upright_and_sideways(
-                        para_cells(*para_idx, para),
-                        para,
-                        &lay.tcy,
-                    ));
-                    // Ruby bases of more than one cell stay in one column
-                    // (JLREQ 3.3.6 lets a long one split; the composer does).
-                    let keep: Vec<Range<usize>> = lay
-                        .ruby
-                        .iter()
-                        .filter_map(|r| {
-                            let inside = |c: &VCellBase| {
-                                c.byte_off
-                                    .is_some_and(|b| r.bytes.start <= b && b < r.bytes.end)
-                            };
-                            let s = body.iter().position(inside)?;
-                            let e = s + body[s..].iter().take_while(|c| inside(c)).count();
-                            (e - s > 1).then_some(s..e)
+                let raw: Vec<VCellBase> = text
+                    .char_indices()
+                    .filter(|&(_, ch)| ch != '\n')
+                    .map(|(boff, ch)| VCellBase::new(VERT_HEADING, Some(boff), ch, None))
+                    .collect();
+                let body = upright_and_sideways(raw, text, &[]);
+                let cap = col_chars.saturating_sub(down).max(4) as f32;
+                let mut h_cols = compose_columns(
+                    &body,
+                    cap,
+                    0.0,
+                    down as f32,
+                    ParaAlign::Start,
+                    lang,
+                    typo,
+                    &[],
+                );
+                for col in &mut h_cols {
+                    for c in col.iter_mut() {
+                        c.byte_off = None;
+                    }
+                    let mut padded: Vec<VCellBase> = (0..down)
+                        .map(|i| {
+                            let mut b = blank(VERT_HEADING);
+                            b.pos = i as f32;
+                            b
                         })
                         .collect();
-                    all_columns.extend(compose_columns(
-                        &body,
-                        cap,
-                        indent.min(0) as f32,
-                        start as f32,
-                        lay.align,
-                        Lang::Ja,
-                        typo,
-                        &keep,
-                    ));
+                    padded.append(col);
+                    *col = padded;
                 }
-                _ => {}
+                all_columns.extend(h_cols);
+                all_columns.push(Vec::new());
             }
+            ChapterBlock::Paragraph { para_idx, .. } => {
+                let Some(para) = chapter.paragraphs.get(*para_idx) else {
+                    continue;
+                };
+                let lay = chapter.layout_of(*para_idx);
+                let indent_f = match lang {
+                    Lang::Ja => chapter.ja_indent_em(*para_idx),
+                    Lang::Ko => chapter.ko_indent_em(*para_idx, typo.ko_indent),
+                    Lang::Zh => chapter.zh_indent_em(*para_idx),
+                };
+                let indent = indent_f.round() as isize;
+                let start = lay.start_em.round().max(0.0) as usize;
+                let end = lay.end_em.round().max(0.0) as usize;
+                let cap = col_chars.saturating_sub(start + end).max(4) as f32;
+                let mut body: Vec<VCellBase> =
+                    (0..indent.max(0)).map(|_| blank(*para_idx)).collect();
+                body.extend(upright_and_sideways(
+                    para_cells(*para_idx, para),
+                    para,
+                    &lay.tcy,
+                ));
+                // Ruby bases of more than one cell stay in one column (JLREQ §3.3.6;
+                // jukugo-ruby / long bases split per §3.3.7 when longer than half a column).
+                let mut keep: Vec<Range<usize>> = lay
+                    .ruby
+                    .iter()
+                    .filter_map(|r| {
+                        let inside = |c: &VCellBase| {
+                            c.byte_off
+                                .is_some_and(|b| r.bytes.start <= b && b < r.bytes.end)
+                        };
+                        let s = body.iter().position(inside)?;
+                        let e = s + body[s..].iter().take_while(|c| inside(c)).count();
+                        (e - s > 1).then_some(s..e)
+                    })
+                    .collect();
+                // Keep sup/sub attached to its preceding base cell (KLREQ §7.1.4 #6).
+                for sp in lay.css_spans.iter().filter(|s| s.valign != 0) {
+                    if let Some(s) = body.iter().position(|c| {
+                        c.byte_off
+                            .is_some_and(|b| sp.bytes.start <= b && b < sp.bytes.end)
+                    }) {
+                        let e = s + body[s..]
+                            .iter()
+                            .take_while(|c| {
+                                c.byte_off
+                                    .is_some_and(|b| sp.bytes.start <= b && b < sp.bytes.end)
+                            })
+                            .count();
+                        let bind_s = s.saturating_sub(1);
+                        if e - bind_s > 1 {
+                            keep.push(bind_s..e);
+                        }
+                    }
+                }
+                let para_typo = match lay.word_break {
+                    Some(hanstat_reading_core::style::WordBreak::KeepAll) => VerticalTypo {
+                        ko_breaks: crate::typography::KoBreaks::Words,
+                        ..typo
+                    },
+                    Some(hanstat_reading_core::style::WordBreak::BreakAll) => VerticalTypo {
+                        ko_breaks: crate::typography::KoBreaks::Syllables,
+                        ..typo
+                    },
+                    _ => typo,
+                };
+                all_columns.extend(compose_columns(
+                    &body,
+                    cap,
+                    indent.min(0) as f32,
+                    start as f32,
+                    lay.align,
+                    lang,
+                    para_typo,
+                    &keep,
+                ));
+            }
+            _ => {}
         }
     }
 
@@ -2578,6 +2689,7 @@ fn render_stage(
         ko_breaks: app.reader_prefs.ko_breaks,
         end_aligned: false,
         japanese: open.lang.is_ja(),
+        traditional: open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant,
     };
     let entity = cx.entity().clone();
     let modifier = app.dict_engine.modifier;
@@ -2629,7 +2741,7 @@ fn render_stage(
                 0.0
             }
         } else if indent && open.lang.is_zh() {
-            font_size * 2.0
+            chapter.zh_indent_em(idx) * font_size
         } else {
             0.0
         };
@@ -2736,10 +2848,12 @@ fn render_stage(
             font_size: px(font_size),
             line_height: px(line_h),
             first_line_indent,
-            typo_opts: para_typo_opts(typo_opts, ja.then_some(lay.align)),
-            margin_start: if ja { lay.start_em * font_size } else { 0.0 },
-            margin_end: if ja { lay.end_em * font_size } else { 0.0 },
+            typo_opts: para_typo_opts(typo_opts, Some(lay.align), lay.word_break),
+            margin_start: lay.start_em * font_size,
+            margin_end: lay.end_em * font_size,
             ink: para_ink,
+            page_rgb: rth.page,
+            dark_theme: rth.dark,
             css_spans,
             block_bg,
             block_border,
@@ -3227,7 +3341,7 @@ fn render_stage(
                                 } else if is_korean {
                                     chapter_c.ko_indent_em(p_idx, ko_indent) * font_size
                                 } else {
-                                    font_size * 2.0
+                                    chapter_c.zh_indent_em(p_idx) * font_size
                                 };
                                 let highlights = active_lookup_c
                                     .as_ref()
@@ -3333,8 +3447,8 @@ fn render_stage(
                                         rendered.len(),
                                     ),
                                     emphasis_under: scroll_lang.is_zh(),
-                                    margin_start: if ja { lay.start_em * font_size } else { 0.0 },
-                                    margin_end: if ja { lay.end_em * font_size } else { 0.0 },
+                                    margin_start: lay.start_em * font_size,
+                                    margin_end: lay.end_em * font_size,
                                     entity: entity_c.clone(),
                                     chapter_idx: ch_idx,
                                     para_idx: p_idx,
@@ -3345,8 +3459,10 @@ fn render_stage(
                                     font_size: px(font_size),
                                     line_height: px(line_h),
                                     first_line_indent,
-                                    typo_opts: para_typo_opts(typo_opts, ja.then_some(lay.align)),
+                                    typo_opts: para_typo_opts(typo_opts, Some(lay.align), lay.word_break),
                                     ink: para_ink,
+                                    page_rgb: rth_c.page,
+                                    dark_theme: rth_c.dark,
                                     css_spans,
                                     block_bg,
                                     block_border,
@@ -3736,6 +3852,14 @@ fn render_stage(
                     .map(|p| chapter.emphasis_of(p).to_vec())
                     .collect(),
             );
+            let css_spans: Arc<Vec<Vec<StyledTextSpan>>> = Arc::new(
+                (0..marked)
+                    .map(|p| {
+                        let plen = chapter.paragraphs.get(p).map_or(0, String::len);
+                        css_spans_in_slice(chapter.css_spans_of(p), 0, plen, rth.page, rth.dark)
+                    })
+                    .collect(),
+            );
             let tts_sent_hl = app.tts.current_sentence();
             let tts_para_hl = tts_sent_hl
                 .is_none()
@@ -3744,6 +3868,10 @@ fn render_stage(
             let vert_el = VerticalPageElement {
                 ruby,
                 emphasis,
+                css_spans,
+                col_chars,
+                page_rgb: rth.page,
+                dark_theme: rth.dark,
                 entity: cx.entity().clone(),
                 chapter_idx: ch_idx,
                 all_columns,
@@ -3754,6 +3882,7 @@ fn render_stage(
                 line_height: app.reader_line_height,
                 margin_scale: mscale,
                 lang: open.lang,
+                script_lang: open.script_lang(),
                 ink: rth.ink(),
                 secondary_ink: rth.muted(),
                 hl_bg,
@@ -4779,8 +4908,9 @@ fn render_stage(
         )
 }
 
-fn vertical_punct(ch: char) -> char {
-    hanstat_reading_core::typeset::vertical_punct_form(ch, false).unwrap_or(ch)
+fn vertical_punct_for(ch: char, lang: Lang) -> char {
+    hanstat_reading_core::typeset::vertical_punct_form_for(ch, vertical_script_lang(lang), false)
+        .unwrap_or(ch)
 }
 
 #[derive(Clone)]
@@ -4788,15 +4918,84 @@ struct VertGlyphData {
     width: f32,
     ascent: f32,
     descent: f32,
+    /// True when the glyph must be drawn rotated 90° clockwise (UAX #50 `R` or `Tr` fallback
+    /// when the font has no OpenType `vert` substitution and no presentation form).
+    rotate_cw: bool,
     glyphs: Vec<(gpui::FontId, gpui::GlyphId, f32, f32, bool)>,
 }
 
-/// Character, family, size, weight, language (cjk fallbacks and `vert`).
-type VertGlyphKey = (char, SharedString, u32, u16, Lang);
+/// Character, sideways flag, family, size, weight, script language (cjk fallbacks and `vert`).
+type VertGlyphKey = (
+    char,
+    bool,
+    SharedString,
+    u32,
+    u16,
+    hanstat_reading_core::typeset::ScriptLang,
+);
 
 thread_local! {
     static VERTICAL_GLYPH_CACHE: std::cell::RefCell<std::collections::HashMap<VertGlyphKey, VertGlyphData>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+type ShapedVertGlyph = (gpui::FontId, gpui::GlyphId, f32, f32, bool);
+type ShapedVertMetrics = (f32, f32, f32, Vec<ShapedVertGlyph>);
+
+fn shape_single_vert_char(
+    ch: char,
+    use_vert: bool,
+    font_family: &SharedString,
+    font_weight: FontWeight,
+    font_size: Pixels,
+    script: hanstat_reading_core::typeset::ScriptLang,
+    window: &mut Window,
+) -> ShapedVertMetrics {
+    let mut f = font(font_family.clone());
+    f.weight = font_weight;
+    f.fallbacks = Some(crate::icons::cjk_fallbacks_for(script));
+    if use_vert {
+        f.features = gpui::FontFeatures(std::sync::Arc::new(vec![("vert".into(), 1)]));
+    }
+    let s = if ch == '\n' || ch == '\r' {
+        " ".to_owned()
+    } else {
+        ch.to_string()
+    };
+    let run = gpui::TextRun {
+        len: s.len(),
+        font: f,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window
+        .text_system()
+        .shape_line(SharedString::from(s), font_size, &[run], None);
+    let mut min_x = f32::INFINITY;
+    let mut glyphs = Vec::new();
+    for r in &shaped.runs {
+        for g in &r.glyphs {
+            let gx = f32::from(g.position.x);
+            let gy = f32::from(g.position.y);
+            if gx < min_x {
+                min_x = gx;
+            }
+            glyphs.push((r.font_id, g.id, gx, gy, g.is_emoji));
+        }
+    }
+    let base_x = if min_x.is_finite() { min_x } else { 0.0 };
+    for g in &mut glyphs {
+        g.2 -= base_x;
+    }
+    let w = (f32::from(shaped.width) - base_x).max(0.0);
+    (
+        w,
+        f32::from(shaped.ascent),
+        f32::from(shaped.descent),
+        glyphs,
+    )
 }
 
 fn ensure_vertical_glyphs_cached(
@@ -4804,101 +5003,241 @@ fn ensure_vertical_glyphs_cached(
     font_family: &SharedString,
     font_weight: FontWeight,
     font_size: Pixels,
-    lang: Lang,
+    script: hanstat_reading_core::typeset::ScriptLang,
     window: &mut Window,
 ) {
     let fs_key = (f32::from(font_size) * 10.0).round() as u32;
     let fw_key = font_weight.0.round() as u16;
-    let mut missing: Vec<char> = Vec::new();
-    let mut missing_set: std::collections::HashSet<char> = std::collections::HashSet::new();
+    let mut missing_plain: Vec<char> = Vec::new();
+    let mut missing_sideways: Vec<char> = Vec::new();
+    let mut missing_special: Vec<char> = Vec::new();
+    let mut seen: std::collections::HashSet<(char, bool)> = std::collections::HashSet::new();
+
+    let needs_uax50_probe = |ch: char| {
+        let vo = hanstat_reading_core::uax50::vo(ch);
+        vo.rotates_without_vert()
+            || matches!(ch, '‘' | '’' | '“' | '”' | '—' | '―' | '…' | '‥' | '─')
+    };
+
     VERTICAL_GLYPH_CACHE.with(|c| {
         let map = c.borrow();
         for col in cols {
             for cell in col {
-                let ch = vertical_punct(cell.ch);
-                let key = (ch, font_family.clone(), fs_key, fw_key, lang);
-                if !map.contains_key(&key) && missing_set.insert(ch) {
-                    missing.push(ch);
+                if cell.tcy.is_some() {
+                    continue;
+                }
+                let key = (
+                    cell.ch,
+                    cell.sideways,
+                    font_family.clone(),
+                    fs_key,
+                    fw_key,
+                    script,
+                );
+                if !map.contains_key(&key) && seen.insert((cell.ch, cell.sideways)) {
+                    if cell.sideways {
+                        missing_sideways.push(cell.ch);
+                    } else if needs_uax50_probe(cell.ch) {
+                        missing_special.push(cell.ch);
+                    } else {
+                        missing_plain.push(cell.ch);
+                    }
                 }
             }
         }
     });
-    if missing.is_empty() {
-        return;
-    }
 
-    // Batch-shape all unseen unique characters in one `shape_line` call.
-    let batch: String = missing.iter().copied().collect();
-    let runs = vertical_text_runs(&batch, font_family, font_weight, lang);
-    let shaped = window.text_system().shape_line(
-        crate::typography::measurement_text(&SharedString::from(batch.clone())),
-        font_size,
-        &runs,
-        None,
-    );
-    let ascent = f32::from(shaped.ascent);
-    let descent = f32::from(shaped.descent);
-
-    let mut byte_starts: Vec<(usize, char)> = Vec::with_capacity(missing.len());
-    for (bi, ch) in batch.char_indices() {
-        byte_starts.push((bi, ch));
-    }
-    type VertGlyphRun = (gpui::FontId, gpui::GlyphId, f32, f32, bool);
-    let mut per_char: Vec<(f32, f32, Vec<VertGlyphRun>)> =
-        vec![(f32::INFINITY, 0.0, Vec::new()); byte_starts.len()];
-    let mut ci = 0usize;
-    for r in &shaped.runs {
-        for g in &r.glyphs {
-            while ci + 1 < byte_starts.len() && byte_starts[ci + 1].0 <= g.index {
-                ci += 1;
-            }
-            if ci < per_char.len() {
-                let gx = f32::from(g.position.x);
-                let gy = f32::from(g.position.y);
-                let entry = &mut per_char[ci];
-                if gx < entry.0 {
-                    entry.0 = gx;
+    // 1. Batch-shape plain upright (`U` / `Tu`) characters with `vert=1` in one call.
+    let mut insert_entries: Vec<(VertGlyphKey, VertGlyphData)> = Vec::new();
+    if !missing_plain.is_empty() {
+        let batch: String = missing_plain.iter().copied().collect();
+        let runs = vertical_text_runs(&batch, font_family, font_weight, script);
+        let shaped = window.text_system().shape_line(
+            crate::typography::measurement_text(&SharedString::from(batch.clone())),
+            font_size,
+            &runs,
+            None,
+        );
+        let ascent = f32::from(shaped.ascent);
+        let descent = f32::from(shaped.descent);
+        let byte_starts: Vec<(usize, char)> = batch.char_indices().collect();
+        type VertGlyphRun = (gpui::FontId, gpui::GlyphId, f32, f32, bool);
+        let mut per_char: Vec<(f32, f32, Vec<VertGlyphRun>)> =
+            vec![(f32::INFINITY, 0.0, Vec::new()); byte_starts.len()];
+        let mut ci = 0usize;
+        for r in &shaped.runs {
+            for g in &r.glyphs {
+                while ci + 1 < byte_starts.len() && byte_starts[ci + 1].0 <= g.index {
+                    ci += 1;
                 }
-                entry.2.push((r.font_id, g.id, gx, gy, g.is_emoji));
+                if ci < per_char.len() {
+                    let gx = f32::from(g.position.x);
+                    let gy = f32::from(g.position.y);
+                    let entry = &mut per_char[ci];
+                    if gx < entry.0 {
+                        entry.0 = gx;
+                    }
+                    entry.2.push((r.font_id, g.id, gx, gy, g.is_emoji));
+                }
             }
         }
-    }
-    let total_w = f32::from(shaped.width);
-    for i in 0..per_char.len() {
-        let start_x = if per_char[i].0.is_finite() {
-            per_char[i].0
-        } else {
-            0.0
-        };
-        let next_x = if i + 1 < per_char.len() && per_char[i + 1].0.is_finite() {
-            per_char[i + 1].0
-        } else {
-            total_w
-        };
-        per_char[i].1 = (next_x - start_x).max(f32::from(font_size) * 0.5);
-        for g in &mut per_char[i].2 {
-            g.2 -= start_x;
-        }
-    }
-
-    VERTICAL_GLYPH_CACHE.with(|c| {
-        let mut map = c.borrow_mut();
-        if map.len() + missing.len() > 8192 {
-            map.clear();
+        let total_w = f32::from(shaped.width);
+        for i in 0..per_char.len() {
+            let start_x = if per_char[i].0.is_finite() {
+                per_char[i].0
+            } else {
+                0.0
+            };
+            let next_x = if i + 1 < per_char.len() && per_char[i + 1].0.is_finite() {
+                per_char[i + 1].0
+            } else {
+                total_w
+            };
+            per_char[i].1 = (next_x - start_x).max(f32::from(font_size) * 0.5);
+            for g in &mut per_char[i].2 {
+                g.2 -= start_x;
+            }
         }
         for (i, &(_, ch)) in byte_starts.iter().enumerate() {
             let (_, width, glyphs) = std::mem::replace(&mut per_char[i], (0.0, 0.0, Vec::new()));
-            map.insert(
-                (ch, font_family.clone(), fs_key, fw_key, lang),
+            insert_entries.push((
+                (ch, false, font_family.clone(), fs_key, fw_key, script),
                 VertGlyphData {
                     width,
                     ascent,
                     descent,
+                    rotate_cw: false,
                     glyphs,
                 },
-            );
+            ));
         }
-    });
+    }
+
+    // 2. Sideways (`vo=R`) characters: NEVER apply `vert` or presentation forms
+    // (fixes invisible `()[]` and prevents double-rotation of ASCII punctuation!).
+    for ch in missing_sideways {
+        let (width, ascent, descent, glyphs) = shape_single_vert_char(
+            ch,
+            false,
+            font_family,
+            font_weight,
+            font_size,
+            script,
+            window,
+        );
+        insert_entries.push((
+            (ch, true, font_family.clone(), fs_key, fw_key, script),
+            VertGlyphData {
+                width,
+                ascent,
+                descent,
+                rotate_cw: true,
+                glyphs,
+            },
+        ));
+    }
+
+    // 3. UAX #50 `Tr` / `R` upright-slot characters (`ー`, `〜`, `「」`, `—`, `―`, `…`, `“”‘’`, `：`, `；`):
+    // Prefer native OpenType `vert` first; if `vert` did not substitute the glyph (same glyph ID
+    // as horizontal), fall back to `vertical_punct_form_for` (if non-tofu), else rotate 90° CW
+    // per UAX #50 §3.1 Table 1!
+    for ch in missing_special {
+        let (hw, ha, hd, h_glyphs) = shape_single_vert_char(
+            ch,
+            false,
+            font_family,
+            font_weight,
+            font_size,
+            script,
+            window,
+        );
+        let (vw, va, vd, v_glyphs) = shape_single_vert_char(
+            ch,
+            true,
+            font_family,
+            font_weight,
+            font_size,
+            script,
+            window,
+        );
+        let vert_changed = !v_glyphs.is_empty()
+            && (v_glyphs.len() != h_glyphs.len()
+                || v_glyphs
+                    .iter()
+                    .zip(&h_glyphs)
+                    .any(|(a, b)| a.0 != b.0 || a.1 != b.1));
+        // For connecting dashes (`—`, `―`, `─`), skip gapped `︱` (`U+FE31`) and rotate 90° CW
+        // when `vert` didn't substitute them so `——` / `――` join seamlessly end-to-end.
+        let is_joining_dash = matches!(ch, '—' | '―' | '─');
+        let data = if vert_changed {
+            VertGlyphData {
+                width: vw.max(f32::from(font_size) * 0.5),
+                ascent: va,
+                descent: vd,
+                rotate_cw: false,
+                glyphs: v_glyphs,
+            }
+        } else if !is_joining_dash
+            && let Some(pf) =
+                hanstat_reading_core::typeset::vertical_punct_form_for(ch, script, false)
+        {
+            let (pw, pa, pd, p_glyphs) = shape_single_vert_char(
+                pf,
+                false,
+                font_family,
+                font_weight,
+                font_size,
+                script,
+                window,
+            );
+            let has_glyph = !p_glyphs.is_empty()
+                && window
+                    .text_system()
+                    .typographic_bounds(p_glyphs[0].0, font_size, pf)
+                    .is_ok();
+            if has_glyph {
+                VertGlyphData {
+                    width: pw.max(f32::from(font_size) * 0.5),
+                    ascent: pa,
+                    descent: pd,
+                    rotate_cw: false,
+                    glyphs: p_glyphs,
+                }
+            } else {
+                VertGlyphData {
+                    width: hw.max(f32::from(font_size) * 0.5),
+                    ascent: ha,
+                    descent: hd,
+                    rotate_cw: hanstat_reading_core::uax50::vo(ch).rotates_without_vert(),
+                    glyphs: h_glyphs,
+                }
+            }
+        } else {
+            VertGlyphData {
+                width: hw.max(f32::from(font_size) * 0.5),
+                ascent: ha,
+                descent: hd,
+                rotate_cw: hanstat_reading_core::uax50::vo(ch).rotates_without_vert(),
+                glyphs: h_glyphs,
+            }
+        };
+        insert_entries.push((
+            (ch, false, font_family.clone(), fs_key, fw_key, script),
+            data,
+        ));
+    }
+
+    if !insert_entries.is_empty() {
+        VERTICAL_GLYPH_CACHE.with(|c| {
+            let mut map = c.borrow_mut();
+            if map.len() + insert_entries.len() > 8192 {
+                map.clear();
+            }
+            for (k, v) in insert_entries {
+                map.insert(k, v);
+            }
+        });
+    }
 }
 
 /// Custom single-element renderer for Vertical (`vertical-rl`) reader pages.
@@ -4915,10 +5254,17 @@ struct VerticalPageElement {
     line_height: f32,
     margin_scale: f32,
     lang: Lang,
+    script_lang: hanstat_reading_core::typeset::ScriptLang,
     /// Each paragraph's ruby ([`crate::store::ChapterView::ruby_of`]).
     ruby: Arc<Vec<Vec<RubySpan>>>,
     /// Each paragraph's emphasis marks.
     emphasis: Arc<Vec<Vec<EmphasisSpan>>>,
+    /// Each paragraph's inline EPUB CSS spans (color, background, underline, wavy, strike).
+    css_spans: Arc<Vec<Vec<StyledTextSpan>>>,
+    /// Configured column capacity in cells (hanmen height for ruby clamping, JLREQ §3.3.8).
+    col_chars: usize,
+    page_rgb: u32,
+    dark_theme: bool,
     ink: Hsla,
     secondary_ink: Hsla,
     hl_bg: Hsla,
@@ -5166,7 +5512,7 @@ impl Element for VerticalPageElement {
             &self.font_family,
             self.font_weight,
             self.font_size,
-            self.lang,
+            self.script_lang,
             window,
         );
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -5358,11 +5704,66 @@ impl Element for VerticalPageElement {
                         tcy_cells.push((col_x, y, t.clone()));
                         continue;
                     }
+                    // Inline CSS overrides (color, opacity, background, left-side underline, strike).
+                    let mut cell_ink = self.ink;
+                    let mut cell_ul: Option<(Hsla, bool, bool, bool)> = None;
+                    let mut cell_strike: Option<Hsla> = None;
+                    if let Some(b) = cell.byte_off
+                        && let Some(spans) = self.css_spans.get(cell.para_idx)
+                    {
+                        let mut opacity = 1.0_f32;
+                        for (si, sp) in spans.iter().enumerate() {
+                            if b >= sp.bytes.start && b < sp.bytes.end {
+                                if let Some(bg) = sp.background {
+                                    let mut bg = bg;
+                                    bg.a *= sp.opacity.clamp(0.0, 1.0);
+                                    window.paint_quad(
+                                        fill(
+                                            Bounds::new(
+                                                point(px(col_x), px(y)),
+                                                size(px(cell_w), px(cell_h)),
+                                            ),
+                                            bg,
+                                        )
+                                        .corner_radii(px(2.0)),
+                                    );
+                                }
+                                if let Some(c) = sp.color {
+                                    cell_ink = c;
+                                }
+                                opacity *= sp.opacity.clamp(0.0, 1.0);
+                                let mut stroke = sp.color.unwrap_or(self.ink);
+                                stroke.a *= sp.opacity.clamp(0.0, 1.0);
+                                if sp.underline {
+                                    let adj_top = b == sp.bytes.start
+                                        && spans.iter().enumerate().any(|(j, o)| {
+                                            j != si && o.underline && o.bytes.end == sp.bytes.start
+                                        });
+                                    let adj_bot = b + cell.ch.len_utf8() >= sp.bytes.end
+                                        && spans.iter().enumerate().any(|(j, o)| {
+                                            j != si && o.underline && o.bytes.start == sp.bytes.end
+                                        });
+                                    cell_ul = Some((stroke, sp.underline_wavy, adj_top, adj_bot));
+                                }
+                                if sp.strike {
+                                    cell_strike = Some(stroke);
+                                }
+                            }
+                        }
+                        cell_ink.a *= opacity;
+                    }
                     if cell.sideways {
                         // Turned a quarter clockwise about the cell's top: the
                         // baseline runs down the column, letter tops face
                         // right, the em box centred across the column.
-                        let key = (cell.ch, self.font_family.clone(), fs_key, fw_key, self.lang);
+                        let key = (
+                            cell.ch,
+                            true,
+                            self.font_family.clone(),
+                            fs_key,
+                            fw_key,
+                            self.script_lang,
+                        );
                         if let Some(gd) = map.get(&key) {
                             let pivot = point(
                                 px(col_x + cell_w * 0.5 - (gd.ascent - gd.descent) * 0.5),
@@ -5375,49 +5776,116 @@ impl Element for VerticalPageElement {
                                     font_id,
                                     glyph_id,
                                     self.font_size,
-                                    self.ink,
+                                    cell_ink,
                                 );
                             }
                         }
-                        continue;
-                    }
-                    let mapped = vertical_punct(cell.ch);
-                    let key = (mapped, self.font_family.clone(), fs_key, fw_key, self.lang);
-                    if let Some(gd) = map.get(&key) {
-                        // Glyphs are placed in a full cell; a half cell keeps
-                        // the inked half (`shift` moves it up).
-                        let full_h = (row_step - 2.0).max(2.0);
-                        let pad_top = (full_h - gd.ascent - gd.descent) * 0.5;
-                        let baseline_y = y - cell.shift * row_step + pad_top + gd.ascent;
-                        let gx_base = col_x + ((cell_w - gd.width) * 0.5).max(0.0);
-                        for &(font_id, glyph_id, rx, ry, is_emoji) in &gd.glyphs {
-                            let pt = point(px(gx_base + rx), px(baseline_y + ry));
-                            if is_emoji {
-                                let _ = window.paint_emoji(pt, font_id, glyph_id, self.font_size);
+                    } else {
+                        let key = (
+                            cell.ch,
+                            false,
+                            self.font_family.clone(),
+                            fs_key,
+                            fw_key,
+                            self.script_lang,
+                        );
+                        if let Some(gd) = map.get(&key) {
+                            if gd.rotate_cw {
+                                // UAX #50 `Tr`/`R` fallback rotation centred in the cell.
+                                let pivot = point(
+                                    px(col_x + cell_w * 0.5 - (gd.ascent - gd.descent) * 0.5),
+                                    px(y + (cell_h - gd.width).max(0.0) * 0.5),
+                                );
+                                for &(font_id, glyph_id, rx, ry, _) in &gd.glyphs {
+                                    let _ = window.paint_glyph_quarter_turn(
+                                        point(pivot.x + px(rx), pivot.y + px(ry)),
+                                        pivot,
+                                        font_id,
+                                        glyph_id,
+                                        self.font_size,
+                                        cell_ink,
+                                    );
+                                }
                             } else {
-                                let _ = window.paint_glyph(
-                                    pt,
-                                    font_id,
-                                    glyph_id,
-                                    self.font_size,
-                                    self.ink,
-                                );
+                                // Glyphs are placed in a full cell; a half cell keeps
+                                // the inked half (`shift` moves it up).
+                                let full_h = (row_step - 2.0).max(2.0);
+                                let pad_top = (full_h - gd.ascent - gd.descent) * 0.5;
+                                let baseline_y = y - cell.shift * row_step + pad_top + gd.ascent;
+                                let gx_base = col_x + ((cell_w - gd.width) * 0.5).max(0.0);
+                                for &(font_id, glyph_id, rx, ry, is_emoji) in &gd.glyphs {
+                                    let pt = point(px(gx_base + rx), px(baseline_y + ry));
+                                    if is_emoji {
+                                        let _ = window.paint_emoji(
+                                            pt,
+                                            font_id,
+                                            glyph_id,
+                                            self.font_size,
+                                        );
+                                    } else {
+                                        let _ = window.paint_glyph(
+                                            pt,
+                                            font_id,
+                                            glyph_id,
+                                            self.font_size,
+                                            cell_ink,
+                                        );
+                                    }
+                                }
                             }
                         }
+                    }
+                    // Left-side vertical underline (CLREQ §5.6.1 专名号 / wavy 书名号甲式) & strike.
+                    let rule_w = (fs * 0.065).clamp(1.0, 2.0);
+                    if let Some((stroke, wavy, adj_top, adj_bot)) = cell_ul {
+                        let trim_t = if adj_top { (fs * 0.0625).max(1.0) } else { 0.0 };
+                        let trim_b = if adj_bot { (fs * 0.0625).max(1.0) } else { 0.0 };
+                        let ux = col_x + (cell_w - fs) * 0.5 - rule_w - 1.5;
+                        let uy0 = y + trim_t;
+                        let uh = (cell_h - trim_t - trim_b).max(2.0);
+                        if wavy {
+                            let step = (fs * 0.14).clamp(2.5, 4.5);
+                            let amp = (rule_w * 0.85).clamp(0.8, 1.8);
+                            let mut cy = uy0;
+                            let mut left_s = false;
+                            while cy < uy0 + uh {
+                                let sh = step.min(uy0 + uh - cy);
+                                let sx = if left_s { ux - amp } else { ux + amp * 0.4 };
+                                window.paint_quad(fill(
+                                    Bounds::new(point(px(sx), px(cy)), size(px(rule_w), px(sh))),
+                                    stroke,
+                                ));
+                                cy += sh;
+                                left_s = !left_s;
+                            }
+                        } else {
+                            window.paint_quad(fill(
+                                Bounds::new(point(px(ux), px(uy0)), size(px(rule_w), px(uh))),
+                                stroke,
+                            ));
+                        }
+                    }
+                    if let Some(stroke) = cell_strike {
+                        let sx = col_x + cell_w * 0.5 - rule_w * 0.5;
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(sx), px(y)), size(px(rule_w), px(cell_h))),
+                            stroke,
+                        ));
                     }
                 }
             }
         });
 
         // Tate-chu-yoko: the run set horizontally, centred in its cell, narrowed
-        // to fit one em.
+        // to fit one em. For `！？`/`！！`/`？？`/`？！` pairs, prefer the native 1-em
+        // Unicode ligature (`⁉`/`‼`/`⁇`/`⁈`) when the font has it, else halfwidth pair.
         for (x, y, t) in tcy_cells {
             let mut f = font(self.font_family.clone());
             f.weight = self.font_weight;
-            f.fallbacks = Some(crate::icons::cjk_fallbacks(self.lang));
-            let shape = |size: f32, window: &mut Window| {
+            f.fallbacks = Some(crate::icons::cjk_fallbacks_for(self.script_lang));
+            let shape_text = |text: &str, size: f32, window: &mut Window| {
                 let run = gpui::TextRun {
-                    len: t.len(),
+                    len: text.len(),
                     font: f.clone(),
                     color: self.ink,
                     background_color: None,
@@ -5425,18 +5893,33 @@ impl Element for VerticalPageElement {
                     strikethrough: None,
                 };
                 window.text_system().shape_line(
-                    SharedString::from(t.to_string()),
+                    SharedString::from(text.to_owned()),
                     px(size),
                     &[run],
                     None,
                 )
             };
+            let display: String = if let Some((lig, hw)) =
+                hanstat_reading_core::typeset::tcy_bang_question_forms(&t)
+            {
+                let lig_s = lig.to_string();
+                let probe = shape_text(&lig_s, fs, window);
+                let has_lig = probe.runs.first().is_some_and(|r| {
+                    window
+                        .text_system()
+                        .typographic_bounds(r.font_id, px(fs), lig)
+                        .is_ok()
+                });
+                if has_lig { lig_s } else { hw.to_owned() }
+            } else {
+                t.to_string()
+            };
             let mut size = fs;
-            let mut shaped = shape(size, window);
+            let mut shaped = shape_text(&display, size, window);
             let w = f32::from(shaped.width);
             if w > fs * 1.0 {
                 size = (fs * fs / w).max(fs * 0.5);
-                shaped = shape(size, window);
+                shaped = shape_text(&display, size, window);
             }
             let w = f32::from(shaped.width);
             let line_h = cell_h;
@@ -5454,12 +5937,13 @@ impl Element for VerticalPageElement {
             && let Some(rs) = ruby_size(fs, col_gap + 2.0)
         {
             let mut f = font(self.font_family.clone());
-            f.fallbacks = Some(crate::icons::cjk_fallbacks(self.lang));
-            if self.lang.is_ja() {
-                f.features = gpui::FontFeatures(Arc::new(vec![("vert".into(), 1)]));
-            }
+            f.fallbacks = Some(crate::icons::cjk_fallbacks_for(self.script_lang));
+            f.features = gpui::FontFeatures(Arc::new(vec![("vert".into(), 1)]));
             let ink = with_alpha(self.ink, 0.9);
             let gen_ink = with_alpha(self.secondary_ink, 0.9);
+            let hanmen_top = top_edge;
+            let hanmen_bot = (top_edge + self.col_chars as f32 * row_step)
+                .min(f32::from(bounds.bottom()) - pad_y);
             for (ci, col) in cols.iter().enumerate() {
                 let col_x = right_edge - (ci as f32 + 1.0) * cell_w - (ci as f32) * col_gap;
                 // Runs of cells under one ruby span: (span, first row, last row).
@@ -5489,31 +5973,47 @@ impl Element for VerticalPageElement {
                     let text: Vec<char> = span.text.chars().collect();
                     let span_len = span.bytes.len().max(1) as f32;
                     let at = |cell: &VCellBase, end: bool| {
-                        let b = cell.byte_off.unwrap_or(span.bytes.start)
-                            + if end { cell.ch.len_utf8() } else { 0 };
-                        (((b - span.bytes.start) as f32 / span_len) * text.len() as f32).round()
-                            as usize
+                        let cb = Self::cell_byte_range(cell);
+                        let b = if end {
+                            cb.map_or(span.bytes.end, |r| r.end)
+                        } else {
+                            cb.map_or(span.bytes.start, |r| r.start)
+                        };
+                        (((b.saturating_sub(span.bytes.start)) as f32 / span_len)
+                            * text.len() as f32)
+                            .round() as usize
                     };
                     let from = at(&col[first], false).min(text.len());
                     let to = at(&col[last], true).clamp(from, text.len());
                     let part = text[from..to].to_vec();
+                    let part_str: String = part.iter().collect();
                     // The base's em box: the glyph is centred in its cell.
                     let b0 = top_edge + col[first].pos * row_step + (cell_h - fs) * 0.5;
                     let b1 = top_edge + (col[last].pos + col[last].adv) * row_step
                         - (row_step - cell_h)
                         - (cell_h - fs) * 0.5;
-                    placed_runs.push(RubyRun {
-                        b0,
-                        b1,
-                        advances: vec![rs; part.len()],
-                    });
+                    let mut rr = if hanstat_reading_core::typeset::is_pinyin_reading(&part_str) {
+                        RubyRun::pinyin(b0, b1, vec![rs; part.len()])
+                    } else {
+                        RubyRun::kana(b0, b1, vec![rs; part.len()])
+                    };
+                    // JLREQ §3.3.8: disallow ruby overhang onto adjacent kanji (cl-19);
+                    // cap overhang onto kana/punctuation to 0.5 em (1 ruby char).
+                    if first > 0 && hanstat_reading_core::chars::is_han(col[first - 1].ch) {
+                        rr.max_overhang_l = 0.0;
+                    } else if first > 0 {
+                        rr.max_overhang_l = rs;
+                    }
+                    if last + 1 < col.len() && hanstat_reading_core::chars::is_han(col[last + 1].ch)
+                    {
+                        rr.max_overhang_r = 0.0;
+                    } else if last + 1 < col.len() {
+                        rr.max_overhang_r = rs;
+                    }
+                    placed_runs.push(rr);
                     parts.push((part, span.generated));
                 }
-                let placed = place_ruby(
-                    &placed_runs,
-                    f32::from(bounds.origin.y),
-                    f32::from(bounds.bottom()),
-                );
+                let placed = place_ruby(&placed_runs, hanmen_top, hanmen_bot);
                 // Right of the base's em box, 1 px off it.
                 let x = col_x + (cell_w + fs) * 0.5 + 1.0;
                 for (pos, (part, generated)) in placed.iter().zip(&parts) {
@@ -5547,13 +6047,15 @@ impl Element for VerticalPageElement {
         }
 
         // Emphasis marks (傍点) beside each character, right unless the book
-        // says left; in the column gap, so the columns do not move.
+        // says left (or ruby already occupies the right side, JLREQ §3.3.9);
+        // in the column gap, so the columns do not move.
         if self.emphasis.iter().any(|e| !e.is_empty())
             && let Some(ms) = ruby_size(fs, col_gap + 2.0)
         {
             let mut f = font(self.font_family.clone());
-            f.fallbacks = Some(crate::icons::cjk_fallbacks(self.lang));
-            let ink = with_alpha(self.ink, 0.9);
+            f.fallbacks = Some(crate::icons::cjk_fallbacks_for(self.script_lang));
+            let default_ink = with_alpha(self.ink, 0.9);
+            let chinese = self.lang.is_zh();
             for (ci, col) in cols.iter().enumerate() {
                 let col_x = right_edge - (ci as f32 + 1.0) * cell_w - (ci as f32) * col_gap;
                 for cell in col.iter() {
@@ -5566,10 +6068,14 @@ impl Element for VerticalPageElement {
                     }) else {
                         continue;
                     };
-                    let mark = span.mark.mark(true).to_owned();
+                    let mark = span.mark.mark_for(true, chinese).to_owned();
                     if mark.is_empty() {
                         continue;
                     }
+                    let ink = span
+                        .color
+                        .map(|c| with_alpha(book_text_hsla(c, self.page_rgb, self.dark_theme), 0.9))
+                        .unwrap_or(default_ink);
                     let run = gpui::TextRun {
                         len: mark.len(),
                         font: f.clone(),
@@ -5584,9 +6090,13 @@ impl Element for VerticalPageElement {
                         &[run],
                         None,
                     );
-                    // Centre of the mark: half a mark size off the em box,
-                    // level with the character's centre.
-                    let x = if span.left {
+                    let has_ruby = self.ruby.get(cell.para_idx).is_some_and(|spans| {
+                        spans.iter().any(|r| b >= r.bytes.start && b < r.bytes.end)
+                    });
+                    // Avoid ruby+emphasis collision (JLREQ §3.3.9): move emphasis to the left side
+                    // if ruby already sits on the right side of this character.
+                    let on_left = span.left || has_ruby;
+                    let x = if on_left {
                         col_x + (cell_w - fs) * 0.5 - 1.0 - ms * 0.5
                     } else {
                         col_x + (cell_w + fs) * 0.5 + 1.0 + ms * 0.5
@@ -5750,6 +6260,8 @@ struct ReaderParagraph {
     first_line_indent: f32,
     typo_opts: TypographyOpts,
     ink: Hsla,
+    page_rgb: u32,
+    dark_theme: bool,
     secondary_ink: Hsla,
     highlight_bg: Hsla,
     search_bg: Hsla,
@@ -5822,8 +6334,10 @@ fn css_spans_in_slice(
                 color: sp.color.map(|c| book_text_hsla(c, page_rgb, dark)),
                 background: sp.background.map(|c| book_fill_hsla(c, dark)),
                 underline: sp.underline,
+                underline_wavy: sp.underline_wavy,
                 strike: sp.strike,
                 opacity: sp.opacity,
+                valign: sp.valign,
             })
         })
         .collect()
@@ -5865,25 +6379,41 @@ fn emphasis_in_slice(spans: &[EmphasisSpan], start: usize, len: usize) -> Vec<Em
 /// the reader's own, as for Chinese and Korean).
 /// The fallback chain for paragraphs set with `opts`.
 fn typo_fallbacks(opts: TypographyOpts) -> gpui::FontFallbacks {
-    if opts.japanese {
-        crate::icons::cjk_fallbacks(Lang::Ja)
+    use hanstat_reading_core::typeset::ScriptLang;
+    let script = if opts.japanese {
+        ScriptLang::Ja
+    } else if opts.korean {
+        ScriptLang::Ko
+    } else if opts.traditional {
+        ScriptLang::ZhHant
     } else {
-        crate::icons::cjk_sans_fallbacks(opts.korean)
-    }
+        ScriptLang::ZhHans
+    };
+    crate::icons::cjk_fallbacks_for(script)
 }
 
-fn para_typo_opts(opts: TypographyOpts, align: Option<ParaAlign>) -> TypographyOpts {
+fn para_typo_opts(
+    mut opts: TypographyOpts,
+    align: Option<ParaAlign>,
+    word_break: Option<hanstat_reading_core::style::WordBreak>,
+) -> TypographyOpts {
     match align {
-        Some(ParaAlign::End) => TypographyOpts {
-            end_aligned: true,
-            ..opts
-        },
-        Some(ParaAlign::Center) => TypographyOpts {
-            centered: true,
-            ..opts
-        },
-        _ => opts,
+        Some(ParaAlign::End) => opts.end_aligned = true,
+        Some(ParaAlign::Center) => opts.centered = true,
+        _ => {}
     }
+    if opts.korean {
+        match word_break {
+            Some(hanstat_reading_core::style::WordBreak::KeepAll) => {
+                opts.ko_breaks = crate::typography::KoBreaks::Words;
+            }
+            Some(hanstat_reading_core::style::WordBreak::BreakAll) => {
+                opts.ko_breaks = crate::typography::KoBreaks::Syllables;
+            }
+            _ => {}
+        }
+    }
+    opts
 }
 
 /// Paints a one-character `shaped` mark of `size` with its ink centred on
@@ -5931,9 +6461,11 @@ fn takes_emphasis(c: char) -> bool {
 use hanstat_reading_core::typeset::{RubyRun, place_ruby, ruby_size, split_ruby};
 
 impl ReaderParagraph {
-    /// Ruby bases of more than one character: kept on one line.
+    /// Ruby bases of more than one character and `sup`/`sub` spans bound to their base:
+    /// kept on one line (JLREQ §3.3.6, KLREQ §7.1.4 #6).
     fn ruby_keep(&self) -> Vec<std::ops::Range<usize>> {
-        self.ruby
+        let mut out: Vec<std::ops::Range<usize>> = self
+            .ruby
             .iter()
             .filter(|r| {
                 self.text
@@ -5941,7 +6473,17 @@ impl ReaderParagraph {
                     .is_some_and(|b| b.chars().nth(1).is_some())
             })
             .map(|r| r.bytes.clone())
-            .collect()
+            .collect();
+        for sp in self.css_spans.iter().filter(|s| s.valign != 0) {
+            if sp.bytes.start > 0
+                && sp.bytes.end <= self.text.len()
+                && let Some((prev_start, _)) =
+                    self.text[..sp.bytes.start].char_indices().next_back()
+            {
+                out.push(prev_start..sp.bytes.end);
+            }
+        }
+        out
     }
 
     /// `bounds` less the book's inline margins.
@@ -6208,11 +6750,29 @@ impl Element for ReaderParagraph {
                         .chars()
                         .map(|c| shape(c.to_string(), span.generated, window))
                         .collect();
-                    let run = RubyRun {
-                        b0: f32::from(rect.origin.x),
-                        b1: f32::from(rect.origin.x + rect.size.width),
-                        advances: glyphs.iter().map(|g| f32::from(g.width)).collect(),
+                    let adv: Vec<f32> = glyphs.iter().map(|g| f32::from(g.width)).collect();
+                    let b0 = f32::from(rect.origin.x);
+                    let b1 = f32::from(rect.origin.x + rect.size.width);
+                    let mut run = if hanstat_reading_core::typeset::is_pinyin_reading(&part) {
+                        RubyRun::pinyin(b0, b1, adv)
+                    } else {
+                        RubyRun::kana(b0, b1, adv)
                     };
+                    // JLREQ §3.3.8: limit ruby overhang against adjacent kanji vs kana.
+                    if let Some(prev_ch) = self.text[..span.bytes.start].chars().next_back() {
+                        run.max_overhang_l = if hanstat_reading_core::chars::is_han(prev_ch) {
+                            0.0
+                        } else {
+                            rs
+                        };
+                    }
+                    if let Some(next_ch) = self.text[span.bytes.end..].chars().next() {
+                        run.max_overhang_r = if hanstat_reading_core::chars::is_han(next_ch) {
+                            0.0
+                        } else {
+                            rs
+                        };
+                    }
                     match lines.iter_mut().find(|l| (l.0 - top).abs() < 0.5) {
                         Some(l) => {
                             l.1.push(run);
@@ -6231,6 +6791,9 @@ impl Element for ReaderParagraph {
                         b0: runs[k].b0,
                         b1: runs[k].b1,
                         advances: std::mem::take(&mut runs[k].advances),
+                        solid: runs[k].solid,
+                        max_overhang_l: runs[k].max_overhang_l,
+                        max_overhang_r: runs[k].max_overhang_r,
                     })
                     .collect();
                 let placed = place_ruby(
@@ -6255,14 +6818,18 @@ impl Element for ReaderParagraph {
         {
             let mut f = font(self.font_family.clone());
             f.fallbacks = Some(typo_fallbacks(self.typo_opts));
-            let ink = with_alpha(self.ink, 0.9);
+            let default_ink = with_alpha(self.ink, 0.9);
             let half_lead = (lh - fs) * 0.5;
             for span in &self.emphasis {
-                let under = span.under || self.emphasis_under;
-                let mark = span.mark.mark(false).to_owned();
+                let default_under = span.under.unwrap_or(self.emphasis_under);
+                let mark = span.mark.mark_for(false, self.emphasis_under).to_owned();
                 if mark.is_empty() {
                     continue;
                 }
+                let ink = span
+                    .color
+                    .map(|c| with_alpha(book_text_hsla(c, self.page_rgb, self.dark_theme), 0.9))
+                    .unwrap_or(default_ink);
                 let run = gpui::TextRun {
                     len: mark.len(),
                     font: f.clone(),
@@ -6279,12 +6846,6 @@ impl Element for ReaderParagraph {
                 );
                 for (row, line) in typeset.lines.iter().enumerate() {
                     let line_top = f32::from(bounds.origin.y) + row as f32 * lh;
-                    // Centre of the mark: half a mark size off the em box.
-                    let y = if under {
-                        line_top + half_lead + fs + 1.0 + ms * 0.5
-                    } else {
-                        line_top + half_lead - 1.0 - ms * 0.5
-                    };
                     for atom in &line.atoms {
                         let b = atom.byte_range.start;
                         if b < span.bytes.start || b >= span.bytes.end {
@@ -6293,6 +6854,18 @@ impl Element for ReaderParagraph {
                         if !self.text[b..].chars().next().is_some_and(takes_emphasis) {
                             continue;
                         }
+                        // Prevent ruby + emphasis overlap (JLREQ §3.3.9): if ruby already sits
+                        // above this character, move the emphasis mark below it.
+                        let has_ruby = self
+                            .ruby
+                            .iter()
+                            .any(|r| b >= r.bytes.start && b < r.bytes.end);
+                        let under = default_under || has_ruby;
+                        let y = if under {
+                            line_top + half_lead + fs + 1.0 + ms * 0.5
+                        } else {
+                            line_top + half_lead - 1.0 - ms * 0.5
+                        };
                         let cx_ = f32::from(bounds.origin.x) + atom.hit_x + atom.hit_w * 0.5;
                         paint_mark_centred(&shaped, &mark, ms, cx_, y, window, cx);
                     }
@@ -6315,7 +6888,7 @@ impl Element for ReaderParagraph {
             || self
                 .emphasis
                 .iter()
-                .any(|s| !(s.under || self.emphasis_under));
+                .any(|s| !s.under.unwrap_or(self.emphasis_under));
         let ruby_above = if has_above_mark && let Some(rs) = ruby_size(fs, lh - fs) {
             let v_pad = ((lh - fs) * 0.32).max(1.0);
             (v_pad - (lh - fs) * 0.5 + rs + 1.0).max(0.0)
@@ -13141,11 +13714,7 @@ mod ruby_tests {
 
     #[test]
     fn mono_ruby_sits_by_its_own_base_and_never_collides() {
-        let run = |b0: f32, n: usize| RubyRun {
-            b0,
-            b1: b0 + 20.0,
-            advances: vec![10.0; n],
-        };
+        let run = |b0: f32, n: usize| RubyRun::kana(b0, b0 + 20.0, vec![10.0; n]);
         // 小柳奈 (20 px each) with こ / やなぎ / な: こ and な centred, やなぎ
         // centred on 柳 and just touching its neighbours.
         let got = place_ruby(&[run(0.0, 1), run(20.0, 3), run(40.0, 1)], 0.0, 200.0);
@@ -13157,11 +13726,7 @@ mod ruby_tests {
         let got = place_ruby(&[run(0.0, 1), run(20.0, 4)], 0.0, 40.0);
         assert_eq!(got[1], vec![0.0, 10.0, 20.0, 30.0]);
         // A short reading over a long base is spread 1:2:1.
-        let wide = RubyRun {
-            b0: 0.0,
-            b1: 60.0,
-            advances: vec![10.0; 2],
-        };
+        let wide = RubyRun::kana(0.0, 60.0, vec![10.0; 2]);
         assert_eq!(place_ruby(&[wide], 0.0, 100.0), vec![vec![10.0, 40.0]]);
     }
 

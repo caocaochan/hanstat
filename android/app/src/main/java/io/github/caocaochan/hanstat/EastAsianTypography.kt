@@ -7,20 +7,12 @@ import java.util.Locale
 import kotlin.math.min
 
 /**
- * East Asian typography for the Android native Canvas reader (CLREQ / JLREQ / KLREQ).
+ * East Asian typography for the Android native Canvas reader (CLREQ / JLREQ / KLREQ / UAX #50).
  *
  * The rules (optimal line breaking, kinsoku, paired marks, Korean Auto / Syllables / Words breaks,
- * punctuation squeeze, optical margins, CJK–Latin spacing, justification, ruby bases kept whole)
- * are the shared Rust composer `hanstat_reading_core::typeset`, also the desktop reader's. This
- * side measures the cells with the paragraph's Paints (punctuation ink probes, skipping pairs
- * Android 15+ already compressed while shaping), makes one native call per paragraph, and turns
- * the result into cumulative offsets and draw pieces for horizontal lines (with inline CSS styled
- * runs) and vertical (`vertical-rl`) columns with upright (tate-chu-yoko) runs.
- */
-/**
- * Plain JNI entry points into the shared composer (`crates/android-reader/src/typeset.rs`):
- * primitive arrays in, one array out. A UniFFI call per paragraph costs several JNA structures
- * and buffer round trips, which made chapter layout 3–4× slower than composing in Kotlin.
+ * punctuation squeeze including centered two-sided marks, optical margins, CJK–Latin spacing,
+ * tiered justification, ruby bases kept whole) are the shared Rust composer
+ * `hanstat_reading_core::typeset`, also the desktop reader's.
  */
 internal object NativeTypeset {
     init {
@@ -29,15 +21,17 @@ internal object NativeTypeset {
 
     /**
      * Returns `[lineCount, (start, end, next, x0, width) per line, (x, sqL, sqR, space, gap) per
-     * cell]`. [korean]: -1 none, 0 Auto, 1 Syllables, 2 Words. [flags]: 1 squeeze, 2 Latin gap,
-     * 4 justify, 8 Japanese (a full stop keeps its blank mid-line). [align]: 0 start, 1 centre, 2 end. [keep]: cell `start, end` pairs.
+     * cell]`. [punctL]/[punctR]: squeezable blank room on start (left/top) and end (right/bottom)
+     * sides of each cell. [korean]: -1 none, 0 Auto, 1 Syllables, 2 Words. [flags]: 1 squeeze,
+     * 2 Latin gap, 4 justify, 8 Japanese. [align]: 0 start, 1 centre, 2 end. [keep]: cell `start, end` pairs.
      */
     @JvmStatic
     external fun compose(
         cps: IntArray,
         widths: FloatArray,
         ems: FloatArray,
-        punct: FloatArray,
+        punctL: FloatArray,
+        punctR: FloatArray,
         keep: IntArray,
         width: Float,
         indent: Float,
@@ -51,25 +45,49 @@ internal object NativeTypeset {
     @JvmStatic
     external fun verticalRuns(text: String): IntArray
 
-    /** Canonical vertical presentation form code point for [cp], or `0` if none. */
+    /**
+     * Canonical vertical presentation form code point for [cp], or `0` if none.
+     * [scriptLang]: 0 = ZhHans, 1 = ZhHant, 2 = Ja, 3 = Ko.
+     */
     @JvmStatic
-    external fun verticalPunctForm(cp: Int, includeStops: Boolean): Int
+    external fun verticalPunctForm(cp: Int, scriptLang: Int, includeStops: Boolean): Int
 
-    /** True for corner CJK punctuation (`，、。：；`) skipped when the font centres them. */
+    /** UAX #50 `Vertical_Orientation` (`vo`) for [cp]: 0 = U, 1 = R, 2 = Tu, 3 = Tr. */
+    @JvmStatic
+    external fun verticalOrientation(cp: Int): Int
+
+    /** True for corner CJK stops/commas (`，、。`) skipped when the font centres them. */
     @JvmStatic
     external fun isCornerVerticalPunct(cp: Int): Boolean
 
     /** True when [cp] should receive CSS `text-emphasis` marks (skips spaces & punctuation). */
     @JvmStatic
     external fun takesEmphasis(cp: Int): Boolean
+
+    /** Shared first-line paragraph indent in ems (JLREQ §3.5.1, CLREQ §6.2.1, KLREQ §7.2.3). */
+    @JvmStatic
+    external fun paraIndentEm(
+        scriptLang: Int,
+        align: Int,
+        ownIndent: Boolean,
+        indentEm: Float,
+        hasIndents: Boolean,
+        firstCp: Int,
+        koIndent: Int,
+        prevIsBodyPara: Boolean,
+    ): Float
 }
 
 internal object EastAsianTypography {
-    const val OPEN_PUNCT = "「『（《【〔〈‘“［｛〖〘"
-    const val CLOSE_PUNCT = "」』）》】〕〉’”］｝〗〙。，、；：．！？"
+    const val OPEN_PUNCT = "「『（《【〔〈‘“［｛〖〘〝｟⦅"
+    const val CLOSE_PUNCT = "」』）》】〕〉’”］｝〗〙〟｠⦆。，、；：．！？｡､"
+    const val CENTERED_PUNCT = "・·‧•：；，。、"
+    /** Marks that always stay 1 em in vertical mode (CLREQ §6.3.2.1, JLREQ §3.1.6). */
+    private const val VERTICAL_FIXED_1EM = "：；！？．"
 
     private const val FLAG_OPEN = 4
     private const val FLAG_CLOSE = 8
+    private const val FLAG_CENTERED = 16
 
     private val bmpFlags = ByteArray(65536).apply {
         fun mark(s: String, bit: Int) {
@@ -77,10 +95,19 @@ internal object EastAsianTypography {
         }
         mark(OPEN_PUNCT, FLAG_OPEN)
         mark(CLOSE_PUNCT, FLAG_CLOSE)
+        mark(CENTERED_PUNCT, FLAG_CENTERED)
     }
 
     fun isOpenPunct(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_OPEN) != 0
     fun isClosePunct(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_CLOSE) != 0
+    fun isCenteredPunct(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_CENTERED) != 0
+
+    fun scriptLangCode(language: BookLanguage): Int = when (language) {
+        BookLanguage.Simplified -> 0
+        BookLanguage.Traditional -> 1
+        BookLanguage.Japanese -> 2
+        BookLanguage.Korean -> 3
+    }
 
     /** Cached single-glyph ink probe per (typeface, fakeBold, locale, char). */
     private data class ProbeKey(
@@ -92,14 +119,18 @@ internal object EastAsianTypography {
 
     /**
      * `cellRatio`: natural single-glyph advance / textSize.
-     * `roomRatio`: squeezable blank / textSize (0f if not squeezable).
+     * `leftRoomRatio` / `rightRoomRatio`: squeezable blank / textSize on start/end sides.
      */
-    internal class GlyphMetrics(val cellRatio: Float, val roomRatio: Float)
+    internal class GlyphMetrics(
+        val cellRatio: Float,
+        val leftRoomRatio: Float,
+        val rightRoomRatio: Float,
+    )
 
     private val probeCache = HashMap<ProbeKey, GlyphMetrics>()
     private val probeBounds = Rect()
 
-    internal fun probePunct(paint: Paint, ch: Char, open: Boolean): GlyphMetrics {
+    internal fun probePunct(paint: Paint, ch: Char): GlyphMetrics {
         val key = ProbeKey(paint.typeface, paint.isFakeBoldText, paint.textLocale, ch)
         synchronized(probeCache) {
             probeCache[key]?.let { return it }
@@ -110,23 +141,25 @@ internal object EastAsianTypography {
         }
         val s = ch.toString()
         val cell = probe.measureText(s)
-        val roomRatio = synchronized(probeBounds) {
+        var leftRatio = 0f
+        var rightRatio = 0f
+        synchronized(probeBounds) {
             probe.getTextBounds(s, 0, 1, probeBounds)
-            if (probeBounds.isEmpty) {
-                0f
-            } else {
-                kotlin.math.abs(
-                    io.github.caocaochan.hanstat.readerbridge.typesetProbePunctRoom(
-                        open,
-                        cell,
-                        200f,
-                        probeBounds.left.toFloat(),
-                        probeBounds.right.toFloat(),
-                    ),
-                ) / 200f
+            if (!probeBounds.isEmpty) {
+                val rooms = io.github.caocaochan.hanstat.readerbridge.typesetProbePunctRoom2d(
+                    ch.code.toUInt(),
+                    cell,
+                    200f,
+                    probeBounds.left.toFloat(),
+                    probeBounds.right.toFloat(),
+                )
+                if (rooms.size >= 2) {
+                    leftRatio = rooms[0] / 200f
+                    rightRatio = rooms[1] / 200f
+                }
             }
         }
-        val m = GlyphMetrics(cell / 200f, roomRatio)
+        val m = GlyphMetrics(cell / 200f, leftRatio, rightRatio)
         synchronized(probeCache) {
             if (probeCache.size > 1024) probeCache.clear()
             probeCache[key] = m
@@ -137,16 +170,13 @@ internal object EastAsianTypography {
     /** The shared composer's answer for one paragraph: lines and per-cell fits. */
     private class Composed(val lineCount: Int, val lines: IntArray, val fits: FloatArray)
 
-    /**
-     * Compose [n] measured cells natively. [punct]: squeezable blank, positive for an opening
-     * mark, negative for a closing one. [keep]: cell ranges never broken inside.
-     */
     private fun compose(
         n: Int,
         cps: IntArray,
         ws: FloatArray,
         ems: FloatArray,
-        punct: FloatArray,
+        punctL: FloatArray,
+        punctR: FloatArray,
         keep: List<IntRange>,
         width: Float,
         indent: Float,
@@ -167,7 +197,7 @@ internal object EastAsianTypography {
             (if (justify) 4 else 0) or
             (if (japanese) 8 else 0)
         val out = NativeTypeset.compose(
-            cps.copyOf(n), ws.copyOf(n), ems.copyOf(n), punct.copyOf(n), keepArr,
+            cps.copyOf(n), ws.copyOf(n), ems.copyOf(n), punctL.copyOf(n), punctR.copyOf(n), keepArr,
             width, indent, em, korean, flags, 0,
         )
         val lineCount = out[0].toInt()
@@ -180,7 +210,7 @@ internal object EastAsianTypography {
         return Composed(lineCount, lines, out.copyOfRange(1 + lineCount * 5, out.size))
     }
 
-    /** UTF-16 ranges (ruby bases) to cell ranges; one-cell ranges dropped. */
+    /** UTF-16 ranges (ruby bases & sup/sub) to cell ranges; one-cell ranges dropped. */
     private fun keepCells(keep: List<IntRange>?, n: Int, uStart: IntArray): List<IntRange> {
         if (keep.isNullOrEmpty()) return emptyList()
         fun cellAt(u: Int): Int {
@@ -206,13 +236,6 @@ internal object EastAsianTypography {
             KoreanLineBreaks.Words -> 2
         }
 
-    /**
-     * One composed horizontal line returned by [composeHorizontal].
-     *
-     * [offsets] has length `(utf16End - utf16Start) + 1` and stores exact cumulative visible cell
-     * positions so highlights, selection, ruby, links, decorations, and tap hit-testing align
-     * cleanly with both punctuation squeeze and justification.
-     */
     internal class ComposedLine(
         val utf16Start: Int,
         val utf16End: Int,
@@ -226,11 +249,6 @@ internal object EastAsianTypography {
     private fun isBatchableJustifyChar(cp: Int): Boolean =
         (cp in 0x4E00..0x9FFF) || (cp in 0x3400..0x4DBF) || (cp in 0xAC00..0xD7A3)
 
-    /**
-     * Compose a horizontal paragraph. Supports plain paragraphs (`piecePaints == null`) and
-     * paragraphs with inline CSS styled runs (`piecePaints` gives the `Paint` per UTF-16 unit).
-     * [keep]: UTF-16 ranges (ruby bases) kept on one line unless longer than half of it.
-     */
     fun composeHorizontal(
         paragraph: String,
         rawWidths: FloatArray,
@@ -257,7 +275,8 @@ internal object EastAsianTypography {
         val cps = IntArray(len)
         val ws = FloatArray(len)
         val ems = FloatArray(len)
-        val punct = FloatArray(len)
+        val punctL = FloatArray(len)
+        val punctR = FloatArray(len)
         var n = 0
         var ui = 0
         while (ui < len) {
@@ -277,15 +296,12 @@ internal object EastAsianTypography {
             cps[n] = cp
             ws[n] = w
             ems[n] = p.textSize
-            if (squeezePunct && clen == 1) {
-                val open = isOpenPunct(cp)
-                if (open || isClosePunct(cp)) {
-                    val m = probePunct(p, cp.toChar(), open)
-                    // Skip pairs Android 15+ already compressed during shaping.
-                    if (m.roomRatio > 0f && w >= m.cellRatio * p.textSize * 0.95f) {
-                        val room = m.roomRatio * p.textSize
-                        punct[n] = if (open) room else -room
-                    }
+            if (squeezePunct && clen == 1 && (isOpenPunct(cp) || isClosePunct(cp) || isCenteredPunct(cp))) {
+                val m = probePunct(p, cp.toChar())
+                // Skip pairs Android 15+ already compressed during shaping.
+                if ((m.leftRoomRatio > 0f || m.rightRoomRatio > 0f) && w >= m.cellRatio * p.textSize * 0.95f) {
+                    punctL[n] = m.leftRoomRatio * p.textSize
+                    punctR[n] = m.rightRoomRatio * p.textSize
                 }
             }
             n++
@@ -294,7 +310,7 @@ internal object EastAsianTypography {
 
         // 2. Break, squeeze, space and justify (shared with the desktop).
         val c = compose(
-            n, cps, ws, ems, punct, keepCells(keep, n, uStart),
+            n, cps, ws, ems, punctL, punctR, keepCells(keep, n, uStart),
             width = availWidth.coerceAtLeast(em * 2f),
             indent = firstLineIndent,
             em = em,
@@ -318,7 +334,6 @@ internal object EastAsianTypography {
             val lSpace = FloatArray(count) { f[(start + it) * 5 + 3] }
             val gaps = FloatArray(count) { f[(start + it) * 5 + 4] }
 
-            // Build UTF-16 cumulative charOffsets and draw pieces `(squeezeStarts, squeezeShift)`.
             val lineUStart = uStart[start]
             val lineUEnd = uEnd[end - 1]
             val lineULen = lineUEnd - lineUStart
@@ -376,8 +391,6 @@ internal object EastAsianTypography {
                             pieceAtomCount++
                         }
                     }
-                    // Trailing space before next atom (`lSpace[i+1]`) is accounted as advance after atom `i`,
-                    // keeping `offsets[localU]` right at atom `i`'s visible cell start!
                     val nextLeading = if (i + 1 < count) lSpace[i + 1] else 0f
                     val adv = (ws[start + i] - lSqL[i] - lSqR[i] + gaps[i] + nextLeading).coerceAtLeast(0f)
                     acc += adv
@@ -411,16 +424,6 @@ internal object EastAsianTypography {
         return out
     }
 
-    /**
-     * One composed vertical (`vertical-rl`) column returned by [composeVertical].
-     *
-     * [offsets] stores cumulative vertical cell positions from column top (size = `utf16Len + 1`).
-     * [centerOffsets] (when non-null) stores `naturalCell * 0.5f - sqT` per local UTF-16 start index
-     * so `drawVerticalLine` paints each glyph at `top + centerOffsets[i]` without shifting squeezed
-     * or justified glyphs out of their ink bounds. [sideways] (when non-null) marks local UTF-16
-     * units of Latin set sideways; [across] holds local `start, end` pairs set across in one
-     * upright cell by the shared rule (the book's own `text-combine-upright` runs come as style runs).
-     */
     internal class ComposedVerticalColumn(
         val utf16Start: Int,
         val utf16End: Int,
@@ -432,9 +435,10 @@ internal object EastAsianTypography {
     )
 
     /**
-     * Compose a vertical (`vertical-rl`) paragraph into columns with the same composer:
-     * vertical-axis punctuation squeeze (CLREQ §6.3.2), CJK–Latin quarter-em spacing,
-     * justification, and `text-combine-upright` (tate-chu-yoko) runs as one upright cell.
+     * Compose a vertical (`vertical-rl`) paragraph into columns with the shared composer:
+     * vertical-axis punctuation squeeze (CLREQ §6.3.2, JLREQ §3.1, KLREQ §7.3.3),
+     * CJK–Latin quarter-em spacing, tiered justification, inline font sizes, and
+     * `text-combine-upright` (tate-chu-yoko) runs as one upright cell.
      */
     fun composeVertical(
         paragraph: String,
@@ -442,19 +446,20 @@ internal object EastAsianTypography {
         em: Float,
         availHeight: Float,
         firstColIndent: Float,
-        korean: Boolean,
+        language: BookLanguage,
         squeezePunct: Boolean,
         latinGap: Boolean,
         justify: Boolean,
         combineRanges: List<IntRange>? = null,
         koBreaks: KoreanLineBreaks = KoreanLineBreaks.Auto,
         keep: List<IntRange>? = null,
-        japanese: Boolean = false,
+        piecePaints: Array<Paint>? = null,
     ): List<ComposedVerticalColumn> {
         val len = paragraph.length
         if (len == 0) return emptyList()
+        val korean = language == BookLanguage.Korean
+        val japanese = language == BookLanguage.Japanese
 
-        // Runs set across (two half-width digits, `!?`) or sideways (Latin), the desktop's rule.
         val runs = NativeTypeset.verticalRuns(paragraph)
         val autoAcross = ArrayList<IntRange>()
         val sidewaysAt = BooleanArray(len)
@@ -473,22 +478,25 @@ internal object EastAsianTypography {
         }
         val allAcross = if (autoAcross.isEmpty()) combineRanges else combineRanges.orEmpty() + autoAcross
 
-        // 1. Measure one cell per code point (an upright run is one cell).
         val uStart = IntArray(len)
         val uEnd = IntArray(len)
         val cps = IntArray(len)
         val ws = FloatArray(len)
         val ems = FloatArray(len) { em }
-        val punct = FloatArray(len)
+        val punctL = FloatArray(len)
+        val punctR = FloatArray(len)
         var n = 0
         var ui = 0
         while (ui < len) {
+            val cellPaint = piecePaints?.get(ui) ?: basePaint
+            val cellEm = cellPaint.textSize
             val combine = allAcross?.firstOrNull { it.first == ui }
             if (combine != null && combine.last + 1 <= len) {
                 uStart[n] = ui
                 uEnd[n] = combine.last + 1
-                cps[n] = 0x4E00 // breaks and gaps as an ideograph
-                ws[n] = em * 1.04f
+                cps[n] = 0x4E00
+                ws[n] = cellEm * 1.04f
+                ems[n] = cellEm
                 n++
                 ui = combine.last + 1
                 continue
@@ -499,41 +507,42 @@ internal object EastAsianTypography {
             val sideways = sidewaysAt[ui]
             val cellH = when {
                 cp == '\n'.code -> 0f
-                // Sideways Latin at the letters' own advances.
-                sideways -> basePaint.measureText(paragraph, ui, end)
-                cp == ' '.code -> em * 0.5f
-                else -> em * 1.04f
+                sideways -> cellPaint.measureText(paragraph, ui, end)
+                cp == ' '.code -> cellEm * 0.5f
+                // Seamless vertical dash joining: consecutive `——` / `――` / `──` overlap
+                // slightly instead of showing a hairline gap between cells.
+                cp == 0x2014 || cp == 0x2015 || cp == 0x2500 -> cellEm * 0.96f
+                else -> cellEm * 1.04f
             }
             uStart[n] = ui
             uEnd[n] = end
-            // A lone upright letter or digit breaks and spaces as an ideograph.
             cps[n] = if (!sideways && cp in 0x21..0x7E && Character.isLetterOrDigit(cp)) 0x4E00 else cp
             ws[n] = cellH
-            if (squeezePunct && clen == 1 && !korean && !sideways) {
-                val open = isOpenPunct(cp)
-                if (open || isClosePunct(cp)) {
-                    val room = verticalPunctRoom(basePaint, cp.toChar(), open, cellH)
-                    if (room > 0f) punct[n] = if (open) room else -room
+            ems[n] = cellEm
+            // CLREQ §6.3.2.1: `：；！？．` always take 1 em in vertical mode (never squeezed).
+            if (squeezePunct && clen == 1 && !sideways && cp.toChar() !in VERTICAL_FIXED_1EM) {
+                if (isOpenPunct(cp) || isClosePunct(cp) || isCenteredPunct(cp)) {
+                    val (rl, rr) = verticalPunctRoom(cellPaint, cp.toChar(), cellH, language)
+                    punctL[n] = rl
+                    punctR[n] = rr
                 }
             }
             n++
             ui = end
         }
 
-        // 2. Break, squeeze, space and justify along the column.
         val c = compose(
-            n, cps, ws, ems, punct, keepCells(keep, n, uStart),
+            n, cps, ws, ems, punctL, punctR, keepCells(keep, n, uStart),
             width = availHeight.coerceAtLeast(em * 2f),
             indent = firstColIndent,
             em = em,
             korean = koBreaks(korean, koBreaks),
-            squeezePunct = squeezePunct && !korean,
+            squeezePunct = squeezePunct,
             latinGap = latinGap,
             justify = justify,
             japanese = japanese,
         )
 
-        // 3. Offsets and glyph centres per column.
         val out = ArrayList<ComposedVerticalColumn>(c.lineCount)
         for (colNo in 0 until c.lineCount) {
             val start = c.lines[colNo * 3]
@@ -596,38 +605,27 @@ internal object EastAsianTypography {
         return out
     }
 
-    /**
-     * Vertical-axis squeezable blank room for a punctuation mark in `vertical-rl` mode.
-     * - Upright full-height marks (`！`, `？`, `．`) occupy the full vertical cell and must NOT
-     *   be squeezed vertically.
-     * - Corner punctuation (`，`, `。`, `、`, `：`, `；`) sits in the upper half (or compact center
-     *   for `︰`), leaving the bottom ~42% blank.
-     * - Vertical brackets (`「」『』（）《》【】〔〕〈〉［］｛｝〖〗〘〙` and curly quotes mapped to
-     *   `﹁﹂﹃﹄`) have ink in the bottom half (opening) or top half (closing).
-     */
     private val verticalFormCache = java.util.WeakHashMap<Typeface, HashMap<String, Boolean>>()
-
     private val centredCache = HashMap<ProbeKey, Boolean>()
 
     /**
      * Whether the font (by the paint's locale) centres [ch] in its em box, as Taiwan and Hong
-     * Kong fonts set 、。，：；. A centred mark stands the same in vertical text, and is not
-     * swapped for the presentation form, which Android's CJK fonts do not localise (the corner
-     * form in every region).
+     * Kong fonts set `、。，`. A centred mark stands the same in vertical text.
      */
-    private fun inkCentred(paint: Paint, ch: Char): Boolean {
+    internal fun inkCentred(paint: Paint, ch: Char): Boolean {
         val key = ProbeKey(paint.typeface, paint.isFakeBoldText, paint.textLocale, ch)
         synchronized(centredCache) { centredCache[key]?.let { return it } }
         val probe = Paint(paint).apply {
             textSize = 200f
             letterSpacing = 0f
+            fontFeatureSettings = null
         }
         val s = ch.toString()
         val b = Rect()
         probe.getTextBounds(s, 0, 1, b)
         val fm = probe.fontMetrics
-        val cx = (b.left + b.right) * 0.5f / probe.measureText(s)
-        val cy = ((b.top + b.bottom) * 0.5f - fm.ascent) / (fm.descent - fm.ascent)
+        val cx = (b.left + b.right) * 0.5f / probe.measureText(s).coerceAtLeast(1f)
+        val cy = ((b.top + b.bottom) * 0.5f - fm.ascent) / (fm.descent - fm.ascent).coerceAtLeast(1f)
         val centred = !b.isEmpty && cx in 0.3f..0.7f && cy in 0.3f..0.7f
         synchronized(centredCache) {
             if (centredCache.size > 1024) centredCache.clear()
@@ -637,16 +635,15 @@ internal object EastAsianTypography {
     }
 
     /**
-     * The vertical presentation form drawn for [cp] in vertical text, when the font has it:
-     * brackets and quotes turned, the dash and ellipsis upright, and 、。，：； in the corner
-     * unless the font centres them ([inkCentred]): as the desktop's `vert` feature, the mark
-     * follows the font's region.
+     * The vertical presentation form drawn for [cp] in vertical text, when the font has it
+     * and the script uses it (UAX #50 §3.2.4, CLREQ, JLREQ, KLREQ).
      */
-    internal fun verticalForm(cp: Int, paint: Paint): String? {
-        if (NativeTypeset.isCornerVerticalPunct(cp) && inkCentred(paint, cp.toChar())) {
+    internal fun verticalForm(cp: Int, paint: Paint, language: BookLanguage): String? {
+        val isCentredTradColon = language == BookLanguage.Traditional && (cp == '：'.code || cp == '；'.code)
+        if ((NativeTypeset.isCornerVerticalPunct(cp) || isCentredTradColon) && inkCentred(paint, cp.toChar())) {
             return null
         }
-        val mapped = NativeTypeset.verticalPunctForm(cp, includeStops = true)
+        val mapped = NativeTypeset.verticalPunctForm(cp, scriptLangCode(language), includeStops = true)
         if (mapped == 0) return null
         val form = String(Character.toChars(mapped))
         val tf = paint.typeface ?: return form.takeIf { paint.hasGlyph(it) }
@@ -656,21 +653,36 @@ internal object EastAsianTypography {
         return if (has) form else null
     }
 
-    private val verticalRoomCache = HashMap<ProbeKey, Float>()
+    private data class VertRoomKey(
+        val typeface: Typeface?,
+        val bold: Boolean,
+        val locale: Locale?,
+        val lang: BookLanguage,
+        val ch: Char,
+    )
+
+    private val verticalRoomCache = HashMap<VertRoomKey, Pair<Float, Float>>()
 
     /**
-     * The blank a mark leaves in its vertical cell ([cellH] high), as the reader draws it
-     * ([verticalForm], the em box centred in the cell): above the ink for an opening bracket,
-     * below it for a closing mark; 0 unless the ink keeps to one half.
+     * The `(top, bottom)` blank ratios a mark leaves in its vertical cell ([cellH] high),
+     * supporting opening brackets, closing marks, and symmetric centered marks (`・`, TW `，。、`).
      */
-    private fun verticalPunctRoom(paint: Paint, ch: Char, open: Boolean, cellH: Float): Float {
-        val key = ProbeKey(paint.typeface, paint.isFakeBoldText, paint.textLocale, ch)
-        val share = synchronized(verticalRoomCache) { verticalRoomCache[key] } ?: run {
+    private fun verticalPunctRoom(
+        paint: Paint,
+        ch: Char,
+        cellH: Float,
+        language: BookLanguage,
+    ): Pair<Float, Float> {
+        val key = VertRoomKey(paint.typeface, paint.isFakeBoldText, paint.textLocale, language, ch)
+        val (topShare, botShare) = synchronized(verticalRoomCache) { verticalRoomCache[key] } ?: run {
             val probe = Paint(paint).apply {
                 textSize = 200f
                 letterSpacing = 0f
+                fontFeatureSettings = "'vert' 1"
             }
-            val s = verticalForm(ch.code, probe) ?: ch.toString()
+            val vf = verticalForm(ch.code, probe, language)
+            if (vf != null) probe.fontFeatureSettings = null
+            val s = vf ?: ch.toString()
             val cell = 200f * cellH / paint.textSize.coerceAtLeast(1f)
             val fm = probe.fontMetrics
             val baseline = cell * 0.5f - (fm.ascent + fm.descent) * 0.5f
@@ -678,20 +690,31 @@ internal object EastAsianTypography {
             probe.getTextBounds(s, 0, s.length, bounds)
             val top = (baseline + bounds.top) / cell
             val bottom = (baseline + bounds.bottom) / cell
-            val blank = when {
-                bounds.isEmpty -> 0f
-                open && top >= 0.42f -> min(top, 0.5f)
-                !open && bottom <= 0.58f -> min(1f - bottom, 0.5f)
-                else -> 0f
+            val pair = when {
+                bounds.isEmpty -> 0f to 0f
+                isOpenPunct(ch.code) && top >= 0.42f -> {
+                    val b = min(top, 0.5f)
+                    if (b * cell > 200f * 0.2f) b to 0f else 0f to 0f
+                }
+                isClosePunct(ch.code) && bottom <= 0.58f -> {
+                    val b = min(1f - bottom, 0.5f)
+                    if (b * cell > 200f * 0.2f) 0f to b else 0f to 0f
+                }
+                isCenteredPunct(ch.code) -> {
+                    val t = top.coerceAtLeast(0f)
+                    val b = (1f - bottom).coerceAtLeast(0f)
+                    if (t >= 0.18f && b >= 0.18f && (bottom - top) <= 0.64f) {
+                        min(t, 0.25f) to min(b, 0.25f)
+                    } else 0f to 0f
+                }
+                else -> 0f to 0f
             }
-            val v = if (blank * cell > 200f * 0.2f) blank else 0f
             synchronized(verticalRoomCache) {
                 if (verticalRoomCache.size > 1024) verticalRoomCache.clear()
-                verticalRoomCache[key] = v
+                verticalRoomCache[key] = pair
             }
-            v
+            pair
         }
-        return share * cellH
+        return (topShare * cellH) to (botShare * cellH)
     }
-
 }

@@ -212,7 +212,9 @@ pub struct Style {
     pub indent: Option<Len>,
     pub emphasis: Emphasis,
     pub emphasis_color: Option<Color32>,
-    pub emphasis_under: bool,
+    /// `None` = language default (`under` for Chinese per CLREQ §5.3.1, `over` for JA/KO);
+    /// `Some(true)` = explicit CSS `under`; `Some(false)` = explicit CSS `over`.
+    pub emphasis_under: Option<bool>,
     pub emphasis_left: bool,
     /// Base units.
     pub letter_spacing: f32,
@@ -227,6 +229,8 @@ pub struct Style {
     pub combine: bool,
     // Not inherited (text-decoration propagates to inline descendants).
     pub underline: bool,
+    /// `text-decoration-style: wavy` (CLREQ §5.2 书名号甲式).
+    pub underline_wavy: bool,
     pub strike: bool,
     pub display: Display,
     pub margin: Sides<Len>,
@@ -267,7 +271,7 @@ impl Default for Style {
             indent: None,
             emphasis: Emphasis::None,
             emphasis_color: None,
-            emphasis_under: false,
+            emphasis_under: None,
             emphasis_left: false,
             letter_spacing: 0.0,
             white_space: WhiteSpace::Normal,
@@ -277,6 +281,7 @@ impl Default for Style {
             list_style: ListStyle::Disc,
             combine: false,
             underline: false,
+            underline_wavy: false,
             strike: false,
             display: Display::Inline,
             margin: [Len::Base(0.0); 4],
@@ -324,6 +329,7 @@ impl Style {
             list_style: self.list_style,
             combine: self.combine,
             underline: self.underline,
+            underline_wavy: self.underline_wavy,
             strike: self.strike,
             opacity: self.opacity,
             ..Style::default()
@@ -575,14 +581,21 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
         "text-decoration" | "text-decoration-line" => {
             if lower.contains("none") {
                 style.underline = false;
+                style.underline_wavy = false;
                 style.strike = false;
             }
             if lower.contains("underline") {
                 style.underline = true;
             }
+            if lower.contains("wavy") {
+                style.underline_wavy = true;
+            }
             if lower.contains("line-through") {
                 style.strike = true;
             }
+        }
+        "text-decoration-style" => {
+            style.underline_wavy = lower.contains("wavy");
         }
         "text-emphasis" | "-webkit-text-emphasis" | "-epub-text-emphasis" => {
             if let Some((mark, color)) = parse_emphasis(v, true) {
@@ -612,7 +625,7 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                 }
             }
             if let Some(under) = block {
-                style.emphasis_under = under;
+                style.emphasis_under = Some(under);
                 style.emphasis_left = side.unwrap_or(false);
             }
         }
@@ -875,16 +888,24 @@ pub enum Emphasis {
 }
 
 impl Emphasis {
-    pub fn mark(&self, vertical: bool) -> &str {
+    /// Default glyph for this emphasis style.
+    ///
+    /// In vertical mode, Japanese/Korean `Auto` uses sesame (`﹅`/`﹆`, JLREQ §3.3.9),
+    /// while Chinese `Auto` uses round dots (`●`/`○`, CLREQ §5.3.1, App. A.4).
+    pub fn mark_for(&self, vertical: bool, chinese: bool) -> &str {
         match self {
             Self::None => "",
-            Self::Auto(false) if vertical => "﹅",
-            Self::Auto(true) if vertical => "﹆",
+            Self::Auto(false) if vertical && !chinese => "﹅",
+            Self::Auto(true) if vertical && !chinese => "﹆",
             Self::Auto(false) => "●",
             Self::Auto(true) => "○",
             Self::Mark(mark) => mark,
             Self::Custom(mark) => mark,
         }
+    }
+
+    pub fn mark(&self, vertical: bool) -> &str {
+        self.mark_for(vertical, false)
     }
 }
 

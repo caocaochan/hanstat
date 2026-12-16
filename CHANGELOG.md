@@ -1,5 +1,26 @@
 # Changelog
 
+## [2026.12.16.01] - 2026-12-16
+
+### Added
+
+- **Full UAX #50 vertical text orientation across desktop and Android.** Added Unicode 18.0 `Vertical_Orientation` (`U`/`R`/`Tu`/`Tr`) with grapheme-cluster (`gc=Me`) support across the shared composer, desktop GPUI reader, Android Canvas reader, and quote export. Accented Latin, Greek, Cyrillic, arrows, math operators, and lone rotated punctuation now orient properly in vertical text; OpenType `vert` is applied first with automatic 90° clockwise fallback for `Tr` marks like Japanese `ー` and `：`/`；`.
+- **Vertical `！？`/`！！`/`？？` 1-em pairing & seamless vertical dashes.** Exact two-mark fullwidth pairs (`！？`, `？！`, `！！`, `？？`) set as a single 1-em upright glyph (`⁉`, `⁈`, `‼`, `⁇`, with halfwidth fallback), and consecutive vertical dashes (`——`, `――`, `──`) join seamlessly without hairline gaps on both desktop and Android.
+- **EPUB typography polish.** Added wavy underlines (`text-decoration-style: wavy` / 书名号甲式) with 1/8-em separation between adjacent underlined spans, superscript/subscript rendering with base-character binding (`<sup>`/`<sub>`), CSS `word-break: keep-all | break-all` support for Korean paragraphs, Traditional vs. Simplified Chinese font fallback separation on desktop, and top-of-page widow / vertical heading & orphan protection on Android.
+
+### Changed
+
+- **Spec-compliant CJK & Korean line breaking, squeezing, and justification.** Upgraded the shared composer against JLREQ, CLREQ, KLREQ, and UAX #50: two-sided blank probing for middle dots (`・`) and Traditional centered punctuation (`，。、`) next to brackets, Tier 0 half-width line-end punctuation trimming, Japanese `。「` full-stop protection, tiered justification expansion that never stretches inside forbidden kinsoku positions or group-ruby bases, Pinyin solid-centered ruby spacing with inter-run gaps, JLREQ §3.3.8 ruby overhang limits, and full kinsoku/currency/sign/decimal/くの字点 rules.
+- **One-time Library re-analysis.** Because shared character-classification and Aozora extraction tables were updated, your Library will automatically re-analyse once after updating.
+
+### Fixed
+
+- **Vertical `()[]`, `ー`, and curly quotes.** Fixed invisible ASCII `()[]` in desktop vertical sideways runs, overlapping fullwidth brackets on Android, horizontal `ー` in Android vertical Japanese body and ruby text, and inverted/forced `“”`/`‘’` quote conversion (now following UAX #50 §3.2.4 for Simplified Chinese only while keeping English contractions like `don’t` intact).
+- **Paragraph indentation across Japanese, Chinese, and Korean.** Unified indentation on the shared `para_indent_em` rule: fixed Android indenting Japanese paragraphs by 2 em instead of 1 em (and ignoring opening brackets and hanging indents), fixed Android horizontal `koIndent` being ignored on TXT and EPUB books, fixed 2 em vertical Korean indents on both platforms, fixed desktop vertical Chinese/Korean double-indenting `　　` to 4 em and dropping block structure, and honored explicit CSS `text-indent: 0`.
+- **Ruby & emphasis marks.** Wired Android vertical ruby (and horizontal ruby splitting across lines) to the shared `place_ruby`/`ruby_size`/`split_ruby` engine, removed uneven per-line `rubyExtra` spacing on Android, fixed horizontal Chinese emphasis dots (着重号) to render underneath by default while honoring CSS `over`/`under`, switched vertical Chinese emphasis dots to round dots (`●`/`○`) instead of Japanese sesame marks, prevented ruby and emphasis dots from overlapping on the same base text, honored `text-emphasis-color` on desktop, and fixed Aozora `左に` emphasis across all 9 styles.
+- **Korean composer & settings.** Fixed Korean word-space justification next to punctuation, enabled 20% space shrinking in all Korean break modes, fixed full-width quote/bracket spacing and `ko_break_ok` across `Words`/`Syllables`/`Auto`, restored optical line-head alignment for full-width Korean brackets, fixed desktop typography setting cache invalidation, and hid the no-op CJK–Latin spacing toggle on Korean books.
+- **Desktop vertical CSS & quote export.** Rendered inline EPUB CSS spans (colour, background, underline, strikethrough) in desktop vertical mode, removed the Japanese-only gate on desktop horizontal alignment/insets, clamped desktop vertical ruby to the hanmen bounds, and upgraded desktop quote export to use the shared composer and UAX #50 orientation.
+
 ## [2026.12.16.00] - 2026-12-16
 
 ### Added

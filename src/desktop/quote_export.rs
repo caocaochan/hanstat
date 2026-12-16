@@ -211,22 +211,49 @@ fn measure_text(font: &FontRef<'static>, scale_px: f32, text: &str) -> f32 {
     w
 }
 
-fn wrap_text_with<F: Fn(&str) -> f32>(measure: F, text: &str, max_w: f32) -> Vec<String> {
+fn wrap_text_with<F: Fn(&str) -> f32>(
+    measure: F,
+    scale_px: f32,
+    text: &str,
+    max_w: f32,
+) -> Vec<String> {
+    use hanstat_reading_core::typeset::{self as ts, Align, Cell, Opts};
     let mut lines = Vec::new();
     for para in text.lines() {
-        let mut cur = String::new();
-        for ch in para.chars() {
-            let mut next = cur.clone();
-            next.push(ch);
-            if !cur.is_empty() && measure(&next) > max_w {
-                lines.push(cur);
-                cur = ch.to_string();
-            } else {
-                cur = next;
-            }
+        let chars: Vec<char> = para.chars().collect();
+        if chars.is_empty() {
+            continue;
         }
-        if !cur.is_empty() {
-            lines.push(cur);
+        let cells: Vec<Cell> = chars
+            .iter()
+            .map(|&ch| {
+                let s = ch.to_string();
+                let w = measure(&s);
+                Cell {
+                    ch,
+                    w,
+                    em: scale_px,
+                    punct: None,
+                }
+            })
+            .collect();
+        let composed = ts::compose(
+            &cells,
+            max_w,
+            0.0,
+            scale_px,
+            Opts {
+                korean: None,
+                japanese: false,
+                squeeze_punct: false,
+                latin_gap: true,
+                justify: false,
+                align: Align::Start,
+            },
+            &[],
+        );
+        for l in composed.lines {
+            lines.push(chars[l.start..l.end].iter().collect());
         }
     }
     if lines.is_empty() {
@@ -265,7 +292,66 @@ impl QuoteBodyFont {
     }
 
     fn wrap(self, scale_px: f32, text: &str, max_w: f32) -> Vec<String> {
-        wrap_text_with(|s| self.measure(scale_px, s), text, max_w)
+        wrap_text_with(|s| self.measure(scale_px, s), scale_px, text, max_w)
+    }
+
+    fn has_glyph(self, ch: char) -> bool {
+        match self {
+            Self::Ref(f) => f.glyph_id(ch).0 != 0,
+            Self::Arc(f) => f.glyph_id(ch).0 != 0,
+        }
+    }
+
+    /// Draws a single glyph rotated 90° clockwise, centred on `(cx, cy)` (UAX #50 `R`/`Tr` fallback).
+    fn draw_rotated_cw(
+        self,
+        img: &mut RgbaImage,
+        scale_px: f32,
+        cx: f32,
+        cy: f32,
+        ch: char,
+        col: Rgba<u8>,
+    ) {
+        fn paint<F: ab_glyph::Font>(
+            img: &mut RgbaImage,
+            font: &F,
+            scale_px: f32,
+            cx: f32,
+            cy: f32,
+            ch: char,
+            col: Rgba<u8>,
+        ) {
+            let scale = PxScale::from(scale_px);
+            let scaled = font.as_scaled(scale);
+            let gid = font.glyph_id(ch);
+            let adv = scaled.h_advance(gid);
+            let mid_y = -(scaled.ascent() + scaled.descent()) * 0.5;
+            let glyph = gid.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let bb = outlined.px_bounds();
+                let iw = img.width() as i32;
+                let ih = img.height() as i32;
+                outlined.draw(|gx, gy, cov| {
+                    if cov <= 0.004 {
+                        return;
+                    }
+                    // Local coordinates relative to em-box centre (adv/2, -mid_y).
+                    let lx = bb.min.x + gx as f32 - adv * 0.5;
+                    let ly = bb.min.y + gy as f32 + mid_y;
+                    // 90° CW in screen coordinates (x right, y down): (lx, ly) -> (-ly, lx).
+                    let px = (cx - ly).round() as i32;
+                    let py = (cy + lx).round() as i32;
+                    if px >= 0 && px < iw && py >= 0 && py < ih {
+                        let p = img.get_pixel_mut(px as u32, py as u32);
+                        blend_px(p, col, cov);
+                    }
+                });
+            }
+        }
+        match self {
+            Self::Ref(f) => paint(img, f, scale_px, cx, cy, ch, col),
+            Self::Arc(f) => paint(img, f, scale_px, cx, cy, ch, col),
+        }
     }
 }
 
@@ -277,8 +363,8 @@ pub struct QuoteOptions {
     pub use_sans: bool,
 }
 
-fn vertical_punct(ch: char) -> char {
-    hanstat_reading_core::typeset::vertical_punct_form(ch, true).unwrap_or(ch)
+fn vertical_punct(ch: char, lang: hanstat_reading_core::typeset::ScriptLang) -> Option<char> {
+    hanstat_reading_core::typeset::vertical_punct_form_for(ch, lang, true)
 }
 
 /// Render a literary quote card as an RGBA image (supports Horizontal & Vertical `vertical-rl`).
@@ -376,18 +462,33 @@ pub fn render_quote_card_rgba(
         let bot_y = h as f32 - pad as f32 - 74.0;
         let chars_per_col = (((bot_y - top_y) / char_step).floor() as usize).max(5);
 
-        let mut cols: Vec<Vec<char>> = Vec::new();
+        // Kinsoku-respecting vertical columns using shared `split_vertical_ranges`
+        // + UAX #50 rotation for `R`/`Tr` fallback glyphs (`ー`, `―`, `〜`, Latin).
+        let q_lang = if quote.chars().any(hanstat_reading_core::hangul::is_hangul) {
+            hanstat_reading_core::typeset::ScriptLang::Ko
+        } else if quote.chars().any(hanstat_reading_core::chars::is_kana) {
+            hanstat_reading_core::typeset::ScriptLang::Ja
+        } else {
+            hanstat_reading_core::typeset::ScriptLang::ZhHans
+        };
+        let mut cols: Vec<Vec<(char, bool)>> = Vec::new();
         for para in quote.lines() {
-            let mut cur = Vec::new();
-            for ch in para.chars() {
-                if cur.len() >= chars_per_col {
-                    cols.push(cur);
-                    cur = Vec::new();
-                }
-                cur.push(vertical_punct(ch));
+            let chars: Vec<char> = para.chars().collect();
+            if chars.is_empty() {
+                continue;
             }
-            if !cur.is_empty() {
-                cols.push(cur);
+            let runs = hanstat_reading_core::typeset::vertical_runs(&chars);
+            let mut sideways = vec![false; chars.len()];
+            for (r, kind) in runs {
+                if kind == hanstat_reading_core::typeset::VerticalRun::Sideways {
+                    for slot in &mut sideways[r] {
+                        *slot = true;
+                    }
+                }
+            }
+            for range in crate::typography::split_vertical_ranges(&chars, chars_per_col) {
+                let col = range.map(|i| (chars[i], sideways[i])).collect();
+                cols.push(col);
             }
         }
         let max_cols = (((w as f32 - pad as f32 * 2.0 - 220.0) / col_step).floor() as usize).max(2);
@@ -396,12 +497,26 @@ pub fn render_quote_card_rgba(
         let right_start = w as f32 - text_margin - font_px;
         for (ci, col) in cols.iter().enumerate() {
             let cx = right_start - ci as f32 * col_step;
-            for (ri, &ch) in col.iter().enumerate() {
-                let s = ch.to_string();
-                let cw = body_font.measure(font_px, &s);
-                let x = cx + ((font_px - cw) * 0.5).max(0.0);
+            for (ri, &(ch, is_sideways)) in col.iter().enumerate() {
                 let y = top_y + (ri as f32 + 1.0) * char_step;
-                body_font.draw(&mut img, font_px, x, y, &s, ink);
+                let cy = y - font_px * 0.38;
+                if is_sideways {
+                    body_font.draw_rotated_cw(&mut img, font_px, cx + font_px * 0.5, cy, ch, ink);
+                } else if let Some(pf) =
+                    vertical_punct(ch, q_lang).filter(|&p| body_font.has_glyph(p))
+                {
+                    let s = pf.to_string();
+                    let cw = body_font.measure(font_px, &s);
+                    let x = cx + ((font_px - cw) * 0.5).max(0.0);
+                    body_font.draw(&mut img, font_px, x, y, &s, ink);
+                } else if hanstat_reading_core::uax50::vo(ch).rotates_without_vert() {
+                    body_font.draw_rotated_cw(&mut img, font_px, cx + font_px * 0.5, cy, ch, ink);
+                } else {
+                    let s = ch.to_string();
+                    let cw = body_font.measure(font_px, &s);
+                    let x = cx + ((font_px - cw) * 0.5).max(0.0);
+                    body_font.draw(&mut img, font_px, x, y, &s, ink);
+                }
             }
         }
 
@@ -422,7 +537,8 @@ pub fn render_quote_card_rgba(
         }
         let meta_px = 22.0;
         for (i, ch) in meta_str.chars().take(24).enumerate() {
-            let s = vertical_punct(ch).to_string();
+            let mapped = vertical_punct(ch, q_lang).unwrap_or(ch);
+            let s = mapped.to_string();
             draw_text(
                 &mut img,
                 wk,

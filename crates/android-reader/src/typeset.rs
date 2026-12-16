@@ -7,7 +7,19 @@
 //! cost several JNA structures and buffer round trips, which made a chapter's
 //! layout 3–4× slower than the Kotlin composer this replaced.
 
-use hanstat_reading_core::typeset::{self as ts, Align, Cell, KoBreaks, VerticalRun};
+use hanstat_reading_core::typeset::{
+    self as ts, Align, Cell, KoBreaks, KoIndent, PunctRoom, ScriptLang, VerticalRun,
+};
+use hanstat_reading_core::uax50;
+
+fn script_lang_from_i32(v: i32) -> ScriptLang {
+    match v {
+        0 => ScriptLang::ZhHans,
+        1 => ScriptLang::ZhHant,
+        2 => ScriptLang::Ja,
+        _ => ScriptLang::Ko,
+    }
+}
 
 /// Reads a Java array into a Vec (`get` is the matching `Get*ArrayRegion`).
 unsafe fn read_array<T: Default + Clone>(
@@ -34,8 +46,8 @@ unsafe fn read_array<T: Default + Clone>(
     }
 }
 
-/// JNI: `NativeTypeset.compose`. `cps`, `widths`, `ems`, `punct` (one per
-/// cell, punct as in [`typeset_paragraph`]); `keep` cell `start, end` pairs;
+/// JNI: `NativeTypeset.compose`. `cps`, `widths`, `ems`, `punctL`, `punctR` (one per
+/// cell: left/top and right/bottom squeezable blank room); `keep` cell `start, end` pairs;
 /// `korean` -1 none, 0 Auto, 1 Syllables, 2 Words; `flags` bit 0 squeeze, 1
 /// Latin gap, 2 justify, 3 Japanese; `align` 0 start, 1 centre, 2 end. Returns
 /// `[lineCount, (start, end, next, x0, width) per line, (x, sqL, sqR, space,
@@ -51,7 +63,8 @@ pub unsafe extern "system" fn Java_io_github_caocaochan_hanstat_NativeTypeset_co
     cps: jni_sys::jintArray,
     widths: jni_sys::jfloatArray,
     ems: jni_sys::jfloatArray,
-    punct: jni_sys::jfloatArray,
+    punct_l: jni_sys::jfloatArray,
+    punct_r: jni_sys::jfloatArray,
     keep: jni_sys::jintArray,
     width: jni_sys::jfloat,
     indent: jni_sys::jfloat,
@@ -67,10 +80,11 @@ pub unsafe extern "system" fn Java_io_github_caocaochan_hanstat_NativeTypeset_co
         let cps: Vec<i32> = read_array(env, cps, get_i);
         let widths: Vec<f32> = read_array(env, widths, get_f);
         let ems: Vec<f32> = read_array(env, ems, get_f);
-        let punct: Vec<f32> = read_array(env, punct, get_f);
+        let punct_l: Vec<f32> = read_array(env, punct_l, get_f);
+        let punct_r: Vec<f32> = read_array(env, punct_r, get_f);
         let keep: Vec<i32> = read_array(env, keep, get_i);
         let out = compose_flat(
-            &cps, &widths, &ems, &punct, &keep, width, indent, em, korean, flags, align,
+            &cps, &widths, &ems, &punct_l, &punct_r, &keep, width, indent, em, korean, flags, align,
         );
         let array = ((**env).v1_1.NewFloatArray)(env, out.len() as jni_sys::jsize);
         if !array.is_null() {
@@ -92,7 +106,8 @@ fn compose_flat(
     cps: &[i32],
     widths: &[f32],
     ems: &[f32],
-    punct: &[f32],
+    punct_l: &[f32],
+    punct_r: &[f32],
     keep: &[i32],
     width: f32,
     indent: f32,
@@ -103,12 +118,16 @@ fn compose_flat(
 ) -> Vec<f32> {
     let cells: Vec<Cell> = (0..cps.len())
         .map(|i| {
-            let p = punct.get(i).copied().unwrap_or(0.0);
+            let pl = punct_l.get(i).copied().unwrap_or(0.0).max(0.0);
+            let pr = punct_r.get(i).copied().unwrap_or(0.0).max(0.0);
             Cell {
                 ch: char::from_u32(cps[i] as u32).unwrap_or('\u{FFFD}'),
                 w: widths.get(i).copied().unwrap_or(0.0),
                 em: ems.get(i).copied().unwrap_or(em),
-                punct: (p != 0.0).then_some((p > 0.0, p.abs())),
+                punct: (pl > 0.0 || pr > 0.0).then_some(PunctRoom {
+                    left: pl,
+                    right: pr,
+                }),
             }
         })
         .collect();
@@ -153,7 +172,7 @@ fn compose_flat(
     flat
 }
 
-/// JNI: `NativeTypeset.verticalRuns`: [`vertical_runs`] as an `int[]`.
+/// JNI: `NativeTypeset.verticalRuns`: [`vertical_runs_bytes`] as an `int[]` of UTF-16 triples.
 ///
 /// # Safety
 /// Called by the JVM with a valid `JNIEnv` and a `String`.
@@ -207,21 +226,37 @@ fn vertical_runs_utf16(units: &[u16]) -> Vec<i32> {
         .collect()
 }
 
-/// JNI: `NativeTypeset.verticalPunctForm(cp, includeStops)` -> mapped Unicode code point, or `0`.
+/// JNI: `NativeTypeset.verticalPunctForm(cp, scriptLang, includeStops)` -> mapped code point, or `0`.
+/// `scriptLang`: 0 = ZhHans, 1 = ZhHant, 2 = Ja, 3 = Ko.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_caocaochan_hanstat_NativeTypeset_verticalPunctForm(
     _env: *mut jni_sys::JNIEnv,
     _class: jni_sys::jclass,
     cp: jni_sys::jint,
+    script_lang: jni_sys::jint,
     include_stops: jni_sys::jboolean,
 ) -> jni_sys::jint {
     let Some(ch) = char::from_u32(cp as u32) else {
         return 0;
     };
-    ts::vertical_punct_form(ch, include_stops).map_or(0, |c| c as i32)
+    ts::vertical_punct_form_for(ch, script_lang_from_i32(script_lang), include_stops)
+        .map_or(0, |c| c as i32)
 }
 
-/// JNI: `NativeTypeset.isCornerVerticalPunct(cp)` -> true for `，、。：；`.
+/// JNI: `NativeTypeset.verticalOrientation(cp)` -> UAX #50 `vo` (0=U, 1=R, 2=Tu, 3=Tr).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_caocaochan_hanstat_NativeTypeset_verticalOrientation(
+    _env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+    cp: jni_sys::jint,
+) -> jni_sys::jint {
+    let Some(ch) = char::from_u32(cp as u32) else {
+        return 0;
+    };
+    i32::from(uax50::vo(ch).as_u8())
+}
+
+/// JNI: `NativeTypeset.isCornerVerticalPunct(cp)` -> true for `，、。`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_caocaochan_hanstat_NativeTypeset_isCornerVerticalPunct(
     _env: *mut jni_sys::JNIEnv,
@@ -243,11 +278,54 @@ pub extern "system" fn Java_io_github_caocaochan_hanstat_NativeTypeset_takesEmph
     jni_sys::jboolean::from(ok)
 }
 
+/// JNI: `NativeTypeset.paraIndentEm` -> shared first-line indent in ems across JA/ZH/KO.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_io_github_caocaochan_hanstat_NativeTypeset_paraIndentEm(
+    _env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+    script_lang: jni_sys::jint,
+    align: jni_sys::jint,
+    own_indent: jni_sys::jboolean,
+    indent_em: jni_sys::jfloat,
+    has_indents: jni_sys::jboolean,
+    first_cp: jni_sys::jint,
+    ko_indent: jni_sys::jint,
+    prev_is_body_para: jni_sys::jboolean,
+) -> jni_sys::jfloat {
+    let align = match align {
+        1 => Align::Center,
+        2 => Align::End,
+        _ => Align::Start,
+    };
+    let ko_indent = match ko_indent {
+        1 => KoIndent::AfterHeading,
+        2 => KoIndent::EveryParagraph,
+        _ => KoIndent::None,
+    };
+    let first_char = (first_cp > 0)
+        .then(|| char::from_u32(first_cp as u32))
+        .flatten();
+    ts::para_indent_em(
+        script_lang_from_i32(script_lang),
+        align,
+        own_indent,
+        indent_em,
+        has_indents,
+        first_char,
+        ko_indent,
+        prev_is_body_para,
+    )
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct RubyRunInput {
     pub b0: f32,
     pub b1: f32,
     pub advances: Vec<f32>,
+    pub solid: bool,
+    pub max_overhang_l: f32,
+    pub max_overhang_r: f32,
 }
 
 /// JLREQ ruby font size (None when too small to read).
@@ -256,13 +334,19 @@ pub fn typeset_ruby_size(font_size: f32, gap: f32) -> Option<f32> {
     ts::ruby_size(font_size, gap)
 }
 
+/// Whether a ruby reading string is Latin/Pinyin (solid centered, >= 0.25 em inter-run gap).
+#[uniffi::export]
+pub fn typeset_is_pinyin_reading(reading: String) -> bool {
+    ts::is_pinyin_reading(&reading)
+}
+
 /// Split ruby text proportionally across wrapped line widths.
 #[uniffi::export]
 pub fn typeset_split_ruby(text: String, widths: Vec<f32>) -> Vec<String> {
     ts::split_ruby(&text, &widths)
 }
 
-/// JLREQ 1:2:1 ruby character placement with overhang & collision push.
+/// JLREQ 1:2:1 / CLREQ Pinyin ruby character placement with overhang & collision push.
 #[uniffi::export]
 pub fn typeset_place_ruby(runs: Vec<RubyRunInput>, lo: f32, hi: f32) -> Vec<Vec<f32>> {
     let core_runs: Vec<ts::RubyRun> = runs
@@ -271,12 +355,42 @@ pub fn typeset_place_ruby(runs: Vec<RubyRunInput>, lo: f32, hi: f32) -> Vec<Vec<
             b0: r.b0,
             b1: r.b1,
             advances: r.advances,
+            solid: r.solid,
+            max_overhang_l: if r.max_overhang_l < 0.0 {
+                f32::INFINITY
+            } else {
+                r.max_overhang_l
+            },
+            max_overhang_r: if r.max_overhang_r < 0.0 {
+                f32::INFINITY
+            } else {
+                r.max_overhang_r
+            },
         })
         .collect();
     ts::place_ruby(&core_runs, lo, hi)
 }
 
-/// Shared punctuation ink-bound squeeze room heuristic.
+/// Shared 2D punctuation ink-bound squeeze room heuristic.
+/// Returns `[left_room, right_room]` (`[0.0, 0.0]` when unsqueezable).
+#[uniffi::export]
+pub fn typeset_probe_punct_room_2d(
+    cp: u32,
+    cell: f32,
+    font_px: f32,
+    ink_lo: f32,
+    ink_hi: f32,
+) -> Vec<f32> {
+    let Some(ch) = char::from_u32(cp) else {
+        return vec![0.0, 0.0];
+    };
+    match ts::probe_punct_room_2d(ch, cell, font_px, ink_lo, ink_hi) {
+        Some(r) => vec![r.left, r.right],
+        None => vec![0.0, 0.0],
+    }
+}
+
+/// Shared punctuation ink-bound squeeze room heuristic (1D compat wrapper).
 /// Returns `> 0` for opening punct room, `< 0` for closing punct room, or `0.0` for none.
 #[uniffi::export]
 pub fn typeset_probe_punct_room(
@@ -301,11 +415,14 @@ mod tests {
     fn flat_compose_layout() {
         let cps: Vec<i32> = "他说：「好。」".chars().map(|c| c as i32).collect();
         let n = cps.len();
-        let punct: Vec<f32> = "他说：「好。」"
+        let punct_l: Vec<f32> = "他说：「好。」"
+            .chars()
+            .map(|c| if c == '「' { 10.0 } else { 0.0 })
+            .collect();
+        let punct_r: Vec<f32> = "他说：「好。」"
             .chars()
             .map(|c| match c {
-                '「' => 10.0,
-                '：' | '。' | '」' => -10.0,
+                '：' | '。' | '」' => 10.0,
                 _ => 0.0,
             })
             .collect();
@@ -313,7 +430,8 @@ mod tests {
             &cps,
             &vec![20.0; n],
             &vec![20.0; n],
-            &punct,
+            &punct_l,
+            &punct_r,
             &[],
             400.0,
             0.0,

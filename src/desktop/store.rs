@@ -302,6 +302,42 @@ impl OpenBook {
         self.chapter_prefix_chars.last().copied().unwrap_or(0)
     }
 
+    /// The active script/language variant currently displayed (`ZhHans`, `ZhHant`, `Ja`, `Ko`).
+    /// Accounts for both the book's detected Chinese script and the 简/繁 display toggle.
+    pub fn script_lang(&self) -> hanstat_reading_core::typeset::ScriptLang {
+        use hanstat_reading_core::typeset::ScriptLang;
+        match self.lang {
+            Lang::Ja => ScriptLang::Ja,
+            Lang::Ko => ScriptLang::Ko,
+            Lang::Zh => {
+                let dir = match &self.script.conversion {
+                    Some(c) => hanconv::Direction::parse(&c.direction).ok(),
+                    None => {
+                        let sample_len = self.chapters.len().min(3);
+                        crate::script_view::book_direction(&self.chapters[..sample_len])
+                    }
+                };
+                match dir {
+                    Some(hanconv::Direction::Tw2s) => {
+                        if self.script.shown {
+                            ScriptLang::ZhHans
+                        } else {
+                            ScriptLang::ZhHant
+                        }
+                    }
+                    Some(hanconv::Direction::S2tw) => {
+                        if self.script.shown {
+                            ScriptLang::ZhHant
+                        } else {
+                            ScriptLang::ZhHans
+                        }
+                    }
+                    None => ScriptLang::ZhHans,
+                }
+            }
+        }
+    }
+
     pub fn chars_before_chapter(&self, ch_idx: usize) -> u64 {
         self.chapter_prefix_chars
             .get(ch_idx)
@@ -602,58 +638,84 @@ impl ChapterView {
     }
 
     /// The first-line indent of paragraph `para` in a Japanese book, in em:
-    /// the book's own, else (a chapter that never indents, JLREQ default) one
-    /// em, except for a paragraph opening with a bracket or dash.
+    /// delegates to the shared [`hanstat_reading_core::typeset::para_indent_em`].
     pub fn ja_indent_em(&self, para: usize) -> f32 {
         let l = self.layout_of(para);
-        if self.has_indents || l.align != ParaAlign::Start {
-            return l.indent_em;
-        }
-        match self.paragraphs.get(para).and_then(|p| p.chars().next()) {
-            Some(c) if "「『（〔［｛〈《【〘〖“‘(―—…‥".contains(c) => 0.0,
-            Some(_) => 1.0,
-            None => 0.0,
-        }
+        let align = match l.align {
+            ParaAlign::Start => hanstat_reading_core::typeset::Align::Start,
+            ParaAlign::Center => hanstat_reading_core::typeset::Align::Center,
+            ParaAlign::End => hanstat_reading_core::typeset::Align::End,
+        };
+        hanstat_reading_core::typeset::para_indent_em(
+            hanstat_reading_core::typeset::ScriptLang::Ja,
+            align,
+            l.own_indent,
+            l.indent_em,
+            self.has_indents,
+            self.paragraphs.get(para).and_then(|p| p.chars().next()),
+            hanstat_reading_core::typeset::KoIndent::None,
+            false,
+        )
     }
 
     /// The first-line indent of paragraph `para` in a Korean book, in em
-    /// (KLREQ §7.2): respects the book's own CSS/U+3000 indent when present,
-    /// otherwise applies the user's [`hanstat_reading_core::typeset::KoIndent`]
-    /// preference.
+    /// (KLREQ §7.2): delegates to the shared [`hanstat_reading_core::typeset::para_indent_em`].
     pub fn ko_indent_em(&self, para: usize, mode: hanstat_reading_core::typeset::KoIndent) -> f32 {
         let l = self.layout_of(para);
-        if l.align != ParaAlign::Start {
-            return 0.0;
-        }
-        if l.own_indent {
-            return l.indent_em;
-        }
-        match mode {
-            hanstat_reading_core::typeset::KoIndent::None => 0.0,
-            hanstat_reading_core::typeset::KoIndent::EveryParagraph => 1.0,
-            hanstat_reading_core::typeset::KoIndent::AfterHeading => {
-                let mut prev_is_body_para = false;
-                for blk in &self.blocks {
-                    match blk {
-                        ChapterBlock::Paragraph {
-                            para_idx, spoiler, ..
-                        } => {
-                            if *para_idx == para {
-                                return if prev_is_body_para { 1.0 } else { 0.0 };
-                            }
-                            if !*spoiler {
-                                prev_is_body_para = true;
-                            }
-                        }
-                        ChapterBlock::Heading { .. } | ChapterBlock::Rule => {
-                            prev_is_body_para = false;
-                        }
-                        ChapterBlock::Image { .. } => {}
+        let align = match l.align {
+            ParaAlign::Start => hanstat_reading_core::typeset::Align::Start,
+            ParaAlign::Center => hanstat_reading_core::typeset::Align::Center,
+            ParaAlign::End => hanstat_reading_core::typeset::Align::End,
+        };
+        let mut prev_is_body_para = false;
+        for blk in &self.blocks {
+            match blk {
+                ChapterBlock::Paragraph {
+                    para_idx, spoiler, ..
+                } => {
+                    if *para_idx == para {
+                        break;
+                    }
+                    if !*spoiler {
+                        prev_is_body_para = true;
                     }
                 }
-                0.0
+                ChapterBlock::Heading { .. } | ChapterBlock::Rule => {
+                    prev_is_body_para = false;
+                }
+                ChapterBlock::Image { .. } => {}
             }
         }
+        hanstat_reading_core::typeset::para_indent_em(
+            hanstat_reading_core::typeset::ScriptLang::Ko,
+            align,
+            l.own_indent,
+            l.indent_em,
+            self.has_indents,
+            self.paragraphs.get(para).and_then(|p| p.chars().next()),
+            mode,
+            prev_is_body_para,
+        )
+    }
+
+    /// The first-line indent of paragraph `para` in a Chinese book, in em (CLREQ §6.2.1.1).
+    pub fn zh_indent_em(&self, para: usize) -> f32 {
+        let l = self.layout_of(para);
+        let align = match l.align {
+            ParaAlign::Start => hanstat_reading_core::typeset::Align::Start,
+            ParaAlign::Center => hanstat_reading_core::typeset::Align::Center,
+            ParaAlign::End => hanstat_reading_core::typeset::Align::End,
+        };
+        hanstat_reading_core::typeset::para_indent_em(
+            hanstat_reading_core::typeset::ScriptLang::ZhHans,
+            align,
+            l.own_indent,
+            l.indent_em,
+            self.has_indents,
+            self.paragraphs.get(para).and_then(|p| p.chars().next()),
+            hanstat_reading_core::typeset::KoIndent::None,
+            false,
+        )
     }
 
     /// The 简/繁 switch changed this paragraph's length, so byte ranges from
@@ -1881,8 +1943,11 @@ pub struct RubySpan {
 pub struct EmphasisSpan {
     pub bytes: std::ops::Range<usize>,
     pub mark: hanstat_reading_core::style::Emphasis,
-    /// `text-emphasis-position: under` (horizontal text).
-    pub under: bool,
+    /// CSS `text-emphasis-color`; `None` = text colour.
+    pub color: Option<hanstat_reading_core::style::Color32>,
+    /// `None` = language default (`under` for Chinese, `over` for JA/KO);
+    /// `Some(true)` = explicit `under`, `Some(false)` = explicit `over`.
+    pub under: Option<bool>,
     /// `text-emphasis-position: left` (vertical text).
     pub left: bool,
 }
@@ -1903,8 +1968,11 @@ pub struct InlineCssSpan {
     pub color: Option<hanstat_reading_core::style::Color32>,
     pub background: Option<hanstat_reading_core::style::Color32>,
     pub underline: bool,
+    pub underline_wavy: bool,
     pub strike: bool,
     pub opacity: f32,
+    /// 0 = baseline, 1 = super, 2 = sub.
+    pub valign: u8,
 }
 
 /// How the book sets one paragraph. Lengths are in em of the reader's text size.
@@ -1926,6 +1994,8 @@ pub struct ParaLayout {
     /// The book gave the indent (CSS `text-indent` or leading U+3000).
     pub own_indent: bool,
     pub align: ParaAlign,
+    /// CSS `word-break` (`keep-all` / `break-all`), KLREQ §7.1.1.
+    pub word_break: Option<hanstat_reading_core::style::WordBreak>,
     /// Block-level EPUB CSS visual properties.
     pub block_color: Option<hanstat_reading_core::style::Color32>,
     pub block_bg: Option<hanstat_reading_core::style::Color32>,
@@ -2130,11 +2200,11 @@ impl Flatten<'_> {
             };
             if let Some(Len::Base(x)) = s.indent
                 && x.is_finite()
-                && x != 0.0
             {
                 layout.indent_em = x.clamp(-20.0, 20.0);
                 layout.own_indent = true;
             }
+            layout.word_break = s.word_break;
             layout.block_color = s.color;
             layout.block_bg = s.background.filter(|c| c.a() > 0);
             if let Some(b) = s.border.iter().find(|b| b.visible()) {
@@ -2191,6 +2261,7 @@ impl Flatten<'_> {
                             Some(last)
                                 if last.bytes.end == start
                                     && last.mark == st.emphasis
+                                    && last.color == st.emphasis_color
                                     && last.under == st.emphasis_under
                                     && last.left == st.emphasis_left =>
                             {
@@ -2199,6 +2270,7 @@ impl Flatten<'_> {
                             _ => p.emphasis.push(EmphasisSpan {
                                 bytes: start..end,
                                 mark: st.emphasis.clone(),
+                                color: st.emphasis_color,
                                 under: st.emphasis_under,
                                 left: st.emphasis_left,
                             }),
@@ -2213,10 +2285,16 @@ impl Flatten<'_> {
                         } else {
                             1.0
                         };
+                        let valign = match st.valign {
+                            hanstat_reading_core::style::VAlign::Baseline => 0,
+                            hanstat_reading_core::style::VAlign::Super => 1,
+                            hanstat_reading_core::style::VAlign::Sub => 2,
+                        };
                         if st.color.is_some()
                             || bg.is_some()
                             || st.underline
                             || st.strike
+                            || valign != 0
                             || op < 0.999
                         {
                             let end = p.text.len();
@@ -2226,7 +2304,10 @@ impl Flatten<'_> {
                                         && last.color == st.color
                                         && last.background == bg
                                         && last.underline == st.underline
+                                        && last.underline_wavy == st.underline_wavy
+                                        && !st.underline
                                         && last.strike == st.strike
+                                        && last.valign == valign
                                         && (last.opacity - op).abs() < 0.005 =>
                                 {
                                     last.bytes.end = end;
@@ -2236,8 +2317,10 @@ impl Flatten<'_> {
                                     color: st.color,
                                     background: bg,
                                     underline: st.underline,
+                                    underline_wavy: st.underline_wavy,
                                     strike: st.strike,
                                     opacity: op,
+                                    valign,
                                 }),
                             }
                         }
@@ -2267,14 +2350,21 @@ impl Flatten<'_> {
                         } else {
                             1.0
                         };
-                        if bg.is_some() || st.underline || st.strike || op < 0.999 {
+                        let valign = match st.valign {
+                            hanstat_reading_core::style::VAlign::Baseline => 0,
+                            hanstat_reading_core::style::VAlign::Super => 1,
+                            hanstat_reading_core::style::VAlign::Sub => 2,
+                        };
+                        if bg.is_some() || st.underline || st.strike || valign != 0 || op < 0.999 {
                             p.css_spans.push(InlineCssSpan {
                                 bytes: start..end,
                                 color: st.color,
                                 background: bg,
                                 underline: st.underline,
+                                underline_wavy: st.underline_wavy,
                                 strike: st.strike,
                                 opacity: op,
+                                valign,
                             });
                         }
                     }

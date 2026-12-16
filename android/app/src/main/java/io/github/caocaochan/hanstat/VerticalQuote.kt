@@ -11,15 +11,25 @@ import androidx.core.graphics.withRotation
 import androidx.core.graphics.withTranslation
 import java.util.Locale
 
-private fun verticalFormFor(text: String): String? {
+private fun verticalFormFor(text: String, language: BookLanguage, paint: Paint): String? {
     if (text.isEmpty() || text.codePointCount(0, text.length) != 1) return null
-    val mapped = NativeTypeset.verticalPunctForm(text.codePointAt(0), includeStops = true)
-    return if (mapped != 0) String(Character.toChars(mapped)) else null
+    val cp = text.codePointAt(0)
+    return EastAsianTypography.verticalForm(cp, paint, language)
+}
+
+private fun hasEnclosingMark(cluster: String): Boolean {
+    var i = 0
+    while (i < cluster.length) {
+        val cp = cluster.codePointAt(i)
+        if (UCharacter.getType(cp) == UCharacter.ENCLOSING_MARK.toInt()) return true
+        i += Character.charCount(cp)
+    }
+    return false
 }
 
 private data class VerticalRun(val text: String, val sideways: Boolean, val canBreakAfter: Boolean)
 
-internal class VerticalQuote(text: String, language: BookLanguage) {
+internal class VerticalQuote(text: String, private val language: BookLanguage) {
     private val locale = Locale.forLanguageTag(language.tag)
     private val lines = text.lineSequence().map { paragraph ->
         val graphemes = BreakIterator.getCharacterInstance(locale).apply { setText(paragraph) }
@@ -29,12 +39,21 @@ internal class VerticalQuote(text: String, language: BookLanguage) {
             var end = graphemes.next()
             while (end != BreakIterator.DONE) {
                 val value = paragraph.substring(start, end)
-                val orientation = UCharacter.getIntPropertyValue(value.codePointAt(0), UProperty.VERTICAL_ORIENTATION)
+                val orientation = if (hasEnclosingMark(value)) {
+                    VerticalOrientation.UPRIGHT
+                } else {
+                    UCharacter.getIntPropertyValue(value.codePointAt(0), UProperty.VERTICAL_ORIENTATION)
+                }
                 val sideways = orientation == VerticalOrientation.ROTATED || orientation == VerticalOrientation.TRANSFORMED_ROTATED
                 val breakAfter = breaks.isBoundary(end)
                 val previous = lastOrNull()
+                val cp = value.codePointAt(0)
+                val isMappedPunct = value.codePointCount(0, value.length) == 1 &&
+                    NativeTypeset.verticalPunctForm(cp, EastAsianTypography.scriptLangCode(language), includeStops = true) != 0
+                val prevMappedPunct = previous != null && previous.text.codePointCount(0, previous.text.length) == 1 &&
+                    NativeTypeset.verticalPunctForm(previous.text.codePointAt(0), EastAsianTypography.scriptLangCode(language), includeStops = true) != 0
                 if (sideways && previous?.sideways == true && !previous.canBreakAfter &&
-                    verticalFormFor(previous.text) == null && verticalFormFor(value) == null
+                    !prevMappedPunct && !isMappedPunct
                 ) {
                     this[lastIndex] = VerticalRun(previous.text + value, true, breakAfter)
                 } else {
@@ -54,7 +73,7 @@ internal class VerticalQuote(text: String, language: BookLanguage) {
         val columns = mutableListOf<List<Cell>>()
         lines.forEach { runs ->
             val cells = runs.map { run ->
-                val form = verticalFormFor(run.text)?.takeIf(paint::hasGlyph)
+                val form = if (run.sideways && run.text.length > 1) null else verticalFormFor(run.text, language, paint)
                 if (form != null) Cell(form, false, cell)
                 else Cell(run.text, run.sideways, if (run.sideways) paint.measureText(run.text) else cell)
             }

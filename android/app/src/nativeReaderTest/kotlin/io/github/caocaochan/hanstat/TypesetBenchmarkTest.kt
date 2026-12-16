@@ -67,7 +67,8 @@ class TypesetBenchmarkTest {
                 }
             }
             val v = time(7) {
-                for (p in paras) EastAsianTypography.composeVertical(p, paint, em, 1600f, em * 2, korean, true, true, true)
+                val lang = if (korean) BookLanguage.Korean else BookLanguage.Simplified
+                for (p in paras) EastAsianTypography.composeVertical(p, paint, em, 1600f, em * 2, lang, true, true, true)
             }
             Log.i(
                 "YeduTypesetBench",
@@ -92,10 +93,10 @@ class TypesetBenchmarkTest {
         val hans = paint("zh-Hans")
         val hant = paint("zh-Hant")
         for ((mark, form) in listOf('，' to "︐", '、' to "︑", '。' to "︒", '：' to "︓", '；' to "︔")) {
-            assertEquals("$mark zh-Hans", form, EastAsianTypography.verticalForm(mark.code, hans))
-            assertNull("$mark zh-Hant", EastAsianTypography.verticalForm(mark.code, hant))
+            assertEquals("$mark zh-Hans", form, EastAsianTypography.verticalForm(mark.code, hans, BookLanguage.Simplified))
+            assertNull("$mark zh-Hant", EastAsianTypography.verticalForm(mark.code, hant, BookLanguage.Traditional))
         }
-        assertEquals("﹁", EastAsianTypography.verticalForm('「'.code, hant))
+        assertEquals("﹁", EastAsianTypography.verticalForm('「'.code, hant, BookLanguage.Traditional))
     }
 
     /**

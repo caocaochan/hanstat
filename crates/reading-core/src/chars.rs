@@ -195,23 +195,28 @@ pub fn is_wide(c: char) -> bool {
         || matches!(c,
             '\u{3000}'..='\u{303F}'   // CJK symbols & punctuation
             | '\u{3040}'..='\u{30FF}' // kana
+            | '\u{31F0}'..='\u{31FF}' // katakana phonetic extensions
             | '\u{FF00}'..='\u{FFEF}' // half/fullwidth forms
             | '\u{2E80}'..='\u{2FDF}'
+            | '\u{FE10}'..='\u{FE1F}' // vertical forms
             | '\u{FE30}'..='\u{FE4F}'
             | '\u{2018}'..='\u{201F}' // curly quotes, used as CJK quotes
-            | '\u{2026}' | '\u{2014}')
+            | '\u{2026}' | '\u{2014}' | '\u{2E3A}' | '\u{22EF}'
+            | '\u{203C}' | '\u{2047}'..='\u{2049}')
 }
 
 /// Sentence-final punctuation.
 pub fn is_sentence_end(c: char) -> bool {
     matches!(
         c,
-        '。' | '！'
+        '。' | '．'
+            | '！'
             | '？'
             | '!'
             | '?'
             | '｡'
             | '…'
+            | '⋯'
             | '‼'
             | '⁇'
             | '⁈'

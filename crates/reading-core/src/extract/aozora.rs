@@ -376,6 +376,11 @@ fn emphasis_of(name: &str) -> Option<Mark> {
             "open sesame" => "open sesame; text-emphasis-position: under left",
             "filled circle" => "filled circle; text-emphasis-position: under left",
             "open circle" => "open circle; text-emphasis-position: under left",
+            "filled triangle" => "filled triangle; text-emphasis-position: under left",
+            "open triangle" => "open triangle; text-emphasis-position: under left",
+            "open double-circle" => "open double-circle; text-emphasis-position: under left",
+            "filled double-circle" => "filled double-circle; text-emphasis-position: under left",
+            "'×'" => "'×'; text-emphasis-position: under left",
             _ => style,
         }
     } else {
