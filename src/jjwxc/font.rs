@@ -163,10 +163,10 @@ fn reference_font() -> Option<(Vec<u8>, u32)> {
     }
     #[cfg(target_os = "macos")]
     {
-        return Some((
+        Some((
             std::fs::read("/System/Library/Fonts/STHeiti Light.ttc").ok()?,
             1,
-        ));
+        ))
     }
     #[cfg(target_os = "linux")]
     {
