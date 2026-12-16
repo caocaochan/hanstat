@@ -145,20 +145,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// A file name from a title: what Windows and macOS refuse, replaced.
 pub fn file_name(title: &str, id: &str) -> String {
-    let clean: String = title
-        .chars()
-        .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    let clean = clean.trim().trim_end_matches(['.', ' ']);
-    if clean.is_empty() {
-        format!("jjwxc-{id}.epub")
-    } else {
-        format!("{clean}.epub")
-    }
+    hanstat_reading_core::catalogues::jjwxc::file_name(title, id)
 }
 
 #[cfg(test)]

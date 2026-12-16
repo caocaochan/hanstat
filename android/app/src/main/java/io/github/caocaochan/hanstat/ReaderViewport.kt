@@ -38,6 +38,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.viewinterop.AndroidView
+import io.github.caocaochan.hanstat.readerbridge.RubyRunInput
+import io.github.caocaochan.hanstat.readerbridge.typesetPlaceRuby
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
@@ -1273,10 +1275,39 @@ internal class NativePageView(context: Context) : View(context) {
                             lastRubySize = rSize
                         }
                         val rubyBaseline = line.baseline - line.fontSize * 0.96f
-                        for (run in line.ruby) {
-                            val cx = line.x + (line.charOffsets[run.baseStart] + line.charOffsets[run.baseEnd]) * 0.5f
-                            canvas.drawText(run.reading, cx, rubyBaseline, rubyPaint)
+                        val orderedRuns = line.ruby.sortedBy { it.baseStart }
+                        val charLists = ArrayList<List<String>>(orderedRuns.size)
+                        val runInputs = ArrayList<RubyRunInput>(orderedRuns.size)
+                        for (run in orderedRuns) {
+                            val b0 = line.x + line.charOffsets[run.baseStart]
+                            val b1 = line.x + line.charOffsets[run.baseEnd]
+                            val chars = buildList {
+                                var ci = 0
+                                while (ci < run.reading.length) {
+                                    val cp = run.reading.codePointAt(ci)
+                                    val cc = Character.charCount(cp)
+                                    add(run.reading.substring(ci, ci + cc))
+                                    ci += cc
+                                }
+                            }
+                            charLists.add(chars)
+                            val adv = chars.map { ch -> rubyPaint.measureText(ch) }
+                            runInputs.add(RubyRunInput(b0, b1, adv))
                         }
+                        val lineLo = line.x
+                        val lineHi = line.x + (line.charOffsets.lastOrNull() ?: 0f)
+                        val placed = typesetPlaceRuby(runInputs, lineLo, lineHi)
+                        val prevAlign = rubyPaint.textAlign
+                        rubyPaint.textAlign = Paint.Align.LEFT
+                        for (ri in orderedRuns.indices) {
+                            val xs = placed.getOrNull(ri) ?: continue
+                            val chars = charLists[ri]
+                            for (ci in chars.indices) {
+                                val rx = xs.getOrNull(ci) ?: continue
+                                canvas.drawText(chars[ci], rx, rubyBaseline, rubyPaint)
+                            }
+                        }
+                        rubyPaint.textAlign = prevAlign
                     }
                 } else {
                     applyLineLook(line)
@@ -1649,7 +1680,7 @@ internal class NativePageView(context: Context) : View(context) {
             while (i < end) {
                 val cp = line.text.codePointAt(i)
                 val len = Character.charCount(cp)
-                if (!Character.isWhitespace(cp)) {
+                if (NativeTypeset.takesEmphasis(cp)) {
                     val cx = line.x + (line.charOffsets[i] + line.charOffsets[i + len]) * 0.5f
                     canvas.drawText(mark, cx, ey, rubyPaint)
                 }
@@ -1744,6 +1775,8 @@ internal class NativePageView(context: Context) : View(context) {
         val baseColor = resolveBookTextColor(line.colorArgb, line.muted, line.alpha)
         val baseMark = resolveEmphasisMark(line.emphasis, vertical = true)
         val centerOffsets = line.verticalCenterOffsets
+        val sidewaysAt = line.verticalSideways
+        val across = line.verticalAcross
 
         textPaint.textSize = line.fontSize
         textPaint.typeface = baseTf
@@ -1800,19 +1833,33 @@ internal class NativePageView(context: Context) : View(context) {
                 curColor = nextColor
             }
 
-            // Tate-chu-yoko (`text-combine-upright`): draw short run upright horizontally in one cell.
-            if (run != null && run.combine && run.start == i && run.end - run.start in 1..4) {
-                val top = line.y + line.charOffsets[run.start]
-                val bot = line.y + line.charOffsets[run.end]
-                val midY = if (centerOffsets != null) top + centerOffsets[run.start] else (top + bot) * 0.5f
-                val sub = text.substring(run.start, run.end)
+            // Tate-chu-yoko (the book's `text-combine-upright`, or the shared rule's short
+            // numbers and `!?`): draw the run upright and across in one cell.
+            val acrossEnd = when {
+                run != null && run.combine && run.start == i && run.end - run.start in 1..4 -> run.end
+                across != null -> {
+                    var e = -1
+                    var k = 0
+                    while (k + 1 < across.size) {
+                        if (across[k] == i) e = across[k + 1]
+                        k += 2
+                    }
+                    e
+                }
+                else -> -1
+            }
+            if (acrossEnd > i) {
+                val top = line.y + line.charOffsets[i]
+                val bot = line.y + line.charOffsets[acrossEnd]
+                val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
+                val sub = text.substring(i, acrossEnd)
                 val combinedSize = (effFontSize * (if (sub.length <= 2) 0.72f else 0.54f)).coerceAtLeast(8f)
                 textPaint.textSize = combinedSize
                 curSize = combinedSize
                 val cfm = textPaint.fontMetrics
                 val cCenter = -(cfm.ascent + cfm.descent) * 0.5f
                 canvas.drawText(sub, line.x, midY + cCenter, textPaint)
-                i = run.end
+                i = acrossEnd
                 continue
             }
 
@@ -1821,25 +1868,20 @@ internal class NativePageView(context: Context) : View(context) {
             val top = line.y + line.charOffsets[i]
             val bot = line.y + line.charOffsets[i + len]
             val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
-            val vertForm = verticalPresentationForm(cp, textPaint, curTf)
+            // The font's vertical form (shared with the composer, which squeezes the blank it
+            // leaves): brackets turned, 、。， where the font's region puts them.
+            val vertForm = EastAsianTypography.verticalForm(cp, textPaint)
             when {
                 vertForm != null -> {
                     canvas.drawText(vertForm, line.x, midY + centerOffset, textPaint)
                 }
-                shouldRotateVertical(cp) -> {
+                // Latin runs turn sideways; a lone letter stays upright (shared rule).
+                if (cp in 0x21..0x7E) sidewaysAt?.getOrNull(i) == true else shouldRotateVertical(cp) -> {
                     canvas.save()
                     canvas.translate(line.x, midY)
                     canvas.rotate(90f)
                     canvas.drawText(text, i, i + len, 0f, centerOffset, textPaint)
                     canvas.restore()
-                }
-                isCornerPunctuation(cp) -> {
-                    canvas.drawText(
-                        text, i, i + len,
-                        line.x + effFontSize * 0.28f,
-                        midY + centerOffset - effFontSize * 0.24f,
-                        textPaint,
-                    )
                 }
                 else -> {
                     canvas.drawText(text, i, i + len, line.x, midY + centerOffset, textPaint)
@@ -1859,13 +1901,15 @@ internal class NativePageView(context: Context) : View(context) {
                 rulePaint.strokeWidth = 1f * density
             }
             val mark = if (run == null) baseMark else resolveEmphasisMark(effEmphasis, vertical = true)
-            if (mark.isNotEmpty() && !Character.isWhitespace(cp)) {
+            if (mark.isNotEmpty() && NativeTypeset.takesEmphasis(cp)) {
                 rubyPaint.textSize = effFontSize * 0.38f
                 rubyPaint.typeface = rubyTf
                 rubyPaint.color = if (BuildConfig.EREADER_BUILD) textPaint.color else effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
                 val rfm = rubyPaint.fontMetrics
                 val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
-                canvas.drawText(mark, line.x + effFontSize * 0.66f, midY + rCenter, rubyPaint)
+                val empLeft = run?.emphasisLeft ?: line.emphasisLeft
+                val ex = if (empLeft) line.x - effFontSize * 0.66f else line.x + effFontSize * 0.66f
+                canvas.drawText(mark, ex, midY + rCenter, rubyPaint)
             }
             i += len
         }
@@ -2605,38 +2649,6 @@ internal class NativePageView(context: Context) : View(context) {
 
         private const val CONTINUOUS_BAND_HEIGHT_PX = 1024
         private const val CONTINUOUS_BAND_PAD_X_PX = 64
-        private val verticalGlyphCache = java.util.WeakHashMap<Typeface, HashMap<String, Boolean>>()
-
-        private fun verticalPresentationForm(cp: Int, paint: Paint, tf: Typeface?): String? {
-            val form = when (cp) {
-                '「'.code, '“'.code -> "﹁"
-                '」'.code, '”'.code -> "﹂"
-                '『'.code, '‘'.code -> "﹃"
-                '』'.code, '’'.code -> "﹄"
-                '《'.code -> "︽"
-                '》'.code -> "︾"
-                '〈'.code -> "︿"
-                '〉'.code -> "﹀"
-                '（'.code -> "︵"
-                '）'.code -> "︶"
-                '【'.code -> "︻"
-                '】'.code -> "︼"
-                '〔'.code -> "︹"
-                '〕'.code -> "︺"
-                '—'.code -> "︱"
-                '…'.code -> "︙"
-                '：'.code -> "︰"
-                else -> return null
-            }
-            val has = if (tf != null) {
-                val map = verticalGlyphCache.getOrPut(tf) { HashMap(24) }
-                map.getOrPut(form) { paint.hasGlyph(form) }
-            } else {
-                paint.hasGlyph(form)
-            }
-            return if (has) form else null
-        }
-
         private fun shouldRotateVertical(cp: Int): Boolean =
             cp in 0x21..0x7E || cp == '「'.code || cp == '」'.code || cp == '『'.code || cp == '』'.code ||
                 cp == '（'.code || cp == '）'.code || cp == '【'.code || cp == '】'.code ||
@@ -2646,9 +2658,6 @@ internal class NativePageView(context: Context) : View(context) {
                 cp == '〘'.code || cp == '〙'.code || cp == '—'.code || cp == '…'.code ||
                 cp == '‥'.code || cp == '─'.code || cp == '―'.code || cp == '⋯'.code ||
                 cp == '－'.code || cp == '～'.code || cp == '〜'.code || cp == '–'.code
-
-        private fun isCornerPunctuation(cp: Int): Boolean =
-            cp == '，'.code || cp == '。'.code || cp == '、'.code || cp == '：'.code || cp == '；'.code
     }
 }
 

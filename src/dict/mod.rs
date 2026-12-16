@@ -1,33 +1,17 @@
-//! Yomitan dictionaries for the reader's popup: importing their zips into
-//! hanstat's own files ([`format`], [`import`]), looking text up in them
-//! ([`store`], [`lookup`], on a worker thread: [`service`]), managing the
-//! list ([`manage`]) and updating them from their authors' sites
-//! ([`revision`], [`update`]). [`sc`] turns their structured-content
-//! glossaries into HTML for the popup. [`split`] finds words written apart
-//! (说了梦话 → 说梦话).
-//!
-//! The design follows hoshidicts (Manhhao; GPL, so no code of it is used):
-//! glossaries compressed once each with a trained zstd dictionary, hashed
-//! headword indexes in memory-mapped files.
+//! Yomitan dictionaries for the reader's popup. The engine (import, store,
+//! lookup, the list) is the `hanstat-dict` crate, shared with Android; this
+//! module adds the desktop's parts: the lookup worker ([`service`]), default
+//! downloads and imports as jobs ([`jobs`]) and updates from the authors'
+//! sites ([`update`]).
 
-mod bloom;
-pub mod format;
-pub mod forms;
-pub mod hangul;
-pub mod import;
+pub use hanstat_dict::{
+    format, forms, hangul, import, ko, lookup, manage, revision, sc, split, store, xxh64,
+};
 pub mod jobs;
-pub mod ko;
-pub mod lookup;
-pub mod manage;
-pub mod revision;
-pub mod sc;
 pub mod service;
-pub mod split;
-pub mod store;
 #[cfg(test)]
 mod tests;
 pub mod update;
-pub use hanstat_reading_core::xxh64;
 
 /// Where the dictionaries are kept: `dictionaries/` in the app folder.
 pub fn root() -> std::path::PathBuf {

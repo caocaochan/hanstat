@@ -81,10 +81,11 @@ pub fn method() -> &'static str {
 
 pub fn method_for(lang: Lang) -> &'static str {
     static KOREAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if lang.is_ko() {
-        KOREAN.get_or_init(|| format!("{}/ko/v1", STYLE_LLM.id))
-    } else {
-        method()
+    static JAPANESE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    match lang {
+        Lang::Ko => KOREAN.get_or_init(|| format!("{}/ko/v1", STYLE_LLM.id)),
+        Lang::Ja => JAPANESE.get_or_init(|| format!("{}/ja/v1", STYLE_LLM.id)),
+        Lang::Zh => method(),
     }
 }
 
@@ -119,10 +120,10 @@ fn script_prefix(s: &str, n: usize, letter: fn(char) -> bool) -> &str {
 /// text (the sections in reading order, after any short ones at the start:
 /// cover, contents, blurb). `None` if the body is shorter than [`MIN_HAN`].
 pub fn samples(book: &Book) -> Option<Vec<String>> {
-    let letter: fn(char) -> bool = if book.lang.is_ko() {
-        crate::korean::is_syllable
-    } else {
-        is_han
+    let letter: fn(char) -> bool = match book.lang {
+        Lang::Ko => crate::korean::is_syllable,
+        Lang::Ja => crate::japanese::is_counted_char,
+        Lang::Zh => is_han,
     };
     let count = |s: &str| s.chars().filter(|&c| letter(c)).count();
     let body: Vec<&Vec<String>> = book
@@ -219,6 +220,8 @@ impl Rating {
     pub fn label(&self) -> &'static str {
         if self.method == method_for(Lang::Ko) {
             "Korean prose"
+        } else if self.method == method_for(Lang::Ja) {
+            "Japanese prose"
         } else {
             label(self.score)
         }
@@ -261,9 +264,11 @@ impl Store {
 
     /// The book's rating, if made with the current [`method`].
     pub fn get(&self, id: &str) -> Option<&Rating> {
-        self.books
-            .get(id)
-            .filter(|r| r.method == method() || r.method == method_for(Lang::Ko))
+        self.books.get(id).filter(|r| {
+            r.method == method()
+                || r.method == method_for(Lang::Ko)
+                || r.method == method_for(Lang::Ja)
+        })
     }
 
     pub fn get_for(&self, id: &str, lang: Lang) -> Option<&Rating> {
@@ -406,17 +411,42 @@ const KOREAN_QUESTIONS: [&str; 5] = [
     "생략된 주체, 사건의 순서, 직접 드러나지 않은 내용을 추론하기가 얼마나 어려운가요?",
 ];
 
+const JAPANESE_SYSTEM: &str = "あなたは日本語を第二言語として読む成人のための文体難易度評価者です。読者は本文のすべての語彙・人名・専門用語を知っていると仮定してください。単語の難しさや漢字の読み自体は評価に入れず、文体そのものだけを1から9で評価し、アラビア数字1桁のみで答えてください。2、4、6、8は隣り合う段階の中間として積極的に使ってください。
+
+【基準と例文】（読者は語彙をすべて知っている前提）
+1：短い会話や単純な単文中心で、そのまま意味が取れる平易な文体。
+例：「もう帰るの？」「うん、明日も早いから。」「そっか、またね。」彼は笑ってかばんを持ち、駅へ向かって歩き出した。
+3：出来事や説明が時間順に素直に続く、読みやすい現代の地の文（軽小説や一般的なエッセイなど）。
+例：朝七時に起きて、急いで支度をした。駅に着くと、ちょうど電車がホームに入ってくるところだった。昨日の会議で言われたことを思い出し、少し気が重くなったが、まずは目の前の仕事を片づけることにした。
+5：標準的な現代小説の書き言葉。修飾節や心理描写がほどよく重なり、文脈からの補完も要する。
+例：長いあいだ空き家になっていた部屋を片づけていると、思った以上に時間が経っていたことに気づく。何気ない一言に心を乱される自分を、彼はいつもの無表情の奥に押し込めようとしていた。
+7：長い連体修飾や複文、敬語・硬い書き言葉、省略された主語や含蓄ある比喩が重なり、読み解きを要する文学的文体。
+例：かつて共に盃を交わした者たちのうち、いまなおこの都に留まり、変わらぬ面持ちで再会を果たせる者が幾人いようか。窓辺にひとり佇み、封を切らぬままの書状を見つめる視線は、遠い歳月の向こうへと沈んでいった。
+9：文語調・漢文訓読調・重層的な省略と古典的修辞が通篇にわたり、何段階もの解釈を要する極めて難解な文体。
+例：秋風すでに立ち、庭前の梧桐は音もなく散り敷く。翁は階前に佇み、良久しくして嘆じて曰く、「吾、少時より書を読み、世を済わんと志せども、今これを観れば一介の腐儒に過ぎず」と。左右みな黙然として対うる者なし。";
+
+const JAPANESE_QUESTIONS: [&str; 5] = [
+    "上の基準に照らして、この原文の全体的な文体難易度は何段階ですか？",
+    "統語・文構造のみ：一文の長さ、長い連体修飾、複文や挿入句の入れ子の深さを評価してください。1は短い単文中心、9は長い複文と多層的な修飾です。何段階ですか？",
+    "文体・待遇表現のみ：敬語、硬い書き言葉、漢語的・文語的な表現や文法形式の密度を評価してください。1はくだけた口語、9は文語・古典調です。何段階ですか？",
+    "修辞と描写のみ：比喩、情景描写、心理描写、会話の少なさや表現の含蓄の深さを評価してください。1は直截で会話中心、9は緻密で含蓄に富む描写です。何段階ですか？",
+    "省略と文脈推論のみ：主語・目的語の省略、視点や時間の飛躍、行間や言外の意味を補う難しさを評価してください。1は明示的で直線的、9は省略と飛躍が極めて多い文体です。何段階ですか？",
+];
+
 fn request(sample: &str, question: &str, lang: Lang) -> serde_json::Value {
-    let (system, prompt) = if lang.is_ko() {
-        (
+    let (system, prompt) = match lang {
+        Lang::Ko => (
             KOREAN_SYSTEM,
             format!("본문：\n{sample}\n\n{question} 숫자 한 자리만 출력하세요."),
-        )
-    } else {
-        (
+        ),
+        Lang::Ja => (
+            JAPANESE_SYSTEM,
+            format!("原文：\n{sample}\n\n{question}アラビア数字1桁のみを出力してください。"),
+        ),
+        Lang::Zh => (
             SYSTEM,
             format!("原文：\n{sample}\n\n{question}只输出一个数字。"),
-        )
+        ),
     };
     serde_json::json!({
         "messages": [
@@ -477,7 +507,7 @@ impl Server {
     }
 
     fn rate_for(&self, mut sample: &str, lang: Lang) -> Result<f32, String> {
-        if lang.is_ko() {
+        if !lang.is_zh() {
             // Reserve room for the rubric, chat template, and question.
             loop {
                 let count = self.token_count(sample)?;
@@ -491,10 +521,10 @@ impl Server {
                 sample = &sample[..end];
             }
         }
-        let questions = if lang.is_ko() {
-            &KOREAN_QUESTIONS
-        } else {
-            &QUESTIONS
+        let questions = match lang {
+            Lang::Ko => &KOREAN_QUESTIONS,
+            Lang::Ja => &JAPANESE_QUESTIONS,
+            Lang::Zh => &QUESTIONS,
         };
         let mut answers = Vec::with_capacity(questions.len());
         for (k, q) in questions.iter().enumerate() {
@@ -535,7 +565,7 @@ impl Server {
 }
 
 fn prepare_samples(book: &Book, log: &Log) -> Option<Vec<String>> {
-    if book.lang.is_ko() {
+    if !book.lang.is_zh() {
         return samples(book);
     }
     let body: Vec<_> = book
@@ -1103,5 +1133,48 @@ mod tests {
         let none = serde_json::json!({"choices": [{"logprobs": {"content": [{"top_logprobs": [
             {"token": "A", "logprob": 0.0}]}]}, "message": {"content": "A"}}]});
         assert!(expected_digit(&none).is_err());
+    }
+
+    #[test]
+    fn japanese_style_samples_method_and_prompt() {
+        assert!(method_for(Lang::Ja).ends_with("/ja/v1"));
+        assert_ne!(method_for(Lang::Ja), method_for(Lang::Zh));
+        assert_ne!(method_for(Lang::Ja), method_for(Lang::Ko));
+
+        // Japanese books count kana + kanji and never fold kanji to Simplified Chinese.
+        let mut b = book(vec!["彼女は図書館で古い書物を読んでいた。".repeat(250)]);
+        b.lang = Lang::Ja;
+        let ss = prepare_samples(&b, &Log::default()).unwrap();
+        assert_eq!(ss.len(), 4);
+        assert!(ss[0].contains("図書館"));
+        assert!(ss[0].contains("読んでいた"));
+
+        let req = request("彼女は静かに微笑んだ。", JAPANESE_QUESTIONS[0], Lang::Ja);
+        assert!(
+            req["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("文体難易度評価者")
+        );
+        assert!(
+            req["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("アラビア数字1桁のみ")
+        );
+
+        let mut store = Store::default();
+        store.insert(
+            "ja-1".into(),
+            Rating {
+                score: 5.4,
+                samples: vec![5.4],
+                method: method_for(Lang::Ja).to_owned(),
+                rated: 1,
+            },
+        );
+        assert_eq!(store.get("ja-1").unwrap().label(), "Japanese prose");
+        assert!(store.get_for("ja-1", Lang::Ja).is_some());
+        assert!(store.get_for("ja-1", Lang::Zh).is_none());
     }
 }

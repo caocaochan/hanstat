@@ -7,6 +7,13 @@ pub use hanstat_analysis::japanese::*;
 use crate::models;
 use std::sync::{Arc, Mutex};
 
+/// Paragraphs analysed and cached for reader highlights, generated furigana,
+/// popup hints, and page search, newest last.
+const TOKEN_CACHE_CAP: usize = 128;
+
+type CachedTokens = (u64, usize, Arc<Vec<Token>>);
+static TOKEN_CACHE: Mutex<Vec<CachedTokens>> = Mutex::new(Vec::new());
+
 /// The analyzer in use ([`shared`]).
 static SHARED: Mutex<Option<Arc<Analyzer>>> = Mutex::new(None);
 
@@ -26,12 +33,16 @@ pub fn shared(names: &[String]) -> Result<Arc<Analyzer>, String> {
         names,
     )?);
     *shared = Some(a.clone());
+    TOKEN_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     Ok(a)
 }
 
 /// The shared analyzer whatever its names, or one without names if the
 /// dictionary is already downloaded; `None` otherwise (never downloads).
-fn shared_any() -> Option<Arc<Analyzer>> {
+pub fn shared_any() -> Option<Arc<Analyzer>> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(a) = &*shared {
         return Some(a.clone());
@@ -44,56 +55,53 @@ fn shared_any() -> Option<Arc<Analyzer>> {
     Some(a)
 }
 
-/// Paragraphs analysed for [`hint_at`], newest last.
-const HINT_CACHE: usize = 32;
+/// Load the cached Sudachi dictionary into memory if already downloaded
+/// (never downloads). Safe to call on a background thread when opening a
+/// Japanese book so the first rendered page does not stall.
+pub fn prewarm() {
+    let _ = shared_any();
+}
+
+/// Tokenize `para` with the cached Sudachi analyzer (never downloads),
+/// sharing a 128-paragraph ring cache across hover hints, word highlights,
+/// and generated furigana.
+pub fn tokens_cached(para: &str) -> Option<Arc<Vec<Token>>> {
+    if para.is_empty() {
+        return Some(Arc::new(Vec::new()));
+    }
+    let key = crate::dict::xxh64::key(para);
+    let len = para.len();
+    {
+        let cache = TOKEN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, t)) = cache.iter().find(|(k, l, _)| *k == key && *l == len) {
+            return Some(t.clone());
+        }
+    }
+    let t = Arc::new(shared_any()?.tokens(para).ok()?);
+    let mut cache = TOKEN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.iter().any(|(k, l, _)| *k == key && *l == len) {
+        if cache.len() >= TOKEN_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push((key, len, t.clone()));
+    }
+    Some(t)
+}
 
 /// Sudachi's word at byte `at` of the paragraph `para`, for ranking the
 /// popup's entries ([`crate::dict::lookup::JaHint`]). `None` when the
 /// dictionary isn't downloaded or no word starts there. Analyses are kept
 /// for the last few paragraphs.
 pub fn hint_at(para: &str, at: usize) -> Option<crate::dict::lookup::JaHint> {
-    type Cached = (u64, Arc<Vec<Token>>);
-    static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
-    let key = crate::dict::xxh64::key(para);
-    let hit = {
-        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, t)| t.clone())
-    };
-    let tokens = match hit {
-        Some(t) => t,
-        None => {
-            let t = Arc::new(shared_any()?.tokens(para).ok()?);
-            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.len() >= HINT_CACHE {
-                cache.remove(0);
-            }
-            cache.push((key, t.clone()));
-            t
-        }
-    };
-    let units = mode_b_units(&tokens);
-    let (bytes, u, inner) = word_at(&units, at)?;
-    let len = para.get(bytes.clone())?.chars().count();
-    let mut forms = vec![u.dictionary_form.clone()];
-    if !u.normalized_form.is_empty() && u.normalized_form != u.dictionary_form {
-        forms.push(u.normalized_form.clone());
-    }
-    let plain = bytes.len() == u.bytes.len();
-    let reading = if plain && u.surface == u.dictionary_form {
-        hanstat_reading_core::ja::to_hiragana(&u.reading)
-    } else {
-        String::new()
-    };
+    let tokens = tokens_cached(para)?;
+    let h = word_hint_at(para, &tokens, at)?;
     Some(crate::dict::lookup::JaHint {
-        len,
-        forms,
-        reading,
-        inner,
-        key: u.key().to_owned(),
-        plain,
+        len: h.len,
+        forms: h.forms,
+        reading: h.reading,
+        inner: h.inner,
+        key: h.key,
+        plain: h.plain,
     })
 }
 

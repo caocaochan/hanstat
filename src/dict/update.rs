@@ -5,28 +5,19 @@
 //! Requests go only to the URLs the dictionaries carry, with the app's
 //! user agent and nothing about the user. https only, except in tests.
 
-use super::import::valid_url;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub use hanstat_dict::revision::RemoteIndex as Remote;
+
 const USER_AGENT: &str = concat!("hanstat/", env!("CARGO_PKG_VERSION"));
-/// Index files are a few hundred bytes; anything this big is not one.
-const MAX_INDEX: u64 = 1 << 20;
-/// No dictionary zip is this large (the largest known is 295 MB).
-const MAX_ZIP: u64 = 8 << 30;
+const MAX_INDEX: u64 = hanstat_dict::revision::MAX_INDEX_BYTES;
+const MAX_ZIP: u64 = hanstat_dict::revision::MAX_ZIP_BYTES;
 /// Checks at once.
 const PARALLEL: usize = 8;
-
-/// What a dictionary's `indexUrl` announces.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Remote {
-    pub revision: String,
-    /// The zip to download; the dictionary's own `downloadUrl` if absent.
-    pub download_url: Option<String>,
-}
 
 pub fn agent(https_only: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
@@ -39,29 +30,9 @@ pub fn agent(https_only: bool) -> ureq::Agent {
         .into()
 }
 
-/// Read a remote index: it must be JSON with a string `revision`; a
-/// `downloadUrl`, if any, must be an http(s) URL (https with `https_only`).
+/// Read a remote index: delegates to `hanstat_dict::revision::parse_remote_index`.
 pub fn parse_remote(text: &str, https_only: bool) -> Result<Remote, String> {
-    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("not a dictionary index ({e})"))?;
-    let revision = match v.get("revision") {
-        Some(serde_json::Value::String(r)) if !r.trim().is_empty() => r.trim().to_owned(),
-        Some(serde_json::Value::Number(n)) => n.to_string(),
-        _ => return Err("the index has no revision".into()),
-    };
-    let download_url = match v.get("downloadUrl") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(u))
-            if valid_url(u) && (!https_only || u.starts_with("https://")) =>
-        {
-            Some(u.clone())
-        }
-        Some(_) => return Err("the index's downloadUrl is not a web address".into()),
-    };
-    Ok(Remote {
-        revision,
-        download_url,
-    })
+    hanstat_dict::revision::parse_remote_index(text, https_only)
 }
 
 pub fn check(agent: &ureq::Agent, index_url: &str, https_only: bool) -> Result<Remote, String> {
@@ -278,7 +249,7 @@ pub(crate) mod tests {
         // https only refuses plain http.
         assert!(check(&agent(true), &format!("{}/index.json", srv.base), true).is_err());
 
-        let dir = crate::dict::import::tests::temp_dir("download");
+        let dir = hanstat_dict::testing::temp_dir("download");
         let dest = dir.join("d.zip");
         let no = AtomicBool::new(false);
         let seen = Mutex::new(0u64);

@@ -14,7 +14,7 @@ import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.BookWord
 import io.github.caocaochan.hanstat.readerbridge.ChineseCutter
-import io.github.caocaochan.hanstat.readerbridge.CollectionReport
+import io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
@@ -35,7 +35,6 @@ import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.wordCountsLine
 import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
 import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
-import io.github.caocaochan.hanstat.readerbridge.computeCollectionReport
 import io.github.caocaochan.hanstat.readerbridge.computeReadingPathV2
 import io.github.caocaochan.hanstat.readerbridge.epubDuchineseKey
 import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
@@ -70,6 +69,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
     val ltpStore = LtpModelStore(application)
     val kiwiStore = KiwiModelStore(application)
+    val sudachiStore = SudachiModelStore(application)
     private val einkStore = EInkSettingsStore(application)
     internal val tombstonesStore = SyncTombstonesStore(application)
     var einkSettings by mutableStateOf(einkStore.load())
@@ -145,6 +145,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var measuredCpmKo by mutableStateOf<Int?>(null)
         private set
     var customColumns by mutableStateOf(CustomColumnsState())
+    var lastDeletedColumn by mutableStateOf<DeletedColumnSnapshot?>(null)
         private set
     var shelfSummaries by mutableStateOf<Map<String, ShelfBookSummary>>(emptyMap())
         private set
@@ -155,6 +156,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var ltpState by mutableStateOf<LtpModelState>(LtpModelState.Missing)
         private set
     var kiwiState by mutableStateOf<LtpModelState>(LtpModelState.Missing)
+        private set
+    var sudachiState by mutableStateOf<LtpModelState>(LtpModelState.Missing)
         private set
     var readAloudConfig by mutableStateOf(audioStore.loadConfig())
         private set
@@ -217,11 +220,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    internal fun shouldApplyScalarSetting(key: String, incomingTs: Long, fallbackTs: Long = 0L): Boolean {
-        val local = syncSettingsTs.getLong(key, 0L)
-        val eff = if (incomingTs > 0L) incomingTs else fallbackTs
-        return if (local == 0L) true else eff > local
-    }
+    internal fun shouldApplyScalarSetting(key: String, incomingTs: Long, fallbackTs: Long = 0L): Boolean =
+        io.github.caocaochan.hanstat.readerbridge.syncShouldApplyScalarSetting(
+            syncSettingsTs.getLong(key, 0L).coerceAtLeast(0L).toULong(),
+            incomingTs.coerceAtLeast(0L).toULong(),
+            fallbackTs.coerceAtLeast(0L).toULong(),
+        )
 
     private fun adoptSyncSettingTs(key: String, ts: Long) {
         if (ts <= 0L) return
@@ -265,6 +269,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (kiwiStore.isDownloaded()) {
                 kiwiState = LtpModelState.Loading
                 viewModelScope.launch { loadKiwiModel() }
+            }
+            if (sudachiStore.isDownloaded()) {
+                sudachiState = LtpModelState.Loading
+                viewModelScope.launch { loadSudachiModel() }
             }
         }
         runLibraryTask(null) {
@@ -337,6 +345,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.todayStats = loaded.today
             this.allTimeTotals = loaded.allTime
             this.dictionaries = loaded.dicts
+            popupSettings.freqSortDictId?.let { id ->
+                val title = loaded.dicts.firstOrNull { it.id == id }?.title
+                if (title != null) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching { dictStore.setFreqSort(title) }
+                    }
+                }
+            }
             this.vocabulary = loaded.vocab
             this.anki = loaded.anki
             this.shelfPrefs = loaded.prefs
@@ -445,11 +461,23 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    /**
+     * Rebuild the matcher after a segmenter or Kiwi change: the words of
+     * Anki's notes are cut by them (desktop `anki::Collection::knowledge`).
+     */
+    private suspend fun refreshAnkiWords() {
+        val curVocab = vocabulary
+        val curSnap = anki.snapshot
+        withContext(Dispatchers.Default) { rebuildMatcher(curVocab, curSnap) }
+        vocabVersion++
+    }
+
     fun updatePreferJieba(prefer: Boolean) {
         if (preferJieba == prefer) return
         preferJieba = prefer
         libraryMetaStore.savePreferJieba(prefer)
         setPreferJieba(prefer)
+        viewModelScope.launch { refreshAnkiWords() }
         synchronized(vocabLock) {
             analysisCacheKey = null
             analysisCacheSession = null
@@ -675,7 +703,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun deleteCustomColumn(columnId: String) {
         viewModelScope.launch {
-            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.deleteColumn(columnId) }
+            val (next, snap) = withContext(Dispatchers.IO) { libraryMetaStore.deleteColumnWithSnapshot(columnId) }
+            customColumns = next
+            if (snap != null) lastDeletedColumn = snap
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
+        }
+    }
+
+    fun undoDeleteCustomColumn() {
+        val snap = lastDeletedColumn ?: return
+        lastDeletedColumn = null
+        viewModelScope.launch {
+            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.restoreColumn(snap) }
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
         }
@@ -924,22 +964,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    suspend fun computeCollection(korean: Boolean): CollectionReport {
-        val matcher = matcherInstance ?: return CollectionReport(0u, 0uL, 0u, 0uL, 0u, 0uL, 0u, 0u, 0f, emptyList())
+    /**
+     * Desktop Library Stats › Vocabulary for one language's shelf (the shared
+     * `hanstat_reading_core::libstats`): analyses any book not analysed yet first.
+     */
+    suspend fun computeCollection(korean: Boolean): LibraryStatsReport? {
+        val matcher = matcherInstance ?: return null
         val targets = books.filter { (it.language == BookLanguage.Korean) == korean }
         ensureProfilesAnalyzed(targets)
-        val paths = targets.map { profileFileFor(it).path }
+        val paths = targets.map { profileFileFor(it, matcher).path }
         return withContext(Dispatchers.Default) {
-            computeCollectionReport(paths, matcher, 120u)
-        }
-    }
-
-    /** Desktop Library Stats › Vocabulary for one language's shelf (coverage, spread, widespread words). */
-    suspend fun computeLibraryStats(korean: Boolean): io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport? {
-        val matcher = matcherInstance ?: return null
-        val paths = books.filter { (it.language == BookLanguage.Korean) == korean }.map { profileFileFor(it, matcher).path }
-        return withContext(Dispatchers.Default) {
-            io.github.caocaochan.hanstat.readerbridge.libraryStats(paths, matcher, korean, 100u)
+            io.github.caocaochan.hanstat.readerbridge.libraryStats(paths, matcher, korean, 120u)
         }
     }
 
@@ -954,33 +989,50 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val place = places[book.id]
             ReadingPathBookInput(
                 bookId = book.id,
+                title = book.title,
                 profilePath = profileFileFor(book).path,
                 series = book.series,
                 seriesIndexTenths = book.seriesIndexTenths,
                 progressPercent = (place?.progress ?: 0).coerceIn(0, 99).toUByte(),
                 openedAt = place?.openedAt ?: 0L,
+                styleOffset = 0.0,
             )
         }
     }
+
+    private fun readProfilePathsFor(korean: Boolean): List<String> = books
+        .filter { (it.language == BookLanguage.Korean) == korean && it.read }
+        .map { profileFileFor(it).path }
+        .filter { File(it).isFile }
 
     private fun ReadingPathPlanPrefs.toNativeOptions(korean: Boolean): ReadingPathOptions = ReadingPathOptions(
         studyBeforeBook = studyBeforeBook,
         targetPercent = targetPercent.coerceIn(50f, 100f),
         fixedWords = if (useFixedWords) fixedWordsCount.coerceIn(10, 5000).toUInt() else null,
         optimizeTotal = optimizeTotal,
-        lookahead = lookahead.coerceIn(0f, 1f),
+        lookahead = lookahead.coerceIn(0f, 5f),
         incidentalLearning = incidentalLearning,
         keepSeries = keepSeries,
         minCount = minMeetings.coerceIn(1, 50).toUInt(),
         readPercent = retentionPercent.coerceIn(10, 100).toUByte(),
         manualOrder = manualOrder(korean),
+        readProfilePaths = readProfilePathsFor(korean),
     )
 
     suspend fun computeReadingPathFor(
         korean: Boolean,
         plan: ReadingPathPlanPrefs,
     ): ReadingPathResult {
-        val matcher = matcherInstance ?: return ReadingPathResult(emptyList(), 0u, 0u, 100f)
+        val matcher = matcherInstance ?: return ReadingPathResult(
+            steps = emptyList(),
+            totalWordsToStudy = 0u,
+            peakWordsToStudy = 0u,
+            totalWordsTaught = 0u,
+            totalLookups = 0uL,
+            minStepCoverage = 100f,
+            pathVocabKnown = 0u,
+            pathVocabTotal = 0u,
+        )
         val excluded = plan.excluded(korean)
         val targets = books.filter { (it.language == BookLanguage.Korean) == korean && !it.read && it.id !in excluded }
         ensureProfilesAnalyzed(targets)
@@ -1406,8 +1458,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val existing = books.firstOrNull { it.id == info.bookId }
             val result = audioStore.importPackage(tempFile, existing?.document)
             var importedBook = existing
-            if (importedBook == null && result.extractedBookPath != null) {
-                val extractedFile = File(result.extractedBookPath)
+            val extractedBookPath = result.extractedBookPath
+            if (importedBook == null && extractedBookPath != null) {
+                val extractedFile = File(extractedBookPath)
                 importedBook = storage.addFile(extractedFile, result.filename, result.bookId).also {
                     tombstonesStore.recordBookAddedManual(it.id)
                 }
@@ -1418,8 +1471,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     if (books.none { it.id == finalBook.id }) books = books + finalBook
                 }
                 viewModelScope.launch { ensureBookProfile(finalBook) }
-            } else if (result.extractedBookPath != null) {
-                File(result.extractedBookPath).parentFile?.deleteRecursively()
+            } else if (extractedBookPath != null) {
+                File(extractedBookPath).parentFile?.deleteRecursively()
             }
             withContext(Dispatchers.Main) { audioVersion++ }
             val title = importedBook?.title ?: result.filename
@@ -1580,8 +1633,20 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val matcher = matcherInstance ?: return emptyList()
         val book = bookId?.let { id -> books.firstOrNull { it.id == id } }
         return withContext(Dispatchers.Default) {
-            val cutter = if (!korean && book != null) chineseCutterFor(book, matcher) else null
-            cutter?.highlight(matcher, text, modeCode) ?: matcher.highlightChapter(text, korean, modeCode)
+            if (book?.language == BookLanguage.Japanese) {
+                val jlptKnown = io.github.caocaochan.hanstat.readerbridge.japaneseJlptWords(
+                    vocabulary.jlptLevels.sorted().map(Int::toByte).toByteArray(),
+                )
+                io.github.caocaochan.hanstat.readerbridge.japaneseHighlightChapterUtf16(
+                    text,
+                    jlptKnown,
+                    emptyList(),
+                    modeCode,
+                )
+            } else {
+                val cutter = if (!korean && book != null) chineseCutterFor(book, matcher) else null
+                cutter?.highlight(matcher, text, modeCode) ?: matcher.highlightChapter(text, korean, modeCode)
+            }
         }
     }
 
@@ -1622,6 +1687,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             onFailure = { LtpModelState.Failed(it.localizedMessage ?: "Could not load the LTP model.") },
         )
         if (result.isSuccess) {
+            // Anki's sentences are cut by the book segmenter too.
+            refreshAnkiWords()
             // Counts change with the segmenter: analyse the shelf again with LTP.
             synchronized(vocabLock) {
                 analysisCacheKey = null
@@ -1646,6 +1713,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             onFailure = { LtpModelState.Failed(it.localizedMessage ?: "Could not load the Kiwi model.") },
         )
         if (result.isSuccess) {
+            // Anki's Korean notes are cut into dictionary forms by Kiwi too.
+            refreshAnkiWords()
             // Korean counts change with Kiwi: analyse the shelf again.
             synchronized(vocabLock) {
                 analysisCacheKey = null
@@ -1728,6 +1797,54 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    private suspend fun loadSudachiModel() {
+        val result = withContext(Dispatchers.IO) { runCatching { sudachiStore.load() } }
+        sudachiState = result.fold(
+            onSuccess = { LtpModelState.Ready },
+            onFailure = { LtpModelState.Failed(it.localizedMessage ?: "Could not load SudachiDict.") },
+        )
+        if (result.isSuccess) {
+            synchronized(vocabLock) {
+                analysisCacheKey = null
+                analysisCacheSession = null
+            }
+            if (books.isNotEmpty()) ensureProfilesAnalyzed(books)
+        }
+    }
+
+    /** Download SudachiDict core (77 MB, checksum-verified), unpack, and memory-map it. */
+    fun downloadSudachiModel() {
+        if (sudachiState is LtpModelState.Downloading || sudachiState is LtpModelState.Loading) return
+        viewModelScope.launch {
+            sudachiState = LtpModelState.Downloading(0f)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    sudachiStore.download { fraction ->
+                        viewModelScope.launch(Dispatchers.Main) {
+                            if (sudachiState is LtpModelState.Downloading) sudachiState = LtpModelState.Downloading(fraction)
+                        }
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    sudachiState = LtpModelState.Loading
+                    loadSudachiModel()
+                },
+                onFailure = { sudachiState = LtpModelState.Failed(it.localizedMessage ?: "The download failed.") },
+            )
+        }
+    }
+
+    /** Delete the downloaded SudachiDict file from disk. */
+    fun removeSudachiModel() {
+        if (sudachiState is LtpModelState.Downloading || sudachiState is LtpModelState.Loading) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { sudachiStore.remove() }
+            sudachiState = LtpModelState.Missing
+        }
+    }
+
     /** Compute disk usage for each storage category off the main thread. */
     suspend fun computeStorageUsage(): StorageUsageSnapshot = withContext(Dispatchers.IO) {
         fun dirBytes(dir: File): Long = if (dir.isDirectory) {
@@ -1741,6 +1858,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val fontsBytes = dirBytes(File(appContext.filesDir, "fonts"))
         val ltpBytes = ltpStore.diskSizeBytes()
         val kiwiBytes = kiwiStore.diskSizeBytes()
+        val sudachiBytes = sudachiStore.diskSizeBytes()
         StorageUsageSnapshot(
             booksBytes = booksBytes,
             booksCount = books.size,
@@ -1751,6 +1869,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             fontsBytes = fontsBytes,
             ltpBytes = ltpBytes,
             kiwiBytes = kiwiBytes,
+            sudachiBytes = sudachiBytes,
         )
     }
 
@@ -2037,11 +2156,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     val popupShowLookups: Boolean get() = popupSettings.showLookups
 
     fun updatePopupSettings(transform: (PopupSettings) -> PopupSettings) {
-        val next = transform(popupSettings)
-        if (next == popupSettings) return
-        val infoChanged = next.showCounts != popupSettings.showCounts || next.showLookups != popupSettings.showLookups
+        val prev = popupSettings
+        val next = transform(prev)
+        if (next == prev) return
+        val infoChanged = next.showCounts != prev.showCounts || next.showLookups != prev.showLookups
+        val freqSortChanged = next.freqSortDictId != prev.freqSortDictId
         popupSettings = next
         popupStore.save(next)
+        if (freqSortChanged) {
+            val title = next.freqSortDictId?.let { id ->
+                dictionaries.firstOrNull { it.id == id }?.title
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { dictStore.setFreqSort(title) }
+            }
+        }
         if (infoChanged) lookupsVersion++
     }
 
@@ -2325,12 +2454,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    suspend fun hasAnkiDuplicate(word: String, korean: Boolean = false): Boolean = withContext(Dispatchers.IO) {
-        val dest = anki.resolveCardDestination(korean)
+    suspend fun hasAnkiDuplicate(
+        word: String,
+        korean: Boolean = false,
+        language: BookLanguage = if (korean) BookLanguage.Korean else BookLanguage.Simplified,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val dest = anki.resolveCardDestination(language)
         if (dest != null) {
             ankiStore.hasDuplicateForProfile(word, dest.profile, anki.config.wordFieldIndex)
         } else {
-            ankiStore.hasDuplicate(word, anki.config, korean)
+            ankiStore.hasDuplicate(word, anki.config, language)
         }
     }
 
@@ -2361,9 +2494,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 },
             )
         }
-        val dest = state.resolveCardDestination(korean)
+        val effectiveLanguage = cardContext?.language ?: language
+        val dest = state.resolveCardDestination(effectiveLanguage)
             ?: return AnkiAddResult.Failed(
-                "Set up your ${if (korean) "Korean" else "Chinese"} deck and note type in Vocabulary → Anki → New cards first.",
+                "Set up your ${when (effectiveLanguage) {
+                    BookLanguage.Korean -> "Korean"
+                    BookLanguage.Japanese -> "Japanese"
+                    else -> "Chinese"
+                }} deck and note type in Vocabulary → Anki → New cards first.",
             )
         val finalFields = withContext(Dispatchers.IO) {
             attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, language)
@@ -2401,9 +2539,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 },
             )
         }
-        val dest = state.resolveCardDestination(cardContext.korean)
+        val dest = state.resolveCardDestination(language)
             ?: return AnkiAddResult.Failed(
-                "Set up your ${if (cardContext.korean) "Korean" else "Chinese"} deck and note type in Vocabulary → Anki → New cards first.",
+                "Set up your ${when (language) {
+                    BookLanguage.Korean -> "Korean"
+                    BookLanguage.Japanese -> "Japanese"
+                    else -> "Chinese"
+                }} deck and note type in Vocabulary → Anki → New cards first.",
             )
         val fields = buildAnkiFields(dest.profile, dest.model, cardContext)
         return addAnkiNoteFields(cardContext.korean, fields, cardContext.word, cardContext, language)
@@ -2897,10 +3039,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun cachedLookup(text: String): List<DictionaryLookupGroup>? = dictStore.cachedLookup(text)
+    /** A lookup cached for [language]'s books, or null. */
+    fun cachedLookup(text: String, language: BookLanguage): List<DictionaryLookupGroup>? =
+        if (dictStore.bookLanguageIs(language.dictCode)) dictStore.cachedLookup(text) else null
 
-    suspend fun lookupWord(text: String): List<DictionaryLookupGroup> =
+    suspend fun lookupWord(text: String, language: BookLanguage): List<DictionaryLookupGroup> =
         withContext(Dispatchers.IO) {
+            dictStore.setBookLanguage(language.dictCode)
             dictStore.lookup(text, matcherInstance)
         }
 
@@ -3088,6 +3233,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun loadDailyTotals(korean: Boolean, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
         withContext(Dispatchers.IO) { stats.dailyTotals(korean, startEpoch, endEpoch) }
+
+    suspend fun loadDailyTotalsForLang(langCode: String, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
+        withContext(Dispatchers.IO) { stats.dailyTotalsForLang(langCode, startEpoch, endEpoch) }
 
     fun readBooksWithLengths(): List<ReadBookRecord> = vocabulary.readBooks.map { b ->
         if (b.han > 0) b else b.copy(han = shelfSummaries[b.bookId]?.totalCharacters?.toLong() ?: 0L)
@@ -3695,8 +3843,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (!BuildConfig.EREADER_BUILD && choice.theme && incoming.theme != null) {
             val th = incoming.theme
             val builtIn = ReaderTheme.byId(th.id)
+            val builtInColors = builtIn?.colors
             val (theme, paper, ink, desktopId) = when {
-                builtIn != null -> Quad(builtIn, builtIn.colors!!.page.toHex(), builtIn.colors.ink.toHex(), builtIn.id)
+                builtIn != null && builtInColors != null -> Quad(builtIn, builtInColors.page.toHex(), builtInColors.ink.toHex(), builtIn.id)
                 th.id == "follow-app" -> Quad(ReaderTheme.FollowApp, th.paper, th.ink, null)
                 else -> Quad(ReaderTheme.Custom, normalizeHex(th.paper, "#f6eee3"), normalizeHex(th.ink, "#302723"), th.id)
             }
@@ -3713,7 +3862,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         if ((choice.dictOrder || choice.dictEnabled) && incoming.dictionaries != null) {
             val updated = dictStore.applySyncedConfig(
-                orderedTitles = incoming.dictionaries.orderedTitles,
+                orderedTitles = if (choice.dictOrder) incoming.dictionaries.orderedTitles else emptyList(),
                 enabledTitles = if (choice.dictEnabled) incoming.dictionaries.enabledTitles else null,
             )
             withContext(Dispatchers.Main) {
@@ -4275,8 +4424,9 @@ internal data class StorageUsageSnapshot(
     val fontsBytes: Long = 0L,
     val ltpBytes: Long = 0L,
     val kiwiBytes: Long = 0L,
+    val sudachiBytes: Long = 0L,
 ) {
-    val modelsBytes: Long get() = ltpBytes + kiwiBytes
+    val modelsBytes: Long get() = ltpBytes + kiwiBytes + sudachiBytes
     val totalBytes: Long get() = booksBytes + dictsBytes + analysisCacheBytes + audioCacheBytes + fontsBytes + modelsBytes
 }
 

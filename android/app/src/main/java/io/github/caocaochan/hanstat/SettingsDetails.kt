@@ -142,6 +142,11 @@ internal fun SettingsDetail(
     onDownloadKiwi: () -> Unit,
     onRemoveLtp: () -> Unit = {},
     onRemoveKiwi: () -> Unit = {},
+    sudachiState: LtpModelState = LtpModelState.Missing,
+    sudachiSizeBytes: Long = 0L,
+    sudachiUnpackedBytes: Long = 0L,
+    onDownloadSudachi: () -> Unit = {},
+    onRemoveSudachi: () -> Unit = {},
     skipHapax: Boolean = false,
     onSkipHapax: (Boolean) -> Unit = {},
     preferJieba: Boolean = false,
@@ -246,13 +251,18 @@ internal fun SettingsDetail(
                 kiwiUnpackedBytes = kiwiUnpackedBytes,
                 onDownloadKiwi = onDownloadKiwi,
                 onRemoveKiwi = onRemoveKiwi,
+                sudachiState = sudachiState,
+                sudachiSizeBytes = sudachiSizeBytes,
+                sudachiUnpackedBytes = sudachiUnpackedBytes,
+                onDownloadSudachi = onDownloadSudachi,
+                onRemoveSudachi = onRemoveSudachi,
                 loadStorageUsage = loadStorageUsage,
                 onClearAnalysisCache = onClearAnalysisCache,
                 onClearAudioCache = onClearAudioCache,
             )
             SettingsGroup.Shortcuts -> ReaderShortcutSettings(shortcuts, onShortcuts)
             SettingsGroup.HowAnalysisWorks -> HowAnalysisWorksScreen()
-            SettingsGroup.SystemInfo -> SystemInfoScreen(ltpState = ltpState, kiwiState = kiwiState)
+            SettingsGroup.SystemInfo -> SystemInfoScreen(ltpState = ltpState, kiwiState = kiwiState, sudachiState = sudachiState)
         }
     }
     EInkFullRefreshOverlay(testRefresh.flashNonce)
@@ -1374,6 +1384,11 @@ private fun StorageAndModelsSettings(
     kiwiUnpackedBytes: Long,
     onDownloadKiwi: () -> Unit,
     onRemoveKiwi: () -> Unit,
+    sudachiState: LtpModelState = LtpModelState.Missing,
+    sudachiSizeBytes: Long = 0L,
+    sudachiUnpackedBytes: Long = 0L,
+    onDownloadSudachi: () -> Unit = {},
+    onRemoveSudachi: () -> Unit = {},
     loadStorageUsage: suspend () -> StorageUsageSnapshot,
     onClearAnalysisCache: suspend () -> Int,
     onClearAudioCache: suspend () -> Int,
@@ -1385,7 +1400,7 @@ private fun StorageAndModelsSettings(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var confirmAction by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(refreshKey, ltpState, kiwiState) {
+    LaunchedEffect(refreshKey, ltpState, kiwiState, sudachiState) {
         usage = loadStorageUsage()
     }
 
@@ -1426,6 +1441,17 @@ private fun StorageAndModelsSettings(
             onRemove = { confirmAction = "remove_kiwi" },
         )
 
+        // Japanese dictionary (Sudachi)
+        StorageModelCard(
+            title = "Japanese dictionary (Sudachi)",
+            description = "Analyses Japanese morphology, lemmas, readings, and generated furigana so coverage, highlights, and popup lookups match desktop 夜读. Download if you read Japanese books.",
+            state = sudachiState,
+            diskBytes = usage?.sudachiBytes ?: 0L,
+            downloadLabel = "Download (${formatStorageBytes(sudachiSizeBytes)} → ${formatStorageBytes(sudachiUnpackedBytes)})",
+            onDownload = onDownloadSudachi,
+            onRemove = { confirmAction = "remove_sudachi" },
+        )
+
         Text(
             "Heavy local AI models (translation, writing-style rating, Qwen3-TTS) remain desktop-only; sync analysis and export .hbook audiobooks from desktop.",
             color = p.muted,
@@ -1453,7 +1479,7 @@ private fun StorageAndModelsSettings(
             )
             StorageRow(
                 "Downloaded models",
-                "LTP and Kiwi",
+                "LTP, Kiwi, and Sudachi",
                 formatStorageBytes(snap.modelsBytes),
             )
             StorageRow(
@@ -1517,6 +1543,20 @@ private fun StorageAndModelsSettings(
                     confirmAction = null
                     onRemoveKiwi()
                     statusMessage = "Removed Kiwi model."
+                    refreshKey++
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
+        )
+        "remove_sudachi" -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            title = { Text("Remove Sudachi dictionary?") },
+            text = { Text("Frees ${formatStorageBytes(usage?.sudachiBytes ?: sudachiUnpackedBytes)}. Japanese morphological analysis, furigana generation, and lemma highlights will stay off until you download it again.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmAction = null
+                    onRemoveSudachi()
+                    statusMessage = "Removed Sudachi dictionary."
                     refreshKey++
                 }) { Text("Remove") }
             },
@@ -1871,6 +1911,7 @@ private fun HowAnalysisWorksScreen() {
 private fun SystemInfoScreen(
     ltpState: LtpModelState,
     kiwiState: LtpModelState,
+    sudachiState: LtpModelState = LtpModelState.Missing,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -1885,6 +1926,13 @@ private fun SystemInfoScreen(
         LtpModelState.Loading -> "Kiwi (loading)"
         is LtpModelState.Failed -> "Kiwi (failed)"
         LtpModelState.Missing -> "Eojeol fallback (Kiwi not downloaded)"
+    }
+    val jaSeg = when (sudachiState) {
+        LtpModelState.Ready -> "Sudachi (loaded)"
+        is LtpModelState.Downloading -> "Sudachi (downloading)"
+        LtpModelState.Loading -> "Sudachi (loading)"
+        is LtpModelState.Failed -> "Sudachi (failed)"
+        LtpModelState.Missing -> "Not downloaded"
     }
 
     SectionHeading("System info")
@@ -1906,6 +1954,7 @@ private fun SystemInfoScreen(
             "ABIs" to android.os.Build.SUPPORTED_ABIS.joinToString(", "),
             "Chinese segmenter" to zhSeg,
             "Korean analyser" to koSeg,
+            "Japanese analyser" to jaSeg,
         )
         rows.forEach { (k, v) ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

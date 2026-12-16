@@ -156,6 +156,106 @@ pub fn fold_t2s(s: &str) -> String {
     s.chars().map(|c| *t.t2s.get(&c).unwrap_or(&c)).collect()
 }
 
+/// Direction for whole-book script conversion (`简 ↔ 繁`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptDirection {
+    /// Simplified → Traditional (Taiwan).
+    S2tw,
+    /// Traditional → Simplified.
+    Tw2s,
+}
+
+impl ScriptDirection {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::S2tw => "s2tw",
+            Self::Tw2s => "tw2s",
+        }
+    }
+
+    pub fn target_label(self) -> &'static str {
+        match self {
+            Self::S2tw => "繁",
+            Self::Tw2s => "简",
+        }
+    }
+
+    pub fn target_name(self) -> &'static str {
+        match self {
+            Self::S2tw => "Traditional characters (繁體字)",
+            Self::Tw2s => "Simplified characters (简体字)",
+        }
+    }
+}
+
+/// Detect the conversion direction (`S2tw` or `Tw2s`) by sampling Simplified-only
+/// vs Traditional-only characters across the first 200,000 bytes (requiring >= 20
+/// distinctive characters).
+pub fn detect_direction<'a>(texts: impl Iterator<Item = &'a str>) -> Option<ScriptDirection> {
+    let tables = &*TABLES;
+    let (mut trad, mut simp, mut seen) = (0u64, 0u64, 0usize);
+    for text in texts {
+        for c in text.chars() {
+            trad += u64::from(tables.trad_only.contains(&c));
+            simp += u64::from(tables.simp_only.contains(&c));
+        }
+        seen += text.len();
+        if seen > 200_000 {
+            break;
+        }
+    }
+    if trad + simp < 20 {
+        None
+    } else if trad > simp {
+        Some(ScriptDirection::Tw2s)
+    } else {
+        Some(ScriptDirection::S2tw)
+    }
+}
+
+/// Sanitize a book id into a filesystem-safe cache key (`<= 80` ASCII `[A-Za-z0-9_-]`).
+pub fn sanitize_cache_key(book_id: &str) -> String {
+    book_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect()
+}
+
+/// Validate a cache key already provided by caller (`1..=128` ASCII `[A-Za-z0-9_-]`).
+pub fn is_safe_cache_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Canonical on-disk zstd cache file name for a converted book.
+pub fn cache_filename(key: &str, dir: ScriptDirection, official: bool, version: u64) -> String {
+    let forms = if official { "official" } else { "common" };
+    format!("{key}-{}-{forms}-{version:016x}.json.zst", dir.name())
+}
+
+/// Remove stale cache files for `key` inside `dir` other than `keep`.
+pub fn prune_stale_cache(dir: &std::path::Path, key: &str, keep: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!("{key}-");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path() != keep {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

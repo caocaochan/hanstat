@@ -92,7 +92,7 @@ pub(super) fn generate(
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if cfg.source == TtsSource::Local {
         let downloaded = hanstat::tts_core::local::downloaded();
-        let local = cfg.local_settings(open.lang.is_ko());
+        let local = cfg.local_settings(open.lang);
         let prefix = local.key_text();
         save_local_speech_profile(dir, &local);
         for text in queue {
@@ -261,7 +261,12 @@ impl Voice {
     }
 }
 
-fn voices(dir: &Path, cfg: &TtsConfig, korean: bool, clips: &Clips) -> Vec<Voice> {
+fn voices(
+    dir: &Path,
+    cfg: &TtsConfig,
+    lang: hanstat_reading_core::lang::Lang,
+    clips: &Clips,
+) -> Vec<Voice> {
     let files = fs::read_dir(dir.join("profiles"))
         .into_iter()
         .flatten()
@@ -276,7 +281,7 @@ fn voices(dir: &Path, cfg: &TtsConfig, korean: bool, clips: &Clips) -> Vec<Voice
         local: None,
     };
     let local = Profile {
-        local: Some(cfg.local_settings(korean)),
+        local: Some(cfg.local_settings(lang)),
         ..Default::default()
     };
     let fallback = if cfg.source == TtsSource::Local {
@@ -311,7 +316,7 @@ pub fn scan(open: &OpenBook, cfg: &TtsConfig) -> Vec<Option<ChapterAudio>> {
 
 fn scan_in(open: &OpenBook, cfg: &TtsConfig, dir: &Path) -> Vec<Option<ChapterAudio>> {
     let clips = Clips::read(dir);
-    let voices = voices(dir, cfg, open.lang.is_ko(), &clips);
+    let voices = voices(dir, cfg, open.lang, &clips);
     let mut sheets = SheetCache::default();
     let mut result: Vec<_> = (0..open.chapters.len()).map(|_| None).collect();
     let has_native = dir.join("native").is_dir();
@@ -430,7 +435,9 @@ mod tests {
             source: TtsSource::Local,
             ..Default::default()
         };
-        let prefix = cfg.local_settings(false).key_text();
+        let prefix = cfg
+            .local_settings(hanstat_reading_core::lang::Lang::Zh)
+            .key_text();
         for line in selected_sentences(&open, choices(&open), &AtomicBool::new(false)) {
             fs::write(
                 legacy_local_clip_path(root, &prefix, &line).unwrap(),

@@ -1,6 +1,7 @@
 package io.github.caocaochan.hanstat
 
 import android.content.Context
+import io.github.caocaochan.hanstat.readerbridge.syncLocalTombstonesMutateJson
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,6 +12,8 @@ internal data class LocalSyncTombstones(
     val ignoredBooks: Set<String> = emptySet(),
     /** Book SHA-256 ID -> Unix ms when imported/re-imported (or peer's added_at on sync import). */
     val bookAddedAt: Map<String, Long> = emptyMap(),
+    /** Custom voice 32-hex ID -> Unix ms when saved/imported (preserved across sync). */
+    val voiceAddedAt: Map<String, Long> = emptyMap(),
 ) {
     fun addedAt(bookId: String): Long = bookAddedAt[bookId] ?: 0L
 
@@ -19,6 +22,24 @@ internal data class LocalSyncTombstones(
 
     fun shouldDeleteLocalBook(bookId: String): Boolean =
         synced.isBookDeleted(bookId, addedAt(bookId))
+
+    internal fun json(): JSONObject = JSONObject()
+        .put("synced", synced.json())
+        .apply {
+            if (ignoredBooks.isNotEmpty()) {
+                put("ignored_books", JSONArray(ignoredBooks.sorted()))
+            }
+            if (bookAddedAt.isNotEmpty()) {
+                put("book_added_at", JSONObject().apply {
+                    bookAddedAt.forEach { (k, v) -> if (v > 0L) put(k, v) }
+                })
+            }
+            if (voiceAddedAt.isNotEmpty()) {
+                put("voice_added_at", JSONObject().apply {
+                    voiceAddedAt.forEach { (k, v) -> if (v > 0L) put(k, v) }
+                })
+            }
+        }
 }
 
 internal data class TombstoneMergeResult(
@@ -28,8 +49,8 @@ internal data class TombstoneMergeResult(
 )
 
 /**
- * Persistent cross-device sync tombstones, local-only ignore list, and book import timestamps
- * (`<filesDir>/sync-tombstones.json`), mirroring desktop `android_lan_core::tombstones`.
+ * Persistent cross-device sync tombstones, local-only ignore list, and book/voice import timestamps
+ * (`<filesDir>/sync-tombstones.json`), backed by shared `hanstat_reading_core::lan::LocalSyncTombstones`.
  */
 internal class SyncTombstonesStore(context: Context) {
     private val file = File(context.applicationContext.filesDir, "sync-tombstones.json")
@@ -38,116 +59,49 @@ internal class SyncTombstonesStore(context: Context) {
         loadUnlocked()
     }
 
-    fun recordBookDeletedAll(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
+    private fun mutate(action: String, arg1: String = "", arg2: String = "", tsMs: Long = 0L): LocalSyncTombstones =
         synchronized(storeLock) {
-            if (!isBookDigest(bookId) || nowMs <= 0L) return loadUnlocked()
             val cur = loadUnlocked()
-            val prevAdded = cur.bookAddedAt[bookId] ?: 0L
-            val eff = maxOf(nowMs, prevAdded + 1L)
-            val nextDel = cur.synced.deletedBooks.toMutableMap()
-            nextDel[bookId] = maxOf(nextDel[bookId] ?: 0L, eff)
-            val next = cur.copy(
-                synced = cur.synced.copy(deletedBooks = nextDel),
-                ignoredBooks = cur.ignoredBooks - bookId,
-                bookAddedAt = cur.bookAddedAt - bookId,
+            val res = syncLocalTombstonesMutateJson(
+                cur.json().toString(),
+                action,
+                arg1,
+                arg2,
+                tsMs.coerceAtLeast(0L).toULong(),
             )
+            if (!res.changed) return cur
+            val next = parseLocal(res.json)
             saveUnlocked(next)
             next
         }
 
-    fun recordBookDeletedLocal(bookId: String): LocalSyncTombstones = synchronized(storeLock) {
-        if (!isBookDigest(bookId)) return loadUnlocked()
-        val cur = loadUnlocked()
-        if (bookId in cur.ignoredBooks) return cur
-        val next = cur.copy(ignoredBooks = cur.ignoredBooks + bookId)
-        saveUnlocked(next)
-        next
-    }
+    fun recordBookDeletedAll(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
+        mutate("book_deleted_all", arg1 = bookId, tsMs = nowMs)
+
+    fun recordBookDeletedLocal(bookId: String): LocalSyncTombstones =
+        mutate("book_deleted_local", arg1 = bookId)
 
     fun recordBookAddedManual(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
-        synchronized(storeLock) {
-            if (!isBookDigest(bookId)) return loadUnlocked()
-            val cur = loadUnlocked()
-            val prevDel = cur.synced.deletedBooks[bookId] ?: 0L
-            val eff = maxOf(nowMs, prevDel + 1L)
-            val nextAdded = cur.bookAddedAt.toMutableMap()
-            nextAdded[bookId] = maxOf(nextAdded[bookId] ?: 0L, eff)
-            val next = cur.copy(
-                ignoredBooks = cur.ignoredBooks - bookId,
-                bookAddedAt = nextAdded,
-            )
-            saveUnlocked(next)
-            next
-        }
+        mutate("book_added_manual", arg1 = bookId, tsMs = nowMs)
 
     fun recordBookSyncedImport(bookId: String, peerAddedAt: Long): LocalSyncTombstones =
-        synchronized(storeLock) {
-            if (!isBookDigest(bookId)) return loadUnlocked()
-            val cur = loadUnlocked()
-            val nextAdded = cur.bookAddedAt.toMutableMap()
-            if (peerAddedAt > 0L) {
-                nextAdded[bookId] = maxOf(nextAdded[bookId] ?: 0L, peerAddedAt)
-            }
-            val next = cur.copy(
-                ignoredBooks = cur.ignoredBooks - bookId,
-                bookAddedAt = nextAdded,
-            )
-            if (next != cur) saveUnlocked(next)
-            next
-        }
+        mutate("book_synced_import", arg1 = bookId, tsMs = peerAddedAt)
 
     fun recordBookReset(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
-        synchronized(storeLock) {
-            if (!isBookDigest(bookId) || nowMs <= 0L) return loadUnlocked()
-            val cur = loadUnlocked()
-            val nextResets = cur.synced.bookResets.toMutableMap()
-            nextResets[bookId] = maxOf(nextResets[bookId] ?: 0L, nowMs)
-            val next = cur.copy(synced = cur.synced.copy(bookResets = nextResets))
-            saveUnlocked(next)
-            next
-        }
+        mutate("book_reset", arg1 = bookId, tsMs = nowMs)
 
     fun recordStatsReset(nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
-        synchronized(storeLock) {
-            if (nowMs <= 0L) return loadUnlocked()
-            val cur = loadUnlocked()
-            val nextTs = maxOf(cur.synced.statsResetAt, nowMs)
-            if (nextTs == cur.synced.statsResetAt) return cur
-            val next = cur.copy(synced = cur.synced.copy(statsResetAt = nextTs))
-            saveUnlocked(next)
-            next
-        }
+        mutate("stats_reset", tsMs = nowMs)
 
     fun recordSavedItemDeleted(
         bookId: String,
         itemId: String,
         nowMs: Long = System.currentTimeMillis(),
-    ): LocalSyncTombstones = synchronized(storeLock) {
-        if (!isBookDigest(bookId) || itemId.isBlank() || itemId.length > 64 || nowMs <= 0L) {
-            return loadUnlocked()
-        }
-        val cur = loadUnlocked()
-        val nextOuter = cur.synced.deletedSavedItems.mapValues { it.value.toMutableMap() }.toMutableMap()
-        val inner = nextOuter.getOrPut(bookId) { LinkedHashMap() }
-        inner[itemId] = maxOf(inner[itemId] ?: 0L, nowMs)
-        val next = cur.copy(
-            synced = cur.synced.copy(deletedSavedItems = nextOuter.mapValues { it.value.toMap() }),
-        )
-        saveUnlocked(next)
-        next
-    }
+    ): LocalSyncTombstones = mutate("saved_item_deleted", arg1 = bookId, arg2 = itemId, tsMs = nowMs)
 
     /** A book's read mark taken away, so a synced device that still has it can't bring it back. */
     fun recordReadUnmarked(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
-        synchronized(storeLock) {
-            if (!isBookDigest(bookId) || nowMs <= 0L) return loadUnlocked()
-            val cur = loadUnlocked()
-            val nextUnmarked = cur.synced.unmarkedRead.toMutableMap()
-            nextUnmarked[bookId] = maxOf(nextUnmarked[bookId] ?: 0L, nowMs)
-            val next = cur.copy(synced = cur.synced.copy(unmarkedRead = nextUnmarked))
-            saveUnlocked(next)
-            next
-        }
+        mutate("read_unmarked", arg1 = bookId, tsMs = nowMs)
 
     fun mergeRemote(incoming: LanSyncTombstones): TombstoneMergeResult = synchronized(storeLock) {
         val prev = loadUnlocked()
@@ -159,9 +113,7 @@ internal class SyncTombstonesStore(context: Context) {
         TombstoneMergeResult(prev, next, changed)
     }
 
-    private fun loadUnlocked(): LocalSyncTombstones {
-        if (!file.isFile) return LocalSyncTombstones()
-        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return LocalSyncTombstones()
+    private fun parseLocal(raw: String): LocalSyncTombstones {
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return LocalSyncTombstones()
         val synced = runCatching { obj.optJSONObject("synced")?.readSyncTombstones() }.getOrNull()
             ?: LanSyncTombstones()
@@ -183,22 +135,28 @@ internal class SyncTombstonesStore(context: Context) {
                 if (isBookDigest(k) && v > 0L) added[k] = v
             }
         }
-        return LocalSyncTombstones(synced, ignored, added)
+        val voiceAdded = linkedMapOf<String, Long>()
+        val voiceObj = obj.optJSONObject("voice_added_at")
+        if (voiceObj != null) {
+            val keys = voiceObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = voiceObj.optLong(k, 0L)
+                if (voiceDigestRegex.matches(k) && v > 0L) voiceAdded[k] = v
+            }
+        }
+        return LocalSyncTombstones(synced, ignored, added, voiceAdded)
+    }
+
+    private fun loadUnlocked(): LocalSyncTombstones {
+        if (!file.isFile) return LocalSyncTombstones()
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return LocalSyncTombstones()
+        return parseLocal(raw)
     }
 
     private fun saveUnlocked(state: LocalSyncTombstones) {
         file.parentFile?.mkdirs()
-        val root = JSONObject()
-            .put("synced", state.synced.json())
-        if (state.ignoredBooks.isNotEmpty()) {
-            root.put("ignored_books", JSONArray(state.ignoredBooks.sorted()))
-        }
-        if (state.bookAddedAt.isNotEmpty()) {
-            root.put("book_added_at", JSONObject().apply {
-                state.bookAddedAt.forEach { (k, v) -> if (v > 0L) put(k, v) }
-            })
-        }
-        val payload = root.toString()
+        val payload = state.json().toString()
         val tmp = File(file.parentFile, "sync-tombstones.json.tmp")
         tmp.writeText(payload, Charsets.UTF_8)
         if (!tmp.renameTo(file)) {
@@ -210,6 +168,7 @@ internal class SyncTombstonesStore(context: Context) {
     companion object {
         private val storeLock = Any()
         private val digestRegex = Regex("[0-9a-f]{64}")
+        private val voiceDigestRegex = Regex("[0-9a-f]{32}")
         private fun isBookDigest(s: String): Boolean = digestRegex.matches(s)
     }
 }

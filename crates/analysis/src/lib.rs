@@ -9,6 +9,7 @@ pub mod discover;
 pub mod japanese;
 pub mod korean;
 pub mod lexicon;
+pub mod reader_words;
 pub mod segment;
 
 pub use hanstat_reading_core::{chars, extract, script};

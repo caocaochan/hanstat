@@ -18,6 +18,7 @@ use hanstat::segment::{self, SegmenterKind};
 use hanstat::settings::Settings;
 use hanstat::style;
 use hanstat_reading_core::lang::Lang;
+use hanstat_reading_core::libstats;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -52,6 +53,8 @@ pub struct LibraryVocabStats {
     pub unique_chars: usize,
     pub total_chars: u64,
     pub known_chars: usize,
+    /// Characters needed for 80%, 90%, 95%, 98% of running characters.
+    pub chars_cover_at: [usize; 4],
     /// Distinct words needed for 80%, 90%, 95%, 98% of running words.
     pub cover_at: [usize; 4],
     pub known_running_pct: f64,
@@ -61,8 +64,9 @@ pub struct LibraryVocabStats {
     pub style_offsets: HashMap<String, f64>,
     pub coverage_curve: Vec<(f32, f32)>,
     pub spread_bars: Vec<(String, u64)>,
-    /// `(word, book_count, total_occurrences)` of top unknown words across the library.
-    pub widespread_unknown: Vec<(String, usize, u64)>,
+    /// `(word, book_count, total_occurrences, levels)` of top unknown words
+    /// across the library; levels as "HSK 3", "TOCFL Level 1".
+    pub widespread_unknown: Vec<(String, usize, u64, Vec<String>)>,
     pub knowledge_summary: KnowledgeSummary,
 }
 
@@ -112,6 +116,9 @@ pub struct BookOverviewPrecomputed {
     pub section_char_counts: Vec<usize>,
     /// Japanese: running words by JLPT level, `[not listed, N5, N4, N3, N2, N1]`.
     pub jlpt: Option<[u64; 6]>,
+    /// Japanese: running words not in the JLPT lists, bucketed by Jiten Novel
+    /// frequency (`≈ by frequency`): `[beyond N1 / unranked, ≈ N5, ≈ N4, ≈ N3, ≈ N2, ≈ N1]`.
+    pub jlpt_approx: Option<[u64; 6]>,
     /// Japanese: running kanji by grade, `[school 1–6, other jōyō, jinmeiyō,
     /// other]` (KANJIDIC2).
     pub kanji_grades: Option<[u64; 4]>,
@@ -171,14 +178,24 @@ impl BookOverviewPrecomputed {
             .collect();
 
         let ja = report.segmenter.lang().is_ja();
-        let jlpt = ja.then(|| {
-            let mut c = [0u64; 6];
+        let (jlpt, jlpt_approx) = if ja {
+            let mut exact = [0u64; 6];
+            let mut approx = [0u64; 6];
             for (w, n) in &report.word_freq {
-                let level = hanstat::japanese::curriculum_level(w).map_or(0, usize::from);
-                c[level.min(5)] += *n as u64;
+                if let Some(level) = hanstat::japanese::curriculum_level(w) {
+                    exact[usize::from(level).min(5)] += *n as u64;
+                } else {
+                    exact[0] += *n as u64;
+                    let band = hanstat::japanese::jiten_rank_for_headword(w)
+                        .and_then(hanstat::japanese::frequency_band)
+                        .map_or(0, usize::from);
+                    approx[band.min(5)] += *n as u64;
+                }
             }
-            c
-        });
+            (Some(exact), Some(approx))
+        } else {
+            (None, None)
+        };
         let kanji_grades = ja.then(|| {
             let mut c = [0u64; 4];
             for &(ch, n) in report
@@ -203,6 +220,7 @@ impl BookOverviewPrecomputed {
             milestones,
             section_char_counts,
             jlpt,
+            jlpt_approx,
             kanji_grades,
         }
     }
@@ -460,165 +478,69 @@ pub fn compute_library_stats_and_plan(
     };
 
     if !loaded_profiles.is_empty() {
-        let mut global_words: HashMap<String, (usize, u64)> = HashMap::new();
-        let mut global_chars: HashSet<char> = HashSet::new();
-        let mut total_char_occ: u64 = 0;
-        let mut total_running: u64 = 0;
-        let mut known_running: u64 = 0;
-
-        for (entry, prof) in &loaded_profiles {
-            let mut book_total: u64 = 0;
-            let mut book_known: u64 = 0;
-            let mut seen_in_book: HashSet<String> = HashSet::new();
-
-            // Exclude 2+ char book-specific names from known % (matching BookCoverage::compute).
-            let name_pats: Vec<&str> = prof
-                .names
-                .iter()
-                .filter(|n| n.chars().count() >= 2)
-                .map(String::as_str)
-                .collect();
-            let name_ac = (!name_pats.is_empty())
-                .then(|| aho_corasick::AhoCorasick::new(&name_pats).ok())
-                .flatten();
-
-            for (w, count) in &prof.words {
-                let count = *count;
-                if skip_hapax && count <= 1 {
-                    continue;
-                }
-                let is_name = name_ac.as_ref().is_some_and(|ac| ac.is_match(w.as_str()));
-                let key = anki::fold(w, fold);
-                let c = count as u64;
-                if !is_name {
-                    book_total += c;
-                    total_running += c;
-                    if knowledge.word(&key).is_known() {
-                        book_known += c;
-                        known_running += c;
-                    }
-                }
-
-                let is_new_in_book = seen_in_book.insert(key.clone());
-                let agg = global_words.entry(key).or_insert((0, 0));
-                if is_new_in_book {
-                    agg.0 += 1;
-                }
-                agg.1 += c;
-
-                for ch in w.chars() {
-                    let keep = match lang {
-                        Lang::Ko => hanstat::korean::is_syllable(ch),
-                        Lang::Ja => hanstat::japanese::is_counted_char(ch),
-                        Lang::Zh => hanstat::chars::is_han(ch),
-                    };
-                    if keep {
-                        global_chars.insert(ch);
-                        total_char_occ += c;
-                    }
-                }
-            }
-
-            if book_total > 0 {
-                stats.book_known_now.insert(
-                    entry.id.clone(),
-                    (book_known as f64 / book_total as f64) * 100.0,
-                );
-            }
-        }
-
-        stats.unique_words = global_words.len();
-        stats.unique_chars = global_chars.len();
-        stats.total_chars = total_char_occ;
-        stats.known_chars = global_chars
-            .iter()
-            .filter(|&&c| knowledge.char(c).is_known())
-            .count();
-        stats.known_running_pct = if total_running > 0 {
-            (known_running as f64 / total_running as f64) * 100.0
-        } else {
-            0.0
+        // Shared with Android (`hanstat_reading_core::libstats`); what is a
+        // name or known is the desktop's own (profile names, `knowledge`).
+        let counted: fn(char) -> bool = match lang {
+            Lang::Ko => hanstat::korean::is_syllable,
+            Lang::Ja => hanstat::japanese::is_counted_char,
+            Lang::Zh => hanstat::chars::is_han,
         };
-        stats.known_unique_words = global_words
-            .keys()
-            .filter(|w| knowledge.word(w).is_known())
-            .count();
-
-        let n_books = loaded_profiles.len();
-        stats.only_one_book = global_words.values().filter(|(bc, _)| *bc == 1).count();
-        stats.in_every_book = global_words
-            .values()
-            .filter(|(bc, _)| *bc == n_books)
-            .count();
-
-        // Sort words by total frequency descending for coverage curve & 80/90/95/98 thresholds
-        let mut by_freq: Vec<(&String, usize, u64)> = global_words
-            .iter()
-            .map(|(w, &(bc, occ))| (w, bc, occ))
-            .collect();
-        by_freq.sort_by_key(|x| std::cmp::Reverse(x.2));
-
-        let targets = [0.80_f64, 0.90, 0.95, 0.98];
-        let mut acc: u64 = 0;
-        // The frequency list includes names. The running-known percentage
-        // excludes them, so its denominator would let the curve exceed 100%.
-        let denom = by_freq.iter().map(|(_, _, n)| n).sum::<u64>().max(1) as f64;
-        let total_distinct = by_freq.len().max(1);
-        let step = (total_distinct / 36).max(1);
-        stats.coverage_curve.push((0.0, 0.0));
-
-        for (i, &(_, _, occ)) in by_freq.iter().enumerate() {
-            acc += occ;
-            let share = acc as f64 / denom;
-            for (ti, &t) in targets.iter().enumerate() {
-                if stats.cover_at[ti] == 0 && share >= t {
-                    stats.cover_at[ti] = i + 1;
-                }
-            }
-            if (i + 1) % step == 0 || i + 1 == total_distinct {
-                stats
-                    .coverage_curve
-                    .push(((i + 1) as f32 / total_distinct as f32, share as f32));
+        let mut collector = libstats::Collector::new(lang, counted, fold);
+        for (entry, prof) in &loaded_profiles {
+            // The book's names, by the shared rule (as BookCoverage::compute).
+            let names = anki::Names::new(prof.names.iter().map(String::as_str), fold);
+            let words = prof
+                .words
+                .iter()
+                .filter(|(_, n)| !(skip_hapax && *n <= 1))
+                .map(|(w, n)| {
+                    let key = anki::fold(w, fold);
+                    let known = knowledge.word(&key).is_known();
+                    libstats::Word {
+                        key,
+                        shown: w,
+                        count: *n,
+                        name: names.marks(w),
+                        known,
+                    }
+                });
+            if let Some(pct) = collector.add_book(words) {
+                stats.book_known_now.insert(entry.id.clone(), pct);
             }
         }
+        let lib = collector.finish(100, |c| knowledge.char(c).is_known());
 
-        // Word spread buckets (how many books each word appears in)
-        let mut buckets = [0u64; 6];
-        for &(_, bc, _) in &by_freq {
-            let bi = match bc {
-                1 => 0,
-                2 => 1,
-                3 => 2,
-                4..=5 => 3,
-                6..=10 => 4,
-                _ => 5,
-            };
-            buckets[bi] += 1;
-        }
-        let labels = [
-            "1 book",
-            "2 books",
-            "3 books",
-            "4–5 books",
-            "6–10 books",
-            "11+ books",
-        ];
-        stats.spread_bars = labels
-            .iter()
-            .zip(buckets)
-            .filter(|(_, c)| *c > 0)
-            .map(|(&l, c)| (l.to_owned(), c))
+        stats.unique_words = lib.vocab;
+        stats.unique_chars = lib.chars.unique;
+        stats.total_chars = lib.chars.total;
+        stats.chars_cover_at = lib.chars.cover_at;
+        stats.known_chars = lib.chars.known;
+        stats.known_running_pct = lib.known_running;
+        stats.known_unique_words = lib.known_words;
+        stats.only_one_book = lib.spread.first().copied().unwrap_or(0);
+        stats.in_every_book = lib.spread.last().copied().unwrap_or(0);
+        stats.cover_at = lib.cover_at;
+        let vocab = lib.vocab.max(1) as f32;
+        stats.coverage_curve = std::iter::once((0.0, 0.0))
+            .chain(
+                lib.curve
+                    .iter()
+                    .map(|&(n, pct)| (n as f32 / vocab, pct as f32 / 100.0)),
+            )
             .collect();
-
-        // Top 100 widespread unknown words across the library
-        let mut unknown_list: Vec<(String, usize, u64)> = by_freq
+        stats.spread_bars = libstats::spread_buckets(&lib.spread)
             .into_iter()
-            .filter(|(w, _, _)| !knowledge.word(w).is_known())
-            .map(|(w, bc, occ)| (w.clone(), bc, occ))
+            .filter(|(_, n)| *n > 0)
+            .map(|(label, n)| {
+                let s = if label == "1" { "" } else { "s" };
+                (format!("{label} book{s}"), n as u64)
+            })
             .collect();
-        unknown_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
-        unknown_list.truncate(100);
-        stats.widespread_unknown = unknown_list;
+        stats.widespread_unknown = lib
+            .widespread
+            .into_iter()
+            .map(|w| (w.word, w.books, w.count, w.levels))
+            .collect();
     }
 
     // 2. Real Reading Path optimizer (`hanstat::plan`)
@@ -724,7 +646,7 @@ pub fn compute_library_stats_and_plan(
         }
         let indices: Vec<usize> = (0..plan_id_title.len()).collect();
         let params: PlanParams = plan_settings.params();
-        let width = plan::width_for(&lib, &indices, 0.35);
+        let width = plan::width_for(&lib, &indices, plan::SEARCH_BUDGET);
         let cancel = AtomicBool::new(false);
 
         let chosen_path = if let Some(manual_ids) = plan_settings.manual_order(lang) {

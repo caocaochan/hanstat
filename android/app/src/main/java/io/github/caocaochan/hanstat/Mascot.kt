@@ -79,36 +79,23 @@ private const val FRAMES = 12
 private const val ROW_IDLE = 0
 private const val ROW_BLINK = 1
 private const val ROW_TALK = 2
+private const val ROW_CHEER = 5
 private const val ROW_FLUTE = 8
-private const val CYCLE = 8.0
-private const val SWAY_FPS = 5.0
-private val BLINKS = doubleArrayOf(4.2, 6.7)
-private const val BLINK = 0.16
 private const val FAST_FPS = 10.0
 private const val FLUTE_AFTER = 120.0
 private const val FLUTE_FOR = 7.0
-
-/** The desktop's lines (`assets/mascot/line-01..26`): 1–21 any time, 22–26 at night. */
-private val LINES = listOf(
-    "加油！", "你真棒！", "再读一页吧！", "坚持就是胜利！", "慢慢来，别着急。", "今天也要加油哦！",
-    "你比昨天更厉害了！", "我相信你！", "别放弃，你可以的！", "你越来越厉害了！", "每天进步一点点！",
-    "认真读书的你最好看！", "累了就休息一下吧。", "不认识的字，慢慢学。", "哇，太厉害了吧！", "有我陪着你呢。",
-    "我们一起读书吧！", "好样的，继续！", "千里之行，始于足下。", "熟能生巧，加油哦！", "天天就是天天！",
-    "今晚夜色真美，正好读书。", "萤火虫来陪你读书了！", "借着萤火，再读一章吧。", "夜里读书，别有一番滋味。", "别读太晚，早点休息哦。",
-)
 private const val DAY_LINES = 21
+private const val BASE_LINES = 26
+private const val TOTAL_ZH_LINES = 31
 
-/** Wang Lin's own quotes (desktop `WANGLIN_LINES`, `assets/mascot/wanglin/line-01..05`), after [LINES]. */
-private val WANGLIN_LINES = listOf(
-    "顺为凡，逆则仙，只在心中一念间。", "我辈修士，何惜一战！", "不要动，我带你去杀人。",
-    "三息内，还留在此地者，斩！", "求的是一颗逆心，修的是一根逆骨！",
-)
-private val TEXTS = LINES + WANGLIN_LINES
+/** The desktop's designs 1–18 (`MascotDesign`): sheets `mascot_dN_day/night`. */
+internal const val MASCOT_DESIGNS = 18
+private fun isWanglin(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsWanglin(design.toUByte())
+private fun isJapanese(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsJapanese(design.toUByte())
+private fun isFemale(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFemale(design.toUByte())
 
-/** The desktop's designs 1–11 (`MascotDesign`): sheets `mascot_dN_day/night`. */
-internal const val MASCOT_DESIGNS = 11
-private fun isWanglin(design: Int) = design in 8..11
-private fun isFemale(design: Int) = design == 2 || design == 6 || design == 7
+private fun lineText(design: Int, i: Int): String =
+    io.github.caocaochan.hanstat.readerbridge.mascotLineText(design.toUByte(), i.coerceAtLeast(0).toUInt())
 
 /** Desktop thumbnail: the first idle frame, cropped to the figure. */
 private const val THUMB_X = 4
@@ -118,34 +105,22 @@ private const val THUMB_H = 71
 
 private const val DAY_MINUTES = 24 * 60
 
-/** Desktop `Settings::night_start`/`night_end`: night from `start` to `end` (minutes after
- * midnight), across midnight when `end` ≤ `start`, so equal ends mean night all day. */
-internal fun isNight(start: Int, end: Int, now: LocalTime = LocalTime.now()): Boolean {
-    val m = now.hour * 60 + now.minute
-    return if (start < end) m in start until end else m >= start || m < end
-}
+/** Shared night-window check (`hanstat_reading_core::mascot::is_night`). */
+internal fun isNight(start: Int, end: Int, now: LocalTime = LocalTime.now()): Boolean =
+    io.github.caocaochan.hanstat.readerbridge.mascotIsNight(
+        start.coerceAtLeast(0).toUShort(),
+        end.coerceAtLeast(0).toUShort(),
+        (now.hour * 60 + now.minute).toUShort(),
+    )
 
-/** Desktop `shuffle_minutes`: slider step → minutes between switches (0 = only at app
- * start), slowest on the left: start, 24…2 h by hours, 119…1 min by minutes. */
+/** Shared shuffle slider mapping (`hanstat_reading_core::mascot`). */
 internal const val SHUFFLE_STEPS = 1 + 23 + 119
-internal fun shuffleMinutes(step: Int): Int = when (step) {
-    0 -> 0
-    in 1..23 -> (25 - step) * 60
-    else -> (143 - step).coerceAtLeast(1)
-}
-internal fun shuffleStep(minutes: Int): Int = (0 until SHUFFLE_STEPS).minBy { s ->
-    val m = shuffleMinutes(s)
-    when {
-        m == 0 && minutes == 0 -> 0
-        m == 0 || minutes == 0 -> Int.MAX_VALUE
-        else -> kotlin.math.abs(m - minutes)
-    }
-}
-internal fun shuffleLabel(minutes: Int) = when {
-    minutes == 0 -> "Only when the app starts"
-    minutes % 60 == 0 -> "Every ${minutes / 60} h"
-    else -> "Every $minutes min"
-}
+internal fun shuffleMinutes(step: Int): Int =
+    io.github.caocaochan.hanstat.readerbridge.mascotShuffleMinutes(step.coerceAtLeast(0).toUInt()).toInt()
+internal fun shuffleStep(minutes: Int): Int =
+    io.github.caocaochan.hanstat.readerbridge.mascotShuffleStep(minutes.coerceAtLeast(0).toUInt()).toInt()
+internal fun shuffleLabel(minutes: Int): String =
+    io.github.caocaochan.hanstat.readerbridge.mascotShuffleLabel(minutes.coerceAtLeast(0).toUInt())
 
 /** The mascot's settings (prefs "reader"), as the desktop's `settings.json` fields. */
 internal data class MascotPrefs(
@@ -190,33 +165,79 @@ internal data class FireflySample(val normX: Float, val normY: Float, val alpha:
 
 /** Computes deterministic organic night-firefly positions & glow alpha in 0..1 around the mascot. */
 internal fun computeFireflySample(index: Int, tSeconds: Double): FireflySample {
-    val phase = index * 1.37
-    val speedX = 0.42 + (index % 3) * 0.14
-    val speedY = 0.55 + (index % 2) * 0.19
-    val baseX = when (index % 6) {
-        0 -> 0.14f; 1 -> 0.86f; 2 -> 0.22f; 3 -> 0.78f; 4 -> 0.48f; else -> 0.62f
+    val phase = index * 1.17 + (index % 3) * 0.43
+    val speedX = 0.38 + (index % 4) * 0.14
+    val speedY = 0.48 + (index % 3) * 0.17
+    val baseX = when (index % 11) {
+        0 -> 0.12f; 1 -> 0.88f; 2 -> 0.22f; 3 -> 0.78f; 4 -> 0.48f
+        5 -> 0.62f; 6 -> 0.16f; 7 -> 0.84f; 8 -> 0.34f; 9 -> 0.70f; else -> 0.52f
     }
-    val baseY = when (index % 6) {
-        0 -> 0.24f; 1 -> 0.30f; 2 -> 0.68f; 3 -> 0.62f; 4 -> 0.14f; else -> 0.46f
+    val baseY = when (index % 11) {
+        0 -> 0.22f; 1 -> 0.28f; 2 -> 0.68f; 3 -> 0.62f; 4 -> 0.14f
+        5 -> 0.44f; 6 -> 0.82f; 7 -> 0.78f; 8 -> 0.36f; 9 -> 0.18f; else -> 0.58f
     }
     val nx = (baseX + 0.11f * sin(tSeconds * speedX + phase).toFloat()).coerceIn(0.04f, 0.96f)
     val ny = (baseY + 0.10f * cos(tSeconds * speedY + phase * 1.3).toFloat()).coerceIn(0.05f, 0.92f)
-    val pulse = (0.35f + 0.65f * ((sin(tSeconds * (1.7 + index * 0.31) + phase) + 1.0) * 0.5).toFloat()).coerceIn(0.15f, 1f)
-    val radius = 0.8f + (index % 3) * 0.25f
+    val pulse = (0.30f + 0.70f * ((sin(tSeconds * (1.55 + index * 0.27) + phase) + 1.0) * 0.5).toFloat()).coerceIn(0.14f, 1f)
+    val radius = 0.72f + (index % 4) * 0.20f
     return FireflySample(nx, ny, pulse, radius)
 }
 
 private fun DrawScope.drawNightFireflies(tSeconds: Double) {
-    val glowColor = Color(0xFFF9E2AF)
-    val coreColor = Color(0xFFFFF8DC)
-    val baseR = (size.minDimension * 0.022f).coerceIn(1.8.dp.toPx(), 4.5.dp.toPx())
-    for (i in 0 until 6) {
+    val palette = arrayOf(
+        Color(0xFFF9E2AF),
+        Color(0xFFFFF3B0),
+        Color(0xFFD9F99D),
+    )
+    val coreColor = Color(0xFFFFFCE6)
+    val baseR = (size.minDimension * 0.020f).coerceIn(1.6.dp.toPx(), 4.2.dp.toPx())
+    for (i in 0 until 11) {
         val f = computeFireflySample(i, tSeconds)
+        val glowColor = palette[i % palette.size]
         val c = Offset(f.normX * size.width, f.normY * size.height)
         val r = baseR * f.radiusFactor
-        drawCircle(glowColor.copy(alpha = f.alpha * 0.28f), radius = r * 2.6f, center = c)
-        drawCircle(glowColor.copy(alpha = f.alpha * 0.55f), radius = r * 1.4f, center = c)
+        drawCircle(glowColor.copy(alpha = f.alpha * 0.26f), radius = r * 2.7f, center = c)
+        drawCircle(glowColor.copy(alpha = f.alpha * 0.54f), radius = r * 1.4f, center = c)
         drawCircle(coreColor.copy(alpha = f.alpha), radius = r * 0.65f, center = c)
+    }
+}
+
+/** Floating musical note wisps drifting gently upward while the mascot plays the flute (`ROW_FLUTE`). */
+private fun DrawScope.drawFluteNotes(tSeconds: Double, night: Boolean) {
+    val tint = if (night) Color(0xFFF9E2AF) else Color(0xFFCBA6F7)
+    val rBase = (size.minDimension * 0.024f).coerceIn(2.0.dp.toPx(), 4.5.dp.toPx())
+    for (i in 0 until 3) {
+        val cycle = ((tSeconds * 0.55 + i * 0.33) % 1.0).toFloat()
+        val fade = sin(cycle * PI).toFloat().coerceIn(0f, 1f) * 0.85f
+        val x = size.width * (0.64f + 0.14f * sin(cycle * 5.0 + i * 2.1).toFloat())
+        val y = size.height * (0.44f - cycle * 0.34f)
+        val head = Offset(x, y)
+        drawCircle(tint.copy(alpha = fade), radius = rBase, center = head)
+        drawLine(
+            color = tint.copy(alpha = fade),
+            start = Offset(x + rBase * 0.8f, y),
+            end = Offset(x + rBase * 0.8f, y - rBase * 3.1f),
+            strokeWidth = (rBase * 0.45f).coerceAtLeast(1.2f),
+        )
+        drawLine(
+            color = tint.copy(alpha = fade),
+            start = Offset(x + rBase * 0.8f, y - rBase * 3.1f),
+            end = Offset(x + rBase * 2.3f, y - rBase * 2.1f),
+            strokeWidth = (rBase * 0.45f).coerceAtLeast(1.2f),
+        )
+    }
+}
+
+/** Expressive speech-cadence mouth row offset (`0 = closed`, `1 = half`, `2 = open`). */
+private fun computeLipSyncMouth(tSeconds: Double): Int {
+    val phrase = sin(tSeconds * 3.4) * 0.5 + 0.5
+    if (phrase < 0.14) return 0
+    val syllable = (sin(tSeconds * 19.0) * 0.6 + sin(tSeconds * 31.0) * 0.4) * 0.5 + 0.5
+    val energy = syllable * (0.45 + 0.55 * phrase)
+    return when {
+        energy > 0.62 -> 2
+        energy > 0.30 -> 1
+        else -> 0
     }
 }
 
@@ -252,8 +273,8 @@ private class LineBags {
         val bag = bags[own]
         if (bag.isEmpty()) {
             bag += when (own) {
-                1 -> DAY_LINES until LINES.size
-                2 -> LINES.size until TEXTS.size
+                1 -> DAY_LINES until BASE_LINES
+                2 -> BASE_LINES until TOTAL_ZH_LINES
                 else -> 0 until DAY_LINES
             }
             bag.shuffle()
@@ -263,10 +284,12 @@ private class LineBags {
     }
 }
 
-/** The raw resource of line `i` (index into [TEXTS]) in `design`'s voice. */
+/** The raw resource of line `i` (index into [TEXTS] or [JP_LINES]) in `design`'s voice. */
 private fun lineResource(context: Context, design: Int, i: Int): Int {
     val name = when {
-        i >= LINES.size -> "mascot_wanglin_%02d".format(i - LINES.size + 1)
+        isJapanese(design) && isFemale(design) -> "mascot_jp_female_%02d".format(i + 1)
+        isJapanese(design) -> "mascot_jp_male_%02d".format(i + 1)
+        i >= BASE_LINES -> "mascot_wanglin_%02d".format(i - BASE_LINES + 1)
         isFemale(design) -> "mascot_female_%02d".format(i + 1)
         else -> "mascot_line_%02d".format(i + 1)
     }
@@ -301,32 +324,15 @@ internal fun mascotThumbnails(context: Context): List<ImageBitmap?> =
         thumb.asImageBitmap()
     }
 
-/** Desktop `idle`: sway through the frames, then stand, blinking twice per cycle. */
+/** Shared idle pose (`hanstat_reading_core::mascot::idle_at`). */
 private fun idleFrame(t: Double): Pair<Int, Int> {
-    val c = ((t % CYCLE) + CYCLE) % CYCLE
-    val sway = FRAMES / SWAY_FPS
-    if (c < sway) return ROW_IDLE to (c * SWAY_FPS).toInt().coerceAtMost(FRAMES - 1)
-    for (b in BLINKS) {
-        if (c < b) return ROW_IDLE to 0
-        if (c < b + BLINK) return ROW_BLINK to 0
-    }
-    return ROW_IDLE to 0
+    val pose = io.github.caocaochan.hanstat.readerbridge.mascotIdleAt(t)
+    return pose.row.toInt() to pose.frame.toInt()
 }
 
 /** How long (ms) until [idleFrame] can visually change next, so idle Home sleeps instead of burning 10fps. */
-private fun nextIdleChangeMs(t: Double): Long {
-    val c = ((t % CYCLE) + CYCLE) % CYCLE
-    val sway = FRAMES / SWAY_FPS
-    if (c < sway) {
-        val nextFrame = (kotlin.math.floor(c * SWAY_FPS) + 1.0) / SWAY_FPS
-        return ((nextFrame - c) * 1000.0).toLong().coerceIn(80L, 400L)
-    }
-    for (b in BLINKS) {
-        if (c < b) return ((b - c) * 1000.0).toLong().coerceIn(80L, 2_500L)
-        if (c < b + BLINK) return ((b + BLINK - c) * 1000.0).toLong().coerceIn(80L, 400L)
-    }
-    return ((CYCLE - c) * 1000.0).toLong().coerceIn(80L, 2_500L)
-}
+private fun nextIdleChangeMs(t: Double): Long =
+    io.github.caocaochan.hanstat.readerbridge.mascotIdleAt(t).nextChangeMs.toLong().coerceIn(80L, 2_500L)
 
 internal fun mascotEnabled(context: Context) =
     !BuildConfig.EREADER_BUILD &&
@@ -417,9 +423,9 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     val talking = speech
     val (row, frame, up) = when {
         talking != null -> {
-            val t = (now - talking.second) / 1e9
-            // No loudness on Android: the mouth cycles closed → open.
-            val mouth = ((t * 6).toInt() % 3)
+            val audioSec = runCatching { player?.takeIf { it.isPlaying }?.currentPosition?.div(1000.0) }.getOrNull()
+            val t = audioSec ?: ((now - talking.second) / 1e9)
+            val mouth = computeLipSyncMouth(t)
             val hop = if (t < 0.8) (sin(t / 0.8 * PI) * 3).roundToInt() else 0
             Triple(ROW_TALK + mouth, (t * FAST_FPS * 0.8).toInt() % FRAMES, hop)
         }
@@ -461,7 +467,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (talking != null) {
-            MascotSpeechBubble(TEXTS[talking.first])
+            MascotSpeechBubble(lineText(design, talking.first))
         }
         val mascotW = mascotWidthDp(prefs.scaleStep)
         val mascotH = mascotHeightDp(prefs.scaleStep)
@@ -482,6 +488,9 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                 dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
                 filterQuality = FilterQuality.None,
             )
+            if (row == ROW_FLUTE) {
+                drawFluteNotes(now / 1e9, night)
+            }
             if (night) {
                 drawNightFireflies(now / 1e9)
             }
@@ -532,10 +541,10 @@ internal fun MascotGoalCheerOverlay(
     ) {
         val bmp = sheet ?: return@AnimatedVisibility
         val t = (tick / 1e9)
-        val mouth = ((t * 6).toInt() % 3)
+        val mouth = computeLipSyncMouth(t)
         val frame = (t * FAST_FPS * 0.8).toInt() % FRAMES
         val hop = (sin((t % 0.8) / 0.8 * PI) * 3).roundToInt()
-        val cheerLine = if (night) "今晚目标达成！萤火虫都为你喝彩！" else "今日目标达成！你真棒！"
+        val cheerLine = io.github.caocaochan.hanstat.readerbridge.mascotGoalMetText(prefs.design.toUByte())
         Column(
             Modifier
                 .clickable(interactionSource = null, indication = null, onClick = onDismiss)
@@ -550,7 +559,7 @@ internal fun MascotGoalCheerOverlay(
                 val scale = size.width / W
                 drawImage(
                     bmp,
-                    srcOffset = IntOffset(frame * W, (ROW_TALK + mouth) * H),
+                    srcOffset = IntOffset(frame * W, (ROW_CHEER + mouth) * H),
                     srcSize = IntSize(W, H),
                     dstOffset = IntOffset(0, (-hop * scale).roundToInt()),
                     dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),

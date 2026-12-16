@@ -1,14 +1,20 @@
 package io.github.caocaochan.hanstat
 
-import android.net.Uri
-import android.util.Base64
+import io.github.caocaochan.hanstat.readerbridge.dropboxApiArgHeader
+import io.github.caocaochan.hanstat.readerbridge.dropboxAuthorizeUrl
+import io.github.caocaochan.hanstat.readerbridge.dropboxBase64urlNoPad
+import io.github.caocaochan.hanstat.readerbridge.dropboxCloudAudioPackPath
+import io.github.caocaochan.hanstat.readerbridge.dropboxCloudBookPath
+import io.github.caocaochan.hanstat.readerbridge.dropboxDeviceStatePath
+import io.github.caocaochan.hanstat.readerbridge.dropboxGeneratePkcePair
+import io.github.caocaochan.hanstat.readerbridge.dropboxPkceChallenge
+import io.github.caocaochan.hanstat.readerbridge.dropboxValidateDeviceStateJson
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.security.SecureRandom
 import org.json.JSONArray
 import org.json.JSONObject
@@ -182,6 +188,8 @@ internal data class DeviceCloudState(
     val settings: LanPortableSettings,
     val sessions: List<LanSyncSession>,
     val tombstones: LanSyncTombstones = LanSyncTombstones(),
+    /** Preserve desktop custom `.voice` entries when round-tripping cloud state. */
+    val voicesJson: JSONObject? = null,
 ) {
     fun json(): JSONObject {
         val booksObj = JSONObject()
@@ -198,22 +206,20 @@ internal data class DeviceCloudState(
             .put("settings", settings.json())
             .put("sessions", JSONArray(sessions.map(LanSyncSession::json)))
             .apply {
+                if (voicesJson != null && voicesJson.length() > 0) put("voices", voicesJson)
                 if (!tombstones.isEmpty) put("tombstones", tombstones.json())
             }
     }
 
     companion object {
         fun fromJson(root: JSONObject): DeviceCloudState {
+            try {
+                dropboxValidateDeviceStateJson(root.toString())
+            } catch (e: Exception) {
+                throw IOException(e.message ?: "Invalid Dropbox sync state.", e)
+            }
             val version = root.optInt("version", 0)
-            if (version != DropboxStateVersion) {
-                throw IOException("Unsupported Dropbox sync state version ($version).")
-            }
             val deviceId = root.optString("device_id").trim()
-            if (deviceId.isEmpty() || deviceId.length > 64 ||
-                deviceId.any { !(it.isLetterOrDigit() || it == '-' || it == '_') }
-            ) {
-                throw IOException("Invalid Dropbox device identifier.")
-            }
             val deviceName = root.optString("device_name").trim().ifEmpty { "Device" }.take(80)
             val platform = root.optString("platform").trim().ifEmpty { "unknown" }.take(32)
             val updatedAt = root.optLong("updated_at", 0L).coerceAtLeast(0L)
@@ -231,6 +237,7 @@ internal data class DeviceCloudState(
             val settings = root.optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings()
             val sessions = root.optJSONArray("sessions")?.readSyncSessions().orEmpty()
             val tombstones = root.optJSONObject("tombstones")?.readSyncTombstones() ?: LanSyncTombstones()
+            val voicesJson = root.optJSONObject("voices")
             return DeviceCloudState(
                 version = version,
                 deviceId = deviceId,
@@ -241,36 +248,30 @@ internal data class DeviceCloudState(
                 settings = settings,
                 sessions = sessions,
                 tombstones = tombstones,
+                voicesJson = voicesJson,
             )
         }
     }
 }
 
 internal object DropboxSyncClient {
-    fun deviceStatePath(deviceId: String): String = "$DropboxDevicesFolder/$deviceId.json"
+    fun deviceStatePath(deviceId: String): String = dropboxDeviceStatePath(deviceId)
 
     fun cloudBookPath(bookId: String, format: ImportFormat): String =
-        "$DropboxBooksFolder/$bookId.${format.extension}"
+        dropboxCloudBookPath(bookId, format.extension)
 
     fun cloudAudioPackPath(bookId: String, hash: String): String =
-        "$DropboxAudioFolder/$bookId/$hash.zip"
+        dropboxCloudAudioPackPath(bookId, hash)
 
-    fun base64UrlNoPad(bytes: ByteArray): String =
-        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    fun base64UrlNoPad(bytes: ByteArray): String = dropboxBase64urlNoPad(bytes)
 
-    /** Generate RFC 7636 PKCE `(codeVerifier, codeChallenge)` using S256. */
+    /** Generate RFC 7636 PKCE `(codeVerifier, codeChallenge)` using S256 via shared Rust core. */
     fun generatePkcePair(): Pair<String, String> {
-        val random = ByteArray(32)
-        SecureRandom().nextBytes(random)
-        val verifier = base64UrlNoPad(random)
-        val challenge = pkceChallenge(verifier)
-        return verifier to challenge
+        val pair = dropboxGeneratePkcePair()
+        return pair.verifier to pair.challenge
     }
 
-    fun pkceChallenge(verifier: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
-        return base64UrlNoPad(digest)
-    }
+    fun pkceChallenge(verifier: String): String = dropboxPkceChallenge(verifier)
 
     fun generateState(): String {
         val bytes = ByteArray(16)
@@ -282,31 +283,10 @@ internal object DropboxSyncClient {
         codeChallenge: String,
         state: String,
         redirectUri: String = DropboxAndroidRedirectUri,
-    ): String = Uri.parse(DropboxOAuthAuthorizeUrl).buildUpon()
-        .appendQueryParameter("client_id", DropboxAppKey)
-        .appendQueryParameter("response_type", "code")
-        .appendQueryParameter("token_access_type", "offline")
-        .appendQueryParameter("code_challenge_method", "S256")
-        .appendQueryParameter("code_challenge", codeChallenge)
-        .appendQueryParameter("redirect_uri", redirectUri)
-        .appendQueryParameter("scope", DropboxOAuthScopes)
-        .appendQueryParameter("state", state)
-        .build()
-        .toString()
+    ): String = dropboxAuthorizeUrl(redirectUri, codeChallenge, state)
 
     /** Dropbox-API-Arg header requires ASCII-safe JSON (non-ASCII escaped as \uXXXX). */
-    fun apiArgHeader(json: JSONObject): String {
-        val raw = json.toString()
-        val sb = StringBuilder(raw.length)
-        for (ch in raw) {
-            if (ch.code < 0x80) {
-                sb.append(ch)
-            } else {
-                sb.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
-            }
-        }
-        return sb.toString()
-    }
+    fun apiArgHeader(json: JSONObject): String = dropboxApiArgHeader(json.toString())
 
     fun exchangeCode(code: String, codeVerifier: String): DropboxTokenPair {
         val form = formBody(

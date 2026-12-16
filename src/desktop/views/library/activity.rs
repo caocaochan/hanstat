@@ -13,9 +13,7 @@ pub(in crate::views) struct Mark {
 impl Mark {
     // Allocate whole characters, with the remainder on the earliest days.
     fn through(&self, exclusive: i32) -> u64 {
-        let n = (self.end - self.start + 1) as u64;
-        let days = (exclusive.clamp(self.start, self.end + 1) - self.start) as u64;
-        days * (self.extra / n) + days.min(self.extra % n)
+        hanstat_reading_core::stats::dated_book_through(self.start, self.end, self.extra, exclusive)
     }
 }
 

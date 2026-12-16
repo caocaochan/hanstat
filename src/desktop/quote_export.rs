@@ -112,23 +112,7 @@ fn measure_text_font<F: Font>(font: &F, scale_px: f32, text: &str) -> f32 {
     caret
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum QuoteAspect {
-    #[default]
-    Square,
-    Horizontal,
-    Vertical,
-}
-
-impl QuoteAspect {
-    pub fn dims(self) -> (u32, u32) {
-        match self {
-            Self::Square => (1024, 1024),
-            Self::Horizontal => (1024, 640),
-            Self::Vertical => (640, 1024),
-        }
-    }
-}
+pub use hanstat_reading_core::quote::QuoteAspect;
 
 fn hex_rgba(rgb: u32, a: u8) -> Rgba<u8> {
     Rgba([
@@ -294,23 +278,7 @@ pub struct QuoteOptions {
 }
 
 fn vertical_punct(ch: char) -> char {
-    match ch {
-        '「' => '﹁',
-        '」' => '﹂',
-        '『' => '﹃',
-        '』' => '﹄',
-        '《' => '︽',
-        '》' => '︾',
-        '〈' => '︿',
-        '〉' => '﹀',
-        '（' | '(' => '︵',
-        '）' | ')' => '︶',
-        '【' | '[' => '︻',
-        '】' | ']' => '︼',
-        '—' | '─' => '│',
-        '…' => '⋮',
-        other => other,
-    }
+    hanstat_reading_core::typeset::vertical_punct_form(ch, true).unwrap_or(ch)
 }
 
 /// Render a literary quote card as an RGBA image (supports Horizontal & Vertical `vertical-rl`).
@@ -590,21 +558,16 @@ pub fn render_quote_card_rgba(
         &title_str,
         hex_rgba(rth.text, 240),
     );
-    let mut sub_parts = Vec::new();
-    if !chapter_label.trim().is_empty() {
-        sub_parts.push(chapter_label.trim().to_owned());
-    }
-    if !opts.date.trim().is_empty() {
-        sub_parts.push(opts.date.trim().to_owned());
-    }
-    if !sub_parts.is_empty() {
+    if let Some(meta) =
+        hanstat_reading_core::quote::format_meta_line(None, Some(chapter_label), Some(&opts.date))
+    {
         draw_text(
             &mut img,
             wk,
             19.0,
             text_margin,
             footer_y as f32 + 68.0,
-            &sub_parts.join(" · "),
+            &meta,
             hex_rgba(rth.muted, 220),
         );
     }

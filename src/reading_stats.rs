@@ -20,11 +20,11 @@ const DB_FILE: &str = "reading-stats.sqlite";
 /// What builds before the database saved; read once if there is no database.
 const OLD_JSON: &str = "reading-stats.json";
 /// Days whose reading counts toward the measured speed.
-pub const SPEED_DAYS: i32 = 30;
+pub const SPEED_DAYS: i32 = hanstat_reading_core::stats::SPEED_DAYS;
 /// Reading time a speed needs before it is shown or used.
-pub const MIN_SPEED_SECS: f64 = 600.0;
+pub const MIN_SPEED_SECS: f64 = hanstat_reading_core::stats::MIN_SPEED_SECS;
 /// Reading a day needs to count as a day read.
-pub const DAY_READ_SECS: f64 = 60.0;
+pub const DAY_READ_SECS: f64 = hanstat_reading_core::stats::DAY_READ_SECS;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -149,7 +149,7 @@ impl Day {
     /// read-aloud audio when `audio`).
     pub fn speed_over(&self, audio: bool, min_secs: f64) -> Option<f64> {
         let (chars, secs) = self.speed_parts(audio);
-        (secs >= min_secs && chars > 0).then(|| chars as f64 / (secs / 60.0))
+        hanstat_reading_core::stats::speed_cpm(chars, secs, min_secs)
     }
 }
 
@@ -225,19 +225,22 @@ impl Goal {
     }
 
     pub fn met(&self, d: &Day) -> bool {
-        self.is_set() && d.read_secs >= self.minutes as f64 * 60.0 && d.read_chars >= self.chars
+        hanstat_reading_core::stats::Goal {
+            from_day: self.from_day,
+            minutes: self.minutes,
+            chars: self.chars,
+        }
+        .met_values(d.read_secs, d.read_chars)
     }
 
     /// How far `d` is toward the goal, 0..=1 (the lesser part when both are set).
     pub fn progress(&self, d: &Day) -> f32 {
-        let mut p: f32 = 1.0;
-        if self.minutes > 0 {
-            p = p.min((d.read_secs / (self.minutes as f64 * 60.0)) as f32);
+        hanstat_reading_core::stats::Goal {
+            from_day: self.from_day,
+            minutes: self.minutes,
+            chars: self.chars,
         }
-        if self.chars > 0 {
-            p = p.min(d.read_chars as f32 / self.chars as f32);
-        }
-        p.clamp(0.0, 1.0)
+        .progress_values(d.read_secs, d.read_chars)
     }
 }
 
@@ -380,7 +383,7 @@ pub fn sum_range(days: &BTreeMap<i32, Day>, a: i32, b: i32) -> Day {
 }
 
 pub fn speed_of(chars: u64, secs: f64) -> Option<f64> {
-    (secs >= MIN_SPEED_SECS && chars > 0).then(|| chars as f64 / (secs / 60.0))
+    hanstat_reading_core::stats::speed_cpm(chars, secs, MIN_SPEED_SECS)
 }
 
 /// Current and longest runs of days that pass `ok`, ending today. Today
@@ -390,27 +393,7 @@ pub fn streaks(
     today: i32,
     ok: impl Fn(i32, &Day) -> bool,
 ) -> (u32, u32) {
-    let pass = |d: i32| days.get(&d).is_some_and(|v| ok(d, v));
-    let mut longest = 0u32;
-    let mut run = 0u32;
-    let mut prev: Option<i32> = None;
-    for (&d, v) in days.range(..=today) {
-        if !ok(d, v) {
-            run = 0;
-            prev = None;
-            continue;
-        }
-        run = if prev == Some(d - 1) { run + 1 } else { 1 };
-        prev = Some(d);
-        longest = longest.max(run);
-    }
-    let mut current = 0u32;
-    let mut d = if pass(today) { today } else { today - 1 };
-    while pass(d) {
-        current += 1;
-        d -= 1;
-    }
-    (current, longest)
+    hanstat_reading_core::stats::streaks_by(days, today, ok)
 }
 
 /// What Library Stats and the stats panel show, made once per [`revision`].
@@ -1044,39 +1027,39 @@ pub fn merge_sessions_into_counted(
             .iter_mut()
             .find(|sess| sess.id.as_deref() == Some(s.id.as_str()))
         {
-            let d_read_secs = (next_day.read_secs - existing.totals.read_secs).max(0.0);
-            let d_read_chars = next_day
-                .read_chars
-                .saturating_sub(existing.totals.read_chars);
-            let d_listen_secs = (next_day.listen_secs - existing.totals.listen_secs).max(0.0);
-            let d_listen_chars = next_day
-                .listen_chars
-                .saturating_sub(existing.totals.listen_chars);
-            let d_audio_secs = (next_day.audio_secs - existing.totals.audio_secs).max(0.0);
-            let d_audio_chars = next_day
-                .audio_chars
-                .saturating_sub(existing.totals.audio_chars);
-            if d_read_secs >= 0.5
-                || d_read_chars > 0
-                || d_listen_secs >= 0.5
-                || d_listen_chars > 0
-                || d_audio_secs >= 0.05
-                || d_audio_chars > 0
-            {
-                existing.totals.read_secs += d_read_secs;
-                existing.totals.read_chars += d_read_chars;
-                existing.totals.listen_secs += d_listen_secs;
-                existing.totals.listen_chars += d_listen_chars;
-                existing.totals.audio_secs += d_audio_secs;
-                existing.totals.audio_chars += d_audio_chars;
+            let mut cur_totals = hanstat_reading_core::stats::SessionTotals {
+                read_secs: existing.totals.read_secs,
+                read_chars: existing.totals.read_chars,
+                listen_secs: existing.totals.listen_secs,
+                listen_chars: existing.totals.listen_chars,
+                audio_secs: existing.totals.audio_secs,
+                audio_chars: existing.totals.audio_chars,
+            };
+            let inc_totals = hanstat_reading_core::stats::SessionTotals {
+                read_secs: next_day.read_secs,
+                read_chars: next_day.read_chars,
+                listen_secs: next_day.listen_secs,
+                listen_chars: next_day.listen_chars,
+                audio_secs: next_day.audio_secs,
+                audio_chars: next_day.audio_chars,
+            };
+            let delta =
+                hanstat_reading_core::stats::merge_session_totals(&mut cur_totals, &inc_totals);
+            if delta.is_significant() {
+                existing.totals.read_secs = cur_totals.read_secs;
+                existing.totals.read_chars = cur_totals.read_chars;
+                existing.totals.listen_secs = cur_totals.listen_secs;
+                existing.totals.listen_chars = cur_totals.listen_chars;
+                existing.totals.audio_secs = cur_totals.audio_secs;
+                existing.totals.audio_chars = cur_totals.audio_chars;
                 existing.end = existing.end.max(s.ended_secs);
                 let day_entry = book.days.entry(s.day_epoch).or_default();
-                day_entry.read_secs += d_read_secs;
-                day_entry.read_chars += d_read_chars;
-                day_entry.listen_secs += d_listen_secs;
-                day_entry.listen_chars += d_listen_chars;
-                day_entry.audio_secs += d_audio_secs;
-                day_entry.audio_chars += d_audio_chars;
+                day_entry.read_secs += delta.read_secs;
+                day_entry.read_chars += delta.read_chars;
+                day_entry.listen_secs += delta.listen_secs;
+                day_entry.listen_chars += delta.listen_chars;
+                day_entry.audio_secs += delta.audio_secs;
+                day_entry.audio_chars += delta.audio_chars;
                 changed_books.insert(s.book_id.clone());
                 applied_sessions += 1;
             }
@@ -1134,14 +1117,7 @@ pub fn merge_sync_sessions_with_tombstones(
     }
     let filtered: Vec<hanstat_reading_core::lan::SyncSession> = incoming
         .iter()
-        .filter(|s| {
-            let cutoff = tombstones.session_cutoff_ms(&s.book_id);
-            if cutoff == 0 {
-                true
-            } else {
-                s.ended_secs.max(s.started_secs).saturating_mul(1000) > cutoff
-            }
-        })
+        .filter(|s| hanstat_reading_core::stats::session_survives_tombstones(s, tombstones))
         .cloned()
         .collect();
     if filtered.is_empty() {
@@ -1443,18 +1419,12 @@ pub fn looked_up(word: &str, book: &str, now: u64, lang: Lang) -> bool {
 /// A lookup's key: a Chinese word folded to Simplified; another
 /// language's word as written, after `\0<tag>:` (`\0ko:`).
 fn lookup_key(word: &str, lang: Lang) -> String {
-    match lang {
-        Lang::Zh => crate::script::fold_t2s(word),
-        _ => format!("\0{}:{word}", lang.tag()),
-    }
+    hanstat_reading_core::lan::lookup_key(word, lang)
 }
 
 /// The language of a lookup's key ([`lookup_key`]).
 fn key_lang(key: &str) -> Lang {
-    key.strip_prefix('\0')
-        .and_then(|k| k.split_once(':'))
-        .and_then(|(tag, _)| Lang::from_code(tag))
-        .unwrap_or(Lang::Zh)
+    hanstat_reading_core::lan::lookup_key_lang(key)
 }
 
 /// How often `word` was looked up in this language.
@@ -2280,25 +2250,11 @@ fn os_offset(_: i64) -> i64 {
 /// (year, month, day) of a day number (days since 1970-01-01), Hinnant's
 /// days-to-civil.
 pub fn civil(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
+    hanstat_reading_core::stats::civil_from_days(z)
 }
 
 pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    hanstat_reading_core::stats::days_from_civil(y, m, d)
 }
 
 /// Seconds since local midnight at Unix time `t`.
@@ -2343,8 +2299,7 @@ fn split_with(a: f64, b: f64, start_hour: u32, off: &dyn Fn(i64) -> i64) -> Vec<
 
 /// "2026-11-23" for a day number.
 pub fn date(day: i32) -> String {
-    let (y, m, d) = civil(day as i64);
-    format!("{y}-{m:02}-{d:02}")
+    hanstat_reading_core::stats::format_ymd(day)
 }
 
 /// The local calendar date of Unix time `t`: 2026-12-03.

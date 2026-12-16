@@ -406,3 +406,85 @@ pub fn count_paragraph(acc: &mut SectionStats, p: &str) {
         }
     }
 }
+
+/// Merge Traditional and Simplified forms of the same character when `fold` is
+/// enabled, displaying each group under the form the book writes most often
+/// (with lexicographical tie-breaking for determinism).
+pub fn fold_char_counts<I: IntoIterator<Item = (char, u32)>>(
+    chars: I,
+    fold: bool,
+) -> HashMap<char, u32> {
+    if !fold {
+        let mut out: HashMap<char, u32> = HashMap::new();
+        for (c, n) in chars {
+            *out.entry(c).or_default() += n;
+        }
+        return out;
+    }
+    let t2s = &script::TABLES.t2s;
+    let mut groups: HashMap<char, (u32, char, u32)> = HashMap::new();
+    for (c, n) in chars {
+        let key = t2s.get(&c).copied().unwrap_or(c);
+        let g = groups.entry(key).or_insert((0, c, 0));
+        g.0 += n;
+        if n > g.2 || (n == g.2 && c < g.1) {
+            g.1 = c;
+            g.2 = n;
+        }
+    }
+    groups.into_values().map(|(n, c, _)| (c, n)).collect()
+}
+
+/// Sort character frequencies descending by count (then by character), folding
+/// Traditional and Simplified forms together when `fold` is true.
+pub fn folded_char_freq(han: &HashMap<char, u32>, fold: bool) -> Vec<(char, u32)> {
+    let counts = if fold {
+        fold_char_counts(han.iter().map(|(&c, &n)| (c, n)), true)
+    } else {
+        han.clone()
+    };
+    let mut v: Vec<(char, u32)> = counts.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v
+}
+
+/// Shared report notes builder used by desktop (`src/analyze.rs`) and Android
+/// (`crates/android-reader/src/analysis.rs`).
+pub fn build_report_notes(
+    book_notes: &[String],
+    pua_count: u64,
+    korean: bool,
+    folding_note: Option<&str>,
+    llm_note: Option<&str>,
+    norm: &NormStats,
+) -> Vec<String> {
+    let mut notes = book_notes.to_vec();
+    if pua_count > 0 && !korean {
+        notes.push(format!(
+            "{pua_count} Private Use Area characters found. Some Chinese e-books encode rare or anti-copy characters this way and render them with an embedded font; they are NOT counted as Chinese characters."
+        ));
+    }
+    if let Some(n) = folding_note {
+        notes.push(n.to_owned());
+    }
+    if let Some(n) = llm_note {
+        notes.push(n.to_owned());
+    }
+    if norm.compat_ideographs
+        + norm.radicals_folded
+        + norm.variation_selectors
+        + norm.fullwidth_folded
+        + norm.invisible_removed
+        > 0
+    {
+        notes.push(format!(
+            "Normalisation: {} compatibility ideographs unified, {} Kangxi/CJK radicals folded to ideographs, {} variation selectors dropped, {} fullwidth letters/digits folded, {} invisible characters removed.",
+            norm.compat_ideographs,
+            norm.radicals_folded,
+            norm.variation_selectors,
+            norm.fullwidth_folded,
+            norm.invisible_removed
+        ));
+    }
+    notes
+}

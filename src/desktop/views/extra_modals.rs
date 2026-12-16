@@ -14,7 +14,7 @@ use crate::components::{
 use crate::icons::{Icon, icon};
 use crate::quote_export::{QuoteAspect, render_quote_card_rgba, rgba_to_render_image};
 use crate::sync_backend::{first_lan_ipv4, is_dropbox_connected, lan_ipv4_interfaces};
-use crate::theme::{READER_THEMES, YeduTheme, resolve_reader_theme, with_alpha};
+use crate::theme::{READER_THEMES, ReaderThemeGpui, YeduTheme, resolve_reader_theme, with_alpha};
 use gpui::{
     Bounds, Context, CursorStyle, Div, FontWeight, Pixels, Window, canvas, div, fill, img, point,
     prelude::*, px, size,
@@ -1162,14 +1162,21 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                             .text_size(gpui::rems(13.0 / 16.0))
                             .line_height(th.sz(20.0))
                             .text_color(th.subtext1)
-                            .child(if app.store.settings.duchinese.enabled {
-                                format!(
-                                    "Device name: {device_name}. Syncs your complete library automatically — books, DuChinese & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
-                                )
-                            } else {
-                                format!(
-                                    "Device name: {device_name}. Syncs your complete library automatically — books, chapter & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
-                                )
+                            .child({
+                                let acct = if dcfg.account_label.trim().is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("Account: {} · ", dcfg.account_label.trim())
+                                };
+                                if app.store.settings.duchinese.enabled {
+                                    format!(
+                                        "{acct}Device: {device_name}. Syncs your complete library automatically — books, DuChinese & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
+                                    )
+                                } else {
+                                    format!(
+                                        "{acct}Device: {device_name}. Syncs your complete library automatically — books, chapter & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
+                                    )
+                                }
                             }),
                     )
                     .when_some(app.dropbox_status.clone(), |d, st| {
@@ -1385,6 +1392,168 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         )
                     }),
             )
+            .when(connected, |root| {
+                let cloud_ids: std::collections::HashSet<&str> = app
+                    .dropbox_cloud_books
+                    .iter()
+                    .map(|c| c.book_id.as_str())
+                    .collect();
+                let local_only: Vec<(String, String, String)> = app
+                    .store
+                    .books
+                    .iter()
+                    .filter(|b| !cloud_ids.contains(b.id.as_str()) && b.path.is_file())
+                    .take(20)
+                    .map(|b| (b.id.clone(), b.title.clone(), b.format.clone()))
+                    .collect();
+                let mut ccard = card(th)
+                    .p(px(18.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(kicker(
+                                format!("CLOUD BOOKS ({})", app.dropbox_cloud_books.len()),
+                                th.muted,
+                            ))
+                            .child(
+                                button(
+                                    "dbx-cloud-refresh",
+                                    if app.dropbox_cloud_loading {
+                                        "Loading…"
+                                    } else {
+                                        "Refresh cloud books"
+                                    },
+                                    Some(Icon::ArrowClockwise),
+                                    ButtonVariant::Secondary,
+                                    app.dropbox_cloud_loading,
+                                    th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_dropbox_cloud_books(cx);
+                                })),
+                            ),
+                    );
+                if app.dropbox_cloud_books.is_empty() {
+                    ccard = ccard.child(
+                        div()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .text_color(th.muted)
+                            .child("Click “Refresh cloud books” to browse EPUB/TXT files stored in your Dropbox App Folder or manually upload/download individual books."),
+                    );
+                } else {
+                    for (ci, entry) in app.dropbox_cloud_books.iter().take(30).enumerate() {
+                        let busy = app.dropbox_cloud_busy_id.as_deref() == Some(entry.book_id.as_str());
+                        let mb = entry.size_bytes as f64 / 1_048_576.0;
+                        let entry_c = entry.clone();
+                        ccard = ccard.child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(7.0))
+                                .bg(th.mantle)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.0))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(gpui::rems(12.5 / 16.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(th.text)
+                                                .child(entry.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(gpui::rems(11.0 / 16.0))
+                                                .text_color(th.muted)
+                                                .child(format!("{} · {:.1} MB", entry.format, mb)),
+                                        ),
+                                )
+                                .child(if entry.local_present {
+                                    pill_badge("In library ✓", th.green, th.green_ink, th.dark)
+                                        .into_any_element()
+                                } else {
+                                    button(
+                                        gpui::SharedString::from(format!("dbx-dl-book-{ci}")),
+                                        if busy { "Downloading…" } else { "Download" },
+                                        Some(Icon::Download),
+                                        ButtonVariant::Primary,
+                                        app.dropbox_cloud_busy_id.is_some(),
+                                        th,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.download_dropbox_cloud_book(entry_c.clone(), cx);
+                                    }))
+                                    .into_any_element()
+                                }),
+                        );
+                    }
+                }
+                if !app.dropbox_cloud_books.is_empty() && !local_only.is_empty() {
+                    ccard = ccard.child(
+                        div()
+                            .pt(px(6.0))
+                            .border_t_1()
+                            .border_color(th.hairline)
+                            .child(kicker(
+                                format!("LOCAL BOOKS NOT YET IN CLOUD ({})", local_only.len()),
+                                th.muted,
+                            )),
+                    );
+                    for (ui, (bid, title, fmt)) in local_only.into_iter().enumerate() {
+                        let busy = app.dropbox_cloud_busy_id.as_deref() == Some(bid.as_str());
+                        let bid_c = bid.clone();
+                        ccard = ccard.child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(7.0))
+                                .bg(th.mantle)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .text_color(th.subtext1)
+                                        .child(format!("{title} ({fmt})")),
+                                )
+                                .child(
+                                    button(
+                                        gpui::SharedString::from(format!("dbx-ul-book-{ui}")),
+                                        if busy { "Uploading…" } else { "Upload" },
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        app.dropbox_cloud_busy_id.is_some(),
+                                        th,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.upload_local_book_to_dropbox(bid_c.clone(), cx);
+                                    })),
+                                ),
+                        );
+                    }
+                }
+                root.child(ccard)
+            })
         }
     };
 
@@ -1880,8 +2049,11 @@ pub fn render_catalogues_modal(
                 let total_f = filtered.len();
                 for (i, item) in filtered.into_iter().take(app.du_limit).enumerate() {
                     let entry_c = item.clone();
+                    let entry_aud = item.clone();
                     let edition = (item.course.id, app.du_traditional);
                     let downloading = app.du_downloading.contains(&edition);
+                    let audio_busy = app.du_audio_downloading.contains(&item.course.id);
+                    let cover_img = app.du_covers.get(&item.course.id).cloned();
                     let in_lib_id = app.du_imported_books.get(&edition).cloned();
                     let other_script_in_lib = in_lib_id.is_none()
                         && app
@@ -1899,6 +2071,24 @@ pub fn render_catalogues_modal(
                             .py(px(7.0))
                             .rounded(px(7.0))
                             .bg(th.mantle)
+                            .child(
+                                div()
+                                    .w(px(34.0))
+                                    .h(px(46.0))
+                                    .flex_none()
+                                    .rounded(px(5.0))
+                                    .overflow_hidden()
+                                    .bg(th.surface0)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when_some(cover_img, |d, rimg| {
+                                        d.child(gpui::img(rimg).w(px(34.0)).h(px(46.0)))
+                                    })
+                                    .when(!app.du_covers.contains_key(&item.course.id), |d| {
+                                        d.child(icon(Icon::BookOpen, 14.0, false, th.muted))
+                                    }),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -1945,6 +2135,27 @@ pub fn render_catalogues_modal(
                                     })
                                     .when(item.free && in_lib_id.is_none(), |d| {
                                         d.child(pill_badge("Free", th.green, th.green_ink, th.dark))
+                                    })
+                                    .when(in_lib_id.is_some(), |d| {
+                                        d.child(
+                                            button(
+                                                ("du-aud", i),
+                                                if audio_busy { "Audio…" } else { "Audio" },
+                                                Some(Icon::SpeakerHigh),
+                                                ButtonVariant::Secondary,
+                                                audio_busy,
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(8.0))
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.download_duchinese_audio_for_entry(
+                                                    entry_aud.clone(),
+                                                    cx,
+                                                );
+                                            })),
+                                        )
                                     })
                                     .when_some(open_id, |d, bid| {
                                         d.child(
@@ -2001,6 +2212,7 @@ pub fn render_catalogues_modal(
                             .px(px(12.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.du_limit += 60;
+                                this.fetch_duchinese_covers_batch(cx);
                                 cx.notify();
                             })),
                         ),
@@ -2084,7 +2296,8 @@ pub fn render_catalogues_modal(
                                         .px(px(10.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.launch_jjwxc_vip_signin(cx);
+                                            this.jj_show_signin = !this.jj_show_signin;
+                                            cx.notify();
                                         })),
                                     )
                                 })
@@ -2128,6 +2341,207 @@ pub fn render_catalogues_modal(
                             })),
                         ),
                 );
+            if !signed_in && (app.jj_show_signin || app.jj_code_prompt.is_some()) {
+                if let Some((target, via_phone, code_err)) = app.jj_code_prompt.clone() {
+                    let code_el = app
+                        .jj_code_input
+                        .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
+                    let dest_desc = if !target.is_empty() {
+                        target
+                    } else if via_phone {
+                        "your phone".to_owned()
+                    } else {
+                        "your email".to_owned()
+                    };
+                    c = c.child(
+                        div()
+                            .p(px(12.0))
+                            .rounded(px(9.0))
+                            .bg(th.mantle)
+                            .border_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(kicker("CONFIRM IT’S YOU (NEW DEVICE CODE)", th.mauve_ink))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .text_color(th.subtext1)
+                                    .child(format!(
+                                        "JJWXC requires a verification code sent to {dest_desc}."
+                                    )),
+                            )
+                            .when_some(code_err, |d, err| {
+                                d.child(
+                                    div()
+                                        .text_size(gpui::rems(11.5 / 16.0))
+                                        .text_color(th.red_ink)
+                                        .child(err),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().flex_1().child(code_el))
+                                    .child(
+                                        button(
+                                            "jj-send-code",
+                                            "Send code",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            signing_in,
+                                            th,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.send_jjwxc_device_code(cx);
+                                        })),
+                                    )
+                                    .child(
+                                        button(
+                                            "jj-verify-code",
+                                            if signing_in { "Verifying…" } else { "Verify" },
+                                            None,
+                                            ButtonVariant::Primary,
+                                            signing_in,
+                                            th,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.verify_jjwxc_device_code(cx);
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        button(
+                                            "jj-code-webview",
+                                            "Open WebView login",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            signing_in,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(8.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.launch_jjwxc_vip_signin(cx);
+                                        })),
+                                    )
+                                    .child(
+                                        button(
+                                            "jj-code-cancel",
+                                            "Cancel",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(8.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_jjwxc_native_signin(cx);
+                                        })),
+                                    ),
+                            ),
+                    );
+                } else {
+                    let email_el = app
+                        .jj_email_input
+                        .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
+                    let pass_el = app
+                        .jj_password_input
+                        .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
+                    c = c.child(
+                        div()
+                            .p(px(12.0))
+                            .rounded(px(9.0))
+                            .bg(th.mantle)
+                            .border_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(kicker("SIGN IN TO JJWXC FOR VIP CHAPTERS", th.mauve_ink))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().flex_1().child(email_el))
+                                    .child(div().flex_1().child(pass_el)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        button(
+                                            "jj-fallback-webview",
+                                            "Open WebView login…",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            signing_in,
+                                            th,
+                                        )
+                                        .h(th.sz(26.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.launch_jjwxc_vip_signin(cx);
+                                        })),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                button(
+                                                    "jj-native-cancel",
+                                                    "Cancel",
+                                                    None,
+                                                    ButtonVariant::Secondary,
+                                                    false,
+                                                    th,
+                                                )
+                                                .h(th.sz(26.0))
+                                                .px(px(9.0))
+                                                .text_size(gpui::rems(11.0 / 16.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_jjwxc_native_signin(cx);
+                                                })),
+                                            )
+                                            .child(
+                                                button(
+                                                    "jj-native-submit",
+                                                    if signing_in { "Signing in…" } else { "Sign in" },
+                                                    None,
+                                                    ButtonVariant::Primary,
+                                                    signing_in,
+                                                    th,
+                                                )
+                                                .h(th.sz(26.0))
+                                                .px(px(12.0))
+                                                .text_size(gpui::rems(11.0 / 16.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.submit_jjwxc_native_signin(cx);
+                                                })),
+                                            ),
+                                    ),
+                            ),
+                    );
+                }
+            }
             if let Some(novel) = &app.jj_novel {
                 let in_book: HashSet<u32> = novel.saved_chapters.iter().copied().collect();
                 let selectable_free: Vec<u32> = novel
@@ -2902,9 +3316,12 @@ pub fn render_catalogues_modal(
                 .enumerate()
             {
                 let ed_clone = ed.clone();
+                let ed_est = ed.clone();
                 let ed_id = ed.id;
                 let checked = app.duru_selected.contains(&ed_id);
                 let in_lib = owned_ids.contains(ed.hash);
+                let est = app.duru_estimates.get(&ed_id).cloned();
+                let estimating = app.duru_estimating.contains(&ed_id);
                 list = list.child(
                     div()
                         .id(("duru-row", i))
@@ -2958,7 +3375,24 @@ pub fn render_catalogues_modal(
                                         .text_color(th.muted)
                                         .truncate()
                                         .child(format!("Level {} · {}", ed.tier, ed.credits)),
-                                ),
+                                )
+                                .when_some(est.clone(), |d, e| {
+                                    let diff = hanstat::anki::Difficulty::from_percent(e.coverage_pct);
+                                    let (_, _, col, lbl) = th.difficulty_style(diff);
+                                    d.child(
+                                        div()
+                                            .text_size(gpui::rems(10.5 / 16.0))
+                                            .text_color(col)
+                                            .truncate()
+                                            .child(format!(
+                                                "{:.1}% known · {} · {} syl · {} unknown words",
+                                                e.coverage_pct,
+                                                lbl,
+                                                crate::store::fmt_int(e.total_chars),
+                                                crate::store::fmt_int(e.unknown_unique_words),
+                                            )),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -2968,6 +3402,28 @@ pub fn render_catalogues_modal(
                                 .when(in_lib, |d| {
                                     d.child(pill_badge("In Library", th.green, th.green_ink, th.dark))
                                 })
+                                .child(
+                                    button(
+                                        ("duru-est", i),
+                                        if estimating {
+                                            "Estimating…"
+                                        } else if est.is_some() {
+                                            "Re-estimate"
+                                        } else {
+                                            "Estimate"
+                                        },
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        estimating,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.estimate_duru_book_coverage(ed_est.clone(), cx);
+                                    })),
+                                )
                                 .child(
                                     button(
                                         ("duru-dl", i),
@@ -3134,42 +3590,27 @@ struct ChangelogRelease {
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
 fn parse_changelog_releases(text: &str) -> Vec<ChangelogRelease> {
-    let mut releases: Vec<ChangelogRelease> = Vec::new();
-    let mut cur_section = String::new();
-    let mut accept_current = false;
-
-    for line in text.lines() {
-        let t = line.trim();
-        if let Some(rest) = t.strip_prefix("## ") {
-            cur_section.clear();
-            let parsed_ver = rest
-                .strip_prefix('[')
-                .and_then(|s| s.split_once(']'))
-                .and_then(|(v, _)| hanstat::update::parse_version(v.trim()));
-            if let Some(version) = parsed_ver {
-                releases.push(ChangelogRelease {
-                    version,
-                    heading: rest.replace(['[', ']'], ""),
-                    items: Vec::new(),
-                });
-                accept_current = true;
-            } else {
-                // Skip `[Unreleased]` or non-version headings.
-                accept_current = false;
-            }
-        } else if !accept_current {
-            continue;
-        } else if let Some(sec) = t.strip_prefix("### ") {
-            cur_section = sec.to_owned();
-        } else if let Some(bullet) = t.strip_prefix("- ")
-            && let Some(rel) = releases.last_mut()
-            && !line.starts_with("  ")
-        {
-            let clean = bullet.replace("**", "");
-            rel.items.push((cur_section.clone(), clean));
-        }
-    }
-    releases
+    hanstat_reading_core::update::parse_changelog(text)
+        .into_iter()
+        .filter_map(|rel| {
+            let version = rel.version?;
+            let items = rel
+                .sections
+                .into_iter()
+                .flat_map(|sec| {
+                    let heading = sec.heading;
+                    sec.items
+                        .into_iter()
+                        .map(move |item| (heading.clone(), item.replace("**", "")))
+                })
+                .collect();
+            Some(ChangelogRelease {
+                version,
+                heading: rel.heading,
+                items,
+            })
+        })
+        .collect()
 }
 
 /// Decide at startup whether to show the "What's new" release notes popup.

@@ -1,0 +1,282 @@
+//! UniFFI bridges for shared themes, `BookColors`, mascot data/timing, and
+//! GitHub Releases + `CHANGELOG.md` parsing (`hanstat_reading_core::{theme, mascot, update}`).
+
+use crate::ReaderError;
+use hanstat_reading_core::{mascot, theme, update};
+
+// ---------------------------------------------------------------------------
+// Reader themes & BookColors
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SharedReaderTheme {
+    pub id: String,
+    pub name: String,
+    pub dark: bool,
+    /// `[page, desk, bar, ink, text, subtle, muted, accent, yellow, cyan, red, orange]` (0x00RRGGBB).
+    pub colors: Vec<u32>,
+    /// `[unseen, new, learning, young, mature]` (0x00RRGGBB).
+    pub words: Vec<u32>,
+}
+
+fn to_shared_theme(t: &theme::ReaderTheme) -> SharedReaderTheme {
+    SharedReaderTheme {
+        id: t.id.to_owned(),
+        name: t.name.to_owned(),
+        dark: t.dark,
+        colors: vec![
+            t.page, t.desk, t.bar, t.ink, t.text, t.subtle, t.muted, t.accent, t.yellow, t.cyan,
+            t.red, t.orange,
+        ],
+        words: t.words.to_vec(),
+    }
+}
+
+#[uniffi::export]
+pub fn theme_built_in_list() -> Vec<SharedReaderTheme> {
+    theme::READER_THEMES.iter().map(to_shared_theme).collect()
+}
+
+#[uniffi::export]
+pub fn theme_by_id(id: String) -> Option<SharedReaderTheme> {
+    theme::reader_theme_by_id_opt(&id).map(to_shared_theme)
+}
+
+#[uniffi::export]
+pub fn theme_luminance(argb: u32) -> f32 {
+    theme::relative_luminance(argb) as f32
+}
+
+#[uniffi::export]
+pub fn theme_contrast(a: u32, b: u32) -> f32 {
+    theme::contrast_ratio(a, b) as f32
+}
+
+#[uniffi::export]
+pub fn theme_is_dark_surface(rgb: u32) -> bool {
+    theme::is_dark_surface(rgb)
+}
+
+#[uniffi::export]
+pub fn theme_flip_argb(argb: u32) -> u32 {
+    theme::flip_argb(argb)
+}
+
+#[uniffi::export]
+pub fn theme_book_text_argb(argb: u32, page_argb: u32, dark: bool) -> u32 {
+    theme::book_text_argb(argb, page_argb, dark)
+}
+
+#[uniffi::export]
+pub fn theme_book_fill_argb(argb: u32, dark: bool) -> u32 {
+    theme::book_fill_argb(argb, dark)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FrequencyBadgeColors {
+    pub tint_rgb: u32,
+    pub ink_rgb: u32,
+}
+
+#[uniffi::export]
+pub fn theme_frequency_badge_colors(
+    accent_rgb: u32,
+    word_new_rgb: u32,
+    surface_rgb: u32,
+    dark: bool,
+    slot: Option<u32>,
+) -> FrequencyBadgeColors {
+    let (tint_rgb, ink_rgb) = theme::frequency_badge_colors(
+        accent_rgb,
+        word_new_rgb,
+        surface_rgb,
+        dark,
+        slot.map(|s| s as usize),
+    );
+    FrequencyBadgeColors { tint_rgb, ink_rgb }
+}
+
+/// Derive a complete 17-role custom theme JSON object from a `(paper, ink)` pair.
+#[uniffi::export]
+pub fn theme_custom_from_paper_ink_json(paper: String, ink: String) -> String {
+    let spec = theme::CustomThemeSpec::from_paper_ink(&paper, &ink);
+    serde_json::to_string(&spec).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Mascot
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct MascotIdlePose {
+    pub row: u8,
+    pub frame: u32,
+    pub next_change_ms: u64,
+}
+
+#[uniffi::export]
+pub fn mascot_line_text(design: u8, index: u32) -> String {
+    mascot::line_text(design, index as usize).to_owned()
+}
+
+#[uniffi::export]
+pub fn mascot_goal_met_text(design: u8) -> String {
+    mascot::goal_met_text(design).to_owned()
+}
+
+#[uniffi::export]
+pub fn mascot_is_wanglin(design: u8) -> bool {
+    mascot::is_wanglin(design)
+}
+
+#[uniffi::export]
+pub fn mascot_is_japanese(design: u8) -> bool {
+    mascot::is_japanese(design)
+}
+
+#[uniffi::export]
+pub fn mascot_is_female(design: u8) -> bool {
+    mascot::is_female(design)
+}
+
+#[uniffi::export]
+pub fn mascot_is_night(start_min: u16, end_min: u16, now_min: u16) -> bool {
+    mascot::is_night(start_min, end_min, now_min)
+}
+
+#[uniffi::export]
+pub fn mascot_shuffle_minutes(step: u32) -> u32 {
+    mascot::shuffle_minutes(step)
+}
+
+#[uniffi::export]
+pub fn mascot_shuffle_step(minutes: u32) -> u32 {
+    mascot::shuffle_step(minutes)
+}
+
+#[uniffi::export]
+pub fn mascot_shuffle_label(minutes: u32) -> String {
+    mascot::shuffle_label(minutes)
+}
+
+#[uniffi::export]
+pub fn mascot_idle_at(t_seconds: f64) -> MascotIdlePose {
+    let (row, frame, secs) = mascot::idle_at(t_seconds);
+    MascotIdlePose {
+        row,
+        frame: frame as u32,
+        next_change_ms: (secs * 1000.0).ceil().max(16.0) as u64,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Updates & Changelog
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SharedReleaseInfo {
+    pub tag: String,
+    pub version_formatted: String,
+    pub notes: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub sha256_url: Option<String>,
+    pub sha256_digest: Option<String>,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SharedChangelogSection {
+    pub heading: String,
+    pub items: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SharedChangelogRelease {
+    pub version: String,
+    pub date: String,
+    pub sections: Vec<SharedChangelogSection>,
+}
+
+#[uniffi::export]
+pub fn update_latest_api_url() -> String {
+    update::LATEST_RELEASE_API_URL.to_owned()
+}
+
+#[uniffi::export]
+pub fn update_is_allowed_download_host(host: String) -> bool {
+    update::is_allowed_download_host(&host)
+}
+
+#[uniffi::export]
+pub fn update_normalize_version_tag(raw: String) -> String {
+    update::normalize_version_tag(&raw)
+}
+
+/// Compare two version strings (`-1` if `a < b`, `0` if equal, `1` if `a > b`), or `None` if unparseable.
+#[uniffi::export]
+pub fn update_compare_versions(a: String, b: String) -> Option<i32> {
+    let va = update::parse_version(&update::normalize_version_tag(&a))?;
+    let vb = update::parse_version(&update::normalize_version_tag(&b))?;
+    Some(match va.cmp(&vb) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    })
+}
+
+#[uniffi::export]
+pub fn update_parse_github_release(
+    json: String,
+    asset_name: String,
+) -> Result<SharedReleaseInfo, ReaderError> {
+    let parsed = update::parse_github_release(&json, &asset_name, false)
+        .map_err(|detail| ReaderError::Open { detail })?;
+    Ok(SharedReleaseInfo {
+        tag: parsed.tag,
+        version_formatted: update::format_version(parsed.version),
+        notes: parsed.notes,
+        asset_name: parsed.asset_name,
+        download_url: parsed.download_url,
+        sha256_url: parsed.sha256_url,
+        sha256_digest: parsed.sha256_digest,
+        size: parsed.size,
+    })
+}
+
+fn to_shared_changelog(r: update::ChangelogRelease) -> SharedChangelogRelease {
+    SharedChangelogRelease {
+        version: r.version_str,
+        date: r.date,
+        sections: r
+            .sections
+            .into_iter()
+            .map(|s| SharedChangelogSection {
+                heading: s.heading,
+                items: s.items,
+            })
+            .collect(),
+    }
+}
+
+#[uniffi::export]
+pub fn update_parse_changelog(markdown: String) -> Vec<SharedChangelogRelease> {
+    update::parse_changelog(&markdown)
+        .into_iter()
+        .map(to_shared_changelog)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn update_releases_since(
+    markdown: String,
+    previous: Option<String>,
+    current: String,
+    max_count: u32,
+) -> Vec<SharedChangelogRelease> {
+    let all = update::parse_changelog(&markdown);
+    update::releases_since(&all, previous.as_deref(), &current, max_count as usize)
+        .into_iter()
+        .map(to_shared_changelog)
+        .collect()
+}

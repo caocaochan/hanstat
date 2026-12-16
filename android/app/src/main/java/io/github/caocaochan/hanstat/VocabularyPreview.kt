@@ -92,6 +92,7 @@ private enum class CurriculumChoice(val label: String, val kind: CurriculumKind)
     Hsk2("HSK 2.0 (2012)", CurriculumKind.HSK2),
     Tocfl("TOCFL (2024)", CurriculumKind.TOCFL),
     Korean("Korean curriculum", CurriculumKind.KOREAN),
+    Jlpt("JLPT (unofficial)", CurriculumKind.JLPT),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

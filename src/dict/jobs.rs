@@ -5,7 +5,7 @@
 //! ([`super::manage::swap`]).
 
 use super::format::{Check, CheckResult, Meta, now};
-use super::import::{self, Progress};
+use super::import::Progress;
 use super::service::Unloader;
 use super::{manage, revision, update};
 use std::path::{Path, PathBuf};
@@ -13,49 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
-/// The dictionary installed when there is none: CC-CEDICT (MarvNC's Yomitan
-/// edition, CC BY-SA 4.0), from its releases.
-pub const DEFAULT: (&str, &str) = (
-    "CC-CEDICT",
-    "https://github.com/MarvNC/cc-cedict-yomitan/releases/latest/download/CC-CEDICT.zip",
-);
-
-/// The dictionaries installed with the first Korean book when there is no
-/// Korean one: KRDICT KO-EN with its examples, and the pronunciations the
-/// popup shows (Lyroxide's yomitan-ko-dic, CC BY-SA 2.0 KR). Pinned to
-/// release 2.0.0, the first with the rule identifiers the deinflector reads
-/// (`n`, `pn`): its assets are named by build date, so there is no "latest"
-/// link, and their `index.json` has no update URL.
-pub const KO_DEFAULTS: [(&str, &str); 2] = [
-    (
-        "KRDICT EN",
-        "https://github.com/Lyroxide/yomitan-ko-dic/releases/download/2.0.0/KO-EN.KRDICT.261203.zip",
-    ),
-    (
-        "Korean Pronunciation",
-        "https://github.com/Lyroxide/yomitan-ko-dic/releases/download/2.0.0/IPA.Korean.Pronunciation.261203.zip",
-    ),
-];
-
-/// The dictionary installed with the first Japanese book when there is no
-/// Japanese one: Jitendex (Stephen Kraus, CC BY-SA 4.0; JMdict and Tatoeba),
-/// the link its own `index.json` gives as `downloadUrl` (it also names an
-/// update index, so updates work as for CC-CEDICT).
-pub const JA_DEFAULTS: [(&str, &str); 1] = [(
-    "Jitendex",
-    "https://github.com/stephenmk/stephenmk.github.io/releases/latest/download/jitendex-yomitan.zip",
-)];
-
-/// The dictionaries `lang` gets when its first book opens without one of
-/// its own ([`super::format::Manifest::take_default`]).
-pub fn defaults(lang: hanstat_reading_core::lang::Lang) -> &'static [(&'static str, &'static str)] {
-    use hanstat_reading_core::lang::Lang;
-    match lang {
-        Lang::Zh => std::slice::from_ref(&DEFAULT),
-        Lang::Ko => &KO_DEFAULTS,
-        Lang::Ja => &JA_DEFAULTS,
-    }
-}
+pub use hanstat_dict::defaults::{
+    DEFAULT_ZH as DEFAULT, JA_DEFAULTS, KO_DEFAULTS, for_lang as defaults,
+};
 
 /// Whether `lang` has a dictionary of words installed (frequency, pitch and
 /// kanji dictionaries don't count). One that names no language counts as
@@ -205,33 +165,22 @@ pub fn run_import(
     // Wait for startup crash recovery on the lookup worker so it never
     // removes our `.tmp-<id>` directory while we are writing to it.
     unloader.wait_ready();
-    let index = import::read_index(zip)?;
-    let id = replace
-        .or_else(|| manage::existing(root, &index))
-        .unwrap_or_else(super::format::new_id);
-    let tmp = manage::tmp_dir(root, &id);
-    let meta = match import::import(zip, &tmp, &job.progress, &job.cancel) {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(e);
-        }
-    };
-    // From here until the reload, lookups don't see this dictionary.
+    // From the unload until the reload, lookups don't see this dictionary.
     let t = std::time::Instant::now();
-    let placed = unloader
-        .unload(vec![id.clone()])
-        .and_then(|_| manage::swap(root, &id))
-        .and_then(|_| manage::add_to_manifest(root, &id));
+    let placed = manage::install(
+        root,
+        zip,
+        replace.as_deref(),
+        &job.progress,
+        &job.cancel,
+        |id| unloader.unload(vec![id.to_owned()]),
+    );
     // A job may finish after its reader has closed. The shared lookup worker
     // still needs to reopen the dictionary, even when no window polls the job.
     unloader.refresh();
+    let (_, meta) = placed?;
     if std::env::var_os("HANSTAT_DICT_TIMING").is_some() {
-        eprintln!("{}: unloaded and swapped in {:?}", meta.title, t.elapsed());
-    }
-    if let Err(e) = placed {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err(e);
+        eprintln!("{}: imported and swapped in {:?}", meta.title, t.elapsed());
     }
     Ok(summary(&meta))
 }
@@ -397,9 +346,9 @@ pub fn check_updates(root: &Path, https_only: bool) -> usize {
 mod tests {
     use super::*;
     use crate::dict::format::Manifest;
-    use crate::dict::import::tests::{make_zip, temp_dir};
     use crate::dict::service::Service;
     use crate::dict::update::tests::TestServer;
+    use hanstat_dict::testing::{make_zip, temp_dir};
 
     fn zip_bytes(dir: &Path, revision: &str, gloss: &str, base: &str) -> Vec<u8> {
         let p = dir.join(format!("src-{revision}.zip"));

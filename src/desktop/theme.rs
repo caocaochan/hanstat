@@ -434,302 +434,61 @@ impl YeduTheme {
     }
 }
 
-/// Reader-specific theme palette (`ReaderChrome`), ported from `src/reader/theme.rs`.
-#[derive(Clone, Copy, Debug)]
-pub struct ReaderTheme {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub dark: bool,
-    pub page: u32,
-    pub desk: u32,
-    pub bar: u32,
-    pub ink: u32,
-    pub text: u32,
-    pub subtle: u32,
-    pub muted: u32,
-    pub accent: u32,
-    pub yellow: u32,
-    pub cyan: u32,
-    pub red: u32,
-    pub orange: u32,
-    pub words: [u32; 5],
+pub use hanstat_reading_core::theme::{
+    CustomThemeSpec, READER_THEMES, ReaderTheme, parse_hex_u32, reader_theme_by_id,
+};
+
+/// GPUI `Hsla` colour accessors on the shared [`ReaderTheme`].
+pub trait ReaderThemeGpui {
+    fn page(&self) -> Hsla;
+    fn desk(&self) -> Hsla;
+    fn bar(&self) -> Hsla;
+    fn ink(&self) -> Hsla;
+    fn text(&self) -> Hsla;
+    fn subtle(&self) -> Hsla;
+    fn muted(&self) -> Hsla;
+    fn accent(&self) -> Hsla;
+    fn frequency_badge_colors(&self, slot: Option<usize>) -> (Hsla, Hsla);
+    fn border(&self) -> Hsla;
 }
 
-impl ReaderTheme {
-    pub fn page(&self) -> Hsla {
+impl ReaderThemeGpui for ReaderTheme {
+    fn page(&self) -> Hsla {
         hex(self.page)
     }
-    pub fn desk(&self) -> Hsla {
+    fn desk(&self) -> Hsla {
         hex(self.desk)
     }
-    pub fn bar(&self) -> Hsla {
+    fn bar(&self) -> Hsla {
         hex(self.bar)
     }
-    pub fn ink(&self) -> Hsla {
+    fn ink(&self) -> Hsla {
         hex(self.ink)
     }
-    pub fn text(&self) -> Hsla {
+    fn text(&self) -> Hsla {
         hex(self.text)
     }
-    pub fn subtle(&self) -> Hsla {
+    fn subtle(&self) -> Hsla {
         hex(self.subtle)
     }
-    pub fn muted(&self) -> Hsla {
+    fn muted(&self) -> Hsla {
         hex(self.muted)
     }
-    pub fn accent(&self) -> Hsla {
+    fn accent(&self) -> Hsla {
         hex(self.accent)
     }
-    pub fn frequency_badge_colors(&self, slot: Option<usize>) -> (Hsla, Hsla) {
-        // Space list hues by the golden angle, starting at the theme's "new word"
-        // colour. Reserve the popup accent for the combined rank.
-        let tint = match slot {
-            None => self.accent(),
-            Some(i) => {
-                let mut color = hex(self.words[1]);
-                color.h = (color.h + i as f32 * 0.381_966).fract();
-                color.s = color.s.max(0.35);
-                color.l = color.l.clamp(0.35, 0.8);
-                color
-            }
-        };
-        let bg = mix(tint, self.bar(), if self.dark { 0.16 } else { 0.12 });
-        let target = if relative_luminance(bg) < 0.179 {
-            hex(0xffffff)
-        } else {
-            hex(0)
-        };
-        let ink = (0..10)
-            .map(|step| mix(target, tint, step as f32 / 10.0))
-            .find(|&c| contrast_ratio(c, bg) >= 4.6)
-            .unwrap_or(target);
-        (tint, ink)
+    fn frequency_badge_colors(&self, slot: Option<usize>) -> (Hsla, Hsla) {
+        let (tint, ink) = hanstat_reading_core::theme::frequency_badge_colors(
+            self.accent,
+            self.words[1],
+            self.bar,
+            self.dark,
+            slot,
+        );
+        (hex(tint), hex(ink))
     }
-    pub fn border(&self) -> Hsla {
+    fn border(&self) -> Hsla {
         with_alpha(self.muted(), if self.dark { 0.24 } else { 0.28 })
-    }
-}
-
-const fn theme(
-    id: &'static str,
-    name: &'static str,
-    dark: bool,
-    c: [u32; 12],
-    words: [u32; 5],
-) -> ReaderTheme {
-    ReaderTheme {
-        id,
-        name,
-        dark,
-        page: c[0],
-        desk: c[1],
-        bar: c[2],
-        ink: c[3],
-        text: c[4],
-        subtle: c[5],
-        muted: c[6],
-        accent: c[7],
-        yellow: c[8],
-        cyan: c[9],
-        red: c[10],
-        orange: c[11],
-        words,
-    }
-}
-
-#[rustfmt::skip]
-pub const READER_THEMES: &[ReaderTheme] = &[
-    // Light themes (6) — exact canonical palettes shared with Android ReaderAppearance.kt
-    theme("solarized-light", "Solarized Light", false, [
-        0xfdf6e3, 0xeee8d5, 0xeee8d5, 0x657b83, 0x586e75, 0x657b83,
-        0x93a1a1, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16,
-    ], [0xdc322f, 0x268bd2, 0xb58900, 0x2aa198, 0x859900]),
-    theme("ecru", "Ecru", false, [
-        0xf7f6eb, 0xf7f6eb, 0xf7f6eb, 0x20201f, 0x20201f, 0x63625e,
-        0xa5a59d, 0x979797, 0xf0b400, 0x2a9d9d, 0xcf222e, 0xbc4c00,
-    ], [0xcf222e, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0x1a7f37]),
-    theme("paper", "Paper", false, [
-        0xfdfdfc, 0xe6e6e3, 0xf1f1ef, 0x1b1b1b, 0x3a3a3a, 0x5c5c5c,
-        0x8c8c8c, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0xcf222e, 0xbc4c00,
-    ], [0xcf222e, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0x1a7f37]),
-    theme("catppuccin-latte", "Catppuccin Latte", false, [
-        0xeff1f5, 0xdce0e8, 0xe6e9ef, 0x4c4f69, 0x4c4f69, 0x5c5f77,
-        0x8c8fa1, 0x1e66f5, 0xdf8e1d, 0x179299, 0xd20f39, 0xfe640b,
-    ], [0xd20f39, 0x1e66f5, 0xdf8e1d, 0x179299, 0x40a02b]),
-    theme("rose-pine-dawn", "Rosé Pine Dawn", false, [
-        0xfaf4ed, 0xf2e9e1, 0xf2e9e1, 0x464261, 0x464261, 0x797593,
-        0x9893a5, 0x286983, 0xea9d34, 0x56949f, 0xb4637a, 0xd7827e,
-    ], [0xb4637a, 0x907aa9, 0xea9d34, 0x56949f, 0x286983]),
-    theme("gruvbox-light", "Gruvbox Light", false, [
-        0xfbf1c7, 0xebdbb2, 0xf2e5bc, 0x3c3836, 0x3c3836, 0x665c54,
-        0x928374, 0x076678, 0xd79921, 0x689d6a, 0x9d0006, 0xaf3a03,
-    ], [0x9d0006, 0x076678, 0xd79921, 0x689d6a, 0x79740e]),
-    // Dark themes (11)
-    theme("paper-dark", "Paper (dark)", true, [
-        0x2c1f1b, 0x211713, 0x3d3324, 0xede6d3, 0xede6d3, 0xc4b8a5,
-        0xae9d87, 0xd4ad75, 0xc19753, 0xa9b5a0, 0xd78a80, 0xd3956d,
-    ], [0xd78a80, 0x9fb3c1, 0xc19753, 0x8db8ad, 0xb2b988]),
-    theme("solarized-dark", "Solarized Dark", true, [
-        0x002b36, 0x073642, 0x073642, 0x839496, 0x93a1a1, 0x839496,
-        0x586e75, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16,
-    ], [0xdc322f, 0x268bd2, 0xb58900, 0x2aa198, 0x859900]),
-    theme("catppuccin-frappe", "Catppuccin Frappé", true, [
-        0x303446, 0x232634, 0x292c3c, 0xc6d0f5, 0xc6d0f5, 0xb5bfe2,
-        0x838ba7, 0x8caaee, 0xe5c890, 0x81c8be, 0xe78284, 0xef9f76,
-    ], [0xe78284, 0x8caaee, 0xe5c890, 0x81c8be, 0xa6d189]),
-    theme("catppuccin-macchiato", "Catppuccin Macchiato", true, [
-        0x24273a, 0x181926, 0x1e2030, 0xcad3f5, 0xcad3f5, 0xb8c0e0,
-        0x8087a2, 0x8aadf4, 0xeed49f, 0x8bd5ca, 0xed8796, 0xf5a97f,
-    ], [0xed8796, 0x8aadf4, 0xeed49f, 0x8bd5ca, 0xa6da95]),
-    theme("catppuccin-mocha", "Catppuccin Mocha", true, [
-        0x1e1e2e, 0x11111b, 0x181825, 0xcdd6f4, 0xcdd6f4, 0xbac2de,
-        0x7f849c, 0x89b4fa, 0xf9e2af, 0x94e2d5, 0xf38ba8, 0xfab387,
-    ], [0xf38ba8, 0x89b4fa, 0xf9e2af, 0x94e2d5, 0xa6e3a1]),
-    theme("rose-pine", "Rosé Pine", true, [
-        0x191724, 0x1f1d2e, 0x1f1d2e, 0xe0def4, 0xe0def4, 0x908caa,
-        0x6e6a86, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xeb6f92, 0xebbcba,
-    ], [0xeb6f92, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0x31748f]),
-    theme("rose-pine-moon", "Rosé Pine Moon", true, [
-        0x232136, 0x2a273f, 0x2a273f, 0xe0def4, 0xe0def4, 0x908caa,
-        0x6e6a86, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xeb6f92, 0xea9a97,
-    ], [0xeb6f92, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0x3e8fb0]),
-    theme("gruvbox-dark", "Gruvbox Dark", true, [
-        0x282828, 0x1d2021, 0x32302f, 0xebdbb2, 0xebdbb2, 0xd5c4a1,
-        0x928374, 0x83a598, 0xfabd2f, 0x8ec07c, 0xfb4934, 0xfe8019,
-    ], [0xfb4934, 0x83a598, 0xfabd2f, 0x8ec07c, 0xb8bb26]),
-    theme("nord", "Nord", true, [
-        0x2e3440, 0x3b4252, 0x3b4252, 0xd8dee9, 0xe5e9f0, 0xd8dee9,
-        0x4c566a, 0x88c0d0, 0xebcb8b, 0x8fbcbb, 0xbf616a, 0xd08770,
-    ], [0xbf616a, 0x5e81ac, 0xebcb8b, 0x8fbcbb, 0xa3be8c]),
-    theme("tokyo-night", "Tokyo Night", true, [
-        0x1a1b26, 0x16161e, 0x16161e, 0xc0caf5, 0xc0caf5, 0xa9b1d6,
-        0x565f89, 0x7aa2f7, 0xe0af68, 0x7dcfff, 0xf7768e, 0xff9e64,
-    ], [0xf7768e, 0x7aa2f7, 0xe0af68, 0x73daca, 0x9ece6a]),
-    theme("black", "Black", true, [
-        0x000000, 0x000000, 0x111111, 0xbdbdbd, 0xc8c8c8, 0x9e9e9e,
-        0x6e6e6e, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0xff6b6b, 0xff9f43,
-    ], [0xff6b6b, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0x7cc46f]),
-];
-
-pub fn reader_theme_by_id(id: &str) -> &'static ReaderTheme {
-    let lookup = if id == "oled-black" { "black" } else { id };
-    READER_THEMES
-        .iter()
-        .find(|t| t.id == lookup)
-        .unwrap_or_else(|| {
-            READER_THEMES
-                .iter()
-                .find(|t| t.id == "catppuccin-mocha")
-                .unwrap_or(&READER_THEMES[0])
-        })
-}
-
-/// Canonical drop-in `custom_themes.json` entry (identical schema to legacy desktop & Android).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct CustomThemeSpec {
-    pub id: String,
-    pub name: String,
-    pub page: String,
-    pub desk: String,
-    pub bar: String,
-    pub ink: String,
-    pub text: String,
-    pub subtle: String,
-    pub muted: String,
-    pub accent: String,
-    pub yellow: String,
-    pub cyan: String,
-    pub red: String,
-    pub orange: String,
-    pub words: [String; 5],
-}
-
-impl Default for CustomThemeSpec {
-    fn default() -> Self {
-        Self::from_reader_theme(
-            reader_theme_by_id("catppuccin-mocha"),
-            "custom-1",
-            "My Custom Theme",
-        )
-    }
-}
-
-pub fn fmt_hex_u32(v: u32) -> String {
-    format!("#{:06x}", v & 0x00ff_ffff)
-}
-
-pub fn parse_hex_u32(s: &str) -> Option<u32> {
-    let t = s.trim().strip_prefix('#').unwrap_or(s.trim());
-    if t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
-        u32::from_str_radix(t, 16).ok()
-    } else {
-        None
-    }
-}
-
-fn rgb_luma(v: u32) -> f32 {
-    let r = ((v >> 16) & 0xff) as f32 / 255.0;
-    let g = ((v >> 8) & 0xff) as f32 / 255.0;
-    let b = (v & 0xff) as f32 / 255.0;
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-impl CustomThemeSpec {
-    pub fn from_reader_theme(t: &ReaderTheme, id: &str, name: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            page: fmt_hex_u32(t.page),
-            desk: fmt_hex_u32(t.desk),
-            bar: fmt_hex_u32(t.bar),
-            ink: fmt_hex_u32(t.ink),
-            text: fmt_hex_u32(t.text),
-            subtle: fmt_hex_u32(t.subtle),
-            muted: fmt_hex_u32(t.muted),
-            accent: fmt_hex_u32(t.accent),
-            yellow: fmt_hex_u32(t.yellow),
-            cyan: fmt_hex_u32(t.cyan),
-            red: fmt_hex_u32(t.red),
-            orange: fmt_hex_u32(t.orange),
-            words: [
-                fmt_hex_u32(t.words[0]),
-                fmt_hex_u32(t.words[1]),
-                fmt_hex_u32(t.words[2]),
-                fmt_hex_u32(t.words[3]),
-                fmt_hex_u32(t.words[4]),
-            ],
-        }
-    }
-
-    pub fn to_reader_theme(&self) -> ReaderTheme {
-        let fb = reader_theme_by_id("catppuccin-mocha");
-        let p = |s: &str, d: u32| parse_hex_u32(s).unwrap_or(d);
-        let page = p(&self.page, fb.page);
-        ReaderTheme {
-            id: "custom",
-            name: "Custom",
-            dark: rgb_luma(page) < 0.38,
-            page,
-            desk: p(&self.desk, fb.desk),
-            bar: p(&self.bar, fb.bar),
-            ink: p(&self.ink, fb.ink),
-            text: p(&self.text, fb.text),
-            subtle: p(&self.subtle, fb.subtle),
-            muted: p(&self.muted, fb.muted),
-            accent: p(&self.accent, fb.accent),
-            yellow: p(&self.yellow, fb.yellow),
-            cyan: p(&self.cyan, fb.cyan),
-            red: p(&self.red, fb.red),
-            orange: p(&self.orange, fb.orange),
-            words: [
-                p(&self.words[0], fb.words[0]),
-                p(&self.words[1], fb.words[1]),
-                p(&self.words[2], fb.words[2]),
-                p(&self.words[3], fb.words[3]),
-                p(&self.words[4], fb.words[4]),
-            ],
-        }
     }
 }
 
@@ -833,27 +592,8 @@ pub fn save_custom_themes(themes: &[CustomThemeSpec]) -> Result<(), String> {
 }
 
 pub fn make_custom_theme_id(existing: &[CustomThemeSpec], name: &str) -> String {
-    let slug: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .map(|c| c.to_ascii_lowercase())
-        .take(24)
-        .collect();
-    let base = if slug.is_empty() {
-        "custom-theme".to_owned()
-    } else {
-        format!("custom-{slug}")
-    };
-    if !existing.iter().any(|t| t.id == base) {
-        return base;
-    }
-    for n in 2..1000 {
-        let cand = format!("{base}-{n}");
-        if !existing.iter().any(|t| t.id == cand) {
-            return cand;
-        }
-    }
-    format!("custom-{}", crate::store::now_unix())
+    let ids: Vec<&str> = existing.iter().map(|t| t.id.as_str()).collect();
+    hanstat_reading_core::theme::make_custom_theme_id(&ids, name, crate::store::now_unix())
 }
 
 pub fn resolve_reader_theme(id: &str, customs: &[CustomThemeSpec]) -> ReaderTheme {
@@ -869,24 +609,14 @@ pub fn sp(base_px: f32, scale: f32) -> Pixels {
     px((base_px * scale.clamp(0.85, 1.40)).round())
 }
 
-fn relative_luminance(c: Hsla) -> f64 {
-    let rgb: Rgba = c.into();
-    let lin = |ch: f32| {
-        let v = ch as f64;
-        if v <= 0.03928 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
+#[cfg(test)]
+fn hsla_contrast_ratio(a: Hsla, b: Hsla) -> f64 {
+    let to_rgb = |c: Hsla| {
+        let rgb: Rgba = c.into();
+        let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        (ch(rgb.r) << 16) | (ch(rgb.g) << 8) | ch(rgb.b)
     };
-    0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b)
-}
-
-fn contrast_ratio(a: Hsla, b: Hsla) -> f64 {
-    let la = relative_luminance(a);
-    let lb = relative_luminance(b);
-    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-    (hi + 0.05) / (lo + 0.05)
+    hanstat_reading_core::theme::contrast_ratio(to_rgb(a), to_rgb(b))
 }
 
 #[cfg(test)]
@@ -900,7 +630,7 @@ mod tests {
             for slot in (0..16).map(Some).chain([None]) {
                 let (tint, ink) = theme.frequency_badge_colors(slot);
                 let bg = mix(tint, theme.bar(), if theme.dark { 0.16 } else { 0.12 });
-                assert!(contrast_ratio(ink, bg) >= 4.5, "{} {slot:?}", theme.id);
+                assert!(hsla_contrast_ratio(ink, bg) >= 4.5, "{} {slot:?}", theme.id);
                 if slot.is_some() {
                     assert!(!tints.contains(&tint));
                     tints.push(tint);
@@ -925,7 +655,7 @@ mod tests {
                     th.peach_ink,
                     th.red_ink,
                 ] {
-                    let ratio = contrast_ratio(fg, bg);
+                    let ratio = hsla_contrast_ratio(fg, bg);
                     assert!(
                         ratio >= 4.45,
                         "expected WCAG AA contrast >= 4.5 (got {ratio:.2}) on dark={}",

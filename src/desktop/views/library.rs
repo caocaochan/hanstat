@@ -28,6 +28,7 @@ use hanstat::library_columns::{DEFAULTS, FieldType, HistCol, Key, STATS, Value a
 use hanstat::plan::{Mode as PlanMode, Objective as PlanObjective};
 use hanstat::reading_stats as rs;
 use hanstat::search::Query as SearchQuery;
+use hanstat::settings::ReadFilter;
 use hanstat_reading_core::lang::Lang;
 use std::rc::Rc;
 
@@ -360,7 +361,7 @@ fn render_books_tab(
         u64,
         Lang,
         String,
-        Option<Difficulty>,
+        (Option<Difficulty>, ReadFilter),
         LibrarySort,
         bool,
         usize,
@@ -378,7 +379,7 @@ fn render_books_tab(
         app.store.books_rev,
         app.library_lang,
         query.clone(),
-        app.library_diff_filter,
+        (app.library_diff_filter, app.library_read),
         app.library_sort,
         app.library_sort_asc,
         vocab_stats.map(|s| s as *const _ as usize).unwrap_or(0),
@@ -403,6 +404,9 @@ fn render_books_tab(
                     && !parsed_q
                         .matches(std::iter::once(b.title.as_str()).chain(columns.texts(&b.id)))
                 {
+                    return None;
+                }
+                if !app.library_read.passes(b.marked_read) {
                     return None;
                 }
                 let ok = match app.library_diff_filter {
@@ -493,6 +497,40 @@ fn render_books_tab(
             .child(label)
     };
 
+    let mut read_track = segmented_track(th);
+    for (id, label, f, desc) in [
+        (
+            "flt-read-all",
+            "All",
+            ReadFilter::All,
+            "Show read and unread books",
+        ),
+        (
+            "flt-read-no",
+            "Unread",
+            ReadFilter::Unread,
+            "Hide books marked as read (started books stay)",
+        ),
+        (
+            "flt-read-yes",
+            "Read",
+            ReadFilter::Read,
+            "Only books marked as read",
+        ),
+    ] {
+        read_track = read_track.child(
+            segmented_item(id, label, app.library_read == f, th)
+                .h(th.sz(22.0))
+                .px(th.sz(10.0))
+                .text_size(gpui::rems(12.0 / 16.0))
+                .tooltip(tip(desc, th.dark))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_library_read(f);
+                    cx.notify();
+                })),
+        );
+    }
+
     let controls = div()
         .flex()
         .items_center()
@@ -507,7 +545,8 @@ fn render_books_tab(
                 .flex_wrap()
                 .gap(px(8.0))
                 .child(div().w(th.sz(240.0)).child(search_bar))
-                .child(filter_chip("flt-all", "All", None))
+                .child(read_track)
+                .child(filter_chip("flt-all", "Any", None))
                 .child(filter_chip("flt-easy", "Easy", Some(Difficulty::Easy)))
                 .child(filter_chip(
                     "flt-mod",
@@ -642,8 +681,7 @@ fn render_books_tab(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.columns.set_shown(col, false);
                     if this.library_sort == LibrarySort::Col(col) {
-                        this.library_sort = LibrarySort::Recent;
-                        this.library_sort_asc = false;
+                        this.set_library_sort(LibrarySort::Recent, false);
                     }
                     let _ = this.store.columns.save();
                     cx.notify();
@@ -763,8 +801,7 @@ fn render_books_tab(
                                     this.lib_editing_cell = None;
                                 }
                                 if this.library_sort == LibrarySort::Col(HistCol::Field(fid)) {
-                                    this.library_sort = LibrarySort::Recent;
-                                    this.library_sort_asc = false;
+                                    this.set_library_sort(LibrarySort::Recent, false);
                                 }
                                 this.push_toast("Deleted custom column", cx);
                             }))
@@ -870,8 +907,7 @@ fn render_books_tab(
                                         if let LibrarySort::Col(c) = this.library_sort
                                             && !this.store.columns.is_shown(c)
                                         {
-                                            this.library_sort = LibrarySort::Recent;
-                                            this.library_sort_asc = false;
+                                            this.set_library_sort(LibrarySort::Recent, false);
                                         }
                                         let _ = this.store.columns.save();
                                         this.push_toast("Reset columns to default", cx);
@@ -1264,12 +1300,12 @@ fn render_books_tab(
             .text_color(fg)
             .hover(move |s| s.text_color(hover_fg))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.library_sort == target {
-                    this.library_sort_asc = !this.library_sort_asc;
+                let asc = if this.library_sort == target {
+                    !this.library_sort_asc
                 } else {
-                    this.library_sort = target;
-                    this.library_sort_asc = default_asc;
-                }
+                    default_asc
+                };
+                this.set_library_sort(target, asc);
                 cx.notify();
             }))
             .child(div().min_w_0().truncate().child(text));
@@ -2527,6 +2563,34 @@ fn render_path_tab(
                                 let _ = this.plan_settings.save();
                                 this.trigger_library_recompute(cx);
                             })),
+                        )
+                        .child(
+                            button(
+                                "po-lookahead",
+                                format!("Lookahead {:.1}×", ps.lookahead),
+                                None,
+                                if ps.lookahead > 0.0 {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(th.sz(9.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_settings.lookahead = match this.plan_settings.lookahead {
+                                    x if x < 0.25 => 0.5,
+                                    x if x < 0.75 => 1.0,
+                                    x if x < 1.5 => 2.0,
+                                    x if x < 3.0 => 4.0,
+                                    _ => 0.0,
+                                };
+                                let _ = this.plan_settings.save();
+                                this.trigger_library_recompute(cx);
+                            })),
                         ),
                 ),
         );
@@ -2949,14 +3013,41 @@ fn render_stats_tab(
                 .items_center()
                 .justify_between()
                 .child(sub_pills)
-                .when(app.lib_stats_loading, |d| {
-                    d.child(pill_badge(
-                        "Updating vocabulary stats…",
-                        th.blue,
-                        th.blue_ink,
-                        th.dark,
-                    ))
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when(app.lib_stats_loading, |d| {
+                            d.child(pill_badge(
+                                "Updating vocabulary stats…",
+                                th.blue,
+                                th.blue_ink,
+                                th.dark,
+                            ))
+                        })
+                        .when(
+                            app.library_stats_sub == LibraryStatsSub::Collection
+                                && !books.is_empty(),
+                            |d| {
+                                d.child(
+                                    button(
+                                        "stats-export-col-png",
+                                        "Export PNG…",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.export_collection_png(cx);
+                                        },
+                                    )),
+                                )
+                            },
+                        ),
+                ),
         )
         .child(content)
 }
@@ -4818,7 +4909,11 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         "UNIQUE CHARACTERS"
                     },
                     fmt_int(stats.unique_chars as u64),
-                    format!("{} occurrences in all", fmt_int(stats.total_chars)),
+                    format!(
+                        "{} for 98% · {} occurrences in all",
+                        fmt_int(stats.chars_cover_at[3] as u64),
+                        fmt_int(stats.total_chars)
+                    ),
                     th.text,
                     th,
                 ))
@@ -4930,7 +5025,7 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
             gpui::uniform_list("widespread-unknown-list", shown, move |range, _win, _cx| {
                 let mut out = Vec::with_capacity(range.len());
                 for i in range {
-                    let Some((word, bcount, occ)) = rows_arc.get(i) else {
+                    let Some((word, bcount, occ, levels)) = rows_arc.get(i) else {
                         continue;
                     };
                     let word_mark = word.clone();
@@ -4961,6 +5056,23 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     .text_color(th_c.text)
                                     .truncate()
                                     .child(word.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(th_c.sz(150.0))
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .text_color(th_c.muted)
+                                    .truncate()
+                                    .child(
+                                        levels
+                                            .iter()
+                                            .take(2)
+                                            .cloned()
+                                            .collect::<Vec<_>>()
+                                            .join(" · "),
+                                    ),
                             )
                             .child(
                                 div()

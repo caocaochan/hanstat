@@ -62,7 +62,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import io.github.caocaochan.hanstat.readerbridge.jaPitchContour
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
@@ -83,7 +86,7 @@ import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
-import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
+import io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang
 import kotlin.math.abs
 
 internal const val MAX_NESTED_LOOKUP_DEPTH = 3
@@ -449,7 +452,7 @@ internal fun ReaderLookupSheet(
                                 }
                             }
                             LookupTerm(
-                                group, korean, status, named, info, popupSettings, frequencyTitles, openNested,
+                                group, language, status, named, info, popupSettings, frequencyTitles, openNested,
                                 ankiDuplicate = ankiDuplicates[term] == true,
                                 ankiAdding = ankiAddingTerms[term] == true,
                                 Modifier.measureLookupResult(performance, performanceId.takeIf { index == 0 }),
@@ -588,6 +591,34 @@ internal fun ReaderLookupSheet(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                        if (popupSettings.showKanji && group.kanji.isNotEmpty()) {
+                            val kanjiBarKey = "kanji-$index"
+                            val kanjiOpen = openDictBars[kanjiBarKey] ?: false
+                            item(key = "kanji-hdr-$index", contentType = "dictionary") {
+                                val arrow = if (kanjiOpen) "▾" else "▸"
+                                val barShape = RoundedCornerShape(6.dp)
+                                val labelColor = if (BuildConfig.EREADER_BUILD) palette.text else palette.muted
+                                Text(
+                                    text = "$arrow  Kanji (${group.kanji.map { it.character }.distinct().joinToString("")})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = labelColor,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 2.dp)
+                                        .clip(barShape)
+                                        .let { m ->
+                                            if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, barShape)
+                                            else m.background(palette.surface.copy(alpha = 0.55f))
+                                        }
+                                        .clickable { openDictBars[kanjiBarKey] = !kanjiOpen }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (kanjiOpen) {
+                                items(group.kanji.size, key = { ki -> "kanji-$index-$ki" }, contentType = { "kanji" }) { ki ->
+                                    KanjiInfoCard(group.kanji[ki], palette)
                                 }
                             }
                         }
@@ -776,10 +807,10 @@ private data class ToneReadingsKey(
 private val toneHeadwordCache = android.util.LruCache<ToneHeadwordKey, AnnotatedString>(256)
 private val toneReadingsCache = android.util.LruCache<ToneReadingsKey, AnnotatedString>(256)
 
-private fun cachedWordLevelBadges(word: String, korean: Boolean): List<String> {
-    val key = if (korean) "k:$word" else "z:$word"
+private fun cachedWordLevelBadges(word: String, langCode: String): List<String> {
+    val key = "$langCode:$word"
     levelBadgesCache.get(key)?.let { return it }
-    return wordLevelBadges(word, korean).also { levelBadgesCache.put(key, it) }
+    return wordLevelBadgesForLang(word, langCode).also { levelBadgesCache.put(key, it) }
 }
 
 private fun cachedPinyinToneSpans(reading: String, headword: String): List<io.github.caocaochan.hanstat.readerbridge.PinyinToneSpan> {
@@ -791,7 +822,7 @@ private fun cachedPinyinToneSpans(reading: String, headword: String): List<io.gi
 @Composable
 private fun LookupTerm(
     group: DictionaryLookupGroup,
-    korean: Boolean,
+    language: BookLanguage,
     status: WordKnowledgeStatus,
     named: Boolean,
     info: String?,
@@ -807,8 +838,9 @@ private fun LookupTerm(
     onAnkiLongPress: () -> Unit,
 ) {
     val palette = LocalYedu.current
-    val levels = remember(group.term, korean, popupSettings.showLevels) {
-        if (popupSettings.showLevels) cachedWordLevelBadges(group.term, korean) else emptyList()
+    val isChinese = language == BookLanguage.Simplified || language == BookLanguage.Traditional
+    val levels = remember(group.term, language, popupSettings.showLevels) {
+        if (popupSettings.showLevels) cachedWordLevelBadges(group.term, language.dictCode) else emptyList()
     }
     val statusBadge = when (status) {
         WordKnowledgeStatus.ANKI_MATURE -> "Anki Mature"
@@ -831,7 +863,7 @@ private fun LookupTerm(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!BuildConfig.EREADER_BUILD && !korean && popupSettings.toneColorsWord && group.readings.isNotEmpty()) {
+                if (!BuildConfig.EREADER_BUILD && isChinese && popupSettings.toneColorsWord && group.readings.isNotEmpty()) {
                     val coloredWord = remember(group.term, group.readings.first(), palette, popupSettings.customToneColors) {
                         toneColoredHeadword(group.term, group.readings.first(), palette, popupSettings)
                     }
@@ -840,11 +872,11 @@ private fun LookupTerm(
                     LookupText(AnnotatedString(group.term), onLookup, termModifier, style = MaterialTheme.typography.titleMedium, color = palette.text)
                 }
                 if (group.readings.isNotEmpty()) {
-                    if (BuildConfig.EREADER_BUILD || korean || !popupSettings.toneColors) {
+                    if (BuildConfig.EREADER_BUILD || !isChinese || !popupSettings.toneColors) {
                         Text(
                             group.readings.joinToString(" · "),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (BuildConfig.EREADER_BUILD || korean) palette.accentText else palette.muted,
+                            color = if (BuildConfig.EREADER_BUILD || !isChinese) palette.accentText else palette.muted,
                         )
                     } else {
                         val colored = remember(group.term, group.readings, palette, popupSettings.customToneColors) {
@@ -883,6 +915,10 @@ private fun LookupTerm(
         }
         if (group.trace.isNotEmpty()) {
             Text(group.trace.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)
+        }
+        if (language == BookLanguage.Japanese && popupSettings.showPitchAccent && group.pitch.isNotEmpty()) {
+            val pitchReading = group.readings.firstOrNull().orEmpty().ifBlank { group.term }
+            PitchAccentBadgeRow(pitchReading, group.pitch, palette)
         }
         if (badgeLine.isNotEmpty() || frequencyBadges.isNotEmpty()) {
             FlowRow(
@@ -1104,4 +1140,141 @@ private fun toneColoredReadings(
             }
         }
     }.also { toneReadingsCache.put(cacheKey, it) }
+}
+
+@Composable
+private fun PitchAccentBadgeRow(
+    reading: String,
+    positions: List<Int>,
+    palette: YeduPalette,
+) {
+    val contours = remember(reading, positions) {
+        positions.distinct().take(4).map { pos ->
+            jaPitchContour(reading, pos.coerceIn(0, 255).toUByte())
+        }
+    }
+    if (contours.isEmpty()) return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        contours.forEach { contour ->
+            val accentColor = when {
+                BuildConfig.EREADER_BUILD -> palette.text
+                contour.downstep == 0.toUByte() -> palette.accent
+                contour.downstep == 1.toUByte() -> palette.red
+                contour.patternName == "尾高" -> palette.green
+                else -> palette.peach
+            }
+            val shape = RoundedCornerShape(6.dp)
+            Row(
+                modifier = Modifier
+                    .clip(shape)
+                    .let { m ->
+                        if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
+                        else m.background(accentColor.copy(alpha = if (palette.dark) 0.14f else 0.10f))
+                            .border(1.dp, accentColor.copy(alpha = if (palette.dark) 0.34f else 0.28f), shape)
+                    }
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (contour.morae.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        contour.morae.forEachIndexed { idx, mora ->
+                            val isHigh = contour.high.getOrElse(idx) { false }
+                            val dropsAfter = contour.downstep.toInt() == idx + 1
+                            Text(
+                                text = mora,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.text,
+                                modifier = Modifier
+                                    .drawBehind {
+                                        val stroke = 1.5.dp.toPx()
+                                        if (isHigh) {
+                                            drawLine(
+                                                color = accentColor,
+                                                start = Offset(0f, 1.dp.toPx()),
+                                                end = Offset(size.width, 1.dp.toPx()),
+                                                strokeWidth = stroke,
+                                            )
+                                        }
+                                        if (dropsAfter) {
+                                            drawLine(
+                                                color = accentColor,
+                                                start = Offset(size.width - stroke / 2f, 1.dp.toPx()),
+                                                end = Offset(size.width - stroke / 2f, size.height * 0.55f),
+                                                strokeWidth = stroke,
+                                            )
+                                        }
+                                    }
+                                    .padding(top = 2.dp, end = if (dropsAfter) 2.dp else 0.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "[${contour.downstep}] ${contour.patternName}".trim(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accentColor,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KanjiInfoCard(entry: DictionaryKanjiEntry, palette: YeduPalette) {
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(shape)
+            .let { m ->
+                if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
+                else m.background(palette.surface.copy(alpha = 0.45f))
+            }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = entry.character,
+            style = MaterialTheme.typography.headlineSmall,
+            color = palette.text,
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (entry.onyomi.isNotEmpty()) {
+                Text(
+                    text = "音  ${entry.onyomi.joinToString("・")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accentText,
+                )
+            }
+            if (entry.kunyomi.isNotEmpty()) {
+                Text(
+                    text = "訓  ${entry.kunyomi.joinToString("・")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.tealText,
+                )
+            }
+            if (entry.meanings.isNotEmpty()) {
+                Text(
+                    text = entry.meanings.joinToString("; "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.text,
+                )
+            }
+            val meta = (entry.stats + entry.tags).filter { it.isNotBlank() }.take(5)
+            if (meta.isNotEmpty()) {
+                Text(
+                    text = meta.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.muted,
+                )
+            }
+        }
+    }
 }

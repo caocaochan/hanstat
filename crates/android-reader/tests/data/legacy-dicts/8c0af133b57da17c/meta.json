@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "id": "8c0af133b57da17c",
+  "title": "Legacy Zh",
+  "revision": "2026.1",
+  "author": "",
+  "source_language": "zh",
+  "index_url": "https://example.org/index.json",
+  "download_url": "https://example.org/zh.zip",
+  "term_count": 4,
+  "freq_count": 0,
+  "ipa_count": 0,
+  "max_len": 2,
+  "bytes": 407
+}

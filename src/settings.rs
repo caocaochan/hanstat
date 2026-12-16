@@ -26,6 +26,17 @@ pub struct Settings {
     /// which is still written ([`Settings::library_lang`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library_lang: Option<Lang>,
+    /// The Books table's sort: a column's `HistCol::key`
+    /// ([`crate::library_columns`]); `None`: most recently analysed first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_sort: Option<String>,
+    /// The sort runs smallest/oldest/A first.
+    pub library_sort_asc: bool,
+    /// The Books table's read-status filter. `None` until picked: then the
+    /// "not read" filter of the Read column, as builds before 2026.12.09 set
+    /// it in the columns file, is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_read: Option<ReadFilter>,
     /// Overrides keyed by the original bytes' library ID.
     pub book_inputs: BTreeMap<String, InputOptions>,
     /// Rate the writing style of Chinese books with a local language model
@@ -111,6 +122,28 @@ pub struct Settings {
     pub vsync: bool,
 }
 
+/// Which books the Library's Books table shows by their marked-read status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadFilter {
+    #[default]
+    All,
+    /// Not marked read: started books too.
+    Unread,
+    /// Marked read.
+    Read,
+}
+
+impl ReadFilter {
+    pub fn passes(self, marked_read: bool) -> bool {
+        match self {
+            ReadFilter::All => true,
+            ReadFilter::Unread => !marked_read,
+            ReadFilter::Read => marked_read,
+        }
+    }
+}
+
 /// The window's colours.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -182,10 +215,17 @@ pub enum MascotDesign {
     Design9,
     Design10,
     Design11,
+    Design12,
+    Design13,
+    Design14,
+    Design15,
+    Design16,
+    Design17,
+    Design18,
 }
 
 impl MascotDesign {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 18] = [
         Self::Design1,
         Self::Design2,
         Self::Design3,
@@ -197,6 +237,13 @@ impl MascotDesign {
         Self::Design9,
         Self::Design10,
         Self::Design11,
+        Self::Design12,
+        Self::Design13,
+        Self::Design14,
+        Self::Design15,
+        Self::Design16,
+        Self::Design17,
+        Self::Design18,
     ];
 
     pub fn label(self) -> &'static str {
@@ -212,6 +259,13 @@ impl MascotDesign {
             Self::Design9 => "Design 9",
             Self::Design10 => "Design 10",
             Self::Design11 => "Design 11",
+            Self::Design12 => "Design 12",
+            Self::Design13 => "Design 13",
+            Self::Design14 => "Design 14",
+            Self::Design15 => "Design 15",
+            Self::Design16 => "Design 16",
+            Self::Design17 => "Design 17",
+            Self::Design18 => "Design 18",
         }
     }
 }
@@ -291,6 +345,9 @@ impl Default for Settings {
         Settings {
             library_korean: false,
             library_lang: None,
+            library_sort: None,
+            library_sort_asc: false,
+            library_read: None,
             book_inputs: BTreeMap::new(),
             writing_style: false,
             style_weight: crate::style::DEFAULT_WEIGHT,
@@ -330,35 +387,25 @@ impl Default for Settings {
 pub const UI_TEXT: std::ops::RangeInclusive<f32> = 0.75..=1.5;
 
 /// Allowed integer pixel-art scales for [`Settings::mascot_scale`].
-pub const MASCOT_SCALE_MIN: u8 = 1;
-pub const MASCOT_SCALE_MAX: u8 = 5;
+pub const MASCOT_SCALE_MIN: u8 = hanstat_reading_core::mascot::SCALE_MIN;
+pub const MASCOT_SCALE_MAX: u8 = hanstat_reading_core::mascot::SCALE_MAX;
 
 /// The minutes of a day.
-pub const DAY_MINUTES: u16 = 24 * 60;
+pub const DAY_MINUTES: u16 = hanstat_reading_core::mascot::DAY_MINUTES;
 
 /// The places of the mascot shuffle's slider, slowest first: only when the
 /// app starts, every 24 to 2 hours by the hour, then every 119 to 1 minutes.
-pub const SHUFFLE_STEPS: usize = 1 + 23 + 119;
+pub const SHUFFLE_STEPS: usize = hanstat_reading_core::mascot::SHUFFLE_STEPS as usize;
 
 /// [`Settings::mascot_shuffle_every`] at a place of the slider (0 to
 /// [`SHUFFLE_STEPS`] − 1).
 pub fn shuffle_minutes(step: usize) -> u16 {
-    match step {
-        0 => 0,
-        1..=23 => (25 - step as u16) * 60,
-        _ => 143u16.saturating_sub(step as u16).max(1),
-    }
+    hanstat_reading_core::mascot::shuffle_minutes(step as u32) as u16
 }
 
 /// The slider's place nearest to `minutes` between switches.
 pub fn shuffle_step(minutes: u16) -> usize {
-    (0..SHUFFLE_STEPS)
-        .min_by_key(|&s| match (shuffle_minutes(s), minutes) {
-            (0, 0) => 0,
-            (0, _) | (_, 0) => u16::MAX,
-            (m, n) => m.abs_diff(n),
-        })
-        .unwrap_or(0)
+    hanstat_reading_core::mascot::shuffle_step(u32::from(minutes)) as usize
 }
 
 impl Settings {
@@ -597,6 +644,35 @@ mod tests {
             };
             assert_eq!(s.text_scale(), got);
         }
+    }
+
+    #[test]
+    fn library_view_state_defaults_and_round_trips() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.library_sort, None);
+        assert!(!old.library_sort_asc);
+        assert_eq!(old.library_read, None);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(
+            !json.contains("library_sort\":") && !json.contains("library_read"),
+            "{json}"
+        );
+        let s = Settings {
+            library_sort: Some("Field:3".into()),
+            library_sort_asc: true,
+            library_read: Some(ReadFilter::Unread),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""library_read":"unread""#), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn read_filter_passes() {
+        assert!(ReadFilter::All.passes(true) && ReadFilter::All.passes(false));
+        assert!(ReadFilter::Unread.passes(false) && !ReadFilter::Unread.passes(true));
+        assert!(ReadFilter::Read.passes(true) && !ReadFilter::Read.passes(false));
     }
 
     #[test]

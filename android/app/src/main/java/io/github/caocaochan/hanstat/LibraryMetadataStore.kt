@@ -2,6 +2,7 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.syncMergeCustomColumnsJson
 import java.io.File
 import java.util.UUID
 import org.json.JSONArray
@@ -46,6 +47,13 @@ internal data class CustomColumnDef(
     )
 }
 
+internal data class DeletedColumnSnapshot(
+    val column: CustomColumnDef,
+    val index: Int,
+    val bookValues: Map<String, String>,
+    val bookUpdated: Map<String, Long>,
+)
+
 internal data class CustomColumnsState(
     val columns: List<CustomColumnDef> = emptyList(),
     /** bookId -> (columnId -> rawValue) */
@@ -68,11 +76,89 @@ internal data class CustomColumnsState(
         }
     }
 
+    fun textValuesFor(bookId: String): List<String> {
+        val bookValues = values[bookId] ?: return emptyList()
+        return columns.mapNotNull { col ->
+            if (col.type == CustomColumnType.Text) bookValues[col.id]?.takeIf(String::isNotBlank) else null
+        }
+    }
+
     fun matchesTextQuery(bookId: String, query: String): Boolean {
         if (query.isBlank()) return false
-        val bookValues = values[bookId] ?: return false
-        return columns.any { col ->
-            col.type == CustomColumnType.Text && bookValues[col.id]?.contains(query, ignoreCase = true) == true
+        val texts = textValuesFor(bookId)
+        if (texts.isEmpty()) return false
+        return io.github.caocaochan.hanstat.readerbridge.searchQueryMatches(query, texts)
+    }
+
+    /** Typed comparison of two raw values for sorting by [col]. Empty values sort last. */
+    fun compareValues(col: CustomColumnDef, rawA: String, rawB: String): Int {
+        val a = rawA.trim()
+        val b = rawB.trim()
+        if (a.isEmpty() && b.isEmpty()) return 0
+        if (a.isEmpty()) return 1
+        if (b.isEmpty()) return -1
+        return when (col.type) {
+            CustomColumnType.Number -> {
+                val na = a.toDoubleOrNull()
+                val nb = b.toDoubleOrNull()
+                when {
+                    na != null && nb != null -> na.compareTo(nb)
+                    na != null -> -1
+                    nb != null -> 1
+                    else -> a.lowercase().compareTo(b.lowercase())
+                }
+            }
+            CustomColumnType.Rating -> {
+                val ra = a.toIntOrNull()?.coerceIn(1, 5) ?: 0
+                val rb = b.toIntOrNull()?.coerceIn(1, 5) ?: 0
+                ra.compareTo(rb)
+            }
+            CustomColumnType.YesNo -> {
+                fun parseBool(s: String) = if (s.equals("yes", true) || s == "true" || s == "1") 1 else 0
+                parseBool(a).compareTo(parseBool(b))
+            }
+            CustomColumnType.Date, CustomColumnType.Text -> a.lowercase().compareTo(b.lowercase())
+        }
+    }
+
+    /** Typed filter predicate for [col] against [filterValue] (empty = match all). */
+    fun matchesTypedFilter(bookId: String, col: CustomColumnDef, filterValue: String): Boolean {
+        val q = filterValue.trim()
+        if (q.isEmpty()) return true
+        val raw = valueFor(bookId, col.id).trim()
+        return when (col.type) {
+            CustomColumnType.YesNo -> when (q.lowercase()) {
+                "yes" -> raw.equals("yes", true) || raw == "true" || raw == "1"
+                "no" -> raw.equals("no", true) || raw == "false" || raw == "0"
+                "unset" -> raw.isEmpty()
+                else -> true
+            }
+            CustomColumnType.Rating -> {
+                val minStars = q.removeSuffix("★").removeSuffix("+").toIntOrNull() ?: return true
+                val cur = raw.toIntOrNull()?.coerceIn(1, 5) ?: return false
+                cur >= minStars
+            }
+            CustomColumnType.Number -> {
+                val cur = raw.toDoubleOrNull() ?: return false
+                if (".." in q) {
+                    val parts = q.split("..", limit = 2)
+                    val lo = parts[0].trim().toDoubleOrNull()
+                    val hi = parts[1].trim().toDoubleOrNull()
+                    (lo == null || cur >= lo) && (hi == null || cur <= hi)
+                } else if (q.startsWith(">=")) {
+                    val v = q.removePrefix(">=").trim().toDoubleOrNull() ?: return true
+                    cur >= v
+                } else if (q.startsWith("<=")) {
+                    val v = q.removePrefix("<=").trim().toDoubleOrNull() ?: return true
+                    cur <= v
+                } else {
+                    val v = q.toDoubleOrNull() ?: return raw.contains(q, ignoreCase = true)
+                    cur == v
+                }
+            }
+            CustomColumnType.Date -> raw.isNotEmpty() && raw.contains(q, ignoreCase = true)
+            CustomColumnType.Text -> raw.isNotEmpty() &&
+                io.github.caocaochan.hanstat.readerbridge.searchQueryMatches(q, listOf(raw))
         }
     }
 }
@@ -266,6 +352,7 @@ internal class LibraryMetadataStore(context: Context) {
     fun addColumn(name: String, type: CustomColumnType): CustomColumnsState = synchronized(lock) {
         val clean = name.trim()
         if (clean.isEmpty()) return loadCustomColumns()
+        if (io.github.caocaochan.hanstat.readerbridge.customColumnIsBuiltinName(clean)) return loadCustomColumns()
         val cur = loadCustomColumns()
         if (cur.columns.any { it.name.equals(clean, ignoreCase = true) }) return cur
         val key = canonicalColumnKey(if (type == CustomColumnType.YesNo) "bool" else type.wire, clean)
@@ -298,6 +385,7 @@ internal class LibraryMetadataStore(context: Context) {
         val clean = newName.trim()
         val cur = loadCustomColumns()
         if (clean.isEmpty()) return cur
+        if (io.github.caocaochan.hanstat.readerbridge.customColumnIsBuiltinName(clean)) return cur
         if (cur.columns.any { it.id != columnId && it.name.equals(clean, ignoreCase = true) }) return cur
         val next = cur.copy(
             columns = cur.columns.map { if (it.id == columnId) it.copy(name = clean) else it },
@@ -335,6 +423,47 @@ internal class LibraryMetadataStore(context: Context) {
             values = nextValues,
             updated = nextUpdated,
             deletedColumns = nextDeleted,
+        )
+        saveCustomColumns(next)
+        next
+    }
+
+    fun deleteColumnWithSnapshot(columnId: String): Pair<CustomColumnsState, DeletedColumnSnapshot?> = synchronized(lock) {
+        val cur = loadCustomColumns()
+        val idx = cur.columns.indexOfFirst { it.id == columnId }
+        if (idx < 0) return cur to null
+        val removed = cur.columns[idx]
+        val savedValues = LinkedHashMap<String, String>()
+        val savedUpdated = LinkedHashMap<String, Long>()
+        for ((bookId, row) in cur.values) {
+            row[columnId]?.let { savedValues[bookId] = it }
+        }
+        for ((bookId, tsRow) in cur.updated) {
+            tsRow[columnId]?.let { savedUpdated[bookId] = it }
+        }
+        val snapshot = DeletedColumnSnapshot(removed, idx, savedValues, savedUpdated)
+        val next = deleteColumn(columnId)
+        next to snapshot
+    }
+
+    fun restoreColumn(snapshot: DeletedColumnSnapshot): CustomColumnsState = synchronized(lock) {
+        val cur = loadCustomColumns()
+        if (cur.columns.any { it.id == snapshot.column.id }) return cur
+        val restoredCols = cur.columns.toMutableList()
+        restoredCols.add(snapshot.index.coerceIn(0, restoredCols.size), snapshot.column)
+        val nextValues = cur.values.toMutableMap()
+        for ((bookId, v) in snapshot.bookValues) {
+            nextValues[bookId] = nextValues[bookId].orEmpty() + (snapshot.column.id to v)
+        }
+        val nextUpdated = cur.updated.toMutableMap()
+        for ((bookId, ts) in snapshot.bookUpdated) {
+            nextUpdated[bookId] = nextUpdated[bookId].orEmpty() + (snapshot.column.id to ts)
+        }
+        val next = cur.copy(
+            columns = restoredCols,
+            values = nextValues,
+            updated = nextUpdated,
+            deletedColumns = cur.deletedColumns - snapshot.column.canonicalKey(),
         )
         saveCustomColumns(next)
         next
@@ -409,103 +538,40 @@ internal class LibraryMetadataStore(context: Context) {
 
     fun mergeSyncedCustomColumns(incoming: LanCustomColumnsSync): CustomColumnsState = synchronized(lock) {
         val cur = loadCustomColumns()
-        val nextDeleted = cur.deletedColumns.toMutableMap()
-        for ((key, delTs) in incoming.deletedColumns) {
-            if (key.isNotBlank() && delTs > 0L) {
-                nextDeleted[key] = maxOf(nextDeleted[key] ?: 0L, delTs)
+        val showOnShelfById = cur.columns.associate { it.id to it.showOnShelf }
+        val localWire = LanCustomColumnsSync(
+            columns = cur.columns.map { col ->
+                val kind = if (col.type == CustomColumnType.YesNo) "bool" else col.type.wire
+                LanCustomColumnDef(col.id, col.name, kind, col.createdAt)
+            },
+            values = cur.values,
+            updated = cur.updated,
+            deletedColumns = cur.deletedColumns,
+        )
+        val res = syncMergeCustomColumnsJson(localWire.json().toString(), incoming.json().toString())
+        if (!res.changed) return cur
+        val mergedWire = JSONObject(res.json).readCustomColumnsSync(filterBookIds = false)
+        val cols = mergedWire.columns.map { def ->
+            val colType = when (def.kind.lowercase()) {
+                "bool", "yesno" -> CustomColumnType.YesNo
+                "number" -> CustomColumnType.Number
+                "rating" -> CustomColumnType.Rating
+                "date" -> CustomColumnType.Date
+                else -> CustomColumnType.Text
             }
-        }
-        val cols = cur.columns.toMutableList()
-        val nextValues = cur.values.mapValues { it.value.toMutableMap() }.toMutableMap()
-        val nextUpdated = cur.updated.mapValues { it.value.toMutableMap() }.toMutableMap()
-
-        // 1. Prune locally deleted columns superseded by a deletion tombstone.
-        val removedIds = cols
-            .filter { col ->
-                val delTs = nextDeleted[col.canonicalKey()] ?: 0L
-                delTs > col.createdAt
-            }
-            .mapTo(hashSetOf()) { it.id }
-        if (removedIds.isNotEmpty()) {
-            cols.removeAll { it.id in removedIds }
-            for (row in nextValues.values) row.keys.removeAll(removedIds)
-            for (row in nextUpdated.values) row.keys.removeAll(removedIds)
-        }
-
-        // 2. Map or create incoming columns (skipping columns superseded by a deletion tombstone).
-        val idMap = LinkedHashMap<String, String>()
-        for (inc in incoming.columns.take(MaxLanCustomColumns)) {
-            val cleanName = inc.name.trim()
-            if (cleanName.isEmpty()) continue
-            val key = canonicalColumnKey(inc.kind, cleanName)
-            val delTs = nextDeleted[key] ?: 0L
-            if (delTs > inc.createdAt) continue
-            val existingIdx = cols.indexOfFirst { it.id == inc.id || it.name.equals(cleanName, ignoreCase = true) }
-            if (existingIdx >= 0) {
-                val existing = cols[existingIdx]
-                if (inc.createdAt > existing.createdAt) {
-                    cols[existingIdx] = existing.copy(createdAt = inc.createdAt)
-                }
-                idMap[inc.id] = existing.id
-            } else if (cols.size < MaxLanCustomColumns) {
-                val colType = when (inc.kind.lowercase()) {
-                    "bool", "yesno" -> CustomColumnType.YesNo
-                    "number" -> CustomColumnType.Number
-                    "rating" -> CustomColumnType.Rating
-                    "date" -> CustomColumnType.Date
-                    else -> CustomColumnType.Text
-                }
-                val newId = inc.id.takeIf { it.isNotBlank() && cols.none { c -> c.id == it } }
-                    ?: UUID.randomUUID().toString()
-                cols.add(CustomColumnDef(newId, cleanName, colType, showOnShelf = true, createdAt = inc.createdAt))
-                idMap[inc.id] = newId
-            }
-        }
-
-        // 3. Merge cell values AND cell-clear timestamps (updated entry with no values entry).
-        val allBookIds = LinkedHashSet<String>().apply {
-            addAll(incoming.values.keys)
-            addAll(incoming.updated.keys)
-        }
-        for (bookId in allBookIds) {
-            val incValRow = incoming.values[bookId]
-            val incTsRow = incoming.updated[bookId]
-            val rawColIds = LinkedHashSet<String>().apply {
-                if (incValRow != null) addAll(incValRow.keys)
-                if (incTsRow != null) addAll(incTsRow.keys)
-            }
-            val target = nextValues.getOrPut(bookId) { LinkedHashMap() }
-            val targetTs = nextUpdated.getOrPut(bookId) { LinkedHashMap() }
-            for (incColId in rawColIds) {
-                val localColId = idMap[incColId] ?: continue
-                val incTs = incTsRow?.get(incColId) ?: 0L
-                val localVal = target[localColId]
-                val localTs = targetTs[localColId] ?: 0L
-                val clean = incValRow?.get(incColId)?.trim().orEmpty()
-                if (clean.isNotEmpty()) {
-                    if (localVal == null) {
-                        if (localTs == 0L || incTs > localTs) {
-                            target[localColId] = clean
-                            if (incTs > 0L) targetTs[localColId] = incTs
-                        }
-                    } else if (localVal == clean) {
-                        if (incTs > localTs) targetTs[localColId] = incTs
-                    } else if (incTs >= localTs) {
-                        target[localColId] = clean
-                        if (incTs > 0L) targetTs[localColId] = incTs else targetTs.remove(localColId)
-                    }
-                } else if (incTs > localTs) {
-                    // Explicit clear tombstone from peer.
-                    target.remove(localColId)
-                    targetTs[localColId] = incTs
-                }
-            }
+            CustomColumnDef(
+                id = def.id,
+                name = def.name,
+                type = colType,
+                showOnShelf = showOnShelfById[def.id] ?: true,
+                createdAt = def.createdAt,
+            )
         }
         val next = CustomColumnsState(
             columns = cols,
-            values = nextValues.filterValues { it.isNotEmpty() }.mapValues { it.value.toMap() },
-            updated = nextUpdated.filterValues { it.isNotEmpty() }.mapValues { it.value.toMap() },
-            deletedColumns = nextDeleted,
+            values = mergedWire.values,
+            updated = mergedWire.updated,
+            deletedColumns = mergedWire.deletedColumns,
         )
         saveCustomColumns(next)
         next
@@ -634,8 +700,11 @@ internal class LibraryMetadataStore(context: Context) {
         .put("retention_percent", p.retentionPercent)
         .put("excluded_zh", JSONArray(p.excludedZh.toList()))
         .put("excluded_ko", JSONArray(p.excludedKo.toList()))
+        .put("excluded_ja", JSONArray(p.excludedJa.toList()))
         .put("manual_order_zh", JSONArray(p.manualOrderZh))
         .put("manual_order_ko", JSONArray(p.manualOrderKo))
+        .put("manual_order_ja", JSONArray(p.manualOrderJa))
+        .put("duchinese_out", p.duchineseOut)
 
     private fun parseReadingPathPlan(
         obj: JSONObject,
@@ -652,15 +721,18 @@ internal class LibraryMetadataStore(context: Context) {
             fixedWordsCount = obj.optInt("fixed_words_count", 250).coerceIn(10, 5000),
             targetPercent = obj.optDouble("target_percent", 95.0).toFloat().coerceIn(50f, 100f),
             optimizeTotal = obj.optBoolean("optimize_total", false),
-            lookahead = obj.optDouble("lookahead", 0.35).toFloat().coerceIn(0f, 1f),
+            lookahead = obj.optDouble("lookahead", 2.0).toFloat().coerceIn(0f, 10f),
             incidentalLearning = obj.optBoolean("incidental_learning", false),
-            keepSeries = obj.optBoolean("keep_series", true),
+            keepSeries = obj.optBoolean("keep_series", false),
             minMeetings = obj.optInt("min_meetings", defaultMin).coerceIn(1, 50),
             retentionPercent = obj.optInt("retention_percent", defaultPct).coerceIn(10, 100),
             excludedZh = strList("excluded_zh").toSet(),
             excludedKo = strList("excluded_ko").toSet(),
+            excludedJa = strList("excluded_ja").toSet(),
             manualOrderZh = strList("manual_order_zh"),
             manualOrderKo = strList("manual_order_ko"),
+            manualOrderJa = strList("manual_order_ja"),
+            duchineseOut = obj.optString("duchinese_out", "articles"),
         )
     }
 }
@@ -672,22 +744,45 @@ internal data class ReadingPathPlanPrefs(
     val fixedWordsCount: Int = 250,
     val targetPercent: Float = 95f,
     val optimizeTotal: Boolean = false,
-    val lookahead: Float = 0.35f,
+    val lookahead: Float = 2.0f,
     val incidentalLearning: Boolean = false,
-    val keepSeries: Boolean = true,
+    val keepSeries: Boolean = false,
     val minMeetings: Int = 10,
     val retentionPercent: Int = 90,
     val excludedZh: Set<String> = emptySet(),
     val excludedKo: Set<String> = emptySet(),
+    val excludedJa: Set<String> = emptySet(),
     val manualOrderZh: List<String> = emptyList(),
     val manualOrderKo: List<String> = emptyList(),
+    val manualOrderJa: List<String> = emptyList(),
+    val duchineseOut: String = "articles",
 ) {
     fun excluded(korean: Boolean): Set<String> = if (korean) excludedKo else excludedZh
+    fun excluded(language: BookLanguage): Set<String> = when (language) {
+        BookLanguage.Korean -> excludedKo
+        BookLanguage.Japanese -> excludedJa
+        else -> excludedZh
+    }
     fun manualOrder(korean: Boolean): List<String> = if (korean) manualOrderKo else manualOrderZh
+    fun manualOrder(language: BookLanguage): List<String> = when (language) {
+        BookLanguage.Korean -> manualOrderKo
+        BookLanguage.Japanese -> manualOrderJa
+        else -> manualOrderZh
+    }
     fun withExcluded(korean: Boolean, next: Set<String>): ReadingPathPlanPrefs =
         if (korean) copy(excludedKo = next) else copy(excludedZh = next)
+    fun withExcluded(language: BookLanguage, next: Set<String>): ReadingPathPlanPrefs = when (language) {
+        BookLanguage.Korean -> copy(excludedKo = next)
+        BookLanguage.Japanese -> copy(excludedJa = next)
+        else -> copy(excludedZh = next)
+    }
     fun withManualOrder(korean: Boolean, next: List<String>): ReadingPathPlanPrefs =
         if (korean) copy(manualOrderKo = next) else copy(manualOrderZh = next)
+    fun withManualOrder(language: BookLanguage, next: List<String>): ReadingPathPlanPrefs = when (language) {
+        BookLanguage.Korean -> copy(manualOrderKo = next)
+        BookLanguage.Japanese -> copy(manualOrderJa = next)
+        else -> copy(manualOrderZh = next)
+    }
 }
 
 internal fun formatCompactCount(count: Long): String = when {

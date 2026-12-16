@@ -1,4 +1,4 @@
-//! Floating pixel mascot overlay for GPUI: loads all 11 day/night sprite
+//! Floating pixel mascot overlay for GPUI: loads all 18 day/night sprite
 //! sheets from `assets/mascot/`, renders crisp 2× nearest-neighbour frames with
 //! gentle idle sway, night fireflies (囊萤夜读), and a Catppuccin speech bubble
 //! when clicked.
@@ -18,9 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const FRAME_W: u32 = 70;
-const FRAME_H: u32 = 78;
-const FRAMES: usize = 12;
+use hanstat_reading_core::mascot as core_mascot;
+
+const FRAME_W: u32 = core_mascot::FRAME_W;
+const FRAME_H: u32 = core_mascot::FRAME_H;
+const FRAMES: usize = core_mascot::FRAMES;
 const PREVIEW_SCALE: u32 = 2;
 
 /// Integer physical device pixels per source sprite pixel.
@@ -48,7 +50,7 @@ pub fn sprite_logical_size(settings: &Settings, scale_factor: f32) -> (f32, f32)
 }
 
 /// Built-in goal-met speech text matching `assets/goal-met.opus`.
-pub const GOAL_MET_TEXT: &str = "宝贝！你好厉害哦！你完成今天的目标啦！";
+pub const GOAL_MET_TEXT: &str = core_mascot::GOAL_MET_TEXT;
 const GOAL_MET_OPUS: &[u8] = include_bytes!("../../assets/goal-met.opus");
 
 macro_rules! day_lines {
@@ -169,10 +171,133 @@ macro_rules! night_lines {
     };
 }
 
+macro_rules! jp_day_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "頑張って！",
+                include_bytes!(concat!($prefix, "01.opus")) as &[u8],
+            ),
+            (
+                "すごいね！",
+                include_bytes!(concat!($prefix, "02.opus")) as &[u8],
+            ),
+            (
+                "もう一ページ読もう！",
+                include_bytes!(concat!($prefix, "03.opus")) as &[u8],
+            ),
+            (
+                "継続は力なり！",
+                include_bytes!(concat!($prefix, "04.opus")) as &[u8],
+            ),
+            (
+                "焦らず、ゆっくりね。",
+                include_bytes!(concat!($prefix, "05.opus")) as &[u8],
+            ),
+            (
+                "今日も頑張ろうね！",
+                include_bytes!(concat!($prefix, "06.opus")) as &[u8],
+            ),
+            (
+                "昨日よりずっと上手になったよ！",
+                include_bytes!(concat!($prefix, "07.opus")) as &[u8],
+            ),
+            (
+                "信じてるよ！",
+                include_bytes!(concat!($prefix, "08.opus")) as &[u8],
+            ),
+            (
+                "諦めないで、きっとできるよ！",
+                include_bytes!(concat!($prefix, "09.opus")) as &[u8],
+            ),
+            (
+                "どんどん上手になってるね！",
+                include_bytes!(concat!($prefix, "10.opus")) as &[u8],
+            ),
+            (
+                "毎日少しずつ前へ進もう！",
+                include_bytes!(concat!($prefix, "11.opus")) as &[u8],
+            ),
+            (
+                "真剣に本を読む姿、素敵だよ！",
+                include_bytes!(concat!($prefix, "12.opus")) as &[u8],
+            ),
+            (
+                "疲れたら少し休んでね。",
+                include_bytes!(concat!($prefix, "13.opus")) as &[u8],
+            ),
+            (
+                "知らない言葉も、ゆっくり覚えよう。",
+                include_bytes!(concat!($prefix, "14.opus")) as &[u8],
+            ),
+            (
+                "わあ、本当にすごいね！",
+                include_bytes!(concat!($prefix, "15.opus")) as &[u8],
+            ),
+            (
+                "そばにいるからね。",
+                include_bytes!(concat!($prefix, "16.opus")) as &[u8],
+            ),
+            (
+                "一緒に読書しよう！",
+                include_bytes!(concat!($prefix, "17.opus")) as &[u8],
+            ),
+            (
+                "いい調子、続けていこう！",
+                include_bytes!(concat!($prefix, "18.opus")) as &[u8],
+            ),
+            (
+                "千里の道も一歩から。",
+                include_bytes!(concat!($prefix, "19.opus")) as &[u8],
+            ),
+            (
+                "習うより慣れろ、頑張ってね！",
+                include_bytes!(concat!($prefix, "20.opus")) as &[u8],
+            ),
+            (
+                "今日もいい読書にしようね！",
+                include_bytes!(concat!($prefix, "21.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+macro_rules! jp_night_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "今夜は夜空がきれいで、読書にぴったりだね。",
+                include_bytes!(concat!($prefix, "22.opus")) as &[u8],
+            ),
+            (
+                "蛍も一緒に読書しに来たよ！",
+                include_bytes!(concat!($prefix, "23.opus")) as &[u8],
+            ),
+            (
+                "蛍の光で、もう一章読もう。",
+                include_bytes!(concat!($prefix, "24.opus")) as &[u8],
+            ),
+            (
+                "夜の読書は、また格別だね。",
+                include_bytes!(concat!($prefix, "25.opus")) as &[u8],
+            ),
+            (
+                "夜更かししすぎないで、早めに休んでね。",
+                include_bytes!(concat!($prefix, "26.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
 static MALE_DAY: &[(&str, &[u8])] = day_lines!("../../assets/mascot/line-");
 static MALE_NIGHT: &[(&str, &[u8])] = night_lines!("../../assets/mascot/line-");
 static FEMALE_DAY: &[(&str, &[u8])] = day_lines!("../../assets/mascot/female/line-");
 static FEMALE_NIGHT: &[(&str, &[u8])] = night_lines!("../../assets/mascot/female/line-");
+static JP_MALE_DAY: &[(&str, &[u8])] = jp_day_lines!("../../assets/mascot/japanese/male/line-");
+static JP_MALE_NIGHT: &[(&str, &[u8])] = jp_night_lines!("../../assets/mascot/japanese/male/line-");
+static JP_FEMALE_DAY: &[(&str, &[u8])] = jp_day_lines!("../../assets/mascot/japanese/female/line-");
+static JP_FEMALE_NIGHT: &[(&str, &[u8])] =
+    jp_night_lines!("../../assets/mascot/japanese/female/line-");
 static WANGLIN_LINES: &[(&str, &[u8])] = &[
     (
         "顺为凡，逆则仙，只在心中一念间。",
@@ -595,6 +720,48 @@ fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
         (MascotDesign::Design11, true) => {
             include_bytes!("../../assets/mascot/wanglin-purple-night.png")
         }
+        (MascotDesign::Design12, false) => {
+            include_bytes!("../../assets/mascot/japanese/samurai-day.png")
+        }
+        (MascotDesign::Design12, true) => {
+            include_bytes!("../../assets/mascot/japanese/samurai-night.png")
+        }
+        (MascotDesign::Design13, false) => {
+            include_bytes!("../../assets/mascot/japanese/onmyoji-day.png")
+        }
+        (MascotDesign::Design13, true) => {
+            include_bytes!("../../assets/mascot/japanese/onmyoji-night.png")
+        }
+        (MascotDesign::Design14, false) => {
+            include_bytes!("../../assets/mascot/japanese/kabuto-day.png")
+        }
+        (MascotDesign::Design14, true) => {
+            include_bytes!("../../assets/mascot/japanese/kabuto-night.png")
+        }
+        (MascotDesign::Design15, false) => {
+            include_bytes!("../../assets/mascot/japanese/miko-day.png")
+        }
+        (MascotDesign::Design15, true) => {
+            include_bytes!("../../assets/mascot/japanese/miko-night.png")
+        }
+        (MascotDesign::Design16, false) => {
+            include_bytes!("../../assets/mascot/japanese/sakura-day.png")
+        }
+        (MascotDesign::Design16, true) => {
+            include_bytes!("../../assets/mascot/japanese/sakura-night.png")
+        }
+        (MascotDesign::Design17, false) => {
+            include_bytes!("../../assets/mascot/japanese/kitsune-day.png")
+        }
+        (MascotDesign::Design17, true) => {
+            include_bytes!("../../assets/mascot/japanese/kitsune-night.png")
+        }
+        (MascotDesign::Design18, false) => {
+            include_bytes!("../../assets/mascot/japanese/hinako-day.png")
+        }
+        (MascotDesign::Design18, true) => {
+            include_bytes!("../../assets/mascot/japanese/hinako-night.png")
+        }
     }
 }
 
@@ -687,16 +854,11 @@ enum Row {
     Flute = 8,
 }
 
-/// Idle cycle: sway once at 5 FPS, then stand and blink twice (0.16 s each).
-const CYCLE: f64 = 8.0;
-const SWAY_FPS: f64 = 5.0;
-const BLINKS: [f64; 2] = [4.2, 6.7];
-const BLINK: f64 = 0.16;
-/// Faster animation base while speaking, cheering, or playing the flute.
-const FAST_FPS: f64 = 10.0;
+/// Idle cycle constants shared with Android (`hanstat_reading_core::mascot`).
+const FAST_FPS: f64 = core_mascot::FAST_FPS;
 /// After 2 quiet minutes, play the flute / meditate for 7 seconds.
-const FLUTE_AFTER: f64 = 120.0;
-const FLUTE_FOR: f64 = 7.0;
+const FLUTE_AFTER: f64 = core_mascot::FLUTE_AFTER;
+const FLUTE_FOR: f64 = core_mascot::FLUTE_FOR;
 /// Bubble stays visible briefly after the voice ends (with mouth closed).
 const LINGER: f64 = 1.4;
 /// Day/night and design transition hop duration, plus firefly rise duration.
@@ -707,46 +869,33 @@ const FLY_FPS: f64 = 8.0;
 
 /// Idle pose `t` seconds into quiet time: `(row, frame, seconds_until_next_change)`.
 fn idle_at(t: f64) -> (Row, usize, f64) {
-    let t = t.rem_euclid(CYCLE);
-    let sway = FRAMES as f64 / SWAY_FPS;
-    if t < sway {
-        let f = (t * SWAY_FPS) as usize;
-        let next = (f + 1) as f64 / SWAY_FPS;
-        return (Row::Idle, f.min(FRAMES - 1), next - t);
-    }
-    for b in BLINKS {
-        if t < b {
-            return (Row::Idle, 0, b - t);
-        }
-        if t < b + BLINK {
-            return (Row::Blink, 0, b + BLINK - t);
-        }
-    }
-    (Row::Idle, 0, CYCLE - t)
+    let (row, frame, next) = core_mascot::idle_at(t);
+    let r = if row == core_mascot::ROW_BLINK {
+        Row::Blink
+    } else {
+        Row::Idle
+    };
+    (r, frame, next)
 }
 
 fn is_female(design: MascotDesign) -> bool {
-    matches!(
-        design,
-        MascotDesign::Design2 | MascotDesign::Design6 | MascotDesign::Design7
-    )
+    core_mascot::is_female(design as u8 + 1)
+}
+
+fn is_japanese(design: MascotDesign) -> bool {
+    core_mascot::is_japanese(design as u8 + 1)
 }
 
 fn is_wanglin(design: MascotDesign) -> bool {
-    matches!(
-        design,
-        MascotDesign::Design8
-            | MascotDesign::Design9
-            | MascotDesign::Design10
-            | MascotDesign::Design11
-    )
+    core_mascot::is_wanglin(design as u8 + 1)
 }
 
 fn bundled_line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8]) {
-    let (day, night) = if is_female(design) {
-        (FEMALE_DAY, FEMALE_NIGHT)
-    } else {
-        (MALE_DAY, MALE_NIGHT)
+    let (day, night) = match (is_japanese(design), is_female(design)) {
+        (true, true) => (JP_FEMALE_DAY, JP_FEMALE_NIGHT),
+        (true, false) => (JP_MALE_DAY, JP_MALE_NIGHT),
+        (false, true) => (FEMALE_DAY, FEMALE_NIGHT),
+        (false, false) => (MALE_DAY, MALE_NIGHT),
     };
     let exclusive: &[(&str, &[u8])] = if is_wanglin(design) {
         WANGLIN_LINES
@@ -1989,7 +2138,10 @@ fn render_mascot_overlay_inner(
                 let oy: f32 = f32::from(bounds.origin.y) - hop_dy;
                 if show_flute_fx {
                     match design {
-                        MascotDesign::Design1 | MascotDesign::Design2 | MascotDesign::Design6 => {
+                        MascotDesign::Design1
+                        | MascotDesign::Design2
+                        | MascotDesign::Design6
+                        | MascotDesign::Design15 => {
                             paint_notes(window, ox, oy, sprite_px, quiet_secs, accent);
                         }
                         _ => {
@@ -2128,6 +2280,70 @@ mod tests {
         for &(text, clip) in WANGLIN_LINES {
             let s = clip_secs(clip);
             assert!((0.3..=5.2).contains(&s), "{text}: {s}s");
+        }
+        assert_eq!(JP_MALE_DAY.len(), MALE_DAY.len());
+        assert_eq!(JP_MALE_NIGHT.len(), MALE_NIGHT.len());
+        assert_eq!(JP_FEMALE_DAY.len(), FEMALE_DAY.len());
+        assert_eq!(JP_FEMALE_NIGHT.len(), FEMALE_NIGHT.len());
+        for &(text, clip) in JP_MALE_DAY
+            .iter()
+            .chain(JP_MALE_NIGHT)
+            .chain(JP_FEMALE_DAY)
+            .chain(JP_FEMALE_NIGHT)
+        {
+            let s = clip_secs(clip);
+            assert!((0.3..=4.5).contains(&s), "jp {text}: {s}s");
+        }
+        assert_eq!(bundled_line(MascotDesign::Design12, 0), JP_MALE_DAY[0]);
+        assert_eq!(bundled_line(MascotDesign::Design15, 0), JP_FEMALE_DAY[0]);
+        assert_eq!(
+            bundled_line(MascotDesign::Design18, JP_FEMALE_DAY.len()),
+            JP_FEMALE_NIGHT[0]
+        );
+    }
+
+    #[test]
+    fn japanese_mascot_sheets_meet_contributing_rules() {
+        for design in [
+            MascotDesign::Design12,
+            MascotDesign::Design13,
+            MascotDesign::Design14,
+            MascotDesign::Design15,
+            MascotDesign::Design16,
+            MascotDesign::Design17,
+            MascotDesign::Design18,
+        ] {
+            for night in [false, true] {
+                let img = image::load_from_memory(sheet_bytes(design, night))
+                    .expect("decode sheet")
+                    .to_rgba8();
+                assert_eq!(img.dimensions(), (FRAME_W * FRAMES as u32, FRAME_H * 9));
+                for row in 0..9u32 {
+                    for col in 0..FRAMES as u32 {
+                        let mut opaque = 0usize;
+                        for y in 0..FRAME_H {
+                            for x in 0..FRAME_W {
+                                let a = img.get_pixel(col * FRAME_W + x, row * FRAME_H + y)[3];
+                                assert!(
+                                    a == 0 || a == 255,
+                                    "{design:?} night={night} non-binary alpha {a}"
+                                );
+                                if a > 0 {
+                                    assert!(
+                                        x > 0 && x < FRAME_W - 1 && y > 0 && y < FRAME_H - 1,
+                                        "{design:?} night={night} cell ({col},{row}) touches border at ({x},{y})"
+                                    );
+                                    opaque += 1;
+                                }
+                            }
+                        }
+                        assert!(
+                            opaque > 800,
+                            "{design:?} night={night} cell ({col},{row}) opaque={opaque}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

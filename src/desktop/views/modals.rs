@@ -13,10 +13,10 @@ use crate::dict_popup::LookupModifier;
 use crate::icons::{Icon, icon};
 use crate::mascot;
 use crate::motion;
-use crate::reader_state::WordHighlightMode;
+use crate::reader_state::{FuriganaMode, WordHighlightMode};
 use crate::store::fmt_int;
 use crate::sync_backend::is_dropbox_connected;
-use crate::theme::{READER_THEMES, YeduTheme, with_alpha};
+use crate::theme::{READER_THEMES, ReaderThemeGpui, YeduTheme, with_alpha};
 use crate::tts_engine::{
     AZURE_REGIONS, LOCAL_SPEAKERS, TtsSource, VoiceLangSlot, audio_cache_bytes, clear_audio_cache,
 };
@@ -712,6 +712,13 @@ fn render_settings_appearance(
         (MascotDesign::Design9, "WL Ascend"),
         (MascotDesign::Design10, "WL Demon"),
         (MascotDesign::Design11, "WL Purple"),
+        (MascotDesign::Design12, "Samurai"),
+        (MascotDesign::Design13, "Onmyoji"),
+        (MascotDesign::Design14, "Kabuto"),
+        (MascotDesign::Design15, "Miko"),
+        (MascotDesign::Design16, "Sakura"),
+        (MascotDesign::Design17, "Kitsune"),
+        (MascotDesign::Design18, "Hinako"),
     ];
     let night_preview = mascot::is_night_now(&app.store.settings);
     let mut mascot_chips = div().flex().flex_wrap().gap(px(10.0));
@@ -2213,6 +2220,55 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     th,
                 ))
                 .child(setting_row(
+                    "Korean line breaks",
+                    "Auto breaks between words, inside one only when that sets much better",
+                    hanstat_reading_core::typeset::KoBreaks::ALL
+                        .into_iter()
+                        .fold(segmented_track(th), |track, mode| {
+                            track.child(
+                                segmented_item(
+                                    gpui::SharedString::from(format!("sr-kob-{mode:?}")),
+                                    mode.title(),
+                                    app.reader_prefs.ko_breaks == mode,
+                                    th,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.reader_prefs.ko_breaks = mode;
+                                        this.save_reader_prefs();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                    th,
+                ))
+                .child(setting_row(
+                    "Korean paragraph indent",
+                    "First-line 1 em indent for Korean body paragraphs when the book doesn't set one",
+                    hanstat_reading_core::typeset::KoIndent::ALL
+                        .into_iter()
+                        .fold(segmented_track(th), |track, mode| {
+                            track.child(
+                                segmented_item(
+                                    gpui::SharedString::from(format!("sr-koi-{mode:?}")),
+                                    mode.title(),
+                                    app.reader_prefs.ko_indent == mode,
+                                    th,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.reader_prefs.ko_indent = mode;
+                                        this.reader_pages_cache_key = None;
+                                        this.save_reader_prefs();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                    th,
+                ))
+                .child(setting_row(
                     "Word-status underlines",
                     "Subtly underline unknown words or colour-code by Anki status while reading",
                     segmented_track(th)
@@ -2251,6 +2307,51 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_word_highlights = WordHighlightMode::ByAnkiStatus;
+                                this.save_reader_prefs();
+                                cx.notify();
+                            })),
+                        ),
+                    th,
+                ))
+                .child(setting_row(
+                    "Japanese furigana",
+                    "Generated readings above kanji in Japanese books (book ruby always wins)",
+                    segmented_track(th)
+                        .child(
+                            segmented_item(
+                                "sfuri-unk",
+                                FuriganaMode::UnknownOnly.label(),
+                                app.reader_furigana == FuriganaMode::UnknownOnly,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_furigana = FuriganaMode::UnknownOnly;
+                                this.save_reader_prefs();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_item(
+                                "sfuri-all",
+                                FuriganaMode::AllKanji.label(),
+                                app.reader_furigana == FuriganaMode::AllKanji,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_furigana = FuriganaMode::AllKanji;
+                                this.save_reader_prefs();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_item(
+                                "sfuri-off",
+                                FuriganaMode::Off.label(),
+                                app.reader_furigana == FuriganaMode::Off,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_furigana = FuriganaMode::Off;
                                 this.save_reader_prefs();
                                 cx.notify();
                             })),
@@ -2451,10 +2552,12 @@ fn render_settings_dictionary(
         );
     } else {
         let zh_dicts: Vec<crate::dict_popup::DictMetaRow> =
-            dicts.iter().filter(|d| !d.is_korean).cloned().collect();
+            dicts.iter().filter(|d| d.lang.is_zh()).cloned().collect();
         let ko_dicts: Vec<crate::dict_popup::DictMetaRow> =
-            dicts.iter().filter(|d| d.is_korean).cloned().collect();
-        let groups: [(&str, &str, Vec<crate::dict_popup::DictMetaRow>); 2] = [
+            dicts.iter().filter(|d| d.lang.is_ko()).cloned().collect();
+        let ja_dicts: Vec<crate::dict_popup::DictMetaRow> =
+            dicts.iter().filter(|d| d.lang.is_ja()).cloned().collect();
+        let groups: [(&str, &str, Vec<crate::dict_popup::DictMetaRow>); 3] = [
             (
                 "CHINESE DICTIONARIES (中文)",
                 "Used when looking up Chinese text in the Reader and Book Analysis",
@@ -2464,6 +2567,11 @@ fn render_settings_dictionary(
                 "KOREAN DICTIONARIES (한국어)",
                 "Each language has its own dictionaries and order — Korean text is looked up in these only",
                 ko_dicts,
+            ),
+            (
+                "JAPANESE DICTIONARIES (日本語)",
+                "Used when looking up Japanese text in the Reader and Book Analysis",
+                ja_dicts,
             ),
         ];
 
@@ -3597,15 +3705,19 @@ fn render_settings_anki(
         .flex_col()
         .gap(px(16.0))
         .child({
-            let ko = app.anki_card_korean;
+            use hanstat_reading_core::lang::Lang;
+            let lang = app.anki_card_lang;
             let anki = &app.dict_engine.config.anki;
-            let prof = anki.profile(ko);
+            let prof = anki.profile(lang);
             let loading = matches!(app.anki_schema, AnkiSchema::Loading);
             let all_markers = app.dict_engine.all_anki_markers();
             let mapped_n = prof.fields.iter().filter(|(_, t)| !t.trim().is_empty()).count();
             let total_n = prof.fields.len();
-            let other_lang = if ko { "Chinese" } else { "Korean" };
-            let other_has_model = !anki.profile(!ko).model.trim().is_empty();
+            let copy_source = [Lang::Zh, Lang::Ko, Lang::Ja]
+                .into_iter()
+                .find(|&l| l != lang && !anki.profile(l).model.trim().is_empty());
+            let other_lang = copy_source.map(|l| l.spec().name).unwrap_or("");
+            let other_has_model = copy_source.is_some();
             let first_empty = prof
                 .fields
                 .first()
@@ -3798,10 +3910,10 @@ fn render_settings_anki(
                                 .child(
                                     segmented_track(th)
                                         .child(
-                                            segmented_item("ac-zh", "中文", !ko, th).on_click(
+                                            segmented_item("ac-zh", "中文", lang == Lang::Zh, th).on_click(
                                                 cx.listener(|this, _, _, cx| {
-                                                    if this.anki_card_korean {
-                                                        this.anki_card_korean = false;
+                                                    if this.anki_card_lang != Lang::Zh {
+                                                        this.anki_card_lang = Lang::Zh;
                                                         this.sync_anki_card_inputs(cx);
                                                         cx.notify();
                                                     }
@@ -3809,10 +3921,21 @@ fn render_settings_anki(
                                             ),
                                         )
                                         .child(
-                                            segmented_item("ac-ko", "한국어", ko, th).on_click(
+                                            segmented_item("ac-ko", "한국어", lang == Lang::Ko, th).on_click(
                                                 cx.listener(|this, _, _, cx| {
-                                                    if !this.anki_card_korean {
-                                                        this.anki_card_korean = true;
+                                                    if this.anki_card_lang != Lang::Ko {
+                                                        this.anki_card_lang = Lang::Ko;
+                                                        this.sync_anki_card_inputs(cx);
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            segmented_item("ac-ja", "日本語", lang == Lang::Ja, th).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    if this.anki_card_lang != Lang::Ja {
+                                                        this.anki_card_lang = Lang::Ja;
                                                         this.sync_anki_card_inputs(cx);
                                                         cx.notify();
                                                     }
@@ -3862,7 +3985,7 @@ fn render_settings_anki(
                         div().flex().flex_wrap().items_center().justify_between().gap(px(6.0))
                             .text_size(th.sz(12.0)).text_color(th.muted)
                             .child("Words save to the book until you choose a deck and map a field.")
-                            .when(prof.model.is_empty() && other_has_model && app.anki_pending_model[ko as usize].is_none(), |d| {
+                            .when(prof.model.is_empty() && other_has_model && app.anki_pending_model[lang].is_none(), |d| {
                             d.child(
                                 button(
                                     "ac-copy-other",
@@ -3876,8 +3999,11 @@ fn render_settings_anki(
                                 .px(px(8.0))
                                 .text_size(th.sz(11.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let src = this.dict_engine.config.anki.profile(!ko).clone();
-                                    let dst = this.dict_engine.config.anki.profile_mut(ko);
+                                    let Some(src_lang) = copy_source else {
+                                        return;
+                                    };
+                                    let src = this.dict_engine.config.anki.profile(src_lang).clone();
+                                    let dst = this.dict_engine.config.anki.profile_mut(lang);
                                     dst.model = src.model;
                                     dst.fields = src.fields;
                                     dst.tags = src.tags;
@@ -3924,7 +4050,7 @@ fn render_settings_anki(
                                 .child(
                                     toggle_switch("ac-dup-all", prof.check_all_models, th)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let p = this.dict_engine.config.anki.profile_mut(ko);
+                                            let p = this.dict_engine.config.anki.profile_mut(lang);
                                             p.check_all_models = !p.check_all_models;
                                             this.dict_engine.save_config();
                                             this.invalidate_popup_anki_cache();
@@ -3958,7 +4084,7 @@ fn render_settings_anki(
                                                 .dict_engine
                                                 .config
                                                 .anki
-                                                .profile(this.anki_card_korean)
+                                                .profile(this.anki_card_lang)
                                                 .fields
                                                 .len()
                                     {

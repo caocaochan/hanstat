@@ -2,9 +2,15 @@ package io.github.caocaochan.hanstat
 
 import android.net.Uri
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import io.github.caocaochan.hanstat.readerbridge.SyncPlaceChange
+import io.github.caocaochan.hanstat.readerbridge.syncCanonicalColumnKey
+import io.github.caocaochan.hanstat.readerbridge.syncComparePlacesJson
+import io.github.caocaochan.hanstat.readerbridge.syncHmacSha256Hex
+import io.github.caocaochan.hanstat.readerbridge.syncIsValidAudioRelPath
+import io.github.caocaochan.hanstat.readerbridge.syncMergeTombstonesJson
+import io.github.caocaochan.hanstat.readerbridge.syncParsePairingUri
+import io.github.caocaochan.hanstat.readerbridge.syncPersistentAuthMessage
 import java.io.IOException
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,36 +47,20 @@ internal fun lanPersistentAuthMessage(
     desktopId: String,
     timestamp: Long,
     nonce: String,
-): String = "yedu-lan-v$LanVersion|$action|$peerId|$desktopId|$timestamp|$nonce"
+): String = syncPersistentAuthMessage(action, peerId, desktopId, timestamp.coerceAtLeast(0L).toULong(), nonce)
 
-internal fun hmacSha256Hex(secret: String, message: String): String {
-    val mac = Mac.getInstance("HmacSHA256")
-    mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-    return mac.doFinal(message.toByteArray(Charsets.UTF_8)).toHexString()
-}
+internal fun hmacSha256Hex(secret: String, message: String): String =
+    syncHmacSha256Hex(secret, message)
 
 internal class LanCode(val host: String, val port: Int, val pin: ByteArray, val token: String) {
     companion object {
         fun parse(text: String): LanCode {
-            val uri = Uri.parse(text.trim())
-            if (uri.scheme != "yedu" || uri.encodedAuthority != "pair" || !uri.path.isNullOrEmpty() || uri.fragment != null) {
-                throw IOException("This is not a Yedu pairing code.")
+            val parsed = try {
+                syncParsePairingUri(text, (System.currentTimeMillis() / 1000L).coerceAtLeast(0L).toULong())
+            } catch (e: Exception) {
+                throw IOException(e.message ?: "This is not a Yedu pairing code.", e)
             }
-            fun parameter(key: String) = uri.getQueryParameters(key).singleOrNull() ?: throw IOException("The pairing code is incomplete.")
-            if (parameter("v").toIntOrNull() != LanVersion) throw IOException("The desktop uses a different sync version.")
-            val digits = parameter("host").split('.')
-            val ip = digits.mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 && n.toString() == it } }
-            if (ip.size != 4 || !(ip[0] == 10 || ip[0] == 172 && ip[1] in 16..31 ||
-                    ip[0] == 192 && ip[1] == 168 || ip[0] == 169 && ip[1] == 254)) {
-                throw IOException("Pairing requires a local IPv4 address.")
-            }
-            val port = parameter("port").toIntOrNull()?.takeIf { it in 1..65535 }
-                ?: throw IOException("The pairing port is invalid.")
-            val pin = parameter("cert").takeIf(Digest::matches) ?: throw IOException("The desktop certificate fingerprint is invalid.")
-            val token = parameter("token").takeIf(Digest::matches) ?: throw IOException("The pairing token is invalid.")
-            val expires = parameter("expires").toLongOrNull() ?: throw IOException("The expiry time is missing.")
-            if (expires <= System.currentTimeMillis() / 1000) throw IOException("Pairing code expired. Show a new code on desktop.")
-            return LanCode(ip.joinToString("."), port, pin.hexToByteArray(), token)
+            return LanCode(parsed.host, parsed.port.toInt(), parsed.certHex.hexToByteArray(), parsed.token)
         }
     }
 }
@@ -102,14 +92,13 @@ internal data class LanPlace(
 
 internal enum class LanPlaceChange { Apply, Same, Older, Conflict }
 
-internal fun comparePlaces(local: LanPlace?, incoming: LanPlace): LanPlaceChange = when {
-    local == null -> LanPlaceChange.Apply
-    local.position == incoming.position -> LanPlaceChange.Same
-    local.revision == incoming.revision -> LanPlaceChange.Conflict
-    incoming.hasAncestor(local.revision) -> LanPlaceChange.Apply
-    local.hasAncestor(incoming.revision) -> LanPlaceChange.Older
-    else -> LanPlaceChange.Conflict
-}
+internal fun comparePlaces(local: LanPlace?, incoming: LanPlace): LanPlaceChange =
+    when (syncComparePlacesJson(local?.json()?.toString(), incoming.json().toString())) {
+        SyncPlaceChange.APPLY -> LanPlaceChange.Apply
+        SyncPlaceChange.SAME -> LanPlaceChange.Same
+        SyncPlaceChange.OLDER -> LanPlaceChange.Older
+        SyncPlaceChange.CONFLICT -> LanPlaceChange.Conflict
+    }
 
 internal data class LanShelfMeta(
     val title: String? = null,
@@ -179,11 +168,13 @@ internal data class LanVocabularyListSync(
     val name: String,
     val korean: Boolean = false,
     val words: List<String> = emptyList(),
+    val lang: String? = null,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("name", name)
         .put("korean", korean)
         .put("words", JSONArray(words))
+        .apply { if (lang != null) put("lang", lang) }
 }
 
 internal data class LanVocabularyConfig(
@@ -246,6 +237,7 @@ internal data class LanReadBook(
     val started: Long? = null,
     val finished: Long? = null,
     val han: Long = 0,
+    val lang: String? = null,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id)
@@ -259,6 +251,7 @@ internal data class LanReadBook(
         .put("started", started ?: JSONObject.NULL)
         .put("finished", finished ?: JSONObject.NULL)
         .put("han", han)
+        .apply { if (lang != null) put("lang", lang) }
 }
 
 internal data class LanLookup(
@@ -268,6 +261,7 @@ internal data class LanLookup(
     val first: Long,
     val last: Long,
     val book: String = "",
+    val lang: String? = null,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("word", word)
@@ -276,6 +270,7 @@ internal data class LanLookup(
         .put("first", first)
         .put("last", last)
         .put("book", book)
+        .apply { if (lang != null) put("lang", lang) }
 }
 
 internal data class LanSavedItem(
@@ -314,6 +309,7 @@ internal data class LanSyncSession(
     val pageTurns: Int = 0,
     val audioSecsMs: Long = 0L,
     val audioChars: Long = 0L,
+    val lang: String? = null,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id)
@@ -330,6 +326,7 @@ internal data class LanSyncSession(
         .put("page_turns", pageTurns)
         .put("audio_secs_ms", audioSecsMs)
         .put("audio_chars", audioChars)
+        .apply { if (lang != null) put("lang", lang) }
 }
 
 internal data class LanTrackerSettings(
@@ -368,16 +365,8 @@ internal data class LanCustomColumnDef(
 }
 
 /** Canonical cross-device identifier for a custom column (`"<kind>|<lowercase_name>"`). */
-internal fun canonicalColumnKey(kind: String, name: String): String {
-    val normKind = when (kind.trim().lowercase()) {
-        "yesno", "bool" -> "bool"
-        "number" -> "number"
-        "rating" -> "rating"
-        "date" -> "date"
-        else -> "text"
-    }
-    return "$normKind|${name.trim().lowercase()}"
-}
+internal fun canonicalColumnKey(kind: String, name: String): String =
+    syncCanonicalColumnKey(kind, name)
 
 internal data class LanCustomColumnsSync(
     val columns: List<LanCustomColumnDef> = emptyList(),
@@ -434,50 +423,8 @@ internal data class LanSyncTombstones(
 
     fun mergedWith(other: LanSyncTombstones): LanSyncTombstones {
         if (other.isEmpty) return this
-        val nextDelBooks = deletedBooks.toMutableMap()
-        for ((id, ts) in other.deletedBooks) {
-            if (Digest.matches(id) && ts > 0L) {
-                nextDelBooks[id] = maxOf(nextDelBooks[id] ?: 0L, ts)
-            }
-        }
-        val nextResets = bookResets.toMutableMap()
-        for ((id, ts) in other.bookResets) {
-            if (Digest.matches(id) && ts > 0L) {
-                nextResets[id] = maxOf(nextResets[id] ?: 0L, ts)
-            }
-        }
-        val nextStatsReset = maxOf(statsResetAt, other.statsResetAt)
-        val nextSaved = deletedSavedItems.mapValues { it.value.toMutableMap() }.toMutableMap()
-        for ((bookId, items) in other.deletedSavedItems) {
-            if (!Digest.matches(bookId)) continue
-            val target = nextSaved.getOrPut(bookId) { LinkedHashMap() }
-            for ((itemId, ts) in items) {
-                if (itemId.isNotBlank() && itemId.length <= 64 && !itemId.any(Char::isISOControl) && ts > 0L) {
-                    target[itemId] = maxOf(target[itemId] ?: 0L, ts)
-                }
-            }
-            if (target.isEmpty()) nextSaved.remove(bookId)
-        }
-        val nextVoices = deletedVoices.toMutableMap()
-        for ((id, ts) in other.deletedVoices) {
-            if (VoiceDigest.matches(id) && ts > 0L) {
-                nextVoices[id] = maxOf(nextVoices[id] ?: 0L, ts)
-            }
-        }
-        val nextUnmarked = unmarkedRead.toMutableMap()
-        for ((id, ts) in other.unmarkedRead) {
-            if (Digest.matches(id) && ts > 0L) {
-                nextUnmarked[id] = maxOf(nextUnmarked[id] ?: 0L, ts)
-            }
-        }
-        return LanSyncTombstones(
-            deletedBooks = nextDelBooks,
-            bookResets = nextResets,
-            statsResetAt = nextStatsReset,
-            deletedSavedItems = nextSaved.mapValues { it.value.toMap() },
-            deletedVoices = nextVoices,
-            unmarkedRead = nextUnmarked,
-        )
+        val res = syncMergeTombstonesJson(json().toString(), other.json().toString())
+        return if (!res.changed) this else JSONObject(res.json).readSyncTombstones()
     }
 
     /**
@@ -605,28 +552,7 @@ internal data class LanAudioFileOffer(
     fun json(): JSONObject = JSONObject().put("path", path).put("bytes", bytes)
 }
 
-internal fun isValidAudioRelPath(path: String): Boolean {
-    if (path == "imported-voice.json") return true
-    if (path.startsWith("native/")) {
-        val rest = path.removePrefix("native/")
-        val dot = rest.indexOf('.')
-        if (dot <= 0) return false
-        val idxStr = rest.substring(0, dot)
-        val ext = rest.substring(dot + 1)
-        val idx = idxStr.toLongOrNull() ?: return false
-        return idx in 0..UInt.MAX_VALUE.toLong() && idxStr == idx.toString() && (ext == "mp3" || ext == "json")
-    }
-    if (path.startsWith("profiles/")) {
-        val rest = path.removePrefix("profiles/")
-        if (!rest.endsWith(".json")) return false
-        return Hex16.matches(rest.removeSuffix(".json"))
-    }
-    val dot = path.lastIndexOf('.')
-    if (dot <= 0) return false
-    val stem = path.substring(0, dot)
-    val ext = path.substring(dot + 1)
-    return Hex16.matches(stem) && (ext == "mp3" || ext == "opus")
-}
+internal fun isValidAudioRelPath(path: String): Boolean = syncIsValidAudioRelPath(path)
 
 internal data class LanPeerSyncPrefs(
     val bookFiles: Boolean = true,
@@ -1241,7 +1167,8 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                 val name = obj.getString("name")
                 val wArr = obj.optJSONArray("words")
                 val wList = if (wArr != null) List(wArr.length()) { j -> wArr.getString(j) } else emptyList()
-                LanVocabularyListSync(name, obj.optBoolean("korean", false), wList)
+                val lang = if (obj.isNull("lang") || !obj.has("lang")) null else obj.optString("lang").takeIf { it.isNotBlank() }
+                LanVocabularyListSync(name, obj.optBoolean("korean", false), wList, lang)
             }
         } else emptyList()
         val cfg = LanVocabularyConfig(
@@ -1264,6 +1191,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                     val id = o.getString("id")
                     if (!id.matches(Regex("[0-9a-f]{64}"))) throw IOException("The desktop sent an invalid read book.")
                     val wArr = o.optJSONArray("words")
+                    val lang = if (o.isNull("lang") || !o.has("lang")) null else o.optString("lang").takeIf { it.isNotBlank() }
                     LanReadBook(
                         id = id,
                         korean = o.optBoolean("korean", false),
@@ -1276,6 +1204,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                         started = if (o.isNull("started")) null else o.optLong("started"),
                         finished = if (o.isNull("finished")) null else o.optLong("finished"),
                         han = o.optLong("han", 0L),
+                        lang = lang,
                     )
                 }
             }.orEmpty(),
@@ -1285,6 +1214,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                 if (arr.length() > MaxLanLookups) throw IOException("Too many lookups in sync payload.")
                 List(arr.length()) { i ->
                     val o = arr.getJSONObject(i)
+                    val lang = if (o.isNull("lang") || !o.has("lang")) null else o.optString("lang").takeIf { it.isNotBlank() }
                     LanLookup(
                         word = o.getString("word"),
                         korean = o.optBoolean("korean", false),
@@ -1292,6 +1222,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                         first = o.optLong("first", 0L),
                         last = o.optLong("last", 0L),
                         book = o.optString("book"),
+                        lang = lang,
                     )
                 }.filter { it.word.isNotBlank() && it.count > 0 }
             }.orEmpty(),
@@ -1301,8 +1232,10 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         }
         val total = cfg.markedZh.size + cfg.unknownZh.size + cfg.namesZh.size +
             cfg.markedKo.size + cfg.unknownKo.size + cfg.namesKo.size +
-            cfg.lists.sumOf { it.words.size } + cfg.takenBackZh.size + cfg.takenBackKo.size
-        if (total > MaxLanVocabWords) throw IOException("Too many vocabulary entries in sync payload.")
+            cfg.lists.sumOf { it.words.size }
+        if (total > MaxLanVocabWords || cfg.takenBackZh.size + cfg.takenBackKo.size > MaxLanVocabWords) {
+            throw IOException("Too many vocabulary entries in sync payload.")
+        }
         cfg
     }
     val tracker = optJSONObject("tracker")?.let { t ->
@@ -1316,119 +1249,9 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
             speedAudio = t.optBoolean("speed_audio", false),
         )
     }
-    val customColumns = optJSONObject("custom_columns")?.let { cc ->
-        val colsArr = cc.optJSONArray("columns")
-        if ((colsArr?.length() ?: 0) > MaxLanCustomColumns) {
-            throw IOException("Too many custom columns in sync payload.")
-        }
-        val cols = if (colsArr != null) {
-            List(colsArr.length()) { i ->
-                val o = colsArr.getJSONObject(i)
-                LanCustomColumnDef(
-                    id = o.optString("id").trim().take(64),
-                    name = o.optString("name").trim().take(128),
-                    kind = o.optString("kind", "text").trim().lowercase(),
-                    createdAt = o.optLong("created_at", 0L).coerceAtLeast(0L),
-                )
-            }.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }
-        } else emptyList()
-        val valuesObj = cc.optJSONObject("values")
-        val values = LinkedHashMap<String, Map<String, String>>()
-        if (valuesObj != null) {
-            val bookKeys = valuesObj.keys()
-            while (bookKeys.hasNext()) {
-                if (values.size >= MaxLanCustomColumnBooks) break
-                val bookId = bookKeys.next()
-                if (!Digest.matches(bookId)) continue
-                val rowObj = valuesObj.optJSONObject(bookId) ?: continue
-                val row = LinkedHashMap<String, String>()
-                val colKeys = rowObj.keys()
-                while (colKeys.hasNext()) {
-                    val colId = colKeys.next()
-                    val v = rowObj.optString(colId).trim()
-                    if (colId.length <= 64 && v.isNotEmpty() && v.length <= 1024) row[colId] = v
-                }
-                if (row.isNotEmpty()) values[bookId] = row
-            }
-        }
-        val updatedObj = cc.optJSONObject("updated")
-        val updated = LinkedHashMap<String, Map<String, Long>>()
-        if (updatedObj != null) {
-            val bookKeys = updatedObj.keys()
-            while (bookKeys.hasNext()) {
-                if (updated.size >= MaxLanCustomColumnBooks) break
-                val bookId = bookKeys.next()
-                if (!Digest.matches(bookId)) continue
-                val rowObj = updatedObj.optJSONObject(bookId) ?: continue
-                val row = LinkedHashMap<String, Long>()
-                val colKeys = rowObj.keys()
-                while (colKeys.hasNext()) {
-                    val colId = colKeys.next()
-                    val ts = rowObj.optLong(colId, 0L)
-                    if (colId.length <= 64 && !colId.any(Char::isISOControl) && ts > 0L) row[colId] = ts
-                }
-                if (row.isNotEmpty()) updated[bookId] = row
-            }
-        }
-        val deletedObj = cc.optJSONObject("deleted_columns")
-        val deletedColumns = LinkedHashMap<String, Long>()
-        if (deletedObj != null) {
-            val keys = deletedObj.keys()
-            while (keys.hasNext()) {
-                if (deletedColumns.size >= MaxLanCustomColumns * 4) break
-                val key = keys.next()
-                val ts = deletedObj.optLong(key, 0L)
-                if (key.isNotBlank() && key.length <= 160 && !key.any(Char::isISOControl) && ts > 0L) {
-                    deletedColumns[key] = ts
-                }
-            }
-        }
-        LanCustomColumnsSync(cols, values, updated, deletedColumns).takeIf { it.any }
-    }
+    val customColumns = optJSONObject("custom_columns")?.readCustomColumnsSync(filterBookIds = true)?.takeIf { it.any }
     val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else getBoolean("skip_hapax")
-    val lastingtales = optJSONObject("lastingtales")?.let { lt ->
-        val linksObj = lt.optJSONObject("links")
-        val links = LinkedHashMap<String, LanLastingTalesLinkSync>()
-        if (linksObj != null) {
-            val keys = linksObj.keys()
-            while (keys.hasNext()) {
-                if (links.size >= MaxLanLastingTalesLinks) break
-                val bookId = keys.next()
-                if (!Digest.matches(bookId)) continue
-                val o = linksObj.optJSONObject(bookId) ?: continue
-                links[bookId] = LanLastingTalesLinkSync(
-                    mediaId = o.optString("media_id", "").take(128),
-                    journeyId = if (o.isNull("journey_id") || !o.has("journey_id")) null else o.optString("journey_id").take(128),
-                    title = o.optString("title", "").take(1024),
-                    mediaType = o.optString("media_type", "web_novel").take(32),
-                    lastPostedProgress = if (o.isNull("last_posted_progress") || !o.has("last_posted_progress")) null else o.optInt("last_posted_progress"),
-                    cachedTotal = if (o.isNull("cached_total") || !o.has("cached_total")) null else o.optInt("cached_total"),
-                    characterCount = if (o.isNull("character_count") || !o.has("character_count")) null else o.optInt("character_count"),
-                    mainChapterCount = if (o.isNull("main_chapter_count") || !o.has("main_chapter_count")) null else o.optInt("main_chapter_count"),
-                    extraChapterCount = if (o.isNull("extra_chapter_count") || !o.has("extra_chapter_count")) null else o.optInt("extra_chapter_count"),
-                    chapterOffset = o.optInt("chapter_offset", 1),
-                    pendingSuggestionId = if (o.isNull("pending_suggestion_id") || !o.has("pending_suggestion_id")) null else o.optString("pending_suggestion_id").take(128),
-                    updatedAt = o.optLong("updated_at", 0L).coerceAtLeast(0L),
-                )
-            }
-        }
-        val removedObj = lt.optJSONObject("removed")
-        val removed = LinkedHashMap<String, Long>()
-        if (removedObj != null) {
-            val keys = removedObj.keys()
-            while (keys.hasNext()) {
-                if (removed.size >= MaxLanLastingTalesLinks) break
-                val bookId = keys.next()
-                if (!Digest.matches(bookId)) continue
-                val ts = removedObj.optLong(bookId, 0L)
-                if (ts > 0L) removed[bookId] = ts
-            }
-        }
-        val postMode = if (lt.isNull("post_mode") || !lt.has("post_mode")) null else lt.optString("post_mode").take(32)
-        val fetchOnStart = if (lt.isNull("fetch_journeys_on_start") || !lt.has("fetch_journeys_on_start")) null else lt.getBoolean("fetch_journeys_on_start")
-        val settingsUpdatedAt = lt.optLong("settings_updated_at", 0L).coerceAtLeast(0L)
-        LanLastingTalesSync(links, removed, postMode, fetchOnStart, settingsUpdatedAt).takeIf { it.any }
-    }
+    val lastingtales = optJSONObject("lastingtales")?.readLastingTalesSync()?.takeIf { it.any }
     val updatedAtObj = optJSONObject("updated_at")
     val updatedAt = LinkedHashMap<String, Long>()
     if (updatedAtObj != null) {
@@ -1444,6 +1267,120 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         direction, typography, theme, dictionaries, vocabulary, tracker, customColumns,
         skipHapax, lastingtales, updatedAt,
     )
+}
+
+internal fun JSONObject.readCustomColumnsSync(filterBookIds: Boolean = true): LanCustomColumnsSync {
+    val colsArr = optJSONArray("columns")
+    if ((colsArr?.length() ?: 0) > MaxLanCustomColumns) {
+        throw IOException("Too many custom columns in sync payload.")
+    }
+    val cols = if (colsArr != null) {
+        List(colsArr.length()) { i ->
+            val o = colsArr.getJSONObject(i)
+            LanCustomColumnDef(
+                id = o.optString("id").trim().take(64),
+                name = o.optString("name").trim().take(128),
+                kind = o.optString("kind", "text").trim().lowercase(),
+                createdAt = o.optLong("created_at", 0L).coerceAtLeast(0L),
+            )
+        }.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }
+    } else emptyList()
+    val valuesObj = optJSONObject("values")
+    val values = LinkedHashMap<String, Map<String, String>>()
+    if (valuesObj != null) {
+        val bookKeys = valuesObj.keys()
+        while (bookKeys.hasNext()) {
+            if (values.size >= MaxLanCustomColumnBooks) break
+            val bookId = bookKeys.next()
+            if (filterBookIds && !Digest.matches(bookId)) continue
+            val rowObj = valuesObj.optJSONObject(bookId) ?: continue
+            val row = LinkedHashMap<String, String>()
+            val colKeys = rowObj.keys()
+            while (colKeys.hasNext()) {
+                val colId = colKeys.next()
+                val v = rowObj.optString(colId).trim()
+                if (colId.length <= 64 && v.isNotEmpty() && v.length <= 1024) row[colId] = v
+            }
+            if (row.isNotEmpty()) values[bookId] = row
+        }
+    }
+    val updatedObj = optJSONObject("updated")
+    val updated = LinkedHashMap<String, Map<String, Long>>()
+    if (updatedObj != null) {
+        val bookKeys = updatedObj.keys()
+        while (bookKeys.hasNext()) {
+            if (updated.size >= MaxLanCustomColumnBooks) break
+            val bookId = bookKeys.next()
+            if (filterBookIds && !Digest.matches(bookId)) continue
+            val rowObj = updatedObj.optJSONObject(bookId) ?: continue
+            val row = LinkedHashMap<String, Long>()
+            val colKeys = rowObj.keys()
+            while (colKeys.hasNext()) {
+                val colId = colKeys.next()
+                val ts = rowObj.optLong(colId, 0L)
+                if (colId.length <= 64 && !colId.any(Char::isISOControl) && ts > 0L) row[colId] = ts
+            }
+            if (row.isNotEmpty()) updated[bookId] = row
+        }
+    }
+    val deletedObj = optJSONObject("deleted_columns")
+    val deletedColumns = LinkedHashMap<String, Long>()
+    if (deletedObj != null) {
+        val keys = deletedObj.keys()
+        while (keys.hasNext()) {
+            if (deletedColumns.size >= MaxLanCustomColumns * 4) break
+            val key = keys.next()
+            val ts = deletedObj.optLong(key, 0L)
+            if (key.isNotBlank() && key.length <= 160 && !key.any(Char::isISOControl) && ts > 0L) {
+                deletedColumns[key] = ts
+            }
+        }
+    }
+    return LanCustomColumnsSync(cols, values, updated, deletedColumns)
+}
+
+internal fun JSONObject.readLastingTalesSync(): LanLastingTalesSync {
+    val linksObj = optJSONObject("links")
+    val links = LinkedHashMap<String, LanLastingTalesLinkSync>()
+    if (linksObj != null) {
+        val keys = linksObj.keys()
+        while (keys.hasNext()) {
+            if (links.size >= MaxLanLastingTalesLinks) break
+            val bookId = keys.next()
+            if (!Digest.matches(bookId)) continue
+            val o = linksObj.optJSONObject(bookId) ?: continue
+            links[bookId] = LanLastingTalesLinkSync(
+                mediaId = o.optString("media_id", "").take(128),
+                journeyId = if (o.isNull("journey_id") || !o.has("journey_id")) null else o.optString("journey_id").take(128),
+                title = o.optString("title", "").take(1024),
+                mediaType = o.optString("media_type", "web_novel").take(32),
+                lastPostedProgress = if (o.isNull("last_posted_progress") || !o.has("last_posted_progress")) null else o.optInt("last_posted_progress"),
+                cachedTotal = if (o.isNull("cached_total") || !o.has("cached_total")) null else o.optInt("cached_total"),
+                characterCount = if (o.isNull("character_count") || !o.has("character_count")) null else o.optInt("character_count"),
+                mainChapterCount = if (o.isNull("main_chapter_count") || !o.has("main_chapter_count")) null else o.optInt("main_chapter_count"),
+                extraChapterCount = if (o.isNull("extra_chapter_count") || !o.has("extra_chapter_count")) null else o.optInt("extra_chapter_count"),
+                chapterOffset = o.optInt("chapter_offset", 1),
+                pendingSuggestionId = if (o.isNull("pending_suggestion_id") || !o.has("pending_suggestion_id")) null else o.optString("pending_suggestion_id").take(128),
+                updatedAt = o.optLong("updated_at", 0L).coerceAtLeast(0L),
+            )
+        }
+    }
+    val removedObj = optJSONObject("removed")
+    val removed = LinkedHashMap<String, Long>()
+    if (removedObj != null) {
+        val keys = removedObj.keys()
+        while (keys.hasNext()) {
+            if (removed.size >= MaxLanLastingTalesLinks) break
+            val bookId = keys.next()
+            if (!Digest.matches(bookId)) continue
+            val ts = removedObj.optLong(bookId, 0L)
+            if (ts > 0L) removed[bookId] = ts
+        }
+    }
+    val postMode = if (isNull("post_mode") || !has("post_mode")) null else optString("post_mode").take(32)
+    val fetchOnStart = if (isNull("fetch_journeys_on_start") || !has("fetch_journeys_on_start")) null else getBoolean("fetch_journeys_on_start")
+    val settingsUpdatedAt = optLong("settings_updated_at", 0L).coerceAtLeast(0L)
+    return LanLastingTalesSync(links, removed, postMode, fetchOnStart, settingsUpdatedAt)
 }
 
 internal fun JSONArray.readSavedItems(): List<LanSavedItem> {
@@ -1520,9 +1457,10 @@ internal fun JSONArray.readSyncSessions(): List<LanSyncSession> {
             audioSecsMs > 86_400_000L * 7 || audioChars > 50_000_000L) {
             throw IOException("The desktop sent a reading session with out-of-range totals.")
         }
+        val lang = if (row.isNull("lang") || !row.has("lang")) null else row.optString("lang").takeIf { it.isNotBlank() }
         LanSyncSession(
             id, bookId, bookTitle, korean, dayEpoch, startedSecs, endedSecs,
-            readSecs, readChars, listenSecs, listenChars, pageTurns, audioSecsMs, audioChars,
+            readSecs, readChars, listenSecs, listenChars, pageTurns, audioSecsMs, audioChars, lang,
         )
     }
 }
@@ -1542,6 +1480,7 @@ internal fun JSONObject.readOptions(): ImportOptions {
     val language = when (getString("language")) {
         "auto" -> ImportLanguage.Auto
         "korean" -> ImportLanguage.Korean
+        "japanese" -> ImportLanguage.Japanese
         "chinese" -> if (optBoolean("traditional")) ImportLanguage.Traditional else ImportLanguage.Simplified
         else -> throw IOException("The desktop offered an unsupported language.")
     }

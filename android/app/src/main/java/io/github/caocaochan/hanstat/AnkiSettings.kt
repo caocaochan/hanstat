@@ -40,7 +40,12 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
     val p = LocalYedu.current
     var pickDecks by remember { mutableStateOf(false) }
     var pickTypes by remember { mutableStateOf(false) }
-    var editingKorean by rememberSaveable { mutableStateOf(false) }
+    var editingLang by rememberSaveable { mutableStateOf("zh") }
+    val editingBookLang = when (editingLang) {
+        "ko" -> BookLanguage.Korean
+        "ja" -> BookLanguage.Japanese
+        else -> BookLanguage.Simplified
+    }
     var markerTargetField by remember { mutableStateOf<String?>(null) }
     val config = anki.config
 
@@ -110,19 +115,20 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
 
     SectionHeading("New cards")
     Text(
-        "Tap + in the dictionary popup to add a card immediately, or long-press + to customize fields first. Chinese and Korean have separate decks, note types and field templates.",
+        "Tap + in the dictionary popup to add a card immediately, or long-press + to customize fields first. Chinese, Korean and Japanese have separate decks, note types and field templates.",
         color = p.muted,
         style = MaterialTheme.typography.bodySmall,
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = !editingKorean, onClick = { editingKorean = false }, label = { Text("Chinese") })
-        FilterChip(selected = editingKorean, onClick = { editingKorean = true }, label = { Text("Korean") })
+        FilterChip(selected = editingLang == "zh", onClick = { editingLang = "zh" }, label = { Text("Chinese") })
+        FilterChip(selected = editingLang == "ko", onClick = { editingLang = "ko" }, label = { Text("Korean") })
+        FilterChip(selected = editingLang == "ja", onClick = { editingLang = "ja" }, label = { Text("Japanese") })
     }
 
-    val profile = config.profile(editingKorean)
-    if (editingKorean && profile.isEmpty && !config.chinese.isEmpty) {
+    val profile = config.profile(editingBookLang)
+    if (editingLang != "zh" && profile.isEmpty && !config.chinese.isEmpty) {
         TextButton(onClick = {
-            offlineLibrary.updateAnkiConfig { it.copy(korean = it.chinese.copy()) }
+            offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { c.chinese.copy() } }
         }) { Text("Copy from Chinese") }
     }
 
@@ -135,10 +141,10 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
             selected = selectedDeck,
             onSelect = { chosen ->
                 if (chosen == "Not set") {
-                    offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(deckId = -1L, deckName = "") } }
+                    offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(deckId = -1L, deckName = "") } }
                 } else {
                     anki.decks.firstOrNull { it.name == chosen }?.let { found ->
-                        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(deckId = found.id, deckName = found.name) } }
+                        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(deckId = found.id, deckName = found.name) } }
                     }
                 }
             },
@@ -155,13 +161,13 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
             onSelect = { chosen ->
                 if (chosen == "Not set") {
                     offlineLibrary.updateAnkiConfig { c ->
-                        c.withProfile(editingKorean) { it.copy(modelId = -1L, modelName = "", fields = emptyList()) }
+                        c.withProfile(editingBookLang) { it.copy(modelId = -1L, modelName = "", fields = emptyList()) }
                     }
                 } else {
                     val found = anki.models.firstOrNull { it.name == chosen }
                     if (found != null) {
                         offlineLibrary.updateAnkiConfig { c ->
-                            c.withProfile(editingKorean) {
+                            c.withProfile(editingBookLang) {
                                 it.copy(
                                     modelId = found.id,
                                     modelName = found.name,
@@ -183,7 +189,7 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
                 Text("Field templates", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 TextButton(onClick = {
                     offlineLibrary.updateAnkiConfig { c ->
-                        c.withProfile(editingKorean) { it.copy(fields = ankiDefaultFields(selectedModel.fields)) }
+                        c.withProfile(editingBookLang) { it.copy(fields = ankiDefaultFields(selectedModel.fields)) }
                     }
                 }) { Text("Reset defaults") }
             }
@@ -198,7 +204,7 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
                         value = value,
                         onValueChange = { updated ->
                             offlineLibrary.updateAnkiConfig { c ->
-                                c.withProfile(editingKorean) { cur ->
+                                c.withProfile(editingBookLang) { cur ->
                                     val base = if (cur.fields.isEmpty()) ankiDefaultFields(selectedModel.fields) else cur.fields
                                     val byName = base.toMap().toMutableMap().apply { put(fieldName, updated) }
                                     cur.copy(fields = selectedModel.fields.map { f -> f to byName[f].orEmpty() })
@@ -218,7 +224,7 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
     OutlinedTextField(
         value = profile.tags,
         onValueChange = { next ->
-            offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(tags = next) } }
+            offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(tags = next) } }
         },
         modifier = Modifier.fillMaxWidth(),
         label = { Text("Tags (space-separated)") },
@@ -229,14 +235,14 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
         "Match the first field against any note type in the deck",
         profile.checkAllModels,
     ) { on ->
-        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(checkAllModels = on) } }
+        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(checkAllModels = on) } }
     }
     AnalysisCheckRow(
         "Quick-add from dictionary popup",
         "Tap + in the popup to create a card directly using this template (long-press to edit fields)",
         profile.quickAdd,
     ) { on ->
-        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(quickAdd = on) } }
+        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(quickAdd = on) } }
     }
 
     markerTargetField?.let { targetField ->
@@ -262,7 +268,7 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
                                     markerTargetField = null
                                     if (selectedModel != null) {
                                         offlineLibrary.updateAnkiConfig { c ->
-                                            c.withProfile(editingKorean) { cur ->
+                                            c.withProfile(editingBookLang) { cur ->
                                                 val base = if (cur.fields.isEmpty()) ankiDefaultFields(selectedModel.fields) else cur.fields
                                                 val byName = base.toMap().toMutableMap()
                                                 byName[targetField] = byName[targetField].orEmpty() + info.marker

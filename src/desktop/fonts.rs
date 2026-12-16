@@ -11,12 +11,11 @@
 use crate::icons::FONT_LITERARY;
 use crate::reader_state::ReaderPrefs;
 use gpui::App;
+use hanstat_reading_core::fonts::{self as core_fonts, ParsedFace};
 use hanstat_reading_core::lang::Lang;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The three configurable typography slots in the Reader `Aa` panel.
@@ -79,13 +78,9 @@ pub struct ReaderFontFamily {
 }
 
 impl ReaderFontFamily {
-    /// Whether this family should be listed for a book in `lang`.
+    /// Whether this family should be listed for a book in `lang` (including pan-CJK regional filtering).
     pub fn fits(&self, lang: Lang) -> bool {
-        match lang {
-            Lang::Ko => self.hangul,
-            Lang::Ja => self.japanese,
-            _ => self.chinese,
-        }
+        core_fonts::fits_language_family(&self.name, self.chinese, self.hangul, self.japanese, lang)
     }
 
     /// Display label combining English name + localized CJK name when available.
@@ -117,27 +112,13 @@ impl ReaderFontFamily {
         if self.weights.is_empty() {
             return target;
         }
-        self.weights
-            .iter()
-            .copied()
-            .min_by_key(|&w| (w.abs_diff(target), w))
-            .unwrap_or(target)
+        core_fonts::snap_weight(&self.weights, target)
     }
 }
 
 /// Human-friendly OpenType weight name for tooltips and summaries.
-pub fn weight_name(weight: u16) -> &'static str {
-    match weight {
-        ..=150 => "Thin",
-        151..=275 => "ExtraLight",
-        276..=350 => "Light",
-        351..=450 => "Regular",
-        451..=550 => "Medium",
-        551..=650 => "SemiBold",
-        651..=750 => "Bold",
-        751..=850 => "ExtraBold",
-        _ => "Heavy",
-    }
+pub fn weight_name(weight: u16) -> String {
+    core_fonts::weight_display_name(weight)
 }
 
 /// Instant startup list containing only the bundled literary font (0 ms).
@@ -509,25 +490,6 @@ fn default_ja_font(families: &[ReaderFontFamily], slot: ReaderFontSlot) -> Strin
         .unwrap_or_else(|| FONT_LITERARY.to_owned())
 }
 
-/// A pan-CJK face cut for China, Taiwan, Hong Kong or Korea (Source Han Sans
-/// SC, Noto Serif KR, Noto Sans CJK TC): it covers Japan's code page but
-/// draws that region's forms.
-fn other_region_face(family: &str) -> bool {
-    family.split([' ', '-', '_']).any(|t| {
-        matches!(
-            t,
-            "SC" | "TC" | "HC" | "KR" | "K" | "CN" | "TW" | "HK" | "SG"
-        )
-    })
-}
-
-/// A pan-CJK face cut for Japan (Noto Sans CJK JP, Source Han Serif, whose
-/// default region is Japan).
-fn japan_face(family: &str) -> bool {
-    family.split([' ', '-', '_']).any(|t| t == "JP" || t == "J")
-        || matches!(family, "Source Han Sans" | "Source Han Serif")
-}
-
 /// The saved font for `slot` in books in `lang` (`None` = Default).
 pub fn slot_pref(prefs: &ReaderPrefs, slot: ReaderFontSlot, lang: Lang) -> Option<&str> {
     match (slot, lang) {
@@ -716,12 +678,19 @@ fn sort_reader_fonts(families: &mut [ReaderFontFamily]) {
         "WenQuanYi Zen Hei",
         "AR PL UMing CN",
         "AR PL UKai CN",
+        "Klee One",
+        "Shippori Mincho",
+        "BIZ UDMincho",
+        "Zen Old Mincho",
+        "Noto Serif JP",
+        "Zen Maru Gothic",
         "Nanum Myeongjo",
         "NanumMyeongjo",
         "Noto Serif KR",
         "Noto Serif CJK KR",
         "RIDIBatang",
         "Gowun Batang",
+        "Gowun Dodum",
         "Pretendard Variable",
         "Pretendard",
         "Noto Sans KR",
@@ -836,6 +805,7 @@ fn font_dirs() -> Vec<PathBuf> {
     }
     let app = hanstat::models::app_dir();
     dirs.push(app.join("fonts"));
+    dirs.push(hanstat::models::cache_dir());
     dirs
 }
 
@@ -896,19 +866,6 @@ fn collect_font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct ParsedFace {
-    names: ParsedNames,
-    scripts: Scripts,
-    #[serde(default)]
-    japanese: bool,
-    weight: u16,
-    italic: bool,
-    /// Upright `wght` named-instance weights (or synthesized axis steps) from `fvar`.
-    #[serde(default)]
-    var_weights: Vec<u16>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
 struct CachedFontEntry {
     len: u64,
     mtime_secs: u64,
@@ -916,8 +873,8 @@ struct CachedFontEntry {
 }
 
 fn font_cache_path() -> PathBuf {
-    // v5: faces record `japanese`.
-    hanstat::models::app_dir().join("font-scan-cache-v5.json")
+    // v6: shared `reading_core::fonts::ParsedFace` (includes Japanese local names & fvar).
+    hanstat::models::app_dir().join("font-scan-cache-v6.json")
 }
 
 fn file_sig(path: &Path) -> Option<(u64, u64)> {
@@ -971,7 +928,7 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
     let freshly_parsed: Vec<_> = to_parse
         .into_par_iter()
         .map(|(path, key, len, mtime_secs)| {
-            let faces = read_faces(&path).unwrap_or_default();
+            let faces = core_fonts::read_faces(&path).unwrap_or_default();
             (path, key, len, mtime_secs, faces)
         })
         .collect();
@@ -993,7 +950,7 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
     if cache_dirty && let Ok(json) = serde_json::to_vec(&next_cache) {
         let _ = hanstat::saver::write(&cache_path, json);
         // Earlier versions' caches are never read again.
-        for v in 1..5 {
+        for v in 1..6 {
             let _ = std::fs::remove_file(
                 hanstat::models::app_dir().join(format!("font-scan-cache-v{v}.json")),
             );
@@ -1032,15 +989,15 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
                     .legacy
                     .filter(|l| !l.eq_ignore_ascii_case(&entry.name));
             }
-            entry.chinese |= face.scripts.0;
-            entry.hangul |= face.scripts.1;
+            entry.chinese |= face.chinese;
+            entry.hangul |= face.hangul;
             entry.japanese |= face.japanese;
             if !entry.paths.contains(&path) {
                 entry.paths.push(path.clone());
             }
             let target = if face.italic { fallback_w } else { upright_w };
-            if !face.var_weights.is_empty() {
-                target.extend(face.var_weights);
+            if let Some(fw) = face.fvar {
+                target.extend(fw.upright_weights());
             } else {
                 target.push(face.weight);
             }
@@ -1060,382 +1017,6 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
             fam
         })
         .collect()
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ParsedNames {
-    primary: String,
-    legacy: Option<String>,
-    local: Option<String>,
-}
-
-type Scripts = (bool, bool);
-
-fn be16(b: &[u8], i: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?))
-}
-
-fn be32(b: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
-}
-
-fn fixed16_16(b: &[u8], i: usize) -> Option<f32> {
-    Some((be32(b, i)? as i32) as f32 / 65536.0)
-}
-
-fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
-    if len > 16 << 20 {
-        return None;
-    }
-    f.seek(SeekFrom::Start(off)).ok()?;
-    let mut v = vec![0; len];
-    f.read_exact(&mut v).ok()?;
-    Some(v)
-}
-
-fn read_faces(path: &Path) -> Option<Vec<ParsedFace>> {
-    let mut f = File::open(path).ok()?;
-    let head = read_at(&mut f, 0, 12)?;
-    let offsets: Vec<u32> = if &head[0..4] == b"ttcf" {
-        let n = be32(&head, 8)?.min(64) as usize;
-        let tbl = read_at(&mut f, 12, n * 4)?;
-        (0..n).filter_map(|i| be32(&tbl, i * 4)).collect()
-    } else {
-        vec![0]
-    };
-    let mut out = Vec::new();
-    for off in offsets {
-        if let Some(face) = read_face(&mut f, off as u64) {
-            out.push(face);
-        }
-    }
-    Some(out)
-}
-
-/// Extract upright `wght` weights from an OpenType variable font's `fvar` table.
-///
-/// Prefers upright named instances (`fvar` instance records whose `ital`/`slnt`
-/// axes are 0), because GPUI's native font matchers select discrete named
-/// instances rather than synthesizing arbitrary off-instance weights. Falls
-/// back to standard 100-step weights within `lo..=hi` if the variable font has
-/// a `wght` axis without named instances.
-fn fvar_upright_weights(t: &[u8]) -> Vec<u16> {
-    let Some(axes_off) = be16(t, 4).map(|v| v as usize) else {
-        return Vec::new();
-    };
-    let Some(axis_count) = be16(t, 8).map(|v| v as usize) else {
-        return Vec::new();
-    };
-    let Some(axis_size) = be16(t, 10).map(|v| v as usize) else {
-        return Vec::new();
-    };
-    if axis_size < 20 || axis_count == 0 {
-        return Vec::new();
-    }
-
-    let mut wght_axis: Option<(usize, u16, u16, u16)> = None;
-    let mut ital_idx: Option<usize> = None;
-    let mut slnt_idx: Option<usize> = None;
-
-    for i in 0..axis_count {
-        let at = axes_off + i * axis_size;
-        let Some(tag) = t.get(at..at + 4) else {
-            return Vec::new();
-        };
-        if tag == b"wght" {
-            let (Some(lo_f), Some(def_f), Some(hi_f)) = (
-                fixed16_16(t, at + 4),
-                fixed16_16(t, at + 8),
-                fixed16_16(t, at + 12),
-            ) else {
-                return Vec::new();
-            };
-            let lo = lo_f.round().clamp(1.0, 1000.0) as u16;
-            let def = def_f.round().clamp(1.0, 1000.0) as u16;
-            let hi = hi_f.round().clamp(1.0, 1000.0) as u16;
-            if lo < hi {
-                wght_axis = Some((i, lo, def, hi));
-            }
-        } else if tag == b"ital" {
-            ital_idx = Some(i);
-        } else if tag == b"slnt" {
-            slnt_idx = Some(i);
-        }
-    }
-
-    let Some((wght_idx, lo, def, hi)) = wght_axis else {
-        return Vec::new();
-    };
-
-    let mut weights = Vec::new();
-    if let (Some(inst_count), Some(inst_size)) = (
-        be16(t, 12).map(|v| v as usize),
-        be16(t, 14).map(|v| v as usize),
-    ) && inst_size >= 4 + axis_count * 4
-    {
-        let inst_off = axes_off + axis_count * axis_size;
-        for i in 0..inst_count {
-            let base = inst_off + i * inst_size + 4;
-            let is_italic = ital_idx
-                .and_then(|idx| fixed16_16(t, base + idx * 4))
-                .is_some_and(|v| v.abs() > 0.01)
-                || slnt_idx
-                    .and_then(|idx| fixed16_16(t, base + idx * 4))
-                    .is_some_and(|v| v.abs() > 0.01);
-            if is_italic {
-                continue;
-            }
-            if let Some(w_f) = fixed16_16(t, base + wght_idx * 4) {
-                let w = w_f.round().clamp(lo as f32, hi as f32) as u16;
-                weights.push(w);
-            }
-        }
-    }
-
-    if weights.is_empty() {
-        weights.push(lo);
-        weights.push(def.clamp(lo, hi));
-        weights.push(hi);
-        for step in (100u16..=900).step_by(100) {
-            if step >= lo && step <= hi {
-                weights.push(step);
-            }
-        }
-    }
-
-    weights.sort_unstable();
-    weights.dedup();
-    weights
-}
-
-fn read_face(f: &mut File, off: u64) -> Option<ParsedFace> {
-    let dir = read_at(f, off, 12)?;
-    let n = be16(&dir, 4)? as usize;
-    let recs = read_at(f, off + 12, n * 16)?;
-    let mut tables = HashMap::new();
-    for i in 0..n {
-        let r = &recs[i * 16..i * 16 + 16];
-        tables.insert(&r[0..4], (be32(r, 8)? as u64, be32(r, 12)? as usize));
-    }
-    // Require scalable outlines.
-    if !tables.contains_key(&b"glyf"[..])
-        && !tables.contains_key(&b"CFF "[..])
-        && !tables.contains_key(&b"CFF2"[..])
-    {
-        return None;
-    }
-    let &(co, cl) = tables.get(&b"cmap"[..])?;
-    let cmap = read_at(f, co, cl)?;
-    let has = |cs: [char; 3]| cs.iter().all(|c| cmap_has(&cmap, *c as u32));
-    // Inspect the actual glyph map so fonts without OS/2 coverage flags are still found,
-    // and non-CJK Latin/symbol/emoji fonts are strictly excluded.
-    let scripts = (
-        has(['我', '的', '国']) || has(['我', '的', '國']),
-        has(['가', '한', '글']),
-    );
-    let kana = has(['あ', 'の', 'ア']);
-    if scripts == (false, false) && !kana {
-        return None;
-    }
-    let &(no, nl) = tables.get(&b"name"[..])?;
-    let name_table = read_at(f, no, nl)?;
-    let names = family_names(&name_table)?;
-    if names.primary.starts_with('@') || names.primary.starts_with('.') {
-        return None;
-    }
-    let (weight, italic, pages) = match tables.get(&b"OS/2"[..]) {
-        Some(&(o, l)) => {
-            let t = read_at(f, o, l.min(100))?;
-            let raw_w = be16(&t, 4).unwrap_or(400);
-            let w = match raw_w {
-                1..=9 => raw_w * 100,
-                10..=1000 => raw_w,
-                _ => 400,
-            };
-            let fs_sel = be16(&t, 62).unwrap_or(0);
-            // ulCodePageRange1 (OS/2 version 1+): bit 17 is JIS/Japan (932);
-            // bits 18–21 are the Chinese and Korean code pages.
-            let pages = be16(&t, 78)
-                .zip(be16(&t, 80))
-                .filter(|_| be16(&t, 0).is_some_and(|v| v >= 1))
-                .map(|(hi, lo)| (u32::from(hi) << 16) | u32::from(lo));
-            (w, fs_sel & 1 != 0, pages)
-        }
-        None => (400, false, None),
-    };
-    let japanese = kana
-        && !other_region_face(&names.primary)
-        // A face with Hangul is Korean-first (Malgun Gothic claims code page
-        // 932 too), unless it says it is cut for Japan.
-        && (!scripts.1 || japan_face(&names.primary))
-        && match pages {
-            Some(p) if p & 0x003E_0000 != 0 => p & (1 << 17) != 0,
-            _ => true,
-        };
-    let var_weights = tables
-        .get(&b"fvar"[..])
-        .and_then(|&(o, l)| read_at(f, o, l.min(65536)))
-        .map(|t| fvar_upright_weights(&t))
-        .unwrap_or_default();
-    Some(ParsedFace {
-        names,
-        scripts,
-        japanese,
-        weight,
-        italic,
-        var_weights,
-    })
-}
-
-fn cmap_has(cmap: &[u8], c: u32) -> bool {
-    let Some(n) = be16(cmap, 2) else {
-        return false;
-    };
-    let mut best: Option<(u8, usize)> = None;
-    for i in 0..n as usize {
-        let r = 4 + i * 8;
-        let (Some(p), Some(e), Some(o)) = (be16(cmap, r), be16(cmap, r + 2), be32(cmap, r + 4))
-        else {
-            continue;
-        };
-        let rank = match (p, e) {
-            (3, 10) | (0, 4) | (0, 6) => 2,
-            (3, 1) | (0, 3) => 1,
-            _ => continue,
-        };
-        if best.is_none_or(|(b, _)| rank > b) {
-            best = Some((rank, o as usize));
-        }
-    }
-    let Some((_, o)) = best else {
-        return false;
-    };
-    match be16(cmap, o) {
-        Some(12) => {
-            let groups = be32(cmap, o + 12).unwrap_or(0) as usize;
-            let (mut lo, mut hi) = (0usize, groups);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let g = o + 16 + mid * 12;
-                let (Some(s), Some(e)) = (be32(cmap, g), be32(cmap, g + 4)) else {
-                    return false;
-                };
-                if c < s {
-                    hi = mid;
-                } else if c > e {
-                    lo = mid + 1;
-                } else {
-                    return true;
-                }
-            }
-            false
-        }
-        Some(4) => {
-            if c > 0xFFFF {
-                return false;
-            }
-            let seg2 = be16(cmap, o + 6).unwrap_or(0) as usize;
-            let ends = o + 14;
-            let starts = ends + seg2 + 2;
-            let deltas = starts + seg2;
-            let ranges = deltas + seg2;
-            for s in 0..seg2 / 2 {
-                let (Some(end), Some(start)) =
-                    (be16(cmap, ends + s * 2), be16(cmap, starts + s * 2))
-                else {
-                    return false;
-                };
-                if (c as u16) > end {
-                    continue;
-                }
-                if (c as u16) < start {
-                    return false;
-                }
-                let delta = be16(cmap, deltas + s * 2).unwrap_or(0);
-                let ro = be16(cmap, ranges + s * 2).unwrap_or(0) as usize;
-                let gid = if ro == 0 {
-                    (c as u16).wrapping_add(delta)
-                } else {
-                    let at = ranges + s * 2 + ro + (c as usize - start as usize) * 2;
-                    match be16(cmap, at) {
-                        Some(0) | None => 0,
-                        Some(g) => g.wrapping_add(delta),
-                    }
-                };
-                return gid != 0;
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-/// Extract (English primary family, legacy ID 1 family, localized CJK/Korean family)
-/// from the OpenType `name` table, preferring typographic family (ID 16) over ID 1.
-fn family_names(t: &[u8]) -> Option<ParsedNames> {
-    let count = be16(t, 2)? as usize;
-    let strings = be16(t, 4)? as usize;
-    let mut en_id16: Option<String> = None;
-    let mut en_id1: Option<String> = None;
-    let mut local: Option<(u16, String)> = None;
-    let mut any: Option<String> = None;
-    for i in 0..count {
-        let r = 6 + i * 12;
-        let (Some(p), Some(_e), Some(lang), Some(id), Some(len), Some(off)) = (
-            be16(t, r),
-            be16(t, r + 2),
-            be16(t, r + 4),
-            be16(t, r + 6),
-            be16(t, r + 8),
-            be16(t, r + 10),
-        ) else {
-            continue;
-        };
-        if id != 1 && id != 16 {
-            continue;
-        }
-        let Some(raw) = t.get(strings + off as usize..strings + off as usize + len as usize) else {
-            continue;
-        };
-        let s = match p {
-            0 | 3 => {
-                let u: Vec<u16> = raw
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| u16::from_be_bytes(*c))
-                    .collect();
-                String::from_utf16_lossy(&u)
-            }
-            1 => raw.iter().map(|&b| b as char).collect(),
-            _ => continue,
-        };
-        let s = s.trim().to_owned();
-        if s.is_empty() {
-            continue;
-        }
-        if (p == 3 && lang == 0x0409) || (p == 1 && lang == 0) {
-            if id == 16 && en_id16.is_none() {
-                en_id16 = Some(s.clone());
-            } else if id == 1 && en_id1.is_none() {
-                en_id1 = Some(s.clone());
-            }
-        } else if p == 3
-            && matches!(lang, 0x0804 | 0x0404 | 0x0C04 | 0x1004 | 0x1404 | 0x0412)
-            && local.as_ref().is_none_or(|(cid, _)| id > *cid)
-        {
-            local = Some((id, s.clone()));
-        }
-        if any.is_none() {
-            any = Some(s);
-        }
-    }
-    let primary = en_id16.or_else(|| en_id1.clone()).or(any)?;
-    Some(ParsedNames {
-        primary,
-        legacy: en_id1,
-        local: local.map(|x| x.1),
-    })
 }
 
 #[cfg(test)]
@@ -1514,7 +1095,10 @@ mod tests {
             push_fixed(&mut t, ital);
         }
 
-        assert_eq!(fvar_upright_weights(&t), vec![300, 500, 700]);
+        assert_eq!(
+            core_fonts::fvar_weight_info(&t).unwrap().upright_weights(),
+            vec![300, 500, 700]
+        );
     }
 
     /// Japanese books list Japanese faces only: kana alone is not enough
@@ -1584,10 +1168,10 @@ mod tests {
         if let Some(simsun) = ja("SimSun") {
             assert!(!simsun);
         }
-        assert!(other_region_face("Source Han Serif SC"));
-        assert!(other_region_face("Noto Sans CJK KR"));
-        assert!(!other_region_face("Noto Serif JP"));
-        assert!(!other_region_face("Klee One"));
+        assert!(core_fonts::other_region_face("Source Han Serif SC"));
+        assert!(core_fonts::other_region_face("Noto Sans CJK KR"));
+        assert!(!core_fonts::other_region_face("Noto Serif JP"));
+        assert!(!core_fonts::other_region_face("Klee One"));
     }
 
     #[test]

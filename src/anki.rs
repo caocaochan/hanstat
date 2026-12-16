@@ -24,48 +24,19 @@
 use crate::chars;
 use crate::script::{self, Variant};
 use crate::segment::SegmenterKind;
-use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 /// Anki's maturity threshold, in days.
 pub const MATURE_IVL: i64 = 21;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-pub enum Status {
-    /// Not in any selected note.
-    #[default]
-    NotInAnki,
-    New,
-    Learning,
-    /// Not young/mature in Anki, but in a ticked level (HSK, TOCFL) or an imported word
-    /// list (see `crate::known`). Counts as known.
-    Listed,
-    Young,
-    Mature,
-}
-
-impl Status {
-    pub fn label(self) -> &'static str {
-        match self {
-            Status::NotInAnki => "Not in Anki",
-            Status::New => "New",
-            Status::Learning => "Learning",
-            Status::Listed => "Word list",
-            Status::Young => "Young",
-            Status::Mature => "Mature",
-        }
-    }
-
-    /// Young or mature (what Anki considers successfully reviewed), or in a
-    /// word list marked known.
-    pub fn is_known(self) -> bool {
-        self >= Status::Listed
-    }
-}
+/// Shared with Android: a word's status, the word table, names and how a
+/// field turns into words.
+pub use hanstat_reading_core::knowledge::{
+    MAX_WORD_RUN, Names, Status, clean_field, fold, fold_char, han_runs, looks_like_sentence,
+};
 
 /// A count per [`Status`].
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -1004,11 +975,8 @@ impl Collection {
         // Sentences and long phrases, segmented together afterwards.
         let korean = seg.kind.is_korean();
         let fold_on = seg.kind.lang().is_zh() && s.match_across_scripts;
-        let mut words: HashMap<String, Status> = HashMap::new();
-        let mut add = |w: &str, st: Status| {
-            let e = words.entry(fold(w, fold_on)).or_default();
-            *e = (*e).max(st);
-        };
+        let mut table = hanstat_reading_core::knowledge::Knowledge::new(fold_on);
+        let mut add = |w: &str, st: Status| table.add(w, st);
         let mut to_segment: Vec<(String, Status)> = Vec::new();
         if !note_status.is_empty() {
             let mids: Vec<String> = ords.keys().map(|m| m.to_string()).collect();
@@ -1041,24 +1009,15 @@ impl Collection {
                         }
                         continue;
                     }
-                    if han_runs(&text).next().is_none() {
+                    // Words as they are; sentences and idioms (睁一只眼闭一只眼,
+                    // known whole) also cut as the book's segmenter cuts them.
+                    let Some(parts) = hanstat_reading_core::knowledge::chinese_field(&text) else {
                         continue;
-                    }
+                    };
                     any = true;
-                    if looks_like_sentence(&text) {
-                        summary.sentences += 1;
-                        to_segment.push((text, ns));
-                    } else {
-                        for w in han_runs(&text) {
-                            add(w, ns);
-                            // An idiom or set phrase (睁一只眼闭一只眼): known as a
-                            // whole, and its parts are what the book's segmenter
-                            // will produce.
-                            if w.chars().count() > MAX_WORD_RUN {
-                                to_segment.push((w.to_owned(), ns));
-                            }
-                        }
-                    }
+                    summary.sentences += u64::from(parts.sentence);
+                    parts.words.iter().for_each(|w| add(w, ns));
+                    to_segment.extend(parts.segment.iter().map(|r| (r.to_string(), ns)));
                 }
                 if !any {
                     summary.notes_without_chinese += 1;
@@ -1113,24 +1072,14 @@ impl Collection {
             }
             summary.segmenter = Some(segmenter.kind);
         }
-        let mut char_status: HashMap<char, Status> = HashMap::new();
-        let mut add_chars = |w: &str, st: Status| {
-            for c in w.chars() {
-                let e = char_status.entry(c).or_default();
-                *e = (*e).max(st);
-            }
-        };
-        for (w, &st) in &words {
+        for &st in table.words.values() {
             summary.words.add(st, 1);
-            add_chars(w, st);
         }
-        for &st in char_status.values() {
+        for &st in table.chars.values() {
             summary.chars.add(st, 1);
         }
         Ok(Knowledge {
-            words,
-            chars: char_status,
-            fold: fold_on,
+            table,
             summary,
             from_anki: true,
             listed: ListedSummary::default(),
@@ -1224,128 +1173,12 @@ fn card_status(ctype: i64, mature: bool) -> Status {
     }
 }
 
-static RE_CLOZE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)\{\{c\d+::(.*?)(?:::[^}]*)?\}\}").unwrap());
-static RE_STYLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<(?:style|script)\b.*?</(?:style|script)\s*>").unwrap());
-static RE_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)<\s*/?\s*(?:br|div|p|li|ul|ol|tr|td|th|h[1-6]|hr|table)\b[^>]*>").unwrap()
-});
-static RE_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").unwrap());
-/// `[sound:…]`, and readings in Anki's `漢字[かんじ]` / `你好[nǐhǎo]` style.
-static RE_BRACKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]").unwrap());
-static RE_NUM_ENTITY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));").unwrap());
-
-fn replace_if(s: &mut std::borrow::Cow<'_, str>, needle: &str, re: &Regex, rep: &str) {
-    if s.contains(needle) {
-        let next = match re.replace_all(s, rep) {
-            std::borrow::Cow::Owned(r) => Some(r),
-            std::borrow::Cow::Borrowed(_) => None,
-        };
-        if let Some(r) = next {
-            *s = std::borrow::Cow::Owned(r);
-        }
-    }
-}
-
-/// One field's text with HTML, cloze markup, sound tags and bracketed readings
-/// removed, NFC-normalised as book text is.
-pub fn clean_field(field: &str, norm: &mut chars::NormStats) -> String {
-    let mut s = std::borrow::Cow::Borrowed(field);
-    replace_if(&mut s, "{{", &RE_CLOZE, "$1");
-    if s.contains('<') {
-        replace_if(&mut s, "<", &RE_STYLE, " ");
-        replace_if(&mut s, "<", &RE_BLOCK, " ");
-        // Inline tags (<b>, <span>) must not split a word.
-        replace_if(&mut s, "<", &RE_TAG, "");
-    }
-    replace_if(&mut s, "[", &RE_BRACKET, " ");
-    if s.contains("&#") {
-        let next = match RE_NUM_ENTITY.replace_all(&s, |c: &regex::Captures| {
-            let n = match (c.get(1), c.get(2)) {
-                (Some(h), _) => u32::from_str_radix(h.as_str(), 16).ok(),
-                (_, Some(d)) => d.as_str().parse().ok(),
-                _ => None,
-            };
-            n.and_then(char::from_u32)
-                .map(String::from)
-                .unwrap_or_default()
-        }) {
-            std::borrow::Cow::Owned(r) => Some(r),
-            std::borrow::Cow::Borrowed(_) => None,
-        };
-        if let Some(r) = next {
-            s = std::borrow::Cow::Owned(r);
-        }
-    }
-    chars::normalize(&s, norm)
-}
-
-/// Maximal runs of Han characters.
-pub fn han_runs(s: &str) -> impl Iterator<Item = &str> {
-    s.split(|c: char| !chars::is_han(c))
-        .filter(|w| !w.is_empty())
-}
-
-/// Longest run that is only a word. Longer runs without punctuation (idioms,
-/// sayings) count as a word *and* are segmented, because the book's segmenter
-/// usually splits them too. Chengyu are 4 characters.
-const MAX_WORD_RUN: usize = 4;
-
-/// A value is a sentence (segmented only, never a word itself) if it has clause
-/// or sentence punctuation. List separators (、 ; / ·) don't count:
-/// "你好、再見" is two words.
-pub fn looks_like_sentence(text: &str) -> bool {
-    text.chars().any(|c| {
-        matches!(
-            c,
-            '。' | '，'
-                | '！'
-                | '？'
-                | '!'
-                | '?'
-                | '…'
-                | '：'
-                | '「'
-                | '」'
-                | '『'
-                | '』'
-                | '“'
-                | '”'
-                | '‘'
-                | '’'
-                | '《'
-                | '》'
-        )
-    })
-}
-
 /// The Chinese words in one word-like field (each run of Han characters is one word).
 #[cfg(test)]
 fn field_words(field: &str, norm: &mut chars::NormStats) -> Vec<String> {
     han_runs(&clean_field(field, norm))
         .map(str::to_owned)
         .collect()
-}
-
-/// Traditional → Simplified, character by character, when `on`: how
-/// [`Knowledge`] keys its words.
-pub fn fold(s: &str, on: bool) -> String {
-    if !on {
-        return s.to_owned();
-    }
-    let t = &script::TABLES.t2s;
-    s.chars().map(|c| t.get(&c).copied().unwrap_or(c)).collect()
-}
-
-/// [`fold`] for one character.
-pub fn fold_char(c: char, on: bool) -> char {
-    if on {
-        script::TABLES.t2s.get(&c).copied().unwrap_or(c)
-    } else {
-        c
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1388,12 +1221,11 @@ pub struct ListedSummary {
     pub new_chars: u64,
 }
 
+/// The shared word table ([`hanstat_reading_core::knowledge::Knowledge`],
+/// reached through `Deref`) with what the desktop reports about its sources.
 #[derive(Clone)]
 pub struct Knowledge {
-    /// Keyed by the (optionally T→S folded) word.
-    pub words: HashMap<String, Status>,
-    pub chars: HashMap<char, Status>,
-    pub fold: bool,
+    pub table: hanstat_reading_core::knowledge::Knowledge,
     /// Anki's own counts (empty if Anki is off).
     pub summary: KnowledgeSummary,
     /// Built from an Anki collection, not from word lists alone.
@@ -1401,13 +1233,24 @@ pub struct Knowledge {
     pub listed: ListedSummary,
 }
 
+impl std::ops::Deref for Knowledge {
+    type Target = hanstat_reading_core::knowledge::Knowledge;
+    fn deref(&self) -> &Self::Target {
+        &self.table
+    }
+}
+
+impl std::ops::DerefMut for Knowledge {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.table
+    }
+}
+
 impl Knowledge {
     /// Nothing known (for word lists without Anki).
     pub fn empty(fold: bool) -> Self {
         Knowledge {
-            words: HashMap::new(),
-            chars: HashMap::new(),
-            fold,
+            table: hanstat_reading_core::knowledge::Knowledge::new(fold),
             summary: KnowledgeSummary::default(),
             from_anki: false,
             listed: ListedSummary::default(),
@@ -1417,51 +1260,11 @@ impl Knowledge {
     /// Mark `words` known as [`Status::Listed`], keeping a better (young or
     /// mature) Anki status. Their characters become known too.
     pub fn add_listed<'a>(&mut self, words: impl IntoIterator<Item = &'a str>, source: String) {
-        let mut seen: HashSet<String> = HashSet::new();
-        for w in words {
-            let key = fold(w, self.fold);
-            if key.is_empty() {
-                continue;
-            }
-            let first = seen.insert(key.clone());
-            for c in key.chars() {
-                let e = self.chars.entry(c).or_default();
-                if !e.is_known() {
-                    self.listed.new_chars += 1;
-                    *e = Status::Listed;
-                }
-            }
-            if !first {
-                continue;
-            }
-            let e = self.words.entry(key).or_default();
-            if !e.is_known() {
-                self.listed.new_words += 1;
-                *e = Status::Listed;
-            }
-        }
-        self.listed.words += seen.len() as u64;
+        let added = self.table.add_listed(words);
+        self.listed.words += added.words;
+        self.listed.new_words += added.new_words;
+        self.listed.new_chars += added.new_chars;
         self.listed.source = source;
-    }
-
-    pub fn word(&self, w: &str) -> Status {
-        if !self.fold {
-            self.words.get(w).copied().unwrap_or_default()
-        } else {
-            let t = &script::TABLES.t2s;
-            if w.chars().any(|c| t.contains_key(&c)) {
-                self.words.get(&fold(w, true)).copied().unwrap_or_default()
-            } else {
-                self.words.get(w).copied().unwrap_or_default()
-            }
-        }
-    }
-
-    pub fn char(&self, c: char) -> Status {
-        self.chars
-            .get(&fold_char(c, self.fold))
-            .copied()
-            .unwrap_or_default()
     }
 }
 
@@ -1487,53 +1290,7 @@ impl KnownCount {
 /// reading of fiction (Hu & Nation 2000), 95% as the minimum for adequate
 /// comprehension (Laufer 1989), and comprehension falling off steeply below
 /// 90% and failing at 80%.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Difficulty {
-    Easy,
-    Moderate,
-    Challenging,
-    Hard,
-    VeryHard,
-}
-
-impl Difficulty {
-    /// Lower bounds (percent of running words known) of each band but the last.
-    pub const BANDS: [(f64, Difficulty); 4] = [
-        (98.0, Difficulty::Easy),
-        (95.0, Difficulty::Moderate),
-        (90.0, Difficulty::Challenging),
-        (80.0, Difficulty::Hard),
-    ];
-
-    pub fn from_percent(p: f64) -> Self {
-        Self::BANDS
-            .iter()
-            .find(|(min, _)| p >= *min)
-            .map(|(_, d)| *d)
-            .unwrap_or(Difficulty::VeryHard)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Difficulty::Easy => "Easy",
-            Difficulty::Moderate => "Moderate",
-            Difficulty::Challenging => "Challenging",
-            Difficulty::Hard => "Hard",
-            Difficulty::VeryHard => "Very hard",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Difficulty::Easy => "you may rarely need a dictionary",
-            Difficulty::Moderate => "occasional look-ups",
-            Difficulty::Challenging => "frequent look-ups",
-            Difficulty::Hard => "you may need look-ups in most sentences",
-            Difficulty::VeryHard => "you may see several unknown words per sentence",
-        }
-    }
-}
+pub use hanstat_reading_core::vocab::Difficulty;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct BookCoverage {
@@ -1608,15 +1365,7 @@ impl BookCoverage {
             .take(100)
             .map(|(w, _)| w.clone())
             .collect();
-        // Single characters would match far too much.
-        let names: Vec<&str> = names
-            .iter()
-            .filter(|n| n.chars().count() >= 2)
-            .map(String::as_str)
-            .collect();
-        let ac = (!names.is_empty())
-            .then(|| aho_corasick::AhoCorasick::new(&names).ok())
-            .flatten();
+        let names = Names::new(names.iter().map(String::as_str), k.fold);
         let mut name_tokens = 0;
         let mut running_words = KnownCount::default();
         for ((w, n), s) in word_freq.iter().zip(&word_status) {
@@ -1624,7 +1373,7 @@ impl BookCoverage {
                 continue;
             }
             let n = *n as u64;
-            if !s.is_known() && ac.as_ref().is_some_and(|a| a.is_match(w.as_str())) {
+            if !s.is_known() && names.marks(w) {
                 name_tokens += n;
                 continue;
             }
@@ -1709,20 +1458,19 @@ mod tests {
         assert_eq!(d(0.0), Difficulty::VeryHard);
     }
 
+    /// Knowledge as an Anki scan would leave it.
+    fn anki_table(words: &[(&str, Status)], fold: bool) -> Knowledge {
+        let mut k = Knowledge::empty(fold);
+        k.from_anki = true;
+        for (w, st) in words {
+            k.add(w, *st);
+        }
+        k
+    }
+
     #[test]
     fn running_coverage_leaves_out_names() {
-        let k = Knowledge {
-            words: [
-                ("我".to_string(), Status::Mature),
-                ("看".to_string(), Status::Young),
-            ]
-            .into(),
-            chars: [('我', Status::Mature), ('看', Status::Young)].into(),
-            fold: false,
-            summary: KnowledgeSummary::default(),
-            from_anki: true,
-            listed: ListedSummary::default(),
-        };
+        let k = anki_table(&[("我", Status::Mature), ("看", Status::Young)], false);
         let word_freq = vec![
             ("我".to_string(), 50),
             ("看".to_string(), 30),
@@ -1745,18 +1493,8 @@ mod tests {
 
     #[test]
     fn running_coverage_skips_hapax() {
-        let k = Knowledge {
-            words: [
-                ("我".to_string(), Status::Mature),
-                ("一".to_string(), Status::Mature),
-            ]
-            .into(),
-            chars: HashMap::new(),
-            fold: false,
-            summary: KnowledgeSummary::default(),
-            from_anki: true,
-            listed: ListedSummary::default(),
-        };
+        let mut k = anki_table(&[("我", Status::Mature), ("一", Status::Mature)], false);
+        k.chars.clear();
         let word_freq = vec![
             ("我".to_string(), 90),
             ("看".to_string(), 8),
@@ -1838,16 +1576,8 @@ mod tests {
 
     #[test]
     fn folding_matches_across_scripts() {
-        let k = Knowledge {
-            words: [(fold("響徹", true), Status::Mature)].into_iter().collect(),
-            chars: [(fold_char('響', true), Status::Mature)]
-                .into_iter()
-                .collect(),
-            fold: true,
-            summary: Default::default(),
-            from_anki: true,
-            listed: Default::default(),
-        };
+        let mut k = anki_table(&[("響徹", Status::Mature)], true);
+        k.chars.retain(|c, _| *c == fold_char('響', true));
         assert_eq!(k.word("响彻"), Status::Mature);
         assert_eq!(k.word("響徹"), Status::Mature);
         assert_eq!(k.char('响'), Status::Mature);

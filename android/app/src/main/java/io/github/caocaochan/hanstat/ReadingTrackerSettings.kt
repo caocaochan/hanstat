@@ -2,18 +2,22 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.NativeReadingTimer
+import io.github.caocaochan.hanstat.readerbridge.statsGoalProgress
+import io.github.caocaochan.hanstat.readerbridge.statsSpeedCpm
 import java.time.Instant
 import java.time.ZoneId
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** As on desktop, all enabled targets must be reached. A disabled goal never earns a goal day. */
-internal fun dailyGoalProgress(seconds: Int, chars: Int, goalMinutes: Int, goalChars: Int = 0): Float {
-    if (goalMinutes <= 0 && goalChars <= 0) return 0f
-    val time = if (goalMinutes > 0) seconds / (goalMinutes * 60f) else 1f
-    val characters = if (goalChars > 0) chars.toFloat() / goalChars else 1f
-    return minOf(time, characters).coerceIn(0f, 1f)
-}
+internal fun dailyGoalProgress(seconds: Int, chars: Int, goalMinutes: Int, goalChars: Int = 0): Float =
+    statsGoalProgress(
+        seconds.coerceAtLeast(0).toULong(),
+        chars.coerceAtLeast(0).toULong(),
+        goalMinutes.coerceAtLeast(0).toUInt(),
+        goalChars.coerceAtLeast(0).toULong(),
+    )
 
 /** A dated daily goal change so past days keep the goal that was active on that date. */
 internal data class GoalHistoryEntry(
@@ -45,10 +49,17 @@ internal data class ReadingTrackerSettings(
     val manualChineseCpm: Int = 0,
     /** Optional manual Korean reading speed in syllables/min (0 = use 30-day measured speed). */
     val manualKoreanCpm: Int = 0,
+    /** Optional manual Japanese reading speed in chars/min (0 = use 30-day measured speed). */
+    val manualJapaneseCpm: Int = 0,
     /** Historical dated goal changes (`fromDay` epoch day ascending). */
     val goalHistory: List<GoalHistoryEntry> = emptyList(),
 ) {
     fun manualCpm(korean: Boolean): Int = if (korean) manualKoreanCpm else manualChineseCpm
+    fun manualCpm(language: BookLanguage): Int = when (language) {
+        BookLanguage.Korean -> manualKoreanCpm
+        BookLanguage.Japanese -> manualJapaneseCpm
+        else -> manualChineseCpm
+    }
 
     /** Returns `(goalMinutes, goalChars)` active on [dayEpoch], respecting historical goal changes. */
     fun goalForDay(dayEpoch: Long): Pair<Int, Int> {
@@ -123,6 +134,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             speedAudio = prefs.getBoolean("tracker_speed_audio", false),
             manualChineseCpm = prefs.getInt("manual_cpm_zh", 0).coerceIn(0, 5_000),
             manualKoreanCpm = prefs.getInt("manual_cpm_ko", 0).coerceIn(0, 5_000),
+            manualJapaneseCpm = prefs.getInt("manual_cpm_ja", 0).coerceIn(0, 5_000),
             goalHistory = history,
         )
     }
@@ -148,6 +160,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             putBoolean("tracker_speed_audio", settings.speedAudio)
             putInt("manual_cpm_zh", settings.manualChineseCpm.coerceIn(0, 5_000))
             putInt("manual_cpm_ko", settings.manualKoreanCpm.coerceIn(0, 5_000))
+            putInt("manual_cpm_ja", settings.manualJapaneseCpm.coerceIn(0, 5_000))
             putString("tracker_goal_history", histJson)
         }
     }
@@ -207,8 +220,8 @@ internal fun formatMinutesShort(seconds: Int): String {
 }
 
 internal fun computeSpeedCpm(chars: Int, seconds: Double, minSeconds: Double = 15.0): Int? {
-    if (chars <= 0 || seconds < minSeconds) return null
-    return ((chars.toDouble() * 60.0) / seconds).toInt().takeIf { it > 0 }
+    if (chars <= 0) return null
+    return statsSpeedCpm(chars.toULong(), seconds, minSeconds)?.toInt()
 }
 
 internal data class ReadingTimerTickResult(
@@ -224,61 +237,44 @@ internal data class ReadingTimerTickResult(
  * time across pauses/sleep/menus), matching desktop's `ReaderSessionTimer`.
  */
 internal class ReadingTimerEngine(initialSeconds: Int = 0, nowMs: Long = 0L) {
-    private var activeMs: Long = initialSeconds.coerceAtLeast(0) * 1_000L
-    private var lastTickMs: Long = nowMs
-    private var lastInteractionMs: Long = nowMs
-    private var idleTickedMs: Long = 0L
-    @Volatile var idlePaused: Boolean = false
-        private set
+    private val native = NativeReadingTimer(
+        initialSeconds.coerceAtLeast(0).toUInt(),
+        nowMs.coerceAtLeast(0L).toULong(),
+    )
 
-    val seconds: Int get() = (activeMs / 1_000L).toInt()
+    val idlePaused: Boolean get() = native.idlePaused()
+
+    val seconds: Int get() = native.seconds().toInt()
 
     fun noteInteraction(nowMs: Long) {
-        lastInteractionMs = nowMs
-        idleTickedMs = 0L
-        idlePaused = false
+        native.noteInteraction(nowMs.coerceAtLeast(0L).toULong())
     }
 
     /** Called when the active timer loop starts/resumes (e.g. closing a sheet, unpausing, ON_RESUME). */
     fun resumeClock(nowMs: Long) {
-        lastTickMs = nowMs
-        lastInteractionMs = nowMs
-        idleTickedMs = 0L
-        idlePaused = false
+        native.resumeClock(nowMs.coerceAtLeast(0L).toULong())
     }
 
     fun reset(nowMs: Long) {
-        activeMs = 0L
-        lastTickMs = nowMs
-        lastInteractionMs = nowMs
-        idleTickedMs = 0L
-        idlePaused = false
+        native.reset(nowMs.coerceAtLeast(0L).toULong())
     }
 
     fun restoreSeconds(savedSeconds: Int, nowMs: Long) {
-        activeMs = savedSeconds.coerceAtLeast(0) * 1_000L
-        lastTickMs = nowMs
-        lastInteractionMs = nowMs
-        idleTickedMs = 0L
-        idlePaused = false
+        native.restoreSeconds(
+            savedSeconds.coerceAtLeast(0).toUInt(),
+            nowMs.coerceAtLeast(0L).toULong(),
+        )
     }
 
     fun tick(nowMs: Long, idleMinutes: Int): ReadingTimerTickResult {
-        val dt = (nowMs - lastTickMs).coerceAtLeast(0L)
-        lastTickMs = nowMs
-        val validDt = if (dt in 1L..9_999L) dt else 0L
-        val idleMs = idleMinutes.coerceIn(1, 60) * 60_000L
-        if (!idlePaused && (nowMs - lastInteractionMs) >= idleMs) {
-            idlePaused = true
-            val trimMs = minOf(idleTickedMs, activeMs)
-            activeMs = (activeMs - trimMs).coerceAtLeast(0L)
-            idleTickedMs = 0L
-            return ReadingTimerTickResult(seconds = seconds, trimmedNow = true, idlePaused = true)
-        }
-        if (!idlePaused && validDt > 0L) {
-            activeMs += validDt
-            idleTickedMs += validDt
-        }
-        return ReadingTimerTickResult(seconds = seconds, trimmedNow = false, idlePaused = idlePaused)
+        val res = native.tick(
+            nowMs.coerceAtLeast(0L).toULong(),
+            idleMinutes.coerceIn(1, 60).toUInt(),
+        )
+        return ReadingTimerTickResult(
+            seconds = res.seconds.toInt(),
+            trimmedNow = res.trimmedNow,
+            idlePaused = res.idlePaused,
+        )
     }
 }

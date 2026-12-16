@@ -8,7 +8,7 @@ use hanstat_reading_core::lan::{
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
@@ -850,61 +850,8 @@ fn validate_receipt(
     agreed_settings: SettingsChoice,
     agreed_sessions: usize,
 ) -> io::Result<()> {
-    let files: BTreeSet<_> = agreed
-        .iter()
-        .filter(|pick| pick.file)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let places: BTreeSet<_> = agreed
-        .iter()
-        .filter(|pick| pick.place)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let options: BTreeSet<_> = agreed
-        .iter()
-        .filter(|pick| pick.options)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let shelf: BTreeSet<_> = agreed
-        .iter()
-        .filter(|pick| pick.shelf)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let saved_items: BTreeSet<_> = agreed
-        .iter()
-        .filter(|pick| pick.saved_items)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let agreed_audio_files: usize = agreed.iter().map(|pick| pick.audio_files.len()).sum();
-    if receipt.stored.len() > files.len()
-        || receipt.places.len() > places.len()
-        || receipt.options.len() > options.len()
-        || receipt.shelf.len() > shelf.len()
-        || receipt.saved_items.len() > saved_items.len()
-        || (receipt.sessions as usize) > agreed_sessions
-        || (receipt.audio_files as usize) > agreed_audio_files
-        || !receipt.settings.within(agreed_settings)
-        || receipt.errors.len() > lan::MAX_BOOKS
-        || receipt.stored.iter().any(|id| !files.contains(id.as_str()))
-        || receipt
-            .places
-            .iter()
-            .any(|id| !places.contains(id.as_str()))
-        || receipt
-            .options
-            .iter()
-            .any(|id| !options.contains(id.as_str()))
-        || receipt.shelf.iter().any(|id| !shelf.contains(id.as_str()))
-        || receipt
-            .saved_items
-            .iter()
-            .any(|id| !saved_items.contains(id.as_str()))
-    {
-        return Err(io::Error::other(
-            "The phone reported data outside the confirmed transfer.",
-        ));
-    }
-    Ok(())
+    lan::validate_receipt(receipt, agreed, agreed_settings, agreed_sessions)
+        .map_err(io::Error::other)
 }
 
 fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, bytes: u64) -> io::Result<()> {

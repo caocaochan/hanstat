@@ -364,23 +364,34 @@ private fun TextLayoutResult.glyphAt(pos: Offset): Int? {
     return prev.takeIf { getBoundingBox(it).contains(pos) }
 }
 
+private fun isGlossHan(cp: Int): Boolean =
+    cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0xF900..0xFAFF ||
+        cp in 0x20000..0x2A6DF || cp in 0x2A700..0x2EBEF || cp in 0x30000..0x323AF || cp == 0x3007
+
+private fun isGlossHangul(cp: Int): Boolean =
+    cp in 0xAC00..0xD7A3 || cp in 0x1100..0x11FF || cp in 0x3130..0x318F
+
+private fun isJapaneseKanaOrIter(cp: Int): Boolean =
+    cp in 0x3040..0x30FF || cp == 0x3005 || cp == 0x30FC
+
 /** Pass a prefix to the same longest-match lookup used for taps in the book. */
 internal fun glossLookupQuery(text: String, offset: Int, links: List<GlossLinkRange> = emptyList()): String? {
     if (offset !in text.indices) return null
     links.firstOrNull { offset in it.start until it.end }?.let { return it.query }
     val cp = text.codePointAt(offset)
-    val hangul = EastAsianTypography.isHangul(cp)
-    if (!hangul && !EastAsianTypography.isHan(cp)) return null
+    val hangul = isGlossHangul(cp)
+    val kana = isJapaneseKanaOrIter(cp)
+    if (!hangul && !kana && !isGlossHan(cp)) return null
     var start = offset
     if (hangul) {
-        while (start > 0 && EastAsianTypography.isHangul(text.codePointBefore(start))) {
+        while (start > 0 && isGlossHangul(text.codePointBefore(start))) {
             start -= Character.charCount(text.codePointBefore(start))
         }
     }
     var end = start
     while (end < text.length && end - start < 16) {
         val next = text.codePointAt(end)
-        if (!EastAsianTypography.isHan(next) && !EastAsianTypography.isHangul(next)) break
+        if (!isGlossHan(next) && !isGlossHangul(next) && !isJapaneseKanaOrIter(next)) break
         end += Character.charCount(next)
     }
     return text.substring(start, end)

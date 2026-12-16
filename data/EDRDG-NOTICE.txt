@@ -1,0 +1,35 @@
+EDRDG (JMdict / Jitendex / KANJIDIC2) and Kanjium
+=================================================
+
+This product uses and supports dictionary files derived from data maintained
+by the Electronic Dictionary Research and Development Group (EDRDG):
+
+  * JMdict / Jitendex (downloaded on demand as the default Japanese-English
+    pop-up dictionary from https://github.com/stephenmk/Jitendex, which is
+    derived from JMdict).
+    https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project
+
+  * KANJIDIC2 (bundled grade extract in data/Kanji-grades.tsv, and optional
+    Yomitan kanji dictionaries).
+    https://www.edrdg.org/wiki/index.php/KANJIDIC_Project
+
+These files are the property of the Electronic Dictionary Research and
+Development Group and are used in conformance with the Group's licence:
+  https://www.edrdg.org/edrdg/licence.html
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+(https://creativecommons.org/licenses/by-sa/4.0/).
+
+Regular update procedure
+------------------------
+Users can keep installed EDRDG-derived dictionaries (including Jitendex and
+KANJIDIC2 Yomitan packages) up to date directly inside 夜读 via
+Settings → Dictionary → Check for updates (or enable automatic update checks),
+which fetches newer upstream releases from the dictionary's published index
+URL and replaces the installed copy in place.
+
+Kanjium pitch-accent data
+-------------------------
+When a Kanjium-derived pitch-accent dictionary is imported into 夜读, pitch
+data originates from Kanjium (https://github.com/mifunetoshiro/kanjium),
+licensed under Creative Commons Attribution-ShareAlike 4.0 International
+(https://creativecommons.org/licenses/by-sa/4.0/).

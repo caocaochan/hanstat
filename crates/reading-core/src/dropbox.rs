@@ -18,7 +18,11 @@ const QUERY_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 /// Public OAuth 2.0 PKCE App Key (App Folder scoped; no App Secret shipped in clients).
 pub const APP_KEY: &str = "7uvxsvd5x9vuysi";
@@ -33,10 +37,15 @@ pub const DEVICES_FOLDER: &str = "/devices";
 pub const BOOKS_FOLDER: &str = "/books";
 pub const AUDIO_FOLDER: &str = "/audio";
 pub const VOICES_FOLDER: &str = "/voices";
+pub const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
+pub const DEFAULT_AUDIO_PACK_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_CLOUD_AUDIO_PACK_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_AUDIO_PACKS_PER_BOOK: usize = 64;
 pub const MAX_CLOUD_VOICE_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_CLOUD_VOICES: usize = 500;
+pub const AUTO_AUDIO_BATCH_MIN_FILES: usize = 20;
+pub const AUTO_AUDIO_QUIET_SECS: u64 = 300;
+pub const AUDIO_PACK_COMPACT_THRESHOLD: usize = 48;
 
 /// Metadata for one portable `.voice` archive stored at `/voices/<id>.voice` in Dropbox.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -165,6 +174,264 @@ pub fn base64url_no_pad(bytes: &[u8]) -> String {
         out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
     }
     out
+}
+
+/// RFC 7636 S256 PKCE code challenge for `verifier`.
+pub fn pkce_challenge(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    base64url_no_pad(&digest)
+}
+
+/// Generate a random RFC 7636 PKCE `(verifier, challenge)` pair.
+pub fn generate_pkce_pair() -> Result<(String, String), String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    let verifier = base64url_no_pad(&bytes);
+    let challenge = pkce_challenge(&verifier);
+    Ok((verifier, challenge))
+}
+
+/// Escape non-ASCII characters in a JSON string as `\uXXXX` (including UTF-16
+/// surrogate pairs for astral code points) for the `Dropbox-API-Arg` HTTP header.
+pub fn api_arg_header(raw_json: &str) -> String {
+    let mut out = String::with_capacity(raw_json.len());
+    for ch in raw_json.chars() {
+        let code = ch as u32;
+        if code < 0x80 {
+            out.push(ch);
+        } else if code <= 0xFFFF {
+            use std::fmt::Write as _;
+            let _ = write!(out, "\\u{code:04x}");
+        } else {
+            use std::fmt::Write as _;
+            let cp = code - 0x10000;
+            let hi = 0xD800 + (cp >> 10);
+            let lo = 0xDC00 + (cp & 0x3FF);
+            let _ = write!(out, "\\u{hi:04x}\\u{lo:04x}");
+        }
+    }
+    out
+}
+
+/// Decide whether newly missing local audio files for a book should be uploaded now.
+/// Manual syncs, background books, native audio, batches of `AUTO_AUDIO_BATCH_MIN_FILES`+,
+/// or clips quiet for `AUTO_AUDIO_QUIET_SECS` upload immediately.
+pub fn should_upload_audio_batch(
+    manual: bool,
+    is_active_reader_book: bool,
+    missing_rel_paths: &[&str],
+    newest_mtime_secs: Option<u64>,
+    now_secs: u64,
+) -> bool {
+    if missing_rel_paths.is_empty() {
+        return false;
+    }
+    if manual || !is_active_reader_book {
+        return true;
+    }
+    if missing_rel_paths
+        .iter()
+        .any(|rel| rel.starts_with("native/"))
+    {
+        return true;
+    }
+    if missing_rel_paths.len() >= AUTO_AUDIO_BATCH_MIN_FILES {
+        return true;
+    }
+    match newest_mtime_secs {
+        Some(ts) if ts > 0 => now_secs.saturating_sub(ts) >= AUTO_AUDIO_QUIET_SECS,
+        _ => true,
+    }
+}
+
+/// Build uncompressed (`STORED`) incremental audio pack ZIP files directly on disk
+/// inside `staging_dir` (at most `max_pack_bytes` per pack), streaming every source
+/// file and SHA-256 hash so large packs never buffer in RAM.
+pub fn build_audio_pack_zips_to_dir(
+    files: &[(String, PathBuf)],
+    staging_dir: &Path,
+    max_pack_bytes: u64,
+) -> Result<Vec<(CloudAudioPack, PathBuf)>, String> {
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+    fs::create_dir_all(staging_dir).map_err(|e| e.to_string())?;
+    let limit = if max_pack_bytes == 0 {
+        DEFAULT_AUDIO_PACK_MAX_BYTES
+    } else {
+        max_pack_bytes
+    };
+    let mut packs = Vec::new();
+    let mut batch: Vec<(String, PathBuf)> = Vec::new();
+    let mut batch_bytes = 0u64;
+    let mut seq = 0u32;
+
+    let flush_batch = |batch: &mut Vec<(String, PathBuf)>,
+                       packs: &mut Vec<(CloudAudioPack, PathBuf)>,
+                       seq: &mut u32|
+     -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        *seq += 1;
+        let tmp_path = staging_dir.join(format!("pack_{}_{}.zip", std::process::id(), *seq));
+        let mut included = Vec::new();
+        let write_res: Result<(), String> = (|| {
+            let file = File::create(&tmp_path).map_err(|e| e.to_string())?;
+            let mut zw = ZipWriter::new(io::BufWriter::new(file));
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            let mut buf = [0u8; 64 * 1024];
+            for (rel, path) in batch.drain(..) {
+                let Ok(meta) = fs::metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.len() == 0 || meta.len() > lan::MAX_AUDIO_FILE_BYTES {
+                    continue;
+                }
+                let Ok(mut src) = File::open(&path) else {
+                    continue;
+                };
+                zw.start_file(&rel, opts).map_err(|e| e.to_string())?;
+                loop {
+                    let n = src.read(&mut buf).map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    zw.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                }
+                included.push(rel);
+            }
+            let mut writer = zw.finish().map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+        if included.is_empty() {
+            let _ = fs::remove_file(&tmp_path);
+            return Ok(());
+        }
+        let hash = sha256_file_prefix16(&tmp_path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp_path);
+        })?;
+        let bytes = fs::metadata(&tmp_path)
+            .map(|m| m.len())
+            .map_err(|e| e.to_string())?;
+        packs.push((
+            CloudAudioPack {
+                hash,
+                bytes,
+                files: included,
+            },
+            tmp_path,
+        ));
+        Ok(())
+    };
+
+    for (rel, path) in files {
+        let len = path.metadata().ok().map(|m| m.len()).unwrap_or(0);
+        if len == 0 || len > lan::MAX_AUDIO_FILE_BYTES {
+            continue;
+        }
+        if !batch.is_empty() && batch_bytes + len > limit {
+            flush_batch(&mut batch, &mut packs, &mut seq)?;
+            batch_bytes = 0;
+        }
+        batch.push((rel.clone(), path.clone()));
+        batch_bytes += len;
+    }
+    flush_batch(&mut batch, &mut packs, &mut seq)?;
+    Ok(packs)
+}
+
+fn sha256_file_prefix16(path: &Path) -> Result<String, String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(crate::pake::hex_encode(&h.finalize())[..16].to_owned())
+}
+
+/// Stream-verify a downloaded audio pack ZIP's 16-hex SHA-256 prefix and extract
+/// validated missing audio files into `target_dir` atomically.
+pub fn extract_audio_pack_zip_to_dir(
+    zip_path: &Path,
+    expected_hash: &str,
+    target_dir: &Path,
+) -> Result<usize, String> {
+    let actual_hash = sha256_file_prefix16(zip_path)?;
+    if !actual_hash.eq_ignore_ascii_case(expected_hash) {
+        return Err("Downloaded audio pack failed SHA-256 verification.".to_owned());
+    }
+    let file = File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut za = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut written = 0usize;
+    let mut buf = [0u8; 64 * 1024];
+    for i in 0..za.len() {
+        let Ok(mut entry) = za.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.name().map(|n| n.into_owned()) else {
+            continue;
+        };
+        let size = entry.size();
+        if !lan::is_valid_audio_rel_path(&name) || size == 0 || size > lan::MAX_AUDIO_FILE_BYTES {
+            continue;
+        }
+        let dest = target_dir.join(&name);
+        if dest
+            .metadata()
+            .ok()
+            .is_some_and(|m| m.is_file() && m.len() == size)
+        {
+            continue;
+        }
+        if let Some(parent) = dest.parent()
+            && fs::create_dir_all(parent).is_err()
+        {
+            continue;
+        }
+        let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
+        let copy_ok = (|| -> io::Result<u64> {
+            let mut out = File::create(&tmp)?;
+            let mut total = 0u64;
+            loop {
+                let n = entry.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+                if total > lan::MAX_AUDIO_FILE_BYTES {
+                    return Err(io::Error::other("audio entry exceeded max bytes"));
+                }
+                out.write_all(&buf[..n])?;
+            }
+            out.flush()?;
+            Ok(total)
+        })();
+        match copy_ok {
+            Ok(n) if n > 0 => {
+                if fs::rename(&tmp, &dest).is_err() {
+                    let _ = fs::copy(&tmp, &dest);
+                    let _ = fs::remove_file(&tmp);
+                }
+                written += 1;
+            }
+            _ => {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+    }
+    Ok(written)
 }
 
 /// Build the Dropbox OAuth 2.0 PKCE browser authorization URL requesting an offline refresh token.
@@ -308,5 +575,79 @@ mod tests {
         let mut bad = good;
         bad.device_id = "../escape".into();
         assert!(validate_device_state(&bad).is_err());
+    }
+
+    #[test]
+    fn api_arg_pkce_batch_and_audio_pack_round_trip() {
+        assert_eq!(
+            api_arg_header(r#"{"path":"/books/雾渡😀.epub"}"#),
+            r#"{"path":"/books/\u96fe\u6e21\ud83d\ude00.epub"}"#
+        );
+        let (verifier, challenge) = generate_pkce_pair().unwrap();
+        assert_eq!(verifier.len(), 43);
+        assert_eq!(challenge, pkce_challenge(&verifier));
+
+        assert!(!should_upload_audio_batch(false, true, &[], None, 1000));
+        assert!(should_upload_audio_batch(
+            false,
+            true,
+            &["native/0.mp3"],
+            Some(999),
+            1000
+        ));
+        assert!(!should_upload_audio_batch(
+            false,
+            true,
+            &["0123456789abcdef.mp3"],
+            Some(950),
+            1000
+        ));
+        assert!(should_upload_audio_batch(
+            false,
+            true,
+            &["0123456789abcdef.mp3"],
+            Some(600),
+            1000
+        ));
+
+        let tmp =
+            std::env::temp_dir().join(format!("yedu_dropbox_pack_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let src_dir = tmp.join("src");
+        let stage_dir = tmp.join("stage");
+        let dst_dir = tmp.join("dst");
+        fs::create_dir_all(src_dir.join("native")).unwrap();
+        let clip_a = src_dir.join("0123456789abcdef.mp3");
+        let clip_b = src_dir.join("native/0.json");
+        fs::write(&clip_a, b"fake-mp3-bytes").unwrap();
+        fs::write(&clip_b, b"{\"spans\":[]}").unwrap();
+
+        let packs = build_audio_pack_zips_to_dir(
+            &[
+                ("0123456789abcdef.mp3".into(), clip_a),
+                ("native/0.json".into(), clip_b),
+            ],
+            &stage_dir,
+            DEFAULT_AUDIO_PACK_MAX_BYTES,
+        )
+        .unwrap();
+        assert_eq!(packs.len(), 1);
+        let (meta, zip_path) = &packs[0];
+        assert_eq!(meta.files.len(), 2);
+        assert!(is_audio_pack_hash(&meta.hash));
+
+        let extracted = extract_audio_pack_zip_to_dir(zip_path, &meta.hash, &dst_dir).unwrap();
+        assert_eq!(extracted, 2);
+        assert_eq!(
+            fs::read(dst_dir.join("0123456789abcdef.mp3")).unwrap(),
+            b"fake-mp3-bytes"
+        );
+        // Second extraction skips identical existing files.
+        let extracted2 = extract_audio_pack_zip_to_dir(zip_path, &meta.hash, &dst_dir).unwrap();
+        assert_eq!(extracted2, 0);
+        // Wrong hash is rejected.
+        assert!(extract_audio_pack_zip_to_dir(zip_path, "0000000000000000", &dst_dir).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

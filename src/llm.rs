@@ -1274,42 +1274,98 @@ pub(crate) fn with_shared_server<T>(
 // ---------------------------------------------------------------------------
 // Sentence / selection translation prompt & helper.
 
+/// Prompt version for translation caches (bumped whenever prompts change).
+pub const TRANSLATION_PROMPT_VERSION: u32 = 2;
+
+fn detect_translation_lang(
+    target: &str,
+    context: Option<&str>,
+) -> hanstat_reading_core::lang::Lang {
+    use hanstat_reading_core::lang::Lang;
+    let mut has_ko = false;
+    let mut has_kana = false;
+    for c in target
+        .chars()
+        .chain(context.into_iter().flat_map(str::chars))
+    {
+        if crate::korean::is_syllable(c) {
+            has_ko = true;
+            break;
+        }
+        if crate::chars::is_kana(c) {
+            has_kana = true;
+        }
+    }
+    if has_ko {
+        Lang::Ko
+    } else if has_kana {
+        Lang::Ja
+    } else {
+        Lang::Zh
+    }
+}
+
 /// Build the `/v1/chat/completions` JSON request for translating `target`
 /// (with optional preceding context from the same chapter).
 pub fn translation_request(target: &str, context: Option<&str>, stream: bool) -> serde_json::Value {
-    let korean = target
-        .chars()
-        .chain(context.into_iter().flat_map(str::chars))
-        .any(crate::korean::is_syllable);
-    translation_request_for(target, context, stream, korean)
+    let lang = detect_translation_lang(target, context);
+    translation_request_for_lang(target, context, stream, lang)
 }
 
+#[allow(dead_code)]
 fn translation_request_for(
     target: &str,
     context: Option<&str>,
     stream: bool,
     korean: bool,
 ) -> serde_json::Value {
+    translation_request_for_lang(
+        target,
+        context,
+        stream,
+        hanstat_reading_core::lang::Lang::from_korean(korean),
+    )
+}
+
+pub fn translation_request_for_lang(
+    target: &str,
+    context: Option<&str>,
+    stream: bool,
+    lang: hanstat_reading_core::lang::Lang,
+) -> serde_json::Value {
+    use hanstat_reading_core::lang::Lang;
     let context = context.map(str::trim).filter(|c| !c.is_empty());
-    let user = if korean {
-        if let Some(ctx) = context {
-            format!(
-                "[Background Information]\n{ctx}\n\nTranslate only the [Source Text] from Korean into English. Output the translation only.\n\n[Source Text]\n{target}"
-            )
-        } else {
-            format!(
-                "Translate the following Korean text into natural English. Output only the translation.\n{target}"
-            )
+    let user = match lang {
+        Lang::Ko => {
+            if let Some(ctx) = context {
+                format!(
+                    "[Background Information]\n{ctx}\n\nTranslate only the [Source Text] from Korean into English. Output the translation only.\n\n[Source Text]\n{target}"
+                )
+            } else {
+                format!(
+                    "Translate the following Korean text into natural English. Output only the translation.\n{target}"
+                )
+            }
         }
-    } else {
-        match context {
+        Lang::Ja => {
+            if let Some(ctx) = context {
+                format!(
+                    "[Background Information]\n{ctx}\n\nTranslate only the [Source Text] from Japanese into natural English. Output the translation only.\n\n[Source Text]\n{target}"
+                )
+            } else {
+                format!(
+                    "Translate the following Japanese text into natural English. Output only the translation.\n{target}"
+                )
+            }
+        }
+        Lang::Zh => match context {
             Some(ctx) => {
                 format!(
                     "〖背景信息〗\n{ctx}\n\n请参考背景，将待翻译文本忠实地翻译成自然的英语，只输出译文。\n〖待翻译文本〗\n{target}"
                 )
             }
             None => format!("将以下文本忠实地翻译成自然的英语，只输出译文。\n{target}"),
-        }
+        },
     };
     // Generous token ceiling: ~3 English tokens per Chinese character, clamped.
     let chars = target.chars().count();
@@ -1345,11 +1401,8 @@ pub fn translate_stream(
     cancel: &AtomicBool,
     on_event: impl Fn(TranslateEvent),
 ) -> Result<(String, RunInfo), String> {
-    let korean = target
-        .chars()
-        .chain(context.into_iter().flat_map(str::chars))
-        .any(crate::korean::is_syllable);
-    translate_stream_for(target, context, korean, cancel, on_event)
+    let lang = detect_translation_lang(target, context);
+    translate_stream_for_lang(target, context, lang, cancel, on_event)
 }
 
 pub fn translate_stream_for(
@@ -1359,10 +1412,26 @@ pub fn translate_stream_for(
     cancel: &AtomicBool,
     on_event: impl Fn(TranslateEvent),
 ) -> Result<(String, RunInfo), String> {
+    translate_stream_for_lang(
+        target,
+        context,
+        hanstat_reading_core::lang::Lang::from_korean(korean),
+        cancel,
+        on_event,
+    )
+}
+
+pub fn translate_stream_for_lang(
+    target: &str,
+    context: Option<&str>,
+    lang: hanstat_reading_core::lang::Lang,
+    cancel: &AtomicBool,
+    on_event: impl Fn(TranslateEvent),
+) -> Result<(String, RunInfo), String> {
     if !supported() {
         return Err("Local translation is not available on this platform.".into());
     }
-    let req = translation_request_for(target, context, true, korean);
+    let req = translation_request_for_lang(target, context, true, lang);
     let log = crate::style::Log::default();
     match with_shared_server(
         Task::Translation,

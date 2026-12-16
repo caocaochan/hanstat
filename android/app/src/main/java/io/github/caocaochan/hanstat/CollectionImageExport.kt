@@ -24,7 +24,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.createBitmap
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisReport
-import io.github.caocaochan.hanstat.readerbridge.CollectionReport
+import io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport
 import io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,7 +37,7 @@ import kotlin.math.roundToInt
 internal fun CollectionImageExport(
     language: String,
     books: List<LibraryBook>,
-    report: CollectionReport? = null,
+    report: LibraryStatsReport? = null,
     summaries: Map<String, ShelfBookSummary> = emptyMap(),
 ) {
     val p = LocalYedu.current
@@ -114,7 +114,7 @@ private fun drawScaledCover(canvas: Canvas, file: java.io.File?, dst: RectF, rad
 internal fun renderCollectionImage(
     language: String,
     books: List<LibraryBook>,
-    report: CollectionReport?,
+    report: LibraryStatsReport?,
     summaries: Map<String, ShelfBookSummary> = emptyMap(),
     colors: YeduPalette,
 ): Bitmap {
@@ -150,12 +150,12 @@ internal fun renderCollectionImage(
     }
     drawImageLabel(canvas, subtitle, paint, margin, 102, bodyWidth)
 
-    val totals = if (report != null && report.analyzedBooks > 0u) {
+    val totals = if (report != null && report.books > 0u) {
         listOf(
             books.size.toString() to "Books",
-            formatCompactCount(report.totalCharacters.toLong()) to "Characters",
-            formatCompactCount(report.uniqueWords.toLong()) to "Unique words",
-            "${report.coveragePercent.roundToInt()}%" to "Coverage",
+            formatCompactCount(report.charsTotal.toLong()) to "Characters",
+            formatCompactCount(report.vocab.toLong()) to "Unique words",
+            "${report.knownRunning.roundToInt()}%" to "Coverage",
         )
     } else {
         listOf(
@@ -179,17 +179,16 @@ internal fun renderCollectionImage(
     }
 
     if (hasDiffBar) {
-        val bandCounts = IntArray(6)
+        val bandCounts = IntArray(5)
         books.forEach { b ->
             val s = summaries[b.id] ?: return@forEach
             val (_, idx) = difficultyBandForCoverage(s.coveragePercent)
-            bandCounts[idx]++
+            bandCounts[idx.coerceIn(0, 4)]++
         }
         val bandTotal = bandCounts.sum().coerceAtLeast(1)
         val bandColors = intArrayOf(
             colors.green.toArgb(),
             colors.teal.toArgb(),
-            colors.accent.toArgb(),
             colors.yellow.toArgb(),
             colors.peach.toArgb(),
             colors.red.toArgb(),
@@ -302,9 +301,8 @@ internal fun renderBookOverviewImage(
     val bandColor = when (bandIdx) {
         0 -> colors.green
         1 -> colors.teal
-        2 -> colors.accent
-        3 -> colors.yellow
-        4 -> colors.peach
+        2 -> colors.yellow
+        3 -> colors.peach
         else -> colors.red
     }
     paint.textSize = 22f

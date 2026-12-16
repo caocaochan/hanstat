@@ -1,26 +1,14 @@
-//! Reader word highlights for Chinese cut as the Library counts them
-//! (desktop `reader::words::Engine`): the book's segmenter (LTP once loaded,
-//! else jieba) with the user's names and the names the analysis found
-//! forced whole, imported word lists joined, and the rare-token re-split
-//! judged by the book's own word counts (its shelf profile).
+//! Reader word highlights for Chinese cut as the Library counts them: thin
+//! UniFFI wrapper over [`hanstat_analysis::reader_words::ChineseCutter`].
 
 use crate::vocab::{HighlightSpan, VocabMatcher, highlight_code};
 use crate::{ReaderError, analysis};
-use hanstat_analysis::lexicon;
-use hanstat_analysis::script::{self, Variant};
-use hanstat_analysis::segment::Segmenter;
-use hanstat_reading_core::chars::is_han;
-use std::collections::{HashMap, HashSet};
+use hanstat_analysis::reader_words::{self, ChineseCutter as CoreCutter};
+use hanstat_analysis::script::Variant;
 use std::sync::Arc;
 
 #[derive(uniffi::Object)]
-pub struct ChineseCutter {
-    seg: Segmenter,
-    /// The book's words and counts; `None` without a profile.
-    counts: Option<HashMap<String, u32>>,
-    /// Names and known words (Simplified): never split.
-    protected: HashSet<String>,
-}
+pub struct ChineseCutter(CoreCutter);
 
 #[uniffi::export]
 impl ChineseCutter {
@@ -39,38 +27,18 @@ impl ChineseCutter {
         } else {
             Variant::Simplified
         };
-        let normal = |v: &[String]| -> Vec<String> {
-            let mut nd = hanstat_reading_core::chars::NormStats::default();
-            v.iter()
-                .map(|w| hanstat_reading_core::chars::normalize(w.trim(), &mut nd))
-                .filter(|w| !w.is_empty())
-                .collect()
-        };
-        let user = normal(&matcher.seg_user_zh);
-        let known = normal(&matcher.seg_known_zh);
-        let profile_names: Vec<String> = profile
-            .as_ref()
-            .map(|(_, names)| {
-                names
-                    .iter()
-                    .filter(|n| n.chars().count() >= 2)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let forced: Vec<String> = user.iter().chain(&profile_names).cloned().collect();
-        let seg = Segmenter::new(analysis::current_kind(), &forced, variant)
-            .and_then(|s| s.with_known(&known))
-            .map_err(|detail| ReaderError::Open { detail })?;
-        Ok(Arc::new(Self {
-            seg,
-            counts: profile.map(|(words, _)| words.into_iter().collect()),
-            protected: forced
-                .iter()
-                .chain(&known)
-                .map(|w| script::fold_t2s(w))
-                .collect(),
-        }))
+        let words = profile.as_ref().map(|(w, _)| w.as_slice());
+        let names = profile.as_ref().map_or(&[][..], |(_, n)| n.as_slice());
+        let inner = CoreCutter::new(
+            analysis::current_kind(),
+            &matcher.seg_user_zh,
+            &matcher.seg_known_zh,
+            words,
+            names,
+            variant,
+        )
+        .map_err(|detail| ReaderError::Open { detail })?;
+        Ok(Arc::new(Self(inner)))
     }
 
     /// Highlight spans (UTF-16) for a chapter's text, like
@@ -84,30 +52,25 @@ impl ChineseCutter {
         if mode == 0 || text.is_empty() {
             return Vec::new();
         }
-        let runs = han_runs(&text);
-        let mut out = Vec::new();
-        for (s, e, w) in self.words(&runs) {
-            if let Some(code) = highlight_code(mode, matcher.status_of(&w, false))
-                && e > s
-            {
-                out.push(HighlightSpan {
-                    start: s,
-                    end: e,
-                    status: code,
-                });
-            }
-        }
-        out
+        let marks = self
+            .0
+            .highlight(&text, matcher.table(false), matcher.names(false), |st| {
+                highlight_code(mode, st.into()).is_some()
+            });
+        reader_words::marks_to_utf16(&text, &marks)
+            .into_iter()
+            .filter_map(|(start, end, st)| {
+                highlight_code(mode, st.into()).map(|status| HighlightSpan { start, end, status })
+            })
+            .collect()
     }
 
     /// The book's word (as highlighted) round the character at UTF-16
     /// `offset` of `text`: desktop `Words::word_around`, for the popup's
     /// entry of a word no dictionary has. `None` off Han text.
     pub fn word_around(&self, text: String, offset: u32) -> Option<BookWord> {
-        let run = han_run_at(&text, offset)?;
-        self.words(&[run])
-            .into_iter()
-            .find(|(s, e, _)| offset >= *s && offset < *e)
+        self.0
+            .word_around_utf16(&text, offset)
             .map(|(start, end, word)| BookWord { start, end, word })
     }
 }
@@ -118,136 +81,6 @@ pub struct BookWord {
     pub start: u32,
     pub end: u32,
     pub word: String,
-}
-
-/// Only the single Han run containing UTF-16 `offset`, stopping as soon as it ends.
-fn han_run_at(text: &str, offset: u32) -> Option<(&str, u32)> {
-    let mut u16_pos = 0u32;
-    let mut start: Option<(usize, u32)> = None;
-    for (b, c) in text.char_indices() {
-        let next_u16 = u16_pos + c.len_utf16() as u32;
-        if is_han(c) {
-            start.get_or_insert((b, u16_pos));
-        } else if let Some((sb, su)) = start.take() {
-            if offset >= su && offset < u16_pos {
-                return Some((&text[sb..b], su));
-            }
-            if u16_pos > offset {
-                return None;
-            }
-        } else if u16_pos > offset {
-            return None;
-        }
-        u16_pos = next_u16;
-    }
-    start
-        .filter(|&(_, su)| offset >= su && offset < u16_pos)
-        .map(|(sb, su)| (&text[sb..], su))
-}
-
-/// The Han runs of `text` with their UTF-16 start.
-fn han_runs(text: &str) -> Vec<(&str, u32)> {
-    let mut runs: Vec<(&str, u32)> = Vec::new();
-    let mut u16_pos = 0u32;
-    let mut start: Option<(usize, u32)> = None;
-    for (b, c) in text.char_indices() {
-        if is_han(c) {
-            start.get_or_insert((b, u16_pos));
-        } else if let Some((sb, su)) = start.take() {
-            runs.push((&text[sb..b], su));
-        }
-        u16_pos += c.len_utf16() as u32;
-    }
-    if let Some((sb, su)) = start {
-        runs.push((&text[sb..], su));
-    }
-    runs
-}
-
-impl ChineseCutter {
-    /// The words of `runs` (UTF-16 start, end, word): cut, then the rare
-    /// tokens split again as the book's analysis splits them.
-    fn words(&self, runs: &[(&str, u32)]) -> Vec<(u32, u32, String)> {
-        let refs: Vec<&str> = runs.iter().map(|r| r.0).collect();
-        let cut = self.seg.cut_many(&refs);
-        let mut found: Vec<(u32, u32, &str)> = Vec::new();
-        for ((_, run_start), toks) in runs.iter().zip(&cut) {
-            let mut at = *run_start;
-            for t in toks {
-                let len: u32 = t.chars().map(|c| c.len_utf16() as u32).sum();
-                found.push((at, at + len, t));
-                at += len;
-            }
-        }
-        let resplit = self.resplit(&found, &refs);
-        let mut out = Vec::with_capacity(found.len());
-        for (s, e, w) in found {
-            match resplit.get(w) {
-                Some(pieces) => {
-                    let mut at = s;
-                    for p in pieces {
-                        let z = at + p.chars().map(|c| c.len_utf16() as u32).sum::<u32>();
-                        out.push((at, z.min(e), p.clone()));
-                        at = z;
-                    }
-                }
-                None => out.push((s, e, w.to_owned())),
-            }
-        }
-        out
-    }
-}
-
-impl ChineseCutter {
-    /// Desktop `Engine::resplit`: split again the tokens the book's
-    /// analysis split (those its word counts lack); without word data,
-    /// judged on this text alone.
-    fn resplit(&self, found: &[(u32, u32, &str)], text: &[&str]) -> HashMap<String, Vec<String>> {
-        let mut seen: HashMap<&str, u32> = HashMap::new();
-        for (_, _, w) in found {
-            *seen.entry(w).or_default() += 1;
-        }
-        let Some(book) = &self.counts else {
-            let counts = seen.into_iter().map(|(w, n)| (w.to_owned(), n)).collect();
-            let protected: Vec<String> = self.protected.iter().cloned().collect();
-            let text: Vec<String> = text.iter().map(|t| (*t).to_owned()).collect();
-            return lexicon::resplit_map(&counts, &protected, &text);
-        };
-        let mut counts: HashMap<String, u32> = HashMap::new();
-        let mut protected: Vec<String> = Vec::new();
-        for w in seen.into_keys() {
-            let n = w.chars().count();
-            if n < 2
-                || book.contains_key(w)
-                || !w.chars().all(is_han)
-                || lexicon::is_dictionary_word(w)
-                || self.protected.contains(&script::fold_t2s(w))
-            {
-                continue;
-            }
-            counts.insert(w.to_owned(), 1);
-            let at: Vec<usize> = w.char_indices().map(|(i, _)| i).chain([w.len()]).collect();
-            for i in 0..n {
-                for j in i + 1..=n {
-                    let p = &w[at[i]..at[j]];
-                    match book.get(p) {
-                        Some(c) if *c >= lexicon::KEEP_MIN => {
-                            counts.insert(p.to_owned(), *c);
-                        }
-                        Some(_) if j - i > 1 => protected.push(p.to_owned()),
-                        _ if j - i > 1 && self.protected.contains(&script::fold_t2s(p)) => {
-                            protected.push(p.to_owned());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        if counts.is_empty() {
-            return HashMap::new();
-        }
-        lexicon::resplit_map(&counts, &protected, &[])
-    }
 }
 
 #[cfg(test)]

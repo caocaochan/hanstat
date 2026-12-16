@@ -16,8 +16,7 @@ mod components;
 mod dict_popup;
 #[path = "desktop/fonts.rs"]
 mod fonts;
-#[path = "desktop/gloss.rs"]
-mod gloss;
+use hanstat_dict::gloss;
 #[path = "desktop/icons.rs"]
 mod icons;
 #[path = "desktop/lastingtales.rs"]

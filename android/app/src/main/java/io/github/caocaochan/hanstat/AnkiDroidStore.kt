@@ -66,6 +66,7 @@ internal data class AnkiDroidConfig(
     val matureStabilityDays: Int = 21,
     val chinese: AnkiCardProfile = AnkiCardProfile(),
     val korean: AnkiCardProfile = AnkiCardProfile(),
+    val japanese: AnkiCardProfile = AnkiCardProfile(),
     val deckId: Long = -1L,
     val deckName: String = "",
     val modelId: Long = -1L,
@@ -77,17 +78,29 @@ internal data class AnkiDroidConfig(
 ) {
     fun profile(korean: Boolean): AnkiCardProfile = if (korean) this.korean else chinese
 
+    fun profile(language: BookLanguage): AnkiCardProfile = when (language) {
+        BookLanguage.Korean -> korean
+        BookLanguage.Japanese -> japanese
+        BookLanguage.Simplified, BookLanguage.Traditional -> chinese
+    }
+
     fun withProfile(korean: Boolean, transform: (AnkiCardProfile) -> AnkiCardProfile): AnkiDroidConfig =
-        if (korean) copy(korean = transform(this.korean))
-        else {
-            val next = transform(chinese)
-            copy(
-                chinese = next,
-                deckId = next.deckId,
-                deckName = next.deckName,
-                modelId = next.modelId,
-                modelName = next.modelName,
-            )
+        withProfile(if (korean) BookLanguage.Korean else BookLanguage.Simplified, transform)
+
+    fun withProfile(language: BookLanguage, transform: (AnkiCardProfile) -> AnkiCardProfile): AnkiDroidConfig =
+        when (language) {
+            BookLanguage.Korean -> copy(korean = transform(this.korean))
+            BookLanguage.Japanese -> copy(japanese = transform(this.japanese))
+            BookLanguage.Simplified, BookLanguage.Traditional -> {
+                val next = transform(chinese)
+                copy(
+                    chinese = next,
+                    deckId = next.deckId,
+                    deckName = next.deckName,
+                    modelId = next.modelId,
+                    modelName = next.modelName,
+                )
+            }
         }
 }
 
@@ -120,12 +133,16 @@ internal data class AnkiDroidState(
      * Resolve the concrete AnkiDroid deck and note type for new cards in [korean] or Chinese.
      * Returns null when AnkiDroid is not connected or no deck/note type is available for the language.
      */
-    fun resolveCardDestination(korean: Boolean): ResolvedAnkiDestination? {
+    fun resolveCardDestination(korean: Boolean): ResolvedAnkiDestination? =
+        resolveCardDestination(if (korean) BookLanguage.Korean else BookLanguage.Simplified)
+
+    fun resolveCardDestination(language: BookLanguage): ResolvedAnkiDestination? {
         if (connection != AnkiConnectionState.Ready) return null
-        val profile = config.profile(korean)
+        val isChinese = language == BookLanguage.Simplified || language == BookLanguage.Traditional
+        val profile = config.profile(language)
         val deck = decks.firstOrNull { it.id == profile.deckId }
             ?: profile.deckName.takeIf { it.isNotBlank() }?.let { name -> decks.firstOrNull { it.name == name } }
-            ?: if (!korean) {
+            ?: if (isChinese) {
                 decks.firstOrNull { it.id == config.deckId }
                     ?: config.deckName.takeIf { it.isNotBlank() }?.let { name -> decks.firstOrNull { it.name == name } }
             } else {
@@ -134,7 +151,7 @@ internal data class AnkiDroidState(
             ?: return null
         val model = models.firstOrNull { it.id == profile.modelId }
             ?: profile.modelName.takeIf { it.isNotBlank() }?.let { name -> models.firstOrNull { it.name == name } }
-            ?: if (!korean) {
+            ?: if (isChinese) {
                 models.firstOrNull { it.id == config.modelId }
                     ?: config.modelName.takeIf { it.isNotBlank() }?.let { name -> models.firstOrNull { it.name == name } }
             } else {
@@ -288,6 +305,7 @@ internal class AnkiDroidStore(
             )
         }
         val korean = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("korean")) else AnkiCardProfile()
+        val japanese = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("japanese")) else AnkiCardProfile()
 
         return AnkiDroidConfig(
             includeSuspended = prefs.getBoolean("include_suspended", false),
@@ -295,6 +313,7 @@ internal class AnkiDroidStore(
             matureStabilityDays = prefs.getInt("mature_stability_days", 21).coerceIn(1, 365),
             chinese = chinese,
             korean = korean,
+            japanese = japanese,
             deckId = chinese.deckId.takeIf { it > 0L } ?: legacyDeckId,
             deckName = chinese.deckName.ifBlank { legacyDeckName },
             modelId = chinese.modelId.takeIf { it > 0L } ?: legacyModelId,
@@ -314,6 +333,7 @@ internal class AnkiDroidStore(
         val profiles = JSONObject().apply {
             put("chinese", serializeProfile(config.chinese))
             put("korean", serializeProfile(config.korean))
+            put("japanese", serializeProfile(config.japanese))
         }
         prefs.edit {
             putString("scan_sources", sources.toString())
@@ -457,14 +477,15 @@ internal class AnkiDroidStore(
                         val raw = if (sfldIdx >= 0) cursor.getString(sfldIdx).orEmpty()
                         else if (fldsIdx >= 0) cursor.getString(fldsIdx).orEmpty().substringBefore(FIELD_SEPARATOR)
                         else ""
-                        stripAnkiMarkup(raw).takeIf { it.isNotEmpty() }?.let(words::add)
+                        // Raw: the shared rules clean fields and cut their words.
+                        raw.trim().takeIf { it.isNotEmpty() }?.let(words::add)
                         continue
                     }
                     if (midIdx < 0 || fldsIdx < 0) continue
                     val wanted = fieldsByModel[cursor.getLong(midIdx)] ?: continue
                     val fields = cursor.getString(fldsIdx).orEmpty().split(FIELD_SEPARATOR)
                     for (i in wanted) {
-                        stripAnkiMarkup(fields.getOrNull(i).orEmpty()).takeIf { it.isNotEmpty() }?.let(words::add)
+                        fields.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let(words::add)
                     }
                 }
             }
@@ -497,8 +518,11 @@ internal class AnkiDroidStore(
         return snapshot
     }
 
-    fun hasDuplicate(word: String, config: AnkiDroidConfig, korean: Boolean = false): Boolean {
-        val profile = config.profile(korean)
+    fun hasDuplicate(word: String, config: AnkiDroidConfig, korean: Boolean = false): Boolean =
+        hasDuplicate(word, config, if (korean) BookLanguage.Korean else BookLanguage.Simplified)
+
+    fun hasDuplicate(word: String, config: AnkiDroidConfig, language: BookLanguage): Boolean {
+        val profile = config.profile(language)
         return hasDuplicateForProfile(word, profile, fallbackWordFieldIndex = config.wordFieldIndex)
     }
 
@@ -647,9 +671,6 @@ internal class AnkiDroidStore(
     }
 }
 
-private val HTML_TAG_RE = Regex("<[^>]+>")
-private val BRACKET_READING_RE = Regex("\\[[^\\]]*\\]")
-
 private fun ankiQuote(text: String) = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 /** `(deck:"A" OR deck:"B") ` for the scan's decks (Anki's deck search includes subdecks); empty = all decks. */
@@ -660,11 +681,4 @@ internal fun scanDeckQuery(decks: List<AnkiDeckInfo>): String = when (decks.size
 }
 
 internal fun stripAnkiMarkup(raw: String): String =
-    raw.replace(HTML_TAG_RE, "")
-        .replace(BRACKET_READING_RE, "")
-        .replace("&nbsp;", " ")
-        .trim()
-        .lineSequence()
-        .firstOrNull()
-        ?.trim()
-        .orEmpty()
+    io.github.caocaochan.hanstat.readerbridge.ankiCleanField(raw)

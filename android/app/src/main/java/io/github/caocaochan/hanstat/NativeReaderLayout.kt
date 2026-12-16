@@ -31,6 +31,7 @@ internal data class NativeStyleRun(
     val emphasis: String = "",
     val emphasisColorArgb: Int? = null,
     val emphasisUnder: Boolean = false,
+    val emphasisLeft: Boolean = false,
     val valign: Int = 0,
     val family: Int = 0,
     val combine: Boolean = false,
@@ -73,6 +74,7 @@ internal data class NativeTextLine(
     val emphasis: String = "",
     val emphasisColorArgb: Int? = null,
     val emphasisUnder: Boolean = false,
+    val emphasisLeft: Boolean = false,
     val valign: Int = 0,
     val family: Int = 0,
     /**
@@ -81,6 +83,10 @@ internal data class NativeTextLine(
      * Null when every glyph sits centered in `[charOffsets[i], charOffsets[i + len]]`.
      */
     val verticalCenterOffsets: FloatArray? = null,
+    /** Vertical mode: local UTF-16 units of Latin set sideways (turned a quarter clockwise). */
+    val verticalSideways: BooleanArray? = null,
+    /** Vertical mode: local `start, end` pairs set across in one upright cell (tate-chu-yoko). */
+    val verticalAcross: IntArray? = null,
 ) {
     /** Draws [text] (horizontal lines) at [x], [baseline], in pieces when punctuation/justification adjusted positions. */
     fun drawHorizontal(canvas: android.graphics.Canvas, paint: Paint) {
@@ -135,182 +141,6 @@ internal data class NativeTextLine(
             paint.letterSpacing = baseLs
         }
     }
-}
-
-private const val SQUEEZE_OPEN = "（｛［〔《「『〈【‘“〖〘"
-private const val SQUEEZE_CLOSE = "」』）》】〕〉’”］｝〗〙。，、；：．！？"
-
-/**
- * Punctuation squeeze as the desktop reader does it (`src/reader/layout.rs` `punct_class` and the
- * CLREQ 6.3.2.2 pass): a mark is squeezable when the font draws its ink in one half of the cell
- * (closing marks to the left, opening to the right; Traditional fonts centre 。，, so they don't
- * squeeze), and of two adjacent squeezable marks the first's trailing (closing) or the second's
- * leading (opening) blank goes. Chinese only; Korean keeps its proportional marks. Pairs the
- * platform already compressed while shaping (Android 15+) are left alone, so this only acts where
- * the system doesn't.
- */
-internal object PunctuationSqueeze {
-    private data class Key(val typeface: Typeface?, val bold: Boolean, val locale: Locale?, val ch: Char)
-
-    /** Blank that can go, as a fraction of the font size; NaN = none. Keyed by locale too: a font's
-     *  Traditional forms centre 。， where its Simplified ones sit them in a corner. */
-    private val rooms = HashMap<Key, Float>()
-    private val bounds = android.graphics.Rect()
-
-    private fun room(paint: Paint, ch: Char, open: Boolean): Float {
-        val key = Key(paint.typeface, paint.isFakeBoldText, paint.textLocale, ch)
-        val fraction = synchronized(rooms) { rooms[key] } ?: run {
-            val probe = Paint(paint).apply { textSize = 200f }
-            val cell = probe.measureText(ch.toString())
-            probe.getTextBounds(ch.toString(), 0, 1, bounds)
-            val f = when {
-                bounds.isEmpty || cell < 200f * 0.8f -> Float.NaN
-                open && bounds.left >= cell * 0.42f -> min(bounds.left.toFloat(), cell * 0.5f) / 200f
-                !open && bounds.right <= cell * 0.58f -> min(cell - bounds.right, cell * 0.5f) / 200f
-                else -> Float.NaN
-            }.let { if (it.isNaN() || it <= 0.2f) Float.NaN else it }
-            synchronized(rooms) { rooms[key] = f }
-            f
-        }
-        return if (fraction.isNaN()) 0f else fraction * paint.textSize
-    }
-
-    /**
-     * Adjusts [widths] (per UTF-16 unit, from `getTextWidths`) for CLREQ/KLREQ punctuation squeeze
-     * and CLREQ 6.3.3 quarter-em Latin/digit spacing, returning the draw pieces `(starts, shifts)`
-     * for [NativeTextLine], or null when nothing changed.
-     */
-    fun apply(
-        text: String,
-        widths: FloatArray,
-        paint: Paint,
-        korean: Boolean = false,
-        squeezePunct: Boolean = true,
-        latinGap: Boolean = false,
-        squeezeLineStart: Boolean = false,
-        squeezeLineEnd: Boolean = false,
-    ): Pair<IntArray, FloatArray>? {
-        if (text.length < 2) return null
-        var left: FloatArray? = null
-        var right: FloatArray? = null
-        var extraGap: FloatArray? = null
-        if (squeezePunct) {
-            if (korean) {
-                // Line-start opening punctuation push-in (CLREQ 6.3.2.1): trim leading half-cell blank.
-                if (squeezeLineStart && text.isNotEmpty() && text[0] in SQUEEZE_OPEN) {
-                    val room0 = room(paint, text[0], true)
-                    if (room0 > 0f && widths[0] >= paint.measureText(text[0].toString()) * 0.95f) {
-                        val l = left ?: FloatArray(text.length).also { left = it }
-                        l[0] = room0
-                    }
-                }
-                // Line-end closing punctuation trim (CLREQ 6.3.2.1) on wrapped non-final lines.
-                val lastIdx = text.lastIndex
-                if (squeezeLineEnd && lastIdx >= 0 && text[lastIdx] in SQUEEZE_CLOSE) {
-                    val roomLast = room(paint, text[lastIdx], false)
-                    if (roomLast > 0f && widths[lastIdx] >= paint.measureText(text[lastIdx].toString()) * 0.95f) {
-                        val r = right ?: FloatArray(text.length).also { right = it }
-                        if (r[lastIdx] == 0f) r[lastIdx] = roomLast
-                    }
-                }
-                for (i in 1 until text.length) {
-                    val a = text[i - 1]
-                    val b = text[i]
-                    val aBracket = a in SQUEEZE_OPEN || a in SQUEEZE_CLOSE
-                    val bBracket = b in SQUEEZE_OPEN || b in SQUEEZE_CLOSE
-                    if (!(aBracket && bBracket) && a != '·' && b != '·') continue
-                    val aOpen = a in SQUEEZE_OPEN
-                    val aClose = a in SQUEEZE_CLOSE
-                    val bOpen = b in SQUEEZE_OPEN
-                    val roomA = if (aClose || aOpen) room(paint, a, aOpen) else 0f
-                    val roomB = if (bOpen) room(paint, b, true) else 0f
-                    if (roomA > 0f && aClose && widths[i - 1] >= paint.measureText(a.toString()) * 0.95f) {
-                        val r = right ?: FloatArray(text.length).also { right = it }
-                        if (r[i - 1] == 0f) r[i - 1] = roomA
-                    } else if (roomB > 0f && bOpen && widths[i] >= paint.measureText(b.toString()) * 0.95f) {
-                        val l = left ?: FloatArray(text.length).also { left = it }
-                        if (l[i] == 0f) l[i] = roomB
-                    }
-                }
-            } else {
-                // Line-start opening punctuation push-in (CLREQ 6.3.2.1): trim leading half-cell blank.
-                if (squeezeLineStart && text.isNotEmpty() && text[0] in SQUEEZE_OPEN) {
-                    val room0 = room(paint, text[0], true)
-                    if (room0 > 0f && widths[0] >= paint.measureText(text[0].toString()) * 0.95f) {
-                        val l = left ?: FloatArray(text.length).also { left = it }
-                        l[0] = room0
-                    }
-                }
-                // Line-end closing punctuation trim (CLREQ 6.3.2.1) on wrapped non-final lines.
-                val lastIdx = text.lastIndex
-                if (squeezeLineEnd && lastIdx >= 0 && text[lastIdx] in SQUEEZE_CLOSE) {
-                    val roomLast = room(paint, text[lastIdx], false)
-                    if (roomLast > 0f && widths[lastIdx] >= paint.measureText(text[lastIdx].toString()) * 0.95f) {
-                        val r = right ?: FloatArray(text.length).also { right = it }
-                        if (r[lastIdx] == 0f) r[lastIdx] = roomLast
-                    }
-                }
-                for (i in 1 until text.length) {
-                    val a = text[i - 1]
-                    val b = text[i]
-                    val aClose = a in SQUEEZE_CLOSE
-                    val aOpen = !aClose && a in SQUEEZE_OPEN
-                    val bClose = b in SQUEEZE_CLOSE
-                    val bOpen = !bClose && b in SQUEEZE_OPEN
-                    if (!(aClose || aOpen) || !(bClose || bOpen)) continue
-                    val roomA = room(paint, a, aOpen)
-                    val roomB = room(paint, b, bOpen)
-                    if (roomA <= 0f || roomB <= 0f) continue
-                    // Android 15+ already compresses such pairs when shaping (seen on the Pixel, Android 17:
-                    // 。」 measure half a cell each): leave those as the system draws them.
-                    if (widths[i - 1] < paint.measureText(a.toString()) * 0.95f || widths[i] < paint.measureText(b.toString()) * 0.95f) continue
-                    val l = left ?: FloatArray(text.length).also { left = it }
-                    val r = right ?: FloatArray(text.length).also { right = it }
-                    if (aClose && r[i - 1] == 0f) {
-                        r[i - 1] = roomA
-                    } else if (bOpen && l[i] == 0f) {
-                        l[i] = roomB
-                    }
-                }
-            }
-        }
-        if (latinGap) {
-            val gap = paint.textSize * 0.25f
-            for (i in 1 until text.length) {
-                val a = text[i - 1]
-                val b = text[i]
-                if ((isCjkIdeographOrHangul(a) && isAsciiLatinOrDigit(b)) ||
-                    (isAsciiLatinOrDigit(a) && isCjkIdeographOrHangul(b))
-                ) {
-                    val g = extraGap ?: FloatArray(text.length).also { extraGap = it }
-                    g[i - 1] += gap
-                }
-            }
-        }
-        if (left == null && right == null && extraGap == null) return null
-        val l = left ?: FloatArray(text.length)
-        val r = right ?: FloatArray(text.length)
-        val g = extraGap ?: FloatArray(text.length)
-        val starts = ArrayList<Int>()
-        val shifts = ArrayList<Float>()
-        starts += 0; shifts += 0f
-        for (i in text.indices) {
-            widths[i] = (widths[i] - l[i] - r[i] + g[i]).coerceAtLeast(0f)
-            if (i > 0 && (l[i] > 0f || r[i - 1] > 0f || g[i - 1] > 0f)) {
-                if (starts.last() == i) shifts[shifts.lastIndex] = l[i] else { starts += i; shifts += l[i] }
-            }
-        }
-        if (l[0] > 0f) shifts[0] = l[0]
-        return starts.toIntArray() to shifts.toFloatArray()
-    }
-
-    private fun isCjkIdeographOrHangul(c: Char): Boolean {
-        val code = c.code
-        return code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF || code in 0xAC00..0xD7A3
-    }
-
-    private fun isAsciiLatinOrDigit(c: Char): Boolean =
-        c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9'
 }
 
 internal data class NativeDecoration(
@@ -705,7 +535,7 @@ internal object NativeReaderLayoutEngine {
                 columnGap = 0f,
                 marginLeft = marginH,
                 marginTop = marginV,
-                vertical = false,
+                vertical = layout.vertical,
                 continuous = layout.continuousScroll && !layout.vertical,
                 contentHeight = dest.bottom.coerceAtLeast(availH * 0.5f),
             )
@@ -1090,6 +920,8 @@ internal object NativeReaderLayoutEngine {
                 koBreaks = layout.koBreaks,
                 piecePaints = piecePaints,
                 styleBoundaries = styleBoundaries,
+                keep = readings.map { (rs, re, _) -> rs until re },
+                japanese = language == BookLanguage.Japanese,
             )
 
             // Build PendingLines so heading break-after:avoid & page-bottom orphan avoidance can inspect height.
@@ -1138,6 +970,7 @@ internal object NativeReaderLayoutEngine {
                         emphasis = piece.look.emphasis,
                         emphasisColorArgb = piece.look.emphasisColor,
                         emphasisUnder = piece.look.emphasisUnder,
+                        emphasisLeft = piece.look.emphasisLeft,
                         valign = piece.look.valign,
                         family = piece.look.family,
                         combine = piece.look.combine,
@@ -1272,6 +1105,7 @@ internal object NativeReaderLayoutEngine {
                         emphasis = look.emphasis,
                         emphasisColorArgb = look.emphasisColor,
                         emphasisUnder = look.emphasisUnder,
+                        emphasisLeft = look.emphasisLeft,
                         valign = look.valign,
                         family = look.family,
                     ),
@@ -1552,6 +1386,9 @@ internal object NativeReaderLayoutEngine {
                 latinGap = layout.latinGap,
                 justify = align == TextAlign.START && !isHeading,
                 combineRanges = combineRanges,
+                koBreaks = layout.koBreaks,
+                keep = readings.map { (rs, re, _) -> rs until re },
+                japanese = language == BookLanguage.Japanese,
             )
 
             for (colIdx in composedCols.indices) {
@@ -1592,6 +1429,7 @@ internal object NativeReaderLayoutEngine {
                         emphasis = piece.look.emphasis,
                         emphasisColorArgb = piece.look.emphasisColor,
                         emphasisUnder = piece.look.emphasisUnder,
+                        emphasisLeft = piece.look.emphasisLeft,
                         valign = piece.look.valign,
                         family = piece.look.family,
                         combine = piece.look.combine,
@@ -1628,9 +1466,12 @@ internal object NativeReaderLayoutEngine {
                         emphasis = look.emphasis,
                         emphasisColorArgb = look.emphasisColor,
                         emphasisUnder = look.emphasisUnder,
+                        emphasisLeft = look.emphasisLeft,
                         valign = look.valign,
                         family = look.family,
                         verticalCenterOffsets = cc.centerOffsets,
+                        verticalSideways = cc.sideways,
+                        verticalAcross = cc.across,
                     ),
                 )
                 maxOffsetSeen = maxOf(maxOffsetSeen, start + cursor)

@@ -119,31 +119,19 @@ pub fn join_derivational_noun_suffixes(tokens: Vec<Morpheme>) -> Vec<Morpheme> {
 }
 
 pub use hanstat_reading_core::chars::is_hangul_syllable as is_syllable;
+use hanstat_reading_core::vocab::{self, Curriculum};
 
 pub const LEVELS: [u8; 6] = [1, 2, 3, 4, 5, 6];
 
+/// The bundled NIKL graded list as (level, lemma), shared with Android
+/// (`hanstat_reading_core::vocab`).
 pub fn curriculum_words() -> impl Iterator<Item = (u8, &'static str)> {
-    include_str!("../../../data/Korean-curriculum-words.tsv")
-        .lines()
-        .filter_map(|line| {
-            let (level, rest) = line.split_once('\t')?;
-            Some((level.parse().ok()?, rest.split('\t').next()?))
-        })
+    vocab::entries(Curriculum::Korean).iter().copied()
 }
 
+/// The lowest level `lemma` is listed at.
 pub fn curriculum_level(lemma: &str) -> Option<u8> {
-    use std::{collections::HashMap, sync::LazyLock};
-    static LEVEL: LazyLock<HashMap<&'static str, u8>> = LazyLock::new(|| {
-        let mut levels = HashMap::new();
-        for (level, word) in curriculum_words() {
-            levels
-                .entry(word)
-                .and_modify(|previous: &mut u8| *previous = (*previous).min(level))
-                .or_insert(level);
-        }
-        levels
-    });
-    LEVEL.get(lemma).copied()
+    vocab::word_level(Curriculum::Korean, lemma)
 }
 
 /// A Kiwi grammar form as a learner reads it: lone final consonants (ᆫ,

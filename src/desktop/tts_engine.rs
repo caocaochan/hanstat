@@ -32,7 +32,7 @@ const AZURE_SLOT: Slot = Slot {
     label: "hanstat: Azure Speech key",
 };
 
-const FORMAT: &str = "audio-24khz-48kbitrate-mono-mp3";
+const FORMAT: &str = hanstat_reading_core::audio::AZURE_FORMAT;
 
 /// Built-in Qwen3-TTS CustomVoice speakers `(id, name, native_lang, description)`.
 pub const LOCAL_SPEAKERS: &[(&str, &str, &str, &str)] = &[
@@ -105,16 +105,31 @@ pub enum VoiceLangSlot {
     Simplified,
     Traditional,
     Korean,
+    Japanese,
 }
 
 impl VoiceLangSlot {
-    pub const ALL: [Self; 3] = [Self::Simplified, Self::Traditional, Self::Korean];
+    pub const ALL: [Self; 4] = [
+        Self::Simplified,
+        Self::Traditional,
+        Self::Korean,
+        Self::Japanese,
+    ];
+
+    pub fn lang(self) -> Lang {
+        match self {
+            Self::Simplified | Self::Traditional => Lang::Zh,
+            Self::Korean => Lang::Ko,
+            Self::Japanese => Lang::Ja,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Simplified => "Simplified Chinese",
             Self::Traditional => "Traditional Chinese",
             Self::Korean => "Korean",
+            Self::Japanese => "Japanese",
         }
     }
 
@@ -123,6 +138,7 @@ impl VoiceLangSlot {
             Self::Simplified => "simplified",
             Self::Traditional => "traditional",
             Self::Korean => "korean",
+            Self::Japanese => "japanese",
         }
     }
 
@@ -132,6 +148,7 @@ impl VoiceLangSlot {
             Self::Simplified => "zh-CN-XiaoxiaoNeural",
             Self::Traditional => "zh-TW-HsiaoChenNeural",
             Self::Korean => "ko-KR-SunHiNeural",
+            Self::Japanese => "ja-JP-NanamiNeural",
         }
     }
 
@@ -157,21 +174,20 @@ impl VoiceLangSlot {
                 ("ko-KR-HyunsuMultilingualNeural", "Hyunsu (Male)"),
                 ("ko-KR-YuJinNeural", "YuJin (Female)"),
             ],
+            Self::Japanese => &[
+                ("ja-JP-NanamiNeural", "Nanami (Warm Female)"),
+                ("ja-JP-KeitaNeural", "Keita (Natural Male)"),
+                ("ja-JP-AoiNeural", "Aoi (Clear Female)"),
+                ("ja-JP-DaichiNeural", "Daichi (Calm Male)"),
+                ("ja-JP-MayuNeural", "Mayu (Gentle Female)"),
+                ("ja-JP-NaokiNeural", "Naoki (Storyteller Male)"),
+            ],
         }
     }
 }
 
 /// Curated common Azure Speech regions for quick selection.
-pub const AZURE_REGIONS: &[&str] = &[
-    "eastus",
-    "westus2",
-    "eastasia",
-    "southeastasia",
-    "japaneast",
-    "koreacentral",
-    "westeurope",
-    "uksouth",
-];
+pub const AZURE_REGIONS: &[&str] = hanstat_reading_core::audio::AZURE_REGIONS;
 
 #[derive(Clone, Debug)]
 pub struct TtsConfig {
@@ -181,6 +197,7 @@ pub struct TtsConfig {
     pub voice_zh: String,
     pub voice_trad: String,
     pub voice_ko: String,
+    pub voice_ja: String,
     pub azure_rate: i32,
     pub prefer_duchinese_audio: bool,
     pub local_speaker: String,
@@ -209,6 +226,7 @@ impl Default for TtsConfig {
             voice_zh: "zh-CN-XiaoxiaoNeural".to_owned(),
             voice_trad: "zh-TW-HsiaoChenNeural".to_owned(),
             voice_ko: "ko-KR-SunHiNeural".to_owned(),
+            voice_ja: "ja-JP-NanamiNeural".to_owned(),
             azure_rate: 0,
             prefer_duchinese_audio: true,
             local_speaker: "vivian".to_owned(),
@@ -290,6 +308,16 @@ impl TtsConfig {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("ko-KR-SunHiNeural")
             .to_owned();
+        let voice_ja = val
+            .as_ref()
+            .and_then(|v| {
+                v.get("japanese")
+                    .and_then(|s| s.get("voice"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("ja-JP-NanamiNeural")
+            .to_owned();
         let playback_speed = slot_val
             .and_then(|s| s.get("playback"))
             .or_else(|| val.as_ref().and_then(|v| v.get("playback")))
@@ -332,10 +360,10 @@ impl TtsConfig {
             .and_then(|l| l.get("speaker"))
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or(if slot == VoiceLangSlot::Korean {
-                "sohee"
-            } else {
-                "vivian"
+            .unwrap_or(match slot {
+                VoiceLangSlot::Korean => "sohee",
+                VoiceLangSlot::Japanese => "ono_anna",
+                VoiceLangSlot::Simplified | VoiceLangSlot::Traditional => "vivian",
             })
             .to_owned();
         let local_designed = local_obj
@@ -392,6 +420,7 @@ impl TtsConfig {
             voice_zh,
             voice_trad,
             voice_ko,
+            voice_ja,
             azure_rate,
             prefer_duchinese_audio,
             local_speaker,
@@ -417,6 +446,7 @@ impl TtsConfig {
             VoiceLangSlot::Simplified => &self.voice_zh,
             VoiceLangSlot::Traditional => &self.voice_trad,
             VoiceLangSlot::Korean => &self.voice_ko,
+            VoiceLangSlot::Japanese => &self.voice_ja,
         }
     }
 
@@ -425,6 +455,7 @@ impl TtsConfig {
             VoiceLangSlot::Simplified => self.voice_zh = voice,
             VoiceLangSlot::Traditional => self.voice_trad = voice,
             VoiceLangSlot::Korean => self.voice_ko = voice,
+            VoiceLangSlot::Japanese => self.voice_ja = voice,
         }
     }
 
@@ -530,7 +561,7 @@ impl TtsConfig {
         }
     }
 
-    fn local_settings(&self, korean: bool) -> hanstat::tts_core::local::LocalSettings {
+    fn local_settings(&self, lang: Lang) -> hanstat::tts_core::local::LocalSettings {
         hanstat::tts_core::local::LocalSettings {
             speaker: self.local_speaker.clone(),
             designed: self.local_designed.clone(),
@@ -542,7 +573,8 @@ impl TtsConfig {
             chunk_chars: self.local_chunk_chars,
             parallel: self.local_parallel,
             seed: self.local_seed,
-            korean,
+            korean: lang.is_ko(),
+            japanese: lang.is_ja(),
             ..Default::default()
         }
     }
@@ -680,71 +712,7 @@ impl BatchGenProgress {
     }
 }
 
-/// Split a paragraph into `(byte_range, text)` sentence spans at CJK/Latin sentence boundaries,
-/// keeping trailing closing quotes/brackets attached to the sentence.
-pub fn split_sentences(para: &str) -> Vec<(std::ops::Range<usize>, String)> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let chars: Vec<(usize, char)> = para.char_indices().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let (idx, ch) = chars[i];
-        if matches!(ch, '。' | '！' | '？' | '!' | '?' | '…' | '\n') {
-            let mut end = idx + ch.len_utf8();
-            // Keep consecutive sentence-ending punctuation and closing quotes attached.
-            while i + 1 < chars.len()
-                && matches!(
-                    chars[i + 1].1,
-                    '。' | '！'
-                        | '？'
-                        | '!'
-                        | '?'
-                        | '…'
-                        | '”'
-                        | '’'
-                        | '」'
-                        | '』'
-                        | '》'
-                        | '）'
-                        | '"'
-                        | ')'
-                )
-            {
-                i += 1;
-                end = chars[i].0 + chars[i].1.len_utf8();
-            }
-            let seg = para[start..end].trim();
-            if !seg.is_empty() {
-                out.push((start..end, seg.to_owned()));
-            }
-            start = end;
-        }
-        i += 1;
-    }
-    if start < para.len() {
-        let seg = para[start..].trim();
-        if !seg.is_empty() {
-            out.push((start..para.len(), seg.to_owned()));
-        }
-    }
-    if out.is_empty() && !para.trim().is_empty() {
-        out.push((0..para.len(), para.trim().to_owned()));
-    }
-    out
-}
-
-/// Split a paragraph into spoken sentences in the book's target language
-/// (the characters `lang` counts), skipping English translations, notes,
-/// and pure-punctuation fragments.
-pub fn split_spoken_sentences(para: &str, lang: Lang) -> Vec<(std::ops::Range<usize>, String)> {
-    split_sentences(para)
-        .into_iter()
-        .filter(|(_, s)| {
-            s.chars()
-                .any(|c| hanstat_reading_core::tree::counted(lang, c))
-        })
-        .collect()
-}
+pub use hanstat_reading_core::tts_split::{split_sentences, split_spoken_sentences};
 
 /// Book metadata needed to locate native human narration (DuChinese `.mp3`+`.crd`,
 /// Slow Chinese / EPUB 3 Media Overlays SMIL, or `.hbook` `native/` clips).
@@ -971,7 +939,7 @@ impl TtsController {
         chapter_idx: usize,
         paragraphs: Vec<String>,
         scope: PlaybackScope,
-        korean: bool,
+        lang: Lang,
         traditional: bool,
         native: Option<NativeAudioCtx>,
     ) {
@@ -981,12 +949,11 @@ impl TtsController {
             PlaybackScope::From(p) | PlaybackScope::Only(p) => p,
         };
 
-        let slot = if korean {
-            VoiceLangSlot::Korean
-        } else if traditional {
-            VoiceLangSlot::Traditional
-        } else {
-            VoiceLangSlot::Simplified
+        let slot = match lang {
+            Lang::Ko => VoiceLangSlot::Korean,
+            Lang::Ja => VoiceLangSlot::Japanese,
+            Lang::Zh if traditional => VoiceLangSlot::Traditional,
+            Lang::Zh => VoiceLangSlot::Simplified,
         };
         let cfg = TtsConfig::load_for_slot(slot);
         let prefer_native = cfg.prefer_duchinese_audio;
@@ -1068,7 +1035,7 @@ impl TtsController {
             if !use_native && matches!(scope, PlaybackScope::Only(p) if p != p_idx) {
                 continue;
             }
-            for (range, sent) in split_spoken_sentences(text, Lang::from_korean(korean)) {
+            for (range, sent) in split_spoken_sentences(text, lang) {
                 flat_sents.push((p_idx, range, sent));
             }
         }
@@ -1106,7 +1073,7 @@ impl TtsController {
                                 &track,
                                 start_ci,
                                 &paragraphs,
-                                korean,
+                                lang,
                                 &stop_flag,
                                 &paused,
                                 &skip_req,
@@ -1143,7 +1110,7 @@ impl TtsController {
                 let book_cache = book_audio_cache_dir(&book_id);
                 let _ = std::fs::create_dir_all(&book_cache);
 
-                let local_s = (source == TtsSource::Local).then(|| cfg.local_settings(korean));
+                let local_s = (source == TtsSource::Local).then(|| cfg.local_settings(lang));
                 let key_prefix = local_s.as_ref().map(|s| s.key_text()).unwrap_or_default();
                 let azure_agent: ureq::Agent = ureq::Agent::config_builder()
                     .timeout_global(Some(Duration::from_secs(25)))
@@ -1248,10 +1215,7 @@ impl TtsController {
 
                     let delta = skip_req.swap(0, Ordering::SeqCst);
                     if delta == 0 && !stop_flag.load(Ordering::Relaxed) {
-                        let chars = crate::reader_state::count_counted_chars(
-                            trimmed,
-                            Lang::from_korean(korean),
-                        );
+                        let chars = crate::reader_state::count_counted_chars(trimmed, lang);
                         if chars > 0
                             && played_dur > 0.05
                             && let Ok(mut g) = completed_sentences.lock()
@@ -1279,7 +1243,7 @@ impl TtsController {
 
 pub fn fetch_azure_voices_blocking(
     region: &str,
-    korean: bool,
+    lang: Lang,
 ) -> Result<Vec<(String, String)>, String> {
     let key = AZURE_SLOT
         .load()?
@@ -1287,10 +1251,9 @@ pub fn fetch_azure_voices_blocking(
     let all = hanstat::tts_core::azure::Azure::new(region, &key)
         .voices()
         .map_err(|e| e.to_string())?;
-    let filtered = hanstat::tts_core::azure::available_voices(all, korean);
+    let filtered = hanstat::tts_core::azure::available_voices_for(all, lang);
     Ok(filtered
         .into_iter()
-        .filter(|v| v.is_korean() == korean)
         .map(|v| {
             let lbl = v.label();
             (v.short_name, lbl)
@@ -1303,6 +1266,8 @@ pub const VOICE_PREVIEW_SIMPLIFIED: &str = "夏夜的风轻轻吹过窗台，远
 pub const VOICE_PREVIEW_TRADITIONAL: &str = "夏夜的風輕輕吹過窗台，遠處的燈火如同散落的星辰。";
 pub const VOICE_PREVIEW_KOREAN: &str =
     "여름밤 바람이 창가를 스치고, 멀리 불빛이 별처럼 반짝입니다.";
+pub const VOICE_PREVIEW_JAPANESE: &str =
+    "夏の夜の風が窓辺をそっと吹き抜け、遠くの灯りが星のように瞬いている。";
 
 #[derive(Clone, Debug)]
 pub enum VoicePreviewTarget {
@@ -1326,11 +1291,14 @@ pub fn voice_preview_sentence(slot: VoiceLangSlot) -> &'static str {
         VoiceLangSlot::Simplified => VOICE_PREVIEW_SIMPLIFIED,
         VoiceLangSlot::Traditional => VOICE_PREVIEW_TRADITIONAL,
         VoiceLangSlot::Korean => VOICE_PREVIEW_KOREAN,
+        VoiceLangSlot::Japanese => VOICE_PREVIEW_JAPANESE,
     }
 }
 
 pub fn voice_preview_sentence_for_azure(voice: &str, slot: VoiceLangSlot) -> &'static str {
-    if voice.starts_with("ko-") {
+    if voice.starts_with("ja-") {
+        VOICE_PREVIEW_JAPANESE
+    } else if voice.starts_with("ko-") {
         VOICE_PREVIEW_KOREAN
     } else if voice.starts_with("zh-TW") || voice.starts_with("zh-HK") {
         VOICE_PREVIEW_TRADITIONAL
@@ -1349,7 +1317,7 @@ pub fn voice_preview_request_for_config(cfg: &TtsConfig) -> VoicePreviewRequest 
     match cfg.source {
         TtsSource::Local => {
             let slot = cfg.active_slot;
-            let ls = cfg.local_settings(slot == VoiceLangSlot::Korean);
+            let ls = cfg.local_settings(slot.lang());
             let id = match &ls.designed {
                 Some(did) => format!("local:designed:{did}"),
                 None => format!("local:speaker:{}", ls.speaker),
@@ -1695,16 +1663,14 @@ pub fn book_audio_cache_dir(book_id: &str) -> PathBuf {
     }
 }
 
-/// Canonical Azure clip key matching `crates/android-reader/src/audio.rs::Speech::key`.
+/// Canonical Azure clip key matching `hanstat_reading_core::audio::Speech::key`.
 fn azure_clip_hash(voice: &str, rate_pct: i32, text: &str) -> u64 {
-    let s = format!("{voice}\u{1}{rate_pct}\u{1}{FORMAT}\u{1}{text}");
-    hanstat_reading_core::xxh64::xxh64(s.as_bytes(), 0)
+    hanstat_reading_core::audio::azure_clip_hash(voice, rate_pct, text)
 }
 
-/// Canonical Local Qwen3-TTS clip key matching `crates/android-reader/src/audio.rs::Speech::key`.
+/// Canonical Local Qwen3-TTS clip key matching `hanstat_reading_core::audio::Speech::key`.
 fn local_clip_hash(key_prefix: &str, text: &str) -> u64 {
-    let s = format!("{key_prefix}\u{1}{text}");
-    hanstat_reading_core::xxh64::xxh64(s.as_bytes(), 0)
+    hanstat_reading_core::audio::local_clip_hash(key_prefix, text)
 }
 
 fn local_clip_path(dir: &std::path::Path, key_prefix: &str, text: &str) -> PathBuf {
@@ -1717,75 +1683,21 @@ fn legacy_local_clip_path(dir: &std::path::Path, key_prefix: &str, text: &str) -
 }
 
 fn legacy_local_clip_hash(key_prefix: &str, text: &str) -> u64 {
-    hanstat_reading_core::xxh64::xxh64(format!("{key_prefix}|{text}").as_bytes(), 0)
+    hanstat_reading_core::audio::legacy_local_clip_hash(key_prefix, text)
 }
 
 fn legacy_azure_clip_hash(voice: &str, rate_pct: i32, text: &str) -> u64 {
-    let input = if rate_pct == 0 {
-        format!("{voice}|{text}")
-    } else {
-        format!("{voice}|{rate_pct}|{text}")
-    };
-    hanstat_reading_core::xxh64::xxh64(input.as_bytes(), 0)
+    hanstat_reading_core::audio::legacy_azure_clip_hash(voice, rate_pct, text)
 }
 
 fn save_azure_speech_profile(dir: &std::path::Path, voice: &str, rate_pct: i32) {
-    let profile_id = format!("{:016x}", azure_clip_hash(voice, rate_pct, ""));
-    let speech = serde_json::json!({
-        "voice": voice,
-        "rate": rate_pct,
-        "local": null,
-    });
-    let Ok(bytes) = serde_json::to_vec(&speech) else {
-        return;
-    };
-    let profiles_dir = dir.join("profiles");
-    let _ = std::fs::create_dir_all(&profiles_dir);
-    let pfile = profiles_dir.join(format!("{profile_id}.json"));
-    if !pfile.is_file() {
-        let _ = std::fs::write(&pfile, &bytes);
-    }
-    let pref = dir.join("imported-voice.json");
-    if !pref.is_file() {
-        let _ = std::fs::write(&pref, &bytes);
-    }
+    let speech = hanstat_reading_core::audio::Speech::azure(voice, rate_pct);
+    let _ = hanstat_reading_core::audio::save_speech_profile(dir, &speech, true, false);
 }
 
 fn save_local_speech_profile(dir: &std::path::Path, ls: &hanstat::tts_core::local::LocalSettings) {
-    let profile_id = format!("{:016x}", local_clip_hash(&ls.key_text(), ""));
-    let speech = serde_json::json!({
-        "voice": "",
-        "rate": 0,
-        "local": {
-            "korean": ls.korean,
-            "speaker": ls.speaker,
-            "designed": ls.designed,
-            "instruct": ls.instruct,
-            "temperature": ls.temperature,
-            "top_k": ls.top_k,
-            "top_p": ls.top_p,
-            "repetition_penalty": ls.repetition_penalty,
-            "sub_temperature": ls.sub_temperature,
-            "sub_top_k": ls.sub_top_k,
-            "sub_top_p": ls.sub_top_p,
-            "seed": ls.seed,
-            "chunk_chars": ls.chunk_chars,
-            "parallel": ls.parallel,
-        },
-    });
-    let Ok(bytes) = serde_json::to_vec(&speech) else {
-        return;
-    };
-    let profiles_dir = dir.join("profiles");
-    let _ = std::fs::create_dir_all(&profiles_dir);
-    let pfile = profiles_dir.join(format!("{profile_id}.json"));
-    if !pfile.is_file() {
-        let _ = std::fs::write(&pfile, &bytes);
-    }
-    let pref = dir.join("imported-voice.json");
-    if !pref.is_file() {
-        let _ = std::fs::write(&pref, &bytes);
-    }
+    let speech = hanstat_reading_core::audio::Speech::local(ls.clone());
+    let _ = hanstat_reading_core::audio::save_speech_profile(dir, &speech, true, false);
 }
 
 /// Collect ALL syncable audio files for a book (`rel_path -> disk PathBuf`), covering:
@@ -1799,39 +1711,13 @@ pub fn collect_book_audio_files(
     book_path: &std::path::Path,
 ) -> std::collections::BTreeMap<String, PathBuf> {
     use hanstat::duchinese_core::store as du_store;
-    use hanstat_reading_core::lan::is_valid_audio_rel_path;
 
-    let mut out = std::collections::BTreeMap::new();
     if !hanstat_reading_core::lan::is_book_id(book_id) {
-        return out;
+        return std::collections::BTreeMap::new();
     }
 
     let book_dir = book_audio_cache_dir(book_id);
-    if let Ok(rd) = std::fs::read_dir(&book_dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_file() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if is_valid_audio_rel_path(&name) && p.metadata().is_ok_and(|m| m.len() > 0) {
-                    out.insert(name, p);
-                }
-            }
-        }
-    }
-    for sub in ["native", "profiles"] {
-        let sub_dir = book_dir.join(sub);
-        if let Ok(rd) = std::fs::read_dir(&sub_dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_file() {
-                    let rel = format!("{sub}/{}", e.file_name().to_string_lossy());
-                    if is_valid_audio_rel_path(&rel) && p.metadata().is_ok_and(|m| m.len() > 0) {
-                        out.insert(rel, p);
-                    }
-                }
-            }
-        }
-    }
+    let mut out = hanstat_reading_core::audio::collect_book_audio_dir_files(&book_dir);
 
     // Also resolve DuChinese native chapter audio stored in `cache/duchinese/{audio,crd}/`.
     let du_root = du_store::cache_root();
@@ -1884,128 +1770,75 @@ pub fn collect_book_audio_files(
     out
 }
 
-/// Atomically write a synced audio asset into `cache/tts/{book_id}/{rel_path}`.
-pub fn write_synced_audio_file(
-    book_id: &str,
-    rel_path: &str,
-    bytes: &[u8],
-) -> Result<bool, String> {
-    if !hanstat_reading_core::lan::is_book_id(book_id)
-        || !hanstat_reading_core::lan::is_valid_audio_rel_path(rel_path)
-    {
-        return Err("Invalid book ID or audio file path.".to_owned());
-    }
-    if bytes.is_empty() {
-        return Ok(false);
-    }
-    let target = book_audio_cache_dir(book_id).join(rel_path);
-    if target.is_file()
-        && target
-            .metadata()
-            .is_ok_and(|m| m.len() == bytes.len() as u64)
-    {
-        return Ok(false);
-    }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Audio dir create failed: {e}"))?;
-    }
-    let tmp = target.with_extension("sync.tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Audio write failed: {e}"))?;
-    if std::fs::rename(&tmp, &target).is_err() {
-        std::fs::copy(&tmp, &target).map_err(|e| format!("Audio install failed: {e}"))?;
-        let _ = std::fs::remove_file(&tmp);
-    }
-    Ok(true)
-}
-
 /// Export a book's cached TTS / native audio clips (plus optional book file)
-/// as a canonical `.hbook` (`hanstat-book-audio` v1) archive compatible with Android & desktop.
+/// as a canonical streaming `.hbook` (`hanstat-book-audio` v1) archive compatible
+/// with Android & desktop.
 pub fn export_hbook_package(
     book_path: &std::path::Path,
     book_id: &str,
     include_book: bool,
     dest: &std::path::Path,
 ) -> Result<usize, String> {
-    use std::io::Write;
-    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-
-    let all_files = collect_book_audio_files(book_id, book_path);
-    let mut entries: std::collections::BTreeMap<String, PathBuf> =
-        std::collections::BTreeMap::new();
-    let mut profiles: Vec<Value> = Vec::new();
-    let mut preferred_val: Option<Value> = None;
-
-    for (rel, path) in all_files {
-        if rel == "imported-voice.json" {
-            if let Ok(raw) = std::fs::read(&path)
-                && let Ok(v) = serde_json::from_slice::<Value>(&raw)
-            {
-                preferred_val = Some(v);
-            }
-        } else if rel.starts_with("profiles/") {
-            if let Ok(raw) = std::fs::read(&path)
-                && let Ok(v) = serde_json::from_slice::<Value>(&raw)
-            {
-                profiles.push(v);
-            }
-        } else {
-            entries.insert(rel, path);
-        }
-    }
-    if let Some(ref pref) = preferred_val
-        && !profiles.contains(pref)
-    {
-        profiles.push(pref.clone());
-    }
-
-    let audio_count = entries.keys().filter(|k| !k.ends_with(".json")).count();
-    if audio_count == 0 {
-        return Err(
-            "No cached audio clips for this book yet. Play Read Aloud in the Reader first."
-                .to_owned(),
-        );
-    }
-
+    let extra_files = collect_book_audio_files(book_id, book_path);
     let filename = book_path
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("book.epub")
-        .to_owned();
-    let manifest = serde_json::json!({
-        "format": "hanstat-book-audio",
-        "version": 1,
-        "book_id": book_id,
-        "filename": filename,
-        "includes_book": include_book,
-        "profiles": profiles,
-        "preferred": null
-    });
+        .unwrap_or("book.epub");
+    let audio_dir = book_audio_cache_dir(book_id);
+    hanstat_reading_core::audio::export_hbook(
+        book_id,
+        filename,
+        book_path,
+        &audio_dir,
+        &extra_files,
+        dest,
+        include_book,
+    )
+    .map(|n| n as usize)
+}
 
-    let file = std::fs::File::create(dest).map_err(|e| format!("Cannot create .hbook: {e}"))?;
-    let mut zip = ZipWriter::new(std::io::BufWriter::new(file));
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    zip.start_file("manifest.json", opts)
-        .map_err(|e| format!("ZIP manifest failed: {e}"))?;
-    let mbytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-    zip.write_all(&mbytes).map_err(|e| e.to_string())?;
-
-    if include_book && book_path.is_file() {
-        zip.start_file("book", opts)
-            .map_err(|e| format!("ZIP book failed: {e}"))?;
-        let b = std::fs::read(book_path).map_err(|e| format!("Cannot read book file: {e}"))?;
-        zip.write_all(&b).map_err(|e| e.to_string())?;
+/// Export cached MP3 TTS or native chapter narration (EPUB 3 SMIL, DuChinese,
+/// or imported `.hbook`) as a chaptered MP3 audiobook (with ID3v2.3 `CHAP`/`CTOC`
+/// + cover art) alongside synchronized `.srt` and `.vtt` subtitle tracks.
+pub fn export_book_audiobook_mp3(
+    book_path: &std::path::Path,
+    book_id: &str,
+    title: &str,
+    traditional: bool,
+    preferred_profile_id: Option<&str>,
+    dest_mp3: &std::path::Path,
+) -> Result<hanstat_reading_core::audio::AudiobookExportResult, String> {
+    let epub = hanstat_reading_core::epub::Epub::open(
+        book_path,
+        hanstat_reading_core::extract::EncodingChoice::Auto,
+        hanstat_reading_core::extract::LanguageChoice::Auto,
+    )?;
+    let audio_dir = book_audio_cache_dir(book_id);
+    let mut extra_native = std::collections::BTreeMap::new();
+    for (spine, href) in epub.spine.iter().enumerate() {
+        let native_ctx = NativeAudioCtx {
+            book_path: book_path.to_path_buf(),
+            spine_idx: spine,
+            spine_href: Some(href.clone()),
+            epub: None,
+        };
+        if let Some(pair) = find_duchinese_audio_files(book_id, spine, Some(&native_ctx)) {
+            extra_native.insert(spine, pair);
+        }
     }
-
-    for (name, path) in &entries {
-        zip.start_file(name, opts)
-            .map_err(|e| format!("ZIP entry {name} failed: {e}"))?;
-        let b = std::fs::read(path).map_err(|e| format!("Cannot read {name}: {e}"))?;
-        zip.write_all(&b).map_err(|e| e.to_string())?;
-    }
-
-    zip.finish()
-        .map_err(|e| format!("ZIP finalize failed: {e}"))?;
-    Ok(audio_count)
+    let dest_srt = dest_mp3.with_extension("srt");
+    let dest_vtt = dest_mp3.with_extension("vtt");
+    hanstat_reading_core::audio::export_audiobook_mp3(
+        &epub,
+        title,
+        traditional,
+        &audio_dir,
+        preferred_profile_id,
+        &extra_native,
+        Some(dest_mp3),
+        Some(&dest_srt),
+        Some(&dest_vtt),
+    )
 }
 
 fn synthesize_azure_mp3(
@@ -2016,41 +1849,34 @@ fn synthesize_azure_mp3(
     rate_pct: i32,
     text: &str,
 ) -> Result<Vec<u8>, String> {
+    let region = region.trim();
+    if !hanstat_reading_core::audio::valid_azure_region(region) {
+        return Err(format!(
+            "“{region}” isn't an Azure region name (such as eastus or westeurope)"
+        ));
+    }
     let url = format!("https://{region}.tts.speech.microsoft.com/cognitiveservices/v1");
-    let escaped = text
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let lang = if voice.starts_with("ko-") {
-        "ko-KR"
-    } else if voice.starts_with("zh-TW") {
-        "zh-TW"
-    } else if voice.starts_with("zh-HK") {
-        "zh-HK"
-    } else {
-        "zh-CN"
-    };
-    let inner = if rate_pct == 0 {
-        escaped
-    } else {
-        format!("<prosody rate='{rate_pct:+}%'>{escaped}</prosody>")
-    };
-    let ssml = format!(
-        "<speak version='1.0' xml:lang='{lang}'><voice name='{voice}'>{inner}</voice></speak>"
-    );
+    let ssml = hanstat_reading_core::audio::azure_ssml(text, voice, rate_pct);
 
     let mut resp = agent
         .post(&url)
-        .header("Ocp-Apim-Subscription-Key", key)
+        .header("Ocp-Apim-Subscription-Key", key.trim())
         .header("Content-Type", "application/ssml+xml")
         .header("X-Microsoft-OutputFormat", FORMAT)
         .send(ssml)
         .map_err(|e| format!("Azure TTS connection failed: {e}"))?;
     let status = resp.status().as_u16();
     if status != 200 {
-        return Err(format!(
-            "Azure TTS returned HTTP {status} (check region “{region}” & key)"
-        ));
+        let retry = resp
+            .headers()
+            .get("Retry-After")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(
+            hanstat_reading_core::audio::classify_azure_status(status, &body, retry).to_string(),
+        );
     }
     let bytes = resp
         .body_mut()
@@ -2564,7 +2390,7 @@ fn push_completed_native_cue(
     rate: u32,
     speed: f32,
     paragraphs: &[String],
-    korean: bool,
+    lang: Lang,
     completed_sentences: &Arc<Mutex<Vec<(u64, f64)>>>,
 ) {
     let clip_text = paragraphs
@@ -2581,7 +2407,7 @@ fn push_completed_native_cue(
             }
         })
         .unwrap_or("");
-    let chars = crate::reader_state::count_counted_chars(clip_text, Lang::from_korean(korean));
+    let chars = crate::reader_state::count_counted_chars(clip_text, lang);
     let samples = cue.end_sample.saturating_sub(cue.start_sample);
     let audio_secs = (samples as f64 / f64::from(rate.max(1))) / f64::from(speed.clamp(0.6, 2.0));
     if chars > 0
@@ -2600,7 +2426,7 @@ fn play_native_track_blocking(
     track: &NativeTrack,
     start_cue_idx: usize,
     paragraphs: &[String],
-    korean: bool,
+    lang: Lang,
     stop: &Arc<AtomicBool>,
     paused: &Arc<AtomicBool>,
     skip_req: &Arc<AtomicIsize>,
@@ -2747,7 +2573,7 @@ fn play_native_track_blocking(
                                 track.rate,
                                 applied_speed,
                                 paragraphs,
-                                korean,
+                                lang,
                                 completed_sentences,
                             );
                             last_reported_cue = Some(done_ci);
@@ -2772,7 +2598,7 @@ fn play_native_track_blocking(
                     track.rate,
                     applied_speed,
                     paragraphs,
-                    korean,
+                    lang,
                     completed_sentences,
                 );
             }
@@ -2886,27 +2712,13 @@ pub fn native_audio_label(
 ) -> Option<&'static str> {
     if has_smil_overlay(native) {
         let epub = native.and_then(|c| c.epub.as_deref());
-        return Some(if epub.is_some_and(|e| e.slow_chinese) {
-            "Slow Chinese audio"
-        } else if epub.is_some_and(|e| e.duru) {
-            "두루책방 audio"
-        } else if epub.is_some_and(|e| e.duchinese) {
-            "DuChinese audio"
-        } else {
-            "EPUB narration"
-        });
+        return Some(hanstat_reading_core::audio::native_source_label(epub, true));
     }
     if find_duchinese_audio_files(book_id, chapter_idx, native).is_some() {
         let epub = native.and_then(|c| c.epub.as_deref());
-        return Some(if epub.is_some_and(|e| e.slow_chinese) {
-            "Slow Chinese audio"
-        } else if epub.is_some_and(|e| e.duru) {
-            "두루책방 audio"
-        } else if epub.is_some_and(|e| e.duchinese) {
-            "DuChinese audio"
-        } else {
-            "Book audio"
-        });
+        return Some(hanstat_reading_core::audio::native_source_label(
+            epub, false,
+        ));
     }
     None
 }
@@ -2914,20 +2726,6 @@ pub fn native_audio_label(
 #[allow(dead_code)]
 fn has_native_audio(book_id: &str, chapter_idx: usize, native: Option<&NativeAudioCtx>) -> bool {
     native_audio_label(book_id, chapter_idx, native).is_some()
-}
-
-fn parse_smil_time(value: &str) -> Option<f64> {
-    let value = value.strip_prefix("npt=").unwrap_or(value).trim();
-    let seconds = if let Some(n) = value.strip_suffix("ms") {
-        n.parse::<f64>().ok()? / 1000.0
-    } else {
-        value
-            .strip_suffix('s')
-            .unwrap_or(value)
-            .split(':')
-            .try_fold(0.0, |sum, n| Some(sum * 60.0 + n.parse::<f64>().ok()?))?
-    };
-    (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
 }
 
 /// Find the quietest sample index in `[approx - 50ms, approx]` so random-access
@@ -2969,28 +2767,9 @@ fn resolve_smil_track(
     flat_sents: &[(usize, std::ops::Range<usize>, String)],
     start_para: usize,
 ) -> Option<NativeTrack> {
-    use hanstat_reading_core::epub as epub_mod;
     use std::collections::HashMap;
 
-    let smil_path = epub.overlays.get(spine_href)?;
-    let timing_xml = epub.read_text(smil_path)?;
-    let markup_xml = epub.read_text(spine_href)?;
-    let timing = roxmltree::Document::parse(&timing_xml).ok()?;
-    let markup = roxmltree::Document::parse_with_options(&markup_xml, epub_mod::xml_opts()).ok()?;
-    let base = epub_mod::dir_of(smil_path);
-
-    let mut id_text: HashMap<&str, String> = HashMap::new();
-    for node in markup.descendants() {
-        if let Some(id) = node.attribute("id") {
-            let txt: String = node
-                .descendants()
-                .filter(|n| n.is_text())
-                .filter_map(|n| n.text())
-                .collect();
-            id_text.insert(id, txt);
-        }
-    }
-
+    let pars = hanstat_reading_core::audio::parse_smil_chapter(epub, spine_href)?;
     let sent_chars: Vec<Vec<char>> = flat_sents.iter().map(|(_, _, s)| strip_ws(s)).collect();
     let mut decoded_files: HashMap<String, (Vec<f32>, u32)> = HashMap::new();
     let mut combined_pcm: Vec<f32> = Vec::new();
@@ -2999,45 +2778,8 @@ fn resolve_smil_track(
     let mut sent_cursor = 0usize;
     let mut last_para = start_para;
 
-    for par in timing
-        .descendants()
-        .filter(|n| n.has_tag_name(("http://www.w3.org/ns/SMIL", "par")))
-    {
-        let Some(text_node) = par.children().find(|n| n.tag_name().name() == "text") else {
-            continue;
-        };
-        let Some(audio_node) = par.children().find(|n| n.tag_name().name() == "audio") else {
-            continue;
-        };
-        let Some((html, elem_id)) = text_node.attribute("src").and_then(|s| s.split_once('#'))
-        else {
-            continue;
-        };
-        if epub_mod::resolve(base, html) != spine_href {
-            continue;
-        }
-        let Some(audio_src) = audio_node.attribute("src") else {
-            continue;
-        };
-        let audio_file = epub_mod::resolve(base, audio_src);
-        let Some(begin) = audio_node
-            .attribute("clipBegin")
-            .map_or(Some(0.0), parse_smil_time)
-        else {
-            continue;
-        };
-        let end_opt = match audio_node.attribute("clipEnd") {
-            Some(e) => match parse_smil_time(e) {
-                Some(t) => Some(t),
-                None => continue,
-            },
-            None => None,
-        };
-        if end_opt.is_some_and(|e| e <= begin) {
-            continue;
-        }
-
-        let (pcm, rate) = match decoded_files.entry(audio_file.clone()) {
+    for par in pars {
+        let (pcm, rate) = match decoded_files.entry(par.audio_rel) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 let Some(bytes) = epub.read(e.key()) else {
@@ -3050,8 +2792,9 @@ fn resolve_smil_track(
             }
         };
 
-        let start_s = (begin * f64::from(*rate)).round() as usize;
-        let end_s = end_opt
+        let start_s = (par.begin_secs * f64::from(*rate)).round() as usize;
+        let end_s = par
+            .end_secs
             .map_or(pcm.len(), |e| (e * f64::from(*rate)).round() as usize)
             .min(pcm.len());
         if start_s >= end_s {
@@ -3059,10 +2802,7 @@ fn resolve_smil_track(
         }
 
         // Match this SMIL `<par>`'s element text onto `flat_sents` for live highlight.
-        let spoken = id_text
-            .get(elem_id)
-            .map(|s| strip_ws(s))
-            .unwrap_or_default();
+        let spoken = strip_ws(&par.elem_text);
         let (para_idx, range) = if !spoken.is_empty() {
             let probe_len = spoken.len().min(6);
             let probe = &spoken[..probe_len];
@@ -3125,92 +2865,42 @@ fn build_duchinese_cues(
     if flat_sents.is_empty() || pcm.is_empty() || rate == 0 {
         return None;
     }
-    for try_trad in [traditional, !traditional] {
-        let Some(timing) = hanstat::duchinese_core::data::timing(crd, try_trad) else {
-            continue;
+    let refs: Vec<&str> = flat_sents.iter().map(|(_, _, s)| s.as_str()).collect();
+    let audio_dur_ms = ((pcm.len() as f64 * 1000.0) / f64::from(rate)).round() as u64;
+    let aligned = hanstat_reading_core::audio::align_duchinese_crd(
+        crd,
+        traditional,
+        &refs,
+        Some(audio_dur_ms),
+    )?;
+
+    let total_samples = pcm.len();
+    let mut starts = Vec::with_capacity(aligned.len());
+    for (i, item) in aligned.iter().enumerate() {
+        let raw_start = (item.start_secs * f64::from(rate)).round() as usize;
+        let s = if i == 0 && item.start_secs <= 0.1 {
+            0
+        } else {
+            quiet_cut_before(pcm, raw_start, rate)
         };
-        let mut crd_chars: Vec<char> = Vec::new();
-        let mut crd_times: Vec<Option<f64>> = Vec::new();
-        for (blk_text, blk_times) in &timing.blocks {
-            for (c, t) in blk_text.chars().zip(blk_times.iter().copied()) {
-                if !c.is_whitespace() {
-                    crd_chars.push(c);
-                    crd_times.push(t);
-                }
-            }
-        }
-        if crd_chars.is_empty() {
-            continue;
-        }
-
-        let mut matched: Vec<(usize, std::ops::Range<usize>, f64)> = Vec::new();
-        let mut cursor = 0usize;
-        for (p_idx, range, text) in flat_sents {
-            let want = strip_ws(text);
-            if want.is_empty() {
-                continue;
-            }
-            let find_from = |from: usize, needle: &[char]| -> Option<(usize, usize)> {
-                if needle.is_empty() || from >= crd_chars.len() {
-                    return None;
-                }
-                crd_chars[from..]
-                    .windows(needle.len())
-                    .position(|w| w == needle)
-                    .map(|rel| (from + rel, from + rel + needle.len()))
-            };
-            let hit = find_from(cursor, &want)
-                .or_else(|| {
-                    let n = want.len().min(6);
-                    find_from(cursor, &want[..n])
-                        .map(|(s, _)| (s, (s + want.len()).min(crd_chars.len())))
-                })
-                .or_else(|| {
-                    // Retry from the beginning for out-of-order transcript text.
-                    find_from(0, &want)
-                });
-            let Some((m_start, m_end)) = hit else {
-                continue;
-            };
-            if let Some(start_s) = crd_times[m_start..m_end].iter().flatten().copied().next() {
-                matched.push((*p_idx, range.clone(), start_s));
-                cursor = m_end;
-            }
-        }
-
-        if !matched.is_empty() {
-            let total_samples = pcm.len();
-            let mut starts = Vec::with_capacity(matched.len());
-            for (i, &(_, _, start_secs)) in matched.iter().enumerate() {
-                let raw_start = (start_secs * f64::from(rate)).round() as usize;
-                let s = if i == 0 && start_secs <= 0.1 {
-                    0
-                } else {
-                    quiet_cut_before(pcm, raw_start, rate)
-                };
-                let prev = starts.last().copied().unwrap_or(0);
-                starts.push(s.max(prev).min(total_samples));
-            }
-            let mut cues = Vec::with_capacity(matched.len());
-            for i in 0..matched.len() {
-                let (p_idx, ref range, _) = matched[i];
-                let start_sample = starts[i];
-                let end_sample = starts.get(i + 1).copied().unwrap_or(total_samples);
-                if start_sample < end_sample {
-                    cues.push(NativeCue {
-                        para_idx: p_idx,
-                        range: range.clone(),
-                        start_sample,
-                        end_sample,
-                    });
-                }
-            }
-            if !cues.is_empty() {
-                return Some(cues);
-            }
+        let prev = starts.last().copied().unwrap_or(0);
+        starts.push(s.max(prev).min(total_samples));
+    }
+    let mut cues = Vec::with_capacity(aligned.len());
+    for (i, item) in aligned.iter().enumerate() {
+        let (p_idx, ref range, _) = flat_sents[item.sentence_idx];
+        let start_sample = starts[i];
+        let end_sample = starts.get(i + 1).copied().unwrap_or(total_samples);
+        if start_sample < end_sample {
+            cues.push(NativeCue {
+                para_idx: p_idx,
+                range: range.clone(),
+                start_sample,
+                end_sample,
+            });
         }
     }
-    None
+    (!cues.is_empty()).then_some(cues)
 }
 
 /// Resolve DuChinese `.mp3` + `.crd` syllable timing into a continuous native track.
@@ -3283,7 +2973,7 @@ pub struct CardAudioContext {
     /// Speakable chapter paragraphs aligned by `para_idx` (English translations blanked).
     pub chapter_paragraphs: Vec<String>,
     pub traditional: bool,
-    pub korean: bool,
+    pub lang: Lang,
     pub native: Option<NativeAudioCtx>,
     pub tts_config: TtsConfig,
 }
@@ -3367,52 +3057,21 @@ fn find_native_sentence_sample_range(
     }
 
     // 2. Whitespace-stripped text match (same paragraph first, then whole chapter).
-    let want = strip_ws(sentence);
-    if want.is_empty() {
-        return None;
-    }
     let match_in = |only_para: Option<usize>| -> Option<(usize, usize)> {
-        let mut first_sub: Option<usize> = None;
-        let mut last_sub_e: usize = 0;
-        for cue in cues {
-            if let Some(p) = only_para
-                && cue.para_idx != p
-            {
-                continue;
-            }
-            if cue.range.is_empty() {
-                continue;
-            }
-            let Some(para) = paragraphs.get(cue.para_idx) else {
-                continue;
-            };
-            let Some(slice) = para.get(cue.range.clone()) else {
-                continue;
-            };
-            let cue_chars = strip_ws(slice);
-            if cue_chars.is_empty() {
-                continue;
-            }
-            if cue_chars == want
-                || (cue_chars.len() >= want.len()
-                    && cue_chars.windows(want.len()).any(|w| w == want.as_slice()))
-            {
-                return Some((cue.start_sample, cue.end_sample));
-            }
-            if want.len() > cue_chars.len()
-                && want
-                    .windows(cue_chars.len())
-                    .any(|w| w == cue_chars.as_slice())
-            {
-                if first_sub.is_none() {
-                    first_sub = Some(cue.start_sample);
-                }
-                last_sub_e = last_sub_e.max(cue.end_sample);
-            }
-        }
-        first_sub
-            .filter(|&s| last_sub_e > s)
-            .map(|s| (s, last_sub_e))
+        let spans: Vec<hanstat_reading_core::audio::TimedSentenceSpan<'_>> = cues
+            .iter()
+            .filter(|c| only_para.is_none_or(|p| c.para_idx == p) && !c.range.is_empty())
+            .filter_map(|c| {
+                let slice = paragraphs.get(c.para_idx)?.get(c.range.clone())?;
+                Some(hanstat_reading_core::audio::TimedSentenceSpan {
+                    start: c.start_sample as u64,
+                    end: c.end_sample as u64,
+                    text: slice,
+                })
+            })
+            .collect();
+        hanstat_reading_core::audio::match_sentence_in_native_clips(&spans, sentence)
+            .map(|(s, e)| (s as usize, e as usize))
     };
 
     match_in(Some(para_idx)).or_else(|| match_in(None))
@@ -3433,7 +3092,7 @@ pub fn resolve_card_native_sentence_audio(
     }
     let mut flat_sents = Vec::new();
     for (pi, p) in ctx.chapter_paragraphs.iter().enumerate() {
-        for (range, text) in split_spoken_sentences(p, Lang::from_korean(ctx.korean)) {
+        for (range, text) in split_spoken_sentences(p, ctx.lang) {
             flat_sents.push((pi, range, text));
         }
     }
@@ -3488,12 +3147,11 @@ pub fn resolve_card_tts_audio(
     if clean.is_empty() {
         return Ok(None);
     }
-    let want_slot = if ctx.korean {
-        VoiceLangSlot::Korean
-    } else if ctx.traditional {
-        VoiceLangSlot::Traditional
-    } else {
-        VoiceLangSlot::Simplified
+    let want_slot = match ctx.lang {
+        Lang::Ko => VoiceLangSlot::Korean,
+        Lang::Ja => VoiceLangSlot::Japanese,
+        Lang::Zh if ctx.traditional => VoiceLangSlot::Traditional,
+        Lang::Zh => VoiceLangSlot::Simplified,
     };
     let tts_cfg = if ctx.tts_config.active_slot == want_slot {
         ctx.tts_config.clone()
@@ -3555,7 +3213,7 @@ pub fn resolve_card_tts_audio(
             }))
         }
         TtsSource::Local => {
-            let ls = tts_cfg.local_settings(want_slot == VoiceLangSlot::Korean);
+            let ls = tts_cfg.local_settings(want_slot.lang());
             let key_prefix = ls.key_text();
             let h = local_clip_hash(&key_prefix, clean);
             let file = local_clip_path(&cache_dir, &key_prefix, clean);

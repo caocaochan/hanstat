@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "8c0af133b57da17c",
+      "enabled": true
+    },
+    {
+      "id": "4f09ba1eda9540e2",
+      "enabled": true
+    },
+    {
+      "id": "8cfc51b559dc369b",
+      "enabled": false
+    },
+    {
+      "id": "02b9cd7b693a0a27",
+      "enabled": true
+    }
+  ]
+}

@@ -426,12 +426,16 @@ internal class DropboxSyncModel(
         missing: List<Pair<String, File>>,
         nowMs: Long,
     ): Boolean {
-        if (missing.isEmpty()) return false
-        if (manual || !isActiveReaderBook) return true
-        if (missing.any { (rel, _) -> rel.startsWith("native/") }) return true
-        if (missing.size >= AutoAudioBatchMinFiles) return true
-        val newestMtime = missing.maxOfOrNull { (_, f) -> f.lastModified() } ?: 0L
-        return newestMtime <= 0L || (nowMs - newestMtime) >= AutoAudioQuietMs
+        val newestMtimeSecs = missing.maxOfOrNull { (_, f) -> f.lastModified() }
+            ?.takeIf { it > 0L }
+            ?.let { (it / 1000L).toULong() }
+        return io.github.caocaochan.hanstat.readerbridge.dropboxShouldUploadAudioBatch(
+            manual,
+            isActiveReaderBook,
+            missing.map { it.first },
+            newestMtimeSecs,
+            (nowMs / 1000L).coerceAtLeast(0L).toULong(),
+        )
     }
 
     private suspend fun runSyncExchange(
@@ -540,6 +544,31 @@ internal class DropboxSyncModel(
             }
         }
 
+        // Also surface orphan cloud book files under /books/<sha256>.<ext> not listed in any remote state.
+        for ((bookId, remotePath) in cloudBookPaths) {
+            if (bookId in discoveredBooks) continue
+            val liveAdded = maxLiveAddedAt[bookId] ?: 0L
+            if (mergedTombstones.synced.isBookDeleted(bookId, liveAdded)) continue
+            val fmt = if (remotePath.endsWith(".txt", ignoreCase = true)) ImportFormat.TXT else ImportFormat.EPUB
+            val fallbackName = "$bookId.${fmt.extension}"
+            discoveredBooks[bookId] = RemoteCloudBook(
+                id = bookId,
+                title = fallbackName,
+                filename = fallbackName,
+                format = fmt,
+                bytes = null,
+                deviceName = "Dropbox",
+                offer = LanOffer(
+                    id = bookId,
+                    title = fallbackName,
+                    filename = fallbackName,
+                    format = fmt,
+                    bytes = null,
+                    place = null,
+                ),
+            )
+        }
+
         // Clean up cloud book binaries & audio folders in Dropbox for globally deleted books.
         val cloudToDelete = cloudBookPaths.entries
             .filter { (bookId, _) ->
@@ -642,6 +671,10 @@ internal class DropboxSyncModel(
                         }
                         LanPlaceChange.Older -> Unit
                     }
+                }
+
+                if (prefs.shelf && book.options != null) {
+                    runCatching { library.applyOptions(bookId, book.options) }
                 }
 
                 if (prefs.shelf && book.shelf != null) {
@@ -879,6 +912,7 @@ internal class DropboxSyncModel(
             settings = exportedSettings,
             sessions = exportedSessions,
             tombstones = latestTombstones.synced,
+            voicesJson = ownPreviousState?.voicesJson,
         )
         DropboxSyncClient.uploadBytes(
             access,

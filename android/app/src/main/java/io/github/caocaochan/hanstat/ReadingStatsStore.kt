@@ -4,7 +4,14 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import io.github.caocaochan.hanstat.readerbridge.statsComputeStreaks
+import io.github.caocaochan.hanstat.readerbridge.statsCountChars
+import io.github.caocaochan.hanstat.readerbridge.statsMergeSessionsJson
+import io.github.caocaochan.hanstat.readerbridge.statsSplitProportional
+import io.github.caocaochan.hanstat.readerbridge.syncMergeLookupsJson
 import java.time.LocalDate
+import kotlin.math.roundToLong
+import org.json.JSONArray
 
 internal data class ReadingSessionRecord(
     val id: String,
@@ -21,6 +28,7 @@ internal data class ReadingSessionRecord(
     val listenChars: Int = 0,
     val audioSeconds: Double = 0.0,
     val audioChars: Int = 0,
+    val lang: String = if (korean) "ko" else "zh",
 )
 
 internal data class TodayReadingSummary(
@@ -134,23 +142,17 @@ internal data class LanguageReadingTotals(
     }
 }
 
-/** Counts Chinese Han characters or Korean Hangul syllables, matching desktop's `tree::counted`. */
-internal fun countReadingChars(text: String, korean: Boolean): Int {
-    var count = 0
-    var i = 0
-    while (i < text.length) {
-        val cp = text.codePointAt(i)
-        if (korean) {
-            if (cp in 0xAC00..0xD7A3 || cp in 0x1100..0x1112) count++
-        } else {
-            if (cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0xF900..0xFAFF ||
-                cp in 0x20000..0x323AF) {
-                count++
-            }
-        }
-        i += Character.charCount(cp)
+/** Counts Chinese Han, Korean Hangul, or Japanese chars via `hanstat_reading_core::stats::count_chars`. */
+internal fun countReadingChars(text: String, korean: Boolean): Int =
+    statsCountChars(text, korean).toInt()
+
+internal fun countReadingChars(text: String, language: BookLanguage): Int {
+    val code = when (language) {
+        BookLanguage.Korean -> "ko"
+        BookLanguage.Japanese -> "ja"
+        else -> "zh"
     }
-    return count
+    return io.github.caocaochan.hanstat.readerbridge.statsCountCharsLang(text, code).toInt()
 }
 
 internal const val DayReadStreakSeconds = 60
@@ -165,16 +167,22 @@ internal data class LookedUpWord(
     val lastS: Long,
 )
 
-/** The desktop's lookup key: Chinese folded to Simplified, Korean apart. */
-internal fun lookupKey(word: String, korean: Boolean): String {
-    val w = word.trim()
-    if (w.isEmpty()) return ""
-    return if (korean) "\u0000ko:$w" else io.github.caocaochan.hanstat.readerbridge.foldChineseT2s(w)
+/** The desktop's lookup key: delegates to shared `hanstat_reading_core::lan::lookup_key_lang`. */
+internal fun lookupKey(word: String, korean: Boolean): String =
+    io.github.caocaochan.hanstat.readerbridge.syncLookupKey(word, if (korean) "ko" else "zh")
+
+internal fun lookupKey(word: String, language: BookLanguage): String {
+    val code = when (language) {
+        BookLanguage.Korean -> "ko"
+        BookLanguage.Japanese -> "ja"
+        else -> "zh"
+    }
+    return io.github.caocaochan.hanstat.readerbridge.syncLookupKey(word, code)
 }
 
 /** SQLite-backed reading session tracker with stable UUID session IDs for idempotent sync. */
 internal class ReadingStatsStore(context: Context, name: String = "reading_stats.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 3) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 4) {
 
     @Volatile private var lookupCountsLoaded = false
     private val lookupCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -223,7 +231,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                 listen_secs INTEGER NOT NULL DEFAULT 0,
                 listen_chars INTEGER NOT NULL DEFAULT 0,
                 audio_secs REAL NOT NULL DEFAULT 0.0,
-                audio_chars INTEGER NOT NULL DEFAULT 0
+                audio_chars INTEGER NOT NULL DEFAULT 0,
+                lang TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
         )
@@ -235,6 +244,16 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createLookups(db)
         if (oldVersion < 3) addAudioColumns(db)
+        if (oldVersion < 4) addLangColumn(db)
+    }
+
+    private fun addLangColumn(db: SQLiteDatabase) {
+        val existing = HashSet<String>()
+        db.rawQuery("PRAGMA table_info(sessions)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) if (nameIdx >= 0) existing.add(c.getString(nameIdx))
+        }
+        if ("lang" !in existing) db.execSQL("ALTER TABLE sessions ADD COLUMN lang TEXT NOT NULL DEFAULT ''")
     }
 
     private fun addAudioColumns(db: SQLiteDatabase) {
@@ -314,30 +333,50 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
      * the larger count, the earliest first and the latest last lookup, so a repeated sync changes nothing.
      */
     fun mergeLookups(incoming: List<LanLookup>): Int {
+        if (incoming.isEmpty()) return 0
+        val existingByKey = LinkedHashMap<String, LookedUpWord>()
+        val existingWire = JSONArray()
+        for (l in incoming) {
+            val key = lookupKey(l.word, l.korean)
+            if (key.isEmpty() || l.count <= 0 || key in existingByKey) continue
+            lookupOf(key)?.let { cur ->
+                existingByKey[key] = cur
+                existingWire.put(
+                    LanLookup(
+                        word = cur.word,
+                        korean = cur.korean,
+                        count = cur.count,
+                        first = cur.firstS,
+                        last = cur.lastS,
+                        book = cur.book,
+                    ).json(),
+                )
+            }
+        }
+        val incomingWire = JSONArray(incoming.map(LanLookup::json))
+        val res = syncMergeLookupsJson(existingWire.toString(), incomingWire.toString())
+        if (!res.changed) return 0
+        val mergedArr = JSONArray(res.json)
         val db = writableDatabase
         var changed = 0
         db.beginTransaction()
         try {
-            for (l in incoming) {
-                val key = lookupKey(l.word, l.korean)
-                if (key.isEmpty() || l.count <= 0) continue
-                val cur = lookupOf(key)
-                val newer = cur == null || l.last > cur.lastS
-                val first = when {
-                    cur == null || cur.firstS == 0L -> l.first
-                    l.first == 0L -> cur.firstS
-                    else -> minOf(cur.firstS, l.first)
-                }
+            for (i in 0 until mergedArr.length()) {
+                val o = mergedArr.getJSONObject(i)
+                val word = o.optString("word")
+                val korean = o.optBoolean("korean", false)
+                val key = lookupKey(word, korean)
+                if (key.isEmpty()) continue
                 val next = LookedUpWord(
                     key = key,
-                    word = if (newer) l.word else cur!!.word,
-                    book = if (newer) l.book else cur!!.book,
-                    korean = l.korean,
-                    count = maxOf(cur?.count ?: 0, l.count),
-                    firstS = first,
-                    lastS = maxOf(cur?.lastS ?: 0L, l.last),
+                    word = word,
+                    book = o.optString("book", ""),
+                    korean = korean,
+                    count = o.optInt("count", 0),
+                    firstS = o.optLong("first", 0L),
+                    lastS = o.optLong("last", 0L),
                 )
-                if (next == cur) continue
+                if (next == existingByKey[key]) continue
                 db.insertWithOnConflict("lookups", null, ContentValues().apply {
                     put("key", key); put("word", next.word); put("book", next.book)
                     put("korean", if (next.korean) 1 else 0); put("count", next.count)
@@ -381,6 +420,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             put("listen_chars", session.listenChars.coerceAtLeast(0))
             put("audio_secs", session.audioSeconds.coerceAtLeast(0.0))
             put("audio_chars", session.audioChars.coerceAtLeast(0))
+            put("lang", session.lang.ifBlank { if (session.korean) "ko" else "zh" })
         }
         writableDatabase.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -464,103 +504,115 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         }
     }
 
-    /** Idempotently and monotonically merges synced sessions inside one SQLite transaction. */
+    /** Idempotently and monotonically merges synced sessions inside one SQLite transaction via `hanstat_reading_core::stats`. */
     fun mergeSessions(sessions: List<ReadingSessionRecord>): Int {
         if (sessions.isEmpty()) return 0
         val db = writableDatabase
+        val existingById = LinkedHashMap<String, ReadingSessionRecord>()
+        val existingWire = JSONArray()
+        val incomingWire = JSONArray()
+        fun toWire(s: ReadingSessionRecord) = LanSyncSession(
+            id = s.id,
+            bookId = s.bookId,
+            bookTitle = s.bookTitle,
+            korean = s.korean,
+            dayEpoch = s.dayEpoch,
+            startedSecs = s.startedMs.coerceAtLeast(0L),
+            endedSecs = s.endedMs.coerceAtLeast(0L),
+            readSecs = s.seconds.coerceAtLeast(0),
+            readChars = s.chars.coerceAtLeast(0).toLong(),
+            listenSecs = s.listenSeconds.coerceAtLeast(0),
+            listenChars = s.listenChars.coerceAtLeast(0).toLong(),
+            pageTurns = s.pageTurns.coerceAtLeast(0),
+            audioSecsMs = (s.audioSeconds.coerceAtLeast(0.0) * 1000.0).roundToLong(),
+            audioChars = s.audioChars.coerceAtLeast(0).toLong(),
+        ).json()
+        for (session in sessions) {
+            incomingWire.put(toWire(session))
+            if (session.id in existingById) continue
+            db.rawQuery(
+                "SELECT book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars FROM sessions WHERE id = ?",
+                arrayOf(session.id),
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    val rec = ReadingSessionRecord(
+                        id = session.id,
+                        bookId = c.getString(0),
+                        bookTitle = c.getString(1),
+                        korean = c.getInt(2) != 0,
+                        dayEpoch = c.getLong(3),
+                        startedMs = c.getLong(4),
+                        endedMs = c.getLong(5),
+                        seconds = c.getInt(6),
+                        chars = c.getInt(7),
+                        pageTurns = c.getInt(8),
+                        listenSeconds = c.getInt(9),
+                        listenChars = c.getInt(10),
+                        audioSeconds = c.getDouble(11),
+                        audioChars = c.getInt(12),
+                    )
+                    existingById[session.id] = rec
+                    existingWire.put(toWire(rec))
+                }
+            }
+        }
+        val res = statsMergeSessionsJson(existingWire.toString(), incomingWire.toString(), null)
+        if (!res.changed) return 0
+        val mergedArr = JSONArray(res.json)
         var applied = 0
         db.beginTransaction()
         try {
-            for (session in sessions) {
-                if (session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0 &&
-                    session.listenSeconds <= 0 && session.listenChars <= 0 && session.audioChars <= 0) continue
-                val existing = db.rawQuery(
-                    "SELECT book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars FROM sessions WHERE id = ?",
-                    arrayOf(session.id),
-                ).use { c ->
-                    if (c.moveToFirst()) {
-                        ReadingSessionRecord(
-                            id = session.id,
-                            bookId = session.bookId,
-                            bookTitle = c.getString(0),
-                            korean = c.getInt(1) != 0,
-                            dayEpoch = c.getLong(2),
-                            startedMs = c.getLong(3),
-                            endedMs = c.getLong(4),
-                            seconds = c.getInt(5),
-                            chars = c.getInt(6),
-                            pageTurns = c.getInt(7),
-                            listenSeconds = c.getInt(8),
-                            listenChars = c.getInt(9),
-                            audioSeconds = c.getDouble(10),
-                            audioChars = c.getInt(11),
-                        )
-                    } else null
+            for (i in 0 until mergedArr.length()) {
+                val o = mergedArr.getJSONObject(i)
+                val id = o.getString("id")
+                val next = ReadingSessionRecord(
+                    id = id,
+                    bookId = o.getString("book_id"),
+                    bookTitle = o.optString("book_title", ""),
+                    korean = o.optBoolean("korean", false),
+                    dayEpoch = o.getLong("day_epoch"),
+                    startedMs = o.getLong("started_secs"),
+                    endedMs = o.getLong("ended_secs"),
+                    seconds = o.optInt("read_secs", 0),
+                    chars = o.optLong("read_chars", 0L).toInt(),
+                    pageTurns = o.optInt("page_turns", 0),
+                    listenSeconds = o.optInt("listen_secs", 0),
+                    listenChars = o.optLong("listen_chars", 0L).toInt(),
+                    audioSeconds = o.optLong("audio_secs_ms", 0L) / 1000.0,
+                    audioChars = o.optLong("audio_chars", 0L).toInt(),
+                )
+                val prev = existingById[id]
+                val changed = prev == null ||
+                    next.bookTitle != prev.bookTitle ||
+                    next.korean != prev.korean ||
+                    next.startedMs != prev.startedMs ||
+                    next.endedMs != prev.endedMs ||
+                    next.seconds != prev.seconds ||
+                    next.chars != prev.chars ||
+                    next.pageTurns != prev.pageTurns ||
+                    next.listenSeconds != prev.listenSeconds ||
+                    next.listenChars != prev.listenChars ||
+                    next.audioSeconds > prev.audioSeconds + 0.05 ||
+                    next.audioChars != prev.audioChars
+                if (!changed) continue
+                val values = ContentValues().apply {
+                    put("id", next.id)
+                    put("book_id", next.bookId)
+                    put("book_title", next.bookTitle)
+                    put("korean", if (next.korean) 1 else 0)
+                    put("day_epoch", next.dayEpoch)
+                    put("started_ms", next.startedMs)
+                    put("ended_ms", next.endedMs)
+                    put("seconds", next.seconds)
+                    put("chars", next.chars)
+                    put("page_turns", next.pageTurns)
+                    put("listen_secs", next.listenSeconds)
+                    put("listen_chars", next.listenChars)
+                    put("audio_secs", next.audioSeconds)
+                    put("audio_chars", next.audioChars)
                 }
-                if (existing == null) {
-                    val values = ContentValues().apply {
-                        put("id", session.id)
-                        put("book_id", session.bookId)
-                        put("book_title", session.bookTitle)
-                        put("korean", if (session.korean) 1 else 0)
-                        put("day_epoch", session.dayEpoch)
-                        put("started_ms", session.startedMs)
-                        put("ended_ms", session.endedMs)
-                        put("seconds", session.seconds.coerceAtLeast(0))
-                        put("chars", session.chars.coerceAtLeast(0))
-                        put("page_turns", session.pageTurns.coerceAtLeast(0))
-                        put("listen_secs", session.listenSeconds.coerceAtLeast(0))
-                        put("listen_chars", session.listenChars.coerceAtLeast(0))
-                        put("audio_secs", session.audioSeconds.coerceAtLeast(0.0))
-                        put("audio_chars", session.audioChars.coerceAtLeast(0))
-                    }
-                    db.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-                    applied++
-                } else {
-                    val mergedTitle = existing.bookTitle.ifBlank { session.bookTitle }
-                    val mergedKorean = existing.korean || session.korean
-                    val mergedStart = when {
-                        existing.startedMs <= 0L -> session.startedMs
-                        session.startedMs <= 0L -> existing.startedMs
-                        else -> minOf(existing.startedMs, session.startedMs)
-                    }
-                    val mergedEnd = maxOf(existing.endedMs, session.endedMs)
-                    val mergedSecs = maxOf(existing.seconds, session.seconds.coerceAtLeast(0))
-                    val mergedChars = maxOf(existing.chars, session.chars.coerceAtLeast(0))
-                    val mergedTurns = maxOf(existing.pageTurns, session.pageTurns.coerceAtLeast(0))
-                    val mergedListenSecs = maxOf(existing.listenSeconds, session.listenSeconds.coerceAtLeast(0))
-                    val mergedListenChars = maxOf(existing.listenChars, session.listenChars.coerceAtLeast(0))
-                    val mergedAudioSecs = maxOf(existing.audioSeconds, session.audioSeconds.coerceAtLeast(0.0))
-                    val mergedAudioChars = maxOf(existing.audioChars, session.audioChars.coerceAtLeast(0))
-                    val changed = mergedTitle != existing.bookTitle ||
-                        mergedKorean != existing.korean ||
-                        mergedStart != existing.startedMs ||
-                        mergedEnd != existing.endedMs ||
-                        mergedSecs != existing.seconds ||
-                        mergedChars != existing.chars ||
-                        mergedTurns != existing.pageTurns ||
-                        mergedListenSecs != existing.listenSeconds ||
-                        mergedListenChars != existing.listenChars ||
-                        mergedAudioSecs > existing.audioSeconds + 0.05 ||
-                        mergedAudioChars != existing.audioChars
-                    if (changed) {
-                        val values = ContentValues().apply {
-                            put("book_title", mergedTitle)
-                            put("korean", if (mergedKorean) 1 else 0)
-                            put("started_ms", mergedStart)
-                            put("ended_ms", mergedEnd)
-                            put("seconds", mergedSecs)
-                            put("chars", mergedChars)
-                            put("page_turns", mergedTurns)
-                            put("listen_secs", mergedListenSecs)
-                            put("listen_chars", mergedListenChars)
-                            put("audio_secs", mergedAudioSecs)
-                            put("audio_chars", mergedAudioChars)
-                        }
-                        db.update("sessions", values, "id = ?", arrayOf(session.id))
-                        applied++
-                    }
-                }
+                db.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                applied++
             }
             db.setTransactionSuccessful()
         } finally {
@@ -656,20 +708,36 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         }
     }
 
-    fun dailyTotals(korean: Boolean?, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> {
+    fun dailyTotals(korean: Boolean?, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
+        dailyTotalsForLang(
+            when (korean) {
+                null -> null
+                true -> "ko"
+                false -> "zh"
+            },
+            startEpoch,
+            endEpoch,
+        )
+
+    fun dailyTotalsForLang(langCode: String?, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> {
         val result = LinkedHashMap<Long, DailyReading>()
         val booksByDay = HashMap<Long, MutableList<BookDayReading>>()
+        val langWhere = when (langCode) {
+            null -> ""
+            "ja" -> "lang = 'ja' AND "
+            "ko" -> "(lang = 'ko' OR (lang = '' AND korean = 1)) AND "
+            else -> "(lang = 'zh' OR (lang = '' AND korean = 0)) AND "
+        }
         readableDatabase.rawQuery(
             """
             SELECT day_epoch, book_id, MAX(book_title), SUM(seconds), SUM(chars), SUM(page_turns),
                    SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars)
             FROM sessions
-            WHERE ${if (korean == null) "" else "korean = ? AND "}day_epoch >= ? AND day_epoch <= ?
+            WHERE ${langWhere}day_epoch >= ? AND day_epoch <= ?
             GROUP BY day_epoch, book_id
             ORDER BY day_epoch ASC, SUM(seconds) DESC
             """.trimIndent(),
-            if (korean == null) arrayOf(startEpoch.toString(), endEpoch.toString())
-            else arrayOf(if (korean) "1" else "0", startEpoch.toString(), endEpoch.toString()),
+            arrayOf(startEpoch.toString(), endEpoch.toString()),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val day = cursor.getLong(0)
@@ -756,16 +824,18 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     fun allSessions(): List<ReadingSessionRecord> {
         val out = mutableListOf<ReadingSessionRecord>()
         readableDatabase.rawQuery(
-            "SELECT id, book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars FROM sessions ORDER BY started_ms ASC",
+            "SELECT id, book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars, lang FROM sessions ORDER BY started_ms ASC",
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
+                val isKo = cursor.getInt(3) != 0
+                val rawLang = cursor.getString(14).orEmpty()
                 out.add(
                     ReadingSessionRecord(
                         id = cursor.getString(0),
                         bookId = cursor.getString(1),
                         bookTitle = cursor.getString(2),
-                        korean = cursor.getInt(3) != 0,
+                        korean = isKo,
                         dayEpoch = cursor.getLong(4),
                         startedMs = cursor.getLong(5),
                         endedMs = cursor.getLong(6),
@@ -776,6 +846,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                         listenChars = cursor.getInt(11),
                         audioSeconds = cursor.getDouble(12),
                         audioChars = cursor.getInt(13),
+                        lang = rawLang.ifBlank { if (isKo) "ko" else "zh" },
                     ),
                 )
             }
@@ -785,26 +856,15 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
 }
 
 internal fun computeStreaks(daySeconds: Map<Long, Int>, todayEpoch: Long): Pair<Int, Int> {
-    val activeDays = daySeconds.entries
-        .filter { it.value >= DayReadStreakSeconds && it.key <= todayEpoch }
-        .map { it.key }
-        .sorted()
-    if (activeDays.isEmpty()) return 0 to 0
-    var longest = 0
-    var run = 0
-    var prev: Long? = null
-    for (day in activeDays) {
-        run = if (prev != null && day == prev + 1L) run + 1 else 1
-        if (run > longest) longest = run
-        prev = day
+    if (daySeconds.isEmpty()) return 0 to 0
+    val epochs = ArrayList<Long>(daySeconds.size)
+    val secs = ArrayList<UInt>(daySeconds.size)
+    for ((day, s) in daySeconds) {
+        epochs.add(day)
+        secs.add(s.coerceAtLeast(0).toUInt())
     }
-    var current = 0
-    var cursor = if ((daySeconds[todayEpoch] ?: 0) >= DayReadStreakSeconds) todayEpoch else todayEpoch - 1L
-    while ((daySeconds[cursor] ?: 0) >= DayReadStreakSeconds) {
-        current++
-        cursor--
-    }
-    return current to longest
+    val summary = statsComputeStreaks(epochs, secs, todayEpoch)
+    return summary.current.toInt() to summary.longest.toInt()
 }
 
 internal fun splitSessionAcrossDayBoundary(
@@ -838,20 +898,10 @@ internal fun splitSessionAcrossDayBoundary(
     }
     if (slices.size <= 1) return listOf(session.copy(dayEpoch = startDay))
 
-    val totalSpan = slices.sumOf { (it.third - it.second).coerceAtLeast(1L) }.toDouble()
-    fun splitInt(total: Int): List<Int> {
-        if (total <= 0) return List(slices.size) { 0 }
-        val out = IntArray(slices.size)
-        var assigned = 0
-        for (i in 0 until slices.lastIndex) {
-            val frac = (slices[i].third - slices[i].second).coerceAtLeast(1L).toDouble() / totalSpan
-            val v = (total * frac).toInt().coerceAtMost(total - assigned)
-            out[i] = v
-            assigned += v
-        }
-        out[slices.lastIndex] = (total - assigned).coerceAtLeast(0)
-        return out.toList()
-    }
+    val weights = slices.map { (it.third - it.second).coerceAtLeast(1L).toULong() }
+    val totalSpan = weights.sumOf { it.toDouble() }
+    fun splitInt(total: Int): List<Int> =
+        statsSplitProportional(total.coerceAtLeast(0).toULong(), weights).map { it.toInt() }
     val secsList = splitInt(session.seconds)
     val charsList = splitInt(session.chars)
     val turnsList = splitInt(session.pageTurns)

@@ -133,6 +133,12 @@ pub fn short_level_label(curriculum: Curriculum, level: u8) -> String {
     }
 }
 
+/// The list's `(level, word)` entries, in file order, each word at the
+/// lowest level it is introduced (the lists keep each word once).
+pub fn entries(curriculum: Curriculum) -> &'static [(u8, &'static str)] {
+    raw_entries(curriculum)
+}
+
 fn raw_entries(curriculum: Curriculum) -> &'static [(u8, &'static str)] {
     match curriculum {
         Curriculum::Hsk2025 => &HSK2025,
@@ -150,24 +156,31 @@ pub fn curriculum_levels(curriculum: Curriculum) -> Vec<CurriculumLevel> {
         Curriculum::Hsk2 | Curriculum::Korean => &[1, 2, 3, 4, 5, 6],
         Curriculum::Jlpt => &[1, 2, 3, 4, 5],
     };
-    let entries = raw_entries(curriculum);
     levels
         .iter()
         .map(|&lvl| CurriculumLevel {
             level: lvl,
             label: short_level_label(curriculum, lvl),
-            word_count: if curriculum == Curriculum::Jlpt {
-                // Other spellings of a listed word are marked `alt`.
-                JLPT_TSV
-                    .lines()
-                    .filter(|l| !l.starts_with('#') && !l.ends_with("\talt"))
-                    .filter(|l| l.split('\t').next() == Some(&*lvl.to_string()))
-                    .count()
-            } else {
-                entries.iter().filter(|(b, _)| *b == lvl).count()
-            },
+            word_count: level_word_count(curriculum, lvl),
         })
         .collect()
+}
+
+/// How many words the list has at `level`. JLPT lists other spellings of a
+/// word too, marked `alt`; each word counts once.
+pub fn level_word_count(curriculum: Curriculum, level: u8) -> usize {
+    if curriculum == Curriculum::Jlpt {
+        JLPT_TSV
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.ends_with("\talt"))
+            .filter(|l| l.split('\t').next() == Some(&*level.to_string()))
+            .count()
+    } else {
+        raw_entries(curriculum)
+            .iter()
+            .filter(|(b, _)| *b == level)
+            .count()
+    }
 }
 
 pub fn curriculum_words(curriculum: Curriculum, level: u8) -> Vec<&'static str> {
@@ -235,23 +248,31 @@ pub fn word_level_badges(word: &str, lang: crate::lang::Lang) -> Vec<String> {
 }
 
 /// Parse an imported plain-text, TSV, or CSV UTF-8 word list into deduplicated words.
+/// Strips UTF-8 BOM, comments (`#`), HTML/Anki `[readings]`/`[sound:...]` markup,
+/// and common header rows.
 pub fn parse_word_list(text: &str) -> Vec<String> {
-    let cleaned = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let cleaned_text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut norm = crate::chars::NormStats::default();
     let mut seen = HashSet::new();
     let mut words = Vec::new();
-    for raw_line in cleaned.lines() {
-        let line = raw_line.trim();
+    for raw_line in cleaned_text.lines() {
+        let line = raw_line.trim_start_matches('\u{FEFF}').trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        // Take the first column if separated by tab or comma; strip optional quotes.
-        let first = line
-            .split(['\t', ','])
+        // Take the first column if separated by tab, comma, or semicolon; strip optional quotes.
+        let first_raw = line
+            .split(['\t', ',', ';'])
             .next()
             .unwrap_or("")
             .trim()
             .trim_matches('"')
             .trim();
+        if first_raw.is_empty() {
+            continue;
+        }
+        let cleaned = crate::knowledge::clean_field(first_raw, &mut norm);
+        let first = cleaned.trim();
         if first.is_empty() {
             continue;
         }
@@ -268,6 +289,248 @@ pub fn parse_word_list(text: &str) -> Vec<String> {
         }
     }
     words
+}
+
+/// Parse a Chinese word list into distinct Han-character runs in file order,
+/// picking the first whitespace/delimiter-separated token containing Han on each line
+/// and cleaning HTML / Anki `[readings]` markup.
+pub fn parse_chinese_word_list(text: &str) -> Vec<String> {
+    let is_main = crate::chars::is_han;
+    let mut norm = crate::chars::NormStats::default();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let l = line.trim_start_matches('\u{feff}').trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let Some(item) = l
+            .split(|c: char| matches!(c, '\t' | ',' | ';') || c.is_whitespace())
+            .find(|t| t.chars().any(is_main))
+        else {
+            continue;
+        };
+        let cleaned = crate::knowledge::clean_field(item, &mut norm);
+        for w in cleaned
+            .split(|c: char| !is_main(c))
+            .filter(|w| !w.is_empty())
+        {
+            if seen.insert(w.to_owned()) {
+                out.push(w.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Canonical 5-band reading difficulty based on running word coverage
+/// (Hu & Nation 2000: 98% extensive reading; Laufer 1989: 95% adequate comprehension;
+/// steep drop below 90%; failing below 80%).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Difficulty {
+    Easy,
+    Moderate,
+    Challenging,
+    Hard,
+    VeryHard,
+}
+
+impl Difficulty {
+    /// Lower bounds (percent of running words known) of each band except `VeryHard`.
+    pub const BANDS: [(f64, Difficulty); 4] = [
+        (98.0, Difficulty::Easy),
+        (95.0, Difficulty::Moderate),
+        (90.0, Difficulty::Challenging),
+        (80.0, Difficulty::Hard),
+    ];
+
+    pub fn from_percent(p: f64) -> Self {
+        Self::BANDS
+            .iter()
+            .find(|(min, _)| p >= *min)
+            .map(|(_, d)| *d)
+            .unwrap_or(Difficulty::VeryHard)
+    }
+
+    pub fn index(self) -> u8 {
+        match self {
+            Difficulty::Easy => 0,
+            Difficulty::Moderate => 1,
+            Difficulty::Challenging => 2,
+            Difficulty::Hard => 3,
+            Difficulty::VeryHard => 4,
+        }
+    }
+
+    pub fn from_index(idx: u8) -> Self {
+        match idx {
+            0 => Difficulty::Easy,
+            1 => Difficulty::Moderate,
+            2 => Difficulty::Challenging,
+            3 => Difficulty::Hard,
+            _ => Difficulty::VeryHard,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Difficulty::Easy => "Easy",
+            Difficulty::Moderate => "Moderate",
+            Difficulty::Challenging => "Challenging",
+            Difficulty::Hard => "Hard",
+            Difficulty::VeryHard => "Very hard",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Difficulty::Easy => "you may rarely need a dictionary",
+            Difficulty::Moderate => "occasional look-ups",
+            Difficulty::Challenging => "frequent look-ups",
+            Difficulty::Hard => "you may need look-ups in most sentences",
+            Difficulty::VeryHard => "you may see several unknown words per sentence",
+        }
+    }
+
+    pub fn detailed_explanation(self) -> &'static str {
+        match self {
+            Difficulty::Easy => {
+                "Easy (98%+ known): smooth extensive reading — you may rarely need a dictionary."
+            }
+            Difficulty::Moderate => {
+                "Moderate (95–98% known): fluent reading with occasional look-ups."
+            }
+            Difficulty::Challenging => {
+                "Challenging (90–95% known): readable with a popup dictionary and frequent look-ups."
+            }
+            Difficulty::Hard => {
+                "Hard (80–90% known): you may need look-ups in most sentences; pre-study or audio helps."
+            }
+            Difficulty::VeryHard => {
+                "Very hard (<80% known): you may see several unknown words per sentence; best tackled after more reading or pre-study."
+            }
+        }
+    }
+}
+
+/// Compute projected running-word coverage (%) after excluding proper-name occurrences.
+pub fn projected_coverage_excluding_names(
+    total_words: u64,
+    known_occurrences: u64,
+    excluded_name_occurrences: u64,
+) -> f64 {
+    let denom = total_words.saturating_sub(excluded_name_occurrences).max(1);
+    let known = known_occurrences.min(denom);
+    ((known as f64 / denom as f64) * 100.0).clamp(0.0, 100.0)
+}
+
+/// Escape a single CSV field per RFC 4180.
+pub fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_owned()
+    }
+}
+
+/// Format a frequency list as UTF-8 CSV with BOM so Excel opens it cleanly.
+pub fn format_freq_csv<K: std::fmt::Display>(items: &[(K, u32)], header: &str) -> String {
+    let total: u64 = items.iter().map(|(_, n)| u64::from(*n)).sum();
+    let mut s = String::from("\u{FEFF}");
+    s.push_str(&format!("rank,{header},count,percent,cumulative_percent\n"));
+    let mut acc = 0u64;
+    for (i, (k, n)) in items.iter().enumerate() {
+        acc += u64::from(*n);
+        let key = csv_escape(&k.to_string());
+        s.push_str(&format!(
+            "{},{},{},{:.4},{:.4}\n",
+            i + 1,
+            key,
+            n,
+            f64::from(*n) * 100.0 / total.max(1) as f64,
+            acc as f64 * 100.0 / total.max(1) as f64
+        ));
+    }
+    s
+}
+
+/// Format an analyzed word list with status and curriculum level badges as UTF-8 CSV with BOM.
+pub fn format_analyzed_words_csv(rows: &[(&str, u32, &str, String)], total_words: u64) -> String {
+    let total = total_words.max(1) as f64;
+    let mut out =
+        String::from("\u{FEFF}rank,word,count,percent,cumulative_percent,status,levels\n");
+    let mut cum = 0u64;
+    for (idx, (word, count, status, levels)) in rows.iter().enumerate() {
+        cum += u64::from(*count);
+        let pct = (f64::from(*count) / total) * 100.0;
+        let cum_pct = (cum as f64 / total) * 100.0;
+        out.push_str(&format!(
+            "{},{},{},{:.4},{:.4},{},{}\n",
+            idx + 1,
+            csv_escape(word),
+            count,
+            pct,
+            cum_pct,
+            status,
+            csv_escape(levels),
+        ));
+    }
+    out
+}
+
+/// Format an analyzed character list with Unicode codepoints as UTF-8 CSV with BOM.
+pub fn format_analyzed_chars_csv(rows: &[(&str, u32)], total_chars: u64) -> String {
+    let total = total_chars.max(1) as f64;
+    let mut out = String::from("\u{FEFF}rank,character,unicode,count,percent,cumulative_percent\n");
+    let mut cum = 0u64;
+    for (idx, (ch, count)) in rows.iter().enumerate() {
+        cum += u64::from(*count);
+        let pct = (f64::from(*count) / total) * 100.0;
+        let cum_pct = (cum as f64 / total) * 100.0;
+        let codepoint = ch
+            .chars()
+            .next()
+            .map(|c| format!("U+{:04X}", c as u32))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{},{},{},{},{:.4},{:.4}\n",
+            idx + 1,
+            csv_escape(ch),
+            codepoint,
+            count,
+            pct,
+            cum_pct,
+        ));
+    }
+    out
+}
+
+/// Format a word list as UTF-8 CSV with BOM (`word\n...`), re-importable by both platforms.
+pub fn format_word_list_csv(words: &[String]) -> String {
+    let mut s = String::from("\u{FEFF}word\n");
+    for w in words {
+        s.push_str(&csv_escape(w));
+        s.push('\n');
+    }
+    s
+}
+
+/// Format a word list as plain UTF-8 text, one word per line.
+pub fn format_word_list_txt(words: &[String]) -> String {
+    words.join("\n")
+}
+
+/// Format a frequency-ranked study list as UTF-8 TSV (`word\tcount`).
+pub fn format_study_list_tsv(items: &[(String, u32)]) -> String {
+    let mut out = String::from("word\tcount\n");
+    for (word, count) in items {
+        out.push_str(word);
+        out.push('\t');
+        out.push_str(&count.to_string());
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -307,8 +570,26 @@ mod tests {
     }
 
     #[test]
-    fn word_list_parser_strips_bom_comments_and_headers() {
-        let input = "\u{FEFF}# comment\nword\tcount\n渡口\t12\n\"灯笼\",5\n渡口\t3\n";
+    fn word_list_parser_strips_bom_comments_markup_and_headers() {
+        let input =
+            "\u{FEFF}# comment\nword\tcount\n<b>渡口</b>[du4kou3]\t12\n\"灯笼\",5\n渡口\t3\n";
         assert_eq!(parse_word_list(input), vec!["渡口", "灯笼"]);
+        assert_eq!(
+            parse_chinese_word_list("12\t<b>渡口</b>[du4]\n# skip\n灯笼/灯火\n"),
+            vec!["渡口", "灯笼", "灯火"]
+        );
+    }
+
+    #[test]
+    fn difficulty_bands_and_exports_match_canonical_rules() {
+        assert_eq!(Difficulty::from_percent(98.5), Difficulty::Easy);
+        assert_eq!(Difficulty::from_percent(96.0), Difficulty::Moderate);
+        assert_eq!(Difficulty::from_percent(92.0), Difficulty::Challenging);
+        assert_eq!(Difficulty::from_percent(85.0), Difficulty::Hard);
+        assert_eq!(Difficulty::from_percent(72.0), Difficulty::VeryHard);
+        assert!((projected_coverage_excluding_names(100, 90, 10) - 100.0).abs() < 1e-6);
+        let csv = format_word_list_csv(&["渡口".into(), "a,b".into()]);
+        assert!(csv.starts_with('\u{FEFF}'));
+        assert!(csv.contains("\"a,b\""));
     }
 }

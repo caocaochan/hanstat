@@ -56,10 +56,12 @@ internal fun NativeChapterAudio.forSlide(slide: VnSlide.Text): NativeChapterAudi
 
 internal data class CompletedSpokenSentence(
     val bookId: String,
-    val korean: Boolean,
+    val language: BookLanguage,
     val chars: Int,
     val audioSecondsAtSpeed: Double,
-)
+) {
+    val korean: Boolean get() = language == BookLanguage.Korean
+}
 
 internal data class ReadAloudState(
     val active: Boolean = false,
@@ -129,6 +131,7 @@ internal class SystemTtsSynthesizer(context: Context) {
             BookLanguage.Simplified -> Locale.SIMPLIFIED_CHINESE
             BookLanguage.Traditional -> Locale.TRADITIONAL_CHINESE
             BookLanguage.Korean -> Locale.KOREAN
+            BookLanguage.Japanese -> Locale.JAPANESE
         }
         val utteranceId = UUID.randomUUID().toString()
         val outFile = File(cacheDir, "utt_$utteranceId.wav")
@@ -210,12 +213,11 @@ internal object ReadAloudEngine {
 
     private fun reportCompletedSentence(book: ImportedBook, text: String, audioMs: Long, speed: Float) {
         if (audioMs <= 0L) return
-        val korean = book.language == BookLanguage.Korean
-        val chars = countReadingChars(text, korean)
+        val chars = countReadingChars(text, book.language)
         if (chars <= 0) return
         val effectiveSecs = (audioMs / 1000.0) / speed.coerceIn(0.5f, 2.5f).toDouble()
         if (effectiveSecs > 0.05) {
-            onSentenceCompleted?.invoke(CompletedSpokenSentence(book.id, korean, chars, effectiveSecs))
+            onSentenceCompleted?.invoke(CompletedSpokenSentence(book.id, book.language, chars, effectiveSecs))
         }
     }
 

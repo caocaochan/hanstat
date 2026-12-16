@@ -45,10 +45,14 @@ import java.io.Serializable
 import java.time.LocalDate
 import java.util.Locale
 
-internal enum class QuoteLayout(val label: String, val width: Int, val height: Int) {
-    Square("Square", 1024, 1024),
-    Landscape("Landscape", 1024, 640),
-    Portrait("Portrait", 640, 1024),
+internal enum class QuoteLayout(val label: String, val key: String) {
+    Square("Square", "square"),
+    Landscape("Landscape", "landscape"),
+    Portrait("Portrait", "portrait"),
+    ;
+
+    val width: Int get() = io.github.caocaochan.hanstat.readerbridge.quoteAspectDims(key).width.toInt()
+    val height: Int get() = io.github.caocaochan.hanstat.readerbridge.quoteAspectDims(key).height.toInt()
 }
 
 internal enum class QuoteDirection(val label: String) {
@@ -406,12 +410,12 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
     val margin = 64
     val bodyWidth = width - 2 * margin
     val bodyTop = if (style.vertical) 78 else 126
-    val metaParts = buildList {
-        if (style.showAuthor && card.author.isNotBlank()) add(card.author)
-        if (style.showChapter && card.chapter.isNotBlank()) add(card.chapter)
-        if (style.showDate && card.date.isNotBlank()) add(card.date)
-    }
-    val hasMeta = metaParts.isNotEmpty()
+    val metaLine = io.github.caocaochan.hanstat.readerbridge.quoteFormatMetaLine(
+        author = card.author.takeIf { style.showAuthor },
+        chapter = card.chapter.takeIf { style.showChapter },
+        date = card.date.takeIf { style.showDate },
+    )
+    val hasMeta = metaLine != null
     val footerLine = height - if (hasMeta) 146 else 110
     val bodyHeight = footerLine - bodyTop - 34
     val locale = Locale.forLanguageTag(card.language.tag)
@@ -459,10 +463,10 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
     paint.typeface = card.titleTypeface
     paint.textSize = 34f
     drawImageLabel(canvas, card.book, paint, margin, footerLine + 16, bodyWidth)
-    if (hasMeta) {
+    if (metaLine != null) {
         paint.color = style.colors.muted
         paint.textSize = 24f
-        drawImageLabel(canvas, metaParts.joinToString(" · "), paint, margin, footerLine + 63, bodyWidth)
+        drawImageLabel(canvas, metaLine, paint, margin, footerLine + 63, bodyWidth)
     }
     return bitmap
 }

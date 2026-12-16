@@ -1,0 +1,204 @@
+use hanstat_reading_core::anki_template;
+use hanstat_reading_core::knowledge;
+use hanstat_reading_core::lang::Lang;
+use hanstat_reading_core::script;
+
+/// Clean HTML tags, `[reading]` brackets, `{{c1::...}}` cloze, `[sound:...]`,
+/// and HTML entities from an Anki field, returning the first trimmed line.
+#[uniffi::export]
+pub fn anki_clean_field(raw: String) -> String {
+    let mut norm = hanstat_reading_core::chars::NormStats::default();
+    knowledge::clean_field(&raw, &mut norm)
+        .lines()
+        .next()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiScriptForms {
+    pub simplified: String,
+    pub traditional: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiMarkerEntry {
+    pub marker: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiClozeSplit {
+    pub prefix: String,
+    pub body: String,
+    pub suffix: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiFreqValueInput {
+    pub display: String,
+    pub value: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiFreqDictInput {
+    pub dict_title: String,
+    pub values: Vec<AnkiFreqValueInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiGlossInput {
+    pub dict_title: String,
+    pub html_glossaries: Vec<String>,
+    pub gloss_tags: Vec<String>,
+    pub plain_lines: Vec<String>,
+    pub plain_brief: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiTemplateInput {
+    pub headword: String,
+    pub book_word: String,
+    pub reading: String,
+    pub pron: Vec<String>,
+    pub pitch: Vec<u8>,
+    pub unlisted: bool,
+    pub lang_code: String,
+    pub forms: Vec<String>,
+    pub typed_reading: String,
+    pub typed_definition: String,
+    pub glossaries: Vec<AnkiGlossInput>,
+    pub freqs: Vec<AnkiFreqDictInput>,
+    pub cloze_prefix: String,
+    pub cloze_body: String,
+    pub cloze_suffix: String,
+    pub book_title: String,
+    pub word_audio_tag: String,
+    pub sentence_audio_tag: String,
+}
+
+#[uniffi::export]
+pub fn anki_standard_markers() -> Vec<AnkiMarkerEntry> {
+    anki_template::ANKI_MARKERS
+        .iter()
+        .map(|&(m, d)| AnkiMarkerEntry {
+            marker: m.to_owned(),
+            description: d.to_owned(),
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn fold_chinese_s2t(text: String) -> String {
+    script::fold_s2t(text.trim())
+}
+
+#[uniffi::export]
+pub fn anki_default_field_template(field: String, first: bool) -> String {
+    anki_template::default_field_template(&field, first).to_owned()
+}
+
+#[uniffi::export]
+pub fn anki_freq_marker_name(title: String) -> String {
+    anki_template::freq_marker_name(&title)
+}
+
+#[uniffi::export]
+pub fn anki_resolve_scripts(word: String, forms: Vec<String>, korean: bool) -> AnkiScriptForms {
+    let (simplified, traditional) =
+        anki_template::resolve_scripts(&word, &forms, Lang::from_korean(korean));
+    AnkiScriptForms {
+        simplified,
+        traditional,
+    }
+}
+
+#[uniffi::export]
+pub fn anki_extract_sentence_cloze_utf16(
+    text: String,
+    utf16_offset: u32,
+    match_chars: u32,
+    fallback_word: String,
+    korean: bool,
+) -> AnkiClozeSplit {
+    let c = anki_template::extract_surrounding_cloze_utf16(
+        &text,
+        utf16_offset as usize,
+        match_chars as usize,
+        &fallback_word,
+        korean,
+    );
+    AnkiClozeSplit {
+        prefix: c.prefix,
+        body: c.body,
+        suffix: c.suffix,
+    }
+}
+
+#[uniffi::export]
+pub fn anki_harmonic_rank(grouped_ranks: Vec<Vec<i64>>) -> Option<i64> {
+    anki_template::harmonic_rank(
+        grouped_ranks
+            .into_iter()
+            .filter_map(|ranks| ranks.into_iter().find(|&v| v > 0)),
+    )
+}
+
+#[uniffi::export]
+pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> String {
+    let lang = Lang::from_code(&input.lang_code).unwrap_or(Lang::Zh);
+    let headword = if !input.headword.is_empty() {
+        input.headword.as_str()
+    } else {
+        input.book_word.as_str()
+    };
+    let furigana_plain = (!input.reading.is_empty() && input.reading != headword)
+        .then(|| hanstat_analysis::japanese::format_anki_furigana(headword, &input.reading));
+    let data = anki_template::AnkiCardData {
+        headword: input.headword,
+        book_word: input.book_word,
+        reading: input.reading,
+        furigana_plain,
+        pron: input.pron,
+        pitch: input.pitch,
+        unlisted: input.unlisted,
+        lang,
+        scripts_simp: None,
+        scripts_trad: None,
+        forms: input.forms,
+        typed_reading: input.typed_reading,
+        typed_definition: input.typed_definition,
+        glossaries: input
+            .glossaries
+            .into_iter()
+            .map(|g| anki_template::AnkiGlossEntry {
+                dict_title: g.dict_title,
+                html_glossaries: g.html_glossaries,
+                gloss_tags: g.gloss_tags,
+                plain_lines: g.plain_lines,
+                plain_brief: g.plain_brief,
+            })
+            .collect(),
+        freqs: input
+            .freqs
+            .into_iter()
+            .map(|f| anki_template::AnkiFreqEntry {
+                dict_title: f.dict_title,
+                values: f.values.into_iter().map(|v| (v.display, v.value)).collect(),
+            })
+            .collect(),
+        cloze: anki_template::AnkiSentenceCloze {
+            prefix: input.cloze_prefix,
+            body: input.cloze_body,
+            suffix: input.cloze_suffix,
+            sentence_byte_range: None,
+        },
+        book_title: input.book_title,
+    };
+    let audio = anki_template::AnkiCardAudio {
+        word: input.word_audio_tag,
+        sentence: input.sentence_audio_tag,
+    };
+    anki_template::expand_template_for_card(&template, &data, &audio)
+}

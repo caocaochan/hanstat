@@ -1,0 +1,1090 @@
+//! Canonical pinned download specs and pure archive unpacking for shared
+//! models (LTP, Kiwi CoNg, SudachiDict) and downloadable reader fonts
+//! (5 Chinese + 6 Japanese + 8 Korean).
+//!
+//! No HTTP dependency lives here: desktop (`src/models.rs`) and Android
+//! (`LtpModelStore.kt`, `SudachiModelStore.kt`, `KiwiModelStore.kt`,
+//! `ReaderFonts.kt`) download bytes with their platform HTTP clients and verify
+//! / unpack against this single source of truth.
+
+use sha2::{Digest, Sha256};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+/// One file pulled out of a downloaded archive.
+#[derive(Clone, Copy, Debug)]
+pub struct Member {
+    /// Exact path inside the archive.
+    pub path: &'static str,
+    /// File name written into the model folder (no subdirectories).
+    pub name: &'static str,
+    /// Uncompressed size in bytes.
+    pub size: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Unpack {
+    /// Keep the downloaded file as-is under [`ModelFile::name`].
+    Keep,
+    /// Extract these members from a `.zip` archive.
+    Zip(&'static [Member]),
+    /// Extract these members from a `.tar.gz` / `.tgz` archive.
+    TarGz(&'static [Member]),
+}
+
+/// One pinned download file (verified by SHA-256 and exact byte length).
+#[derive(Clone, Copy, Debug)]
+pub struct ModelFile {
+    pub name: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+    pub unpack: Unpack,
+}
+
+/// A downloadable model/runtime/font bundle.
+#[derive(Clone, Copy, Debug)]
+pub struct Model {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub licence: &'static str,
+    pub homepage: &'static str,
+    pub files: &'static [ModelFile],
+}
+
+/// Metadata for a downloadable reader font (5 Chinese + 6 Japanese + 8 Korean).
+#[derive(Clone, Copy, Debug)]
+pub struct FontDownloadSpec {
+    pub model: Model,
+    pub family: &'static str,
+    pub label: &'static str,
+    pub lang: crate::lang::Lang,
+    pub korean: bool,
+    pub serif: bool,
+    pub note: &'static str,
+    pub sample: &'static str,
+}
+
+const GF: &str =
+    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/";
+pub const SAMPLE_SC: &str = "夜深了，还想再读一页。";
+pub const SAMPLE_TC: &str = "夜深了，還想再讀一頁。";
+pub const SAMPLE_KO: &str = "밤이 깊었지만 한 페이지만 더.";
+pub const SAMPLE_JA: &str = "夜が更けても、もう一ページだけ。";
+
+macro_rules! kiwi_url {
+    ($name:literal) => {
+        concat!(
+            "https://github.com/bab2min/Kiwi/releases/download/v0.24.1/",
+            $name
+        )
+    };
+}
+
+macro_rules! kiwi_weights {
+    ($($name:literal = $size:literal),+ $(,)?) => {
+        ModelFile {
+            name: "kiwi_model_v0.24.1_base.tgz",
+            url: kiwi_url!("kiwi_model_v0.24.1_base.tgz"),
+            sha256: "50d163e1af817444ef21f7ec5ea07ef69fb347282d57a6b49260f2039d4dc346",
+            size: 87_967_233,
+            unpack: Unpack::TarGz(&[$(Member {
+                path: concat!("models/cong/base/", $name),
+                name: $name,
+                size: $size,
+            }),+]),
+        }
+    };
+}
+
+pub const KIWI_WEIGHTS: ModelFile = kiwi_weights! {
+    "sj.morph" = 8_462_892,
+    "default.dict" = 3_090_954,
+    "dialect.dict" = 644,
+    "multi.dict" = 12_064_440,
+    "typo.dict" = 395,
+    "combiningRule.txt" = 3611,
+    "cong.mdl" = 75_854_705,
+    "extract.mdl" = 17_370,
+    "nounchr.mdl" = 9_734_234,
+};
+
+pub const LTP: Model = Model {
+    id: "ltp-legacy",
+    title: "LTP legacy CWS model (HIT-SCIR)",
+    description: "The default Chinese word segmenter for text analysis.",
+    licence: "LTP licence: free for universities, research institutes and individual researchers; commercial use requires a paid licence from HIT-SCIR.",
+    homepage: "https://huggingface.co/LTP/legacy",
+    files: &[ModelFile {
+        name: "cws_model.bin",
+        url: "https://huggingface.co/LTP/legacy/resolve/aca6c995c6ca7ab2e4cba4af34964bcc37742fe9/cws_model.bin",
+        sha256: "28fc2db628b27d4f69162d697d2294671784c7a61e0b4ce414e31060cfd20592",
+        size: 31_977_765,
+        unpack: Unpack::Keep,
+    }],
+};
+
+pub const SUDACHI: Model = Model {
+    id: "sudachidict-core-20261015",
+    title: "SudachiDict core 20261015",
+    description: "Japanese word analysis (Sudachi's dictionary).",
+    licence: "Apache-2.0",
+    homepage: "https://github.com/WorksApplications/SudachiDict/releases/tag/v20261015",
+    files: &[ModelFile {
+        name: "sudachi-dictionary-20261015-core.zip",
+        url: "https://github.com/WorksApplications/SudachiDict/releases/download/v20261015/sudachi-dictionary-20261015-core.zip",
+        sha256: "5cf5cb7f1ea943a988e2fb5d285a9a8b3538861faefa7a2604c2cd18c387f503",
+        size: 76_937_904,
+        unpack: Unpack::Zip(&[
+            Member {
+                path: "sudachi-dictionary-20261015/system_core.dic",
+                name: "system_core.dic",
+                size: 202_236_003,
+            },
+            Member {
+                path: "sudachi-dictionary-20261015/LICENSE-2.0.txt",
+                name: "LICENSE-2.0.txt",
+                size: 11_358,
+            },
+            Member {
+                path: "sudachi-dictionary-20261015/LEGAL",
+                name: "LEGAL",
+                size: 6_037,
+            },
+        ]),
+    }],
+};
+
+pub const LXGW_WENKAI_SCREEN: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "lxgw-wenkai-screen-1.530",
+        title: "LXGW WenKai Screen 1.530 (霞鹜文楷 屏幕阅读版)",
+        description: "Kai (楷) style Chinese font thickened for reading on screens.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/lxgw/LxgwWenKai-Screen",
+        files: &[ModelFile {
+            name: "LXGWWenKaiScreen.ttf",
+            url: "https://github.com/lxgw/LxgwWenKai-Screen/releases/download/v1.530/LXGWWenKaiScreen.ttf",
+            sha256: "abd13364163e3cd84372b333f2fdcee9efb848634668f1c0ce5788dcd059ee61",
+            size: 26_095_590,
+            unpack: Unpack::Keep,
+        }],
+    },
+    family: "LXGW WenKai Screen",
+    label: "LXGW WenKai Screen · 霞鹜文楷 屏幕阅读版",
+    lang: crate::lang::Lang::Zh,
+    korean: false,
+    serif: true,
+    note: "Kai (楷) style, thickened for reading on screens",
+    sample: SAMPLE_SC,
+};
+
+pub const LXGW_WENKAI_TC: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "lxgw-wenkai-tc-1.530",
+        title: "LXGW WenKai TC 1.530 (霞鶩文楷 TC)",
+        description: "Kai (楷) style Chinese font with Traditional character forms.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/lxgw/LxgwWenkaiTC",
+        files: &[
+            ModelFile {
+                name: "LXGWWenKaiTC-Regular.ttf",
+                url: "https://github.com/lxgw/LxgwWenkaiTC/releases/download/v1.530/LXGWWenKaiTC-Regular.ttf",
+                sha256: "6662480a3f95b4a90c80b189c679617a48adce3a505118a6af63ce5a482b83fa",
+                size: 15_341_148,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "LXGWWenKaiTC-Medium.ttf",
+                url: "https://github.com/lxgw/LxgwWenkaiTC/releases/download/v1.530/LXGWWenKaiTC-Medium.ttf",
+                sha256: "649efd8516f42d36eacc05480d5dbd2713fb28fbd2bbee8ea76fc40875045c49",
+                size: 15_122_300,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "LXGW WenKai TC",
+    label: "LXGW WenKai TC · 霞鶩文楷 TC",
+    lang: crate::lang::Lang::Zh,
+    korean: false,
+    serif: true,
+    note: "Kai (楷) style with Traditional character forms",
+    sample: SAMPLE_TC,
+};
+
+pub const LXGW_NEO_ZHISONG: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "lxgw-neo-zhisong-1.071",
+        title: "LXGW Neo ZhiSong 1.071 (霞鹜新致宋)",
+        description: "Song (宋) style serif Chinese font.",
+        licence: "IPA Font License 1.0",
+        homepage: "https://github.com/lxgw/LxgwNeoZhiSong",
+        files: &[ModelFile {
+            name: "LXGWNeoZhiSong.ttf",
+            url: "https://github.com/lxgw/LxgwNeoZhiSong/releases/download/v1.071/LXGWNeoZhiSong.ttf",
+            sha256: "fd5856f9e43513ab1ed6e50abd057b37b50f15faae1ff292c028049f168cb44f",
+            size: 10_483_620,
+            unpack: Unpack::Keep,
+        }],
+    },
+    family: "LXGW Neo ZhiSong",
+    label: "LXGW Neo ZhiSong · 霞鹜新致宋",
+    lang: crate::lang::Lang::Zh,
+    korean: false,
+    serif: true,
+    note: "Song (宋) style serif",
+    sample: SAMPLE_SC,
+};
+
+pub const LXGW_NEO_XIHEI: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "lxgw-neo-xihei-1.309",
+        title: "LXGW Neo XiHei 1.309 (霞鹜新晰黑)",
+        description: "Hei (黑) style sans-serif Chinese font.",
+        licence: "IPA Font License 1.0",
+        homepage: "https://github.com/lxgw/LxgwNeoXiHei",
+        files: &[ModelFile {
+            name: "LXGWNeoXiHei.ttf",
+            url: "https://github.com/lxgw/LxgwNeoXiHei/releases/download/v1.309/LXGWNeoXiHei.ttf",
+            sha256: "2e938517d1bb2d23c452829bac6c2830a4577d9eebbad22445c5c4191eb4308f",
+            size: 7_475_784,
+            unpack: Unpack::Keep,
+        }],
+    },
+    family: "LXGW Neo XiHei",
+    label: "LXGW Neo XiHei · 霞鹜新晰黑",
+    lang: crate::lang::Lang::Zh,
+    korean: false,
+    serif: false,
+    note: "Hei (黑) style sans serif",
+    sample: SAMPLE_SC,
+};
+
+pub const JF_OPENHUNINN: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "jf-openhuninn-2.1",
+        title: "jf open huninn 2.1 (jf open 粉圓)",
+        description: "Rounded sans-serif font with Traditional character forms.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/justfont/open-huninn-font",
+        files: &[ModelFile {
+            name: "jf-openhuninn-2.1.ttf",
+            url: "https://github.com/justfont/open-huninn-font/releases/download/v2.1/jf-openhuninn-2.1.ttf",
+            sha256: "9d5bf4932d31fe94c18cd8cfddc98bc1b14ce10f4e354c682179db290a99c825",
+            size: 4_911_464,
+            unpack: Unpack::Keep,
+        }],
+    },
+    family: "jf-openhuninn-2.1",
+    label: "jf open huninn · jf open 粉圓",
+    lang: crate::lang::Lang::Zh,
+    korean: false,
+    serif: false,
+    note: "Rounded sans serif with Traditional character forms",
+    sample: SAMPLE_TC,
+};
+
+pub const NANUM_MYEONGJO: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "nanum-myeongjo-2.032",
+        title: "Nanum Myeongjo 2.032 (Sandoll Communication, NHN)",
+        description: "The default serif font for Korean books in the reader.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/nanummyeongjo",
+        files: &[
+            ModelFile {
+                name: "NanumMyeongjo-Regular.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/nanummyeongjo/",
+                    "NanumMyeongjo-Regular.ttf"
+                ),
+                sha256: "7ed9e8653a8ed04285d51dc343ffea6eb3d9c73afc27383ea8929ee4ffd03205",
+                size: 3_058_408,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "NanumMyeongjo-Bold.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/nanummyeongjo/",
+                    "NanumMyeongjo-Bold.ttf"
+                ),
+                sha256: "bc9ed8e60d93fe6db054b8fb988481b625f2eef8cb2317ad0e9834681b8fe3f3",
+                size: 3_074_720,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "NanumMyeongjo-ExtraBold.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/nanummyeongjo/",
+                    "NanumMyeongjo-ExtraBold.ttf"
+                ),
+                sha256: "60c0077fce069ba90ae97c0a3679f6eb3712e0ca637bdd0c15b72d335ec46db7",
+                size: 3_180_888,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/nanummyeongjo/",
+                    "OFL.txt"
+                ),
+                sha256: "8eb1c1019fe7fe6d0b6e7d7bbbba1d9cbdd969d8c5f26455708f6cfb8a77284c",
+                size: 4_497,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "NanumMyeongjo",
+    label: "Nanum Myeongjo · 나눔명조",
+    lang: crate::lang::Lang::Ko,
+    korean: true,
+    serif: true,
+    note: "The desktop's default serif for Korean books",
+    sample: SAMPLE_KO,
+};
+
+pub const RIDI_BATANG: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "ridi-batang-1.0.1",
+        title: "RIDIBatang 1.0.1 (RIDI & Sandoll)",
+        description: "An optional serif font for Korean books in the reader.",
+        licence: "OFL-1.1",
+        homepage: "https://ridicorp.com/ridibatang/",
+        files: &[ModelFile {
+            name: "RIDIBatang.otf",
+            url: "https://ridicorp.com/wp-content/themes/ridicorp/css/font/RIDIBatang.otf",
+            sha256: "f13a49c0815d254ac15e392953a0b056613dec08ceb378e54eeed14c4fda9a54",
+            size: 1_453_448,
+            unpack: Unpack::Keep,
+        }],
+    },
+    family: "RIDIBatang",
+    label: "RIDIBatang · 리디바탕",
+    lang: crate::lang::Lang::Ko,
+    korean: true,
+    serif: true,
+    note: "RIDI's e-book serif",
+    sample: SAMPLE_KO,
+};
+
+pub const GOWUN_BATANG: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "gowun-batang-2.000",
+        title: "Gowun Batang 2.000",
+        description: "An optional serif font for Korean books in the reader.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/gowunbatang",
+        files: &[
+            ModelFile {
+                name: "GowunBatang-Regular.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/",
+                    "GowunBatang-Regular.ttf"
+                ),
+                sha256: "466c593e7147412e748af4856d5ad14709b5a860bdf62b9c2546f2c5874e9849",
+                size: 8_433_296,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "GowunBatang-Bold.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/",
+                    "GowunBatang-Bold.ttf"
+                ),
+                sha256: "dbfcaa646e5831e7478524924f02906f550285a5050699b4e38c9950b3ec4b94",
+                size: 8_178_712,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/",
+                    "OFL.txt"
+                ),
+                sha256: "49a57cc769fa9affd6eefb9070a61e3d3f6b757c97cafb15848bc6d1c81acc78",
+                size: 4_397,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Gowun Batang",
+    label: "Gowun Batang · 고운바탕",
+    lang: crate::lang::Lang::Ko,
+    korean: true,
+    serif: true,
+    note: "Gentle serif",
+    sample: SAMPLE_KO,
+};
+
+pub const HAHMLET: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "hahmlet-1.002",
+        title: "Hahmlet 1.002",
+        description: "An optional serif font for Korean books in the reader.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/hahmlet",
+        files: &[
+            ModelFile {
+                name: "Hahmlet.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/hahmlet/",
+                    "Hahmlet%5Bwght%5D.ttf"
+                ),
+                sha256: "892bffe530255770a7435226154a02f519055ff6bedf64254f37f21d15a59279",
+                size: 3_559_144,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/hahmlet/",
+                    "OFL.txt"
+                ),
+                sha256: "ddadb10d28a303e3ef3b1f7ec55d3027903b9ec566d2f87d3ee03f3c87c91711",
+                size: 4_477,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Hahmlet",
+    label: "Hahmlet · 함렛",
+    lang: crate::lang::Lang::Ko,
+    korean: true,
+    serif: true,
+    note: "Modern serif, all weights",
+    sample: SAMPLE_KO,
+};
+
+pub const NOTO_SERIF_KR: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "noto-serif-kr-2.003",
+        title: "Noto Serif KR 2.003",
+        description: "An optional serif font for Korean books in the reader.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/notoserifkr",
+        files: &[
+            ModelFile {
+                name: "NotoSerifKR.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notoserifkr/",
+                    "NotoSerifKR%5Bwght%5D.ttf"
+                ),
+                sha256: "11f8d5de6f1b79195efba3828aaa2ec95c1178f5ae976fb23c8d53250a9938f3",
+                size: 23_795_420,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notoserifkr/",
+                    "OFL.txt"
+                ),
+                sha256: "5e0da210fb04058a8c0087985d2d456b931c2579811a49655721d3cf0c36b6d6",
+                size: 4_350,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Noto Serif KR",
+    label: "Noto Serif KR · 본명조",
+    lang: crate::lang::Lang::Ko,
+    korean: true,
+    serif: true,
+    note: "Google's Korean serif, all weights",
+    sample: SAMPLE_KO,
+};
+
+pub const PRETENDARD: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "pretendard-1.3.9",
+        title: "Pretendard 1.3.9",
+        description: "An optional sans-serif font for Korean books in the reader.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/orioncactus/pretendard/tree/v1.3.9",
+        files: &[
+            ModelFile {
+                name: "PretendardVariable.ttf",
+                url: "https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard/dist/public/variable/PretendardVariable.ttf",
+                sha256: "3090ccde0442bb347aa7685d9ba8b17436a60682df6e8f92a9a670de14056e22",
+                size: 6_739_336,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: "https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/LICENSE",
+                sha256: "d31ddd9f2bed32fd7e302a205cf2380ba0de6529152d239ef99cfb6f261bfc04",
+                size: 4_418,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Pretendard Variable",
+    label: "Pretendard · 프리텐다드",
+    lang: crate::lang::Lang::Ko,
+    korean: true,
+    serif: false,
+    note: "Clean sans serif, all weights",
+    sample: SAMPLE_KO,
+};
+
+pub const GOWUN_DODUM: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "gowun-dodum-1.000",
+        title: "Gowun Dodum (Yanghee Ryu)",
+        description: "Gentle humanist sans-serif font for Korean books in the reader.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/gowundodum",
+        files: &[
+            ModelFile {
+                name: "GowunDodum-Regular.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowundodum/",
+                    "GowunDodum-Regular.ttf"
+                ),
+                sha256: "a6e457933227483a11758fd0947bc74422a106d46f0bf057fdaa5af94a30067d",
+                size: 7_229_088,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowundodum/",
+                    "OFL.txt"
+                ),
+                sha256: "a7c73f9521cd646bbdfb6684c99a62311bbd7bce11898dc11ef0b3c69eda1aca",
+                size: 4_395,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Gowun Dodum",
+    label: "Gowun Dodum · 고운돋움",
+    lang: crate::lang::Lang::Ko,
+    korean: true,
+    serif: false,
+    note: "Gentle humanist sans serif",
+    sample: SAMPLE_KO,
+};
+
+pub const NOTO_SANS_KR: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "noto-sans-kr-2.004",
+        title: "Noto Sans KR (Google)",
+        description: "Google's Korean sans-serif variable font for the reader.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/notosanskr",
+        files: &[
+            ModelFile {
+                name: "NotoSansKR.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notosanskr/",
+                    "NotoSansKR%5Bwght%5D.ttf"
+                ),
+                sha256: "194018e6b2b293a7964f037b25c0249ce1418bc9ab3c971060a03aa57861e252",
+                size: 10_414_588,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notosanskr/",
+                    "OFL.txt"
+                ),
+                sha256: "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+                size: 4_388,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Noto Sans KR",
+    label: "Noto Sans KR · 본고딕",
+    lang: crate::lang::Lang::Ko,
+    korean: true,
+    serif: false,
+    note: "Google's Korean sans serif, all weights",
+    sample: SAMPLE_KO,
+};
+
+pub const KLEE_ONE: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "klee-one-1.000",
+        title: "Klee One (Fontworks)",
+        description: "Handwritten textbook (Kyokasho) style Japanese font for comfortable reading.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/kleeone",
+        files: &[
+            ModelFile {
+                name: "KleeOne-Regular.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/kleeone/",
+                    "KleeOne-Regular.ttf"
+                ),
+                sha256: "bf4063f030cc2ae6adf0a11424a1888e5c0eb4438f1f6d02f52294af868e9b3a",
+                size: 8_724_204,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "KleeOne-SemiBold.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/kleeone/",
+                    "KleeOne-SemiBold.ttf"
+                ),
+                sha256: "b031ec426c23ca1143ef1f7d58bee7a79efe119ed654152f121c922202b303fd",
+                size: 8_905_128,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/kleeone/",
+                    "OFL.txt"
+                ),
+                sha256: "e376b0df8e8a2345a9533db6f0a5333a1107975569ad9d1973a7ee557161ca38",
+                size: 4_479,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Klee One",
+    label: "Klee One · クレー One",
+    lang: crate::lang::Lang::Ja,
+    korean: false,
+    serif: true,
+    note: "Handwritten textbook (Kyokasho / Kai) style",
+    sample: SAMPLE_JA,
+};
+
+pub const SHIPPORI_MINCHO: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "shippori-mincho-3.000",
+        title: "Shippori Mincho (FONTDASU)",
+        description: "Literary Japanese Mincho serif designed for long-form novel reading.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/shipporimincho",
+        files: &[
+            ModelFile {
+                name: "ShipporiMincho-Regular.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/shipporimincho/",
+                    "ShipporiMincho-Regular.ttf"
+                ),
+                sha256: "769b5269f0f9bc6534b352c0e6bd856a566e03ff788f107191c2d835863570b2",
+                size: 8_677_284,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "ShipporiMincho-Medium.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/shipporimincho/",
+                    "ShipporiMincho-Medium.ttf"
+                ),
+                sha256: "700e505afc4cded2338eba29478a041e04c1c2ea5114fbb3e0b04e76c302c5d8",
+                size: 8_678_848,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "ShipporiMincho-Bold.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/shipporimincho/",
+                    "ShipporiMincho-Bold.ttf"
+                ),
+                sha256: "63bc4eddc74793f671c3ab827c5175e773ffbe569d0bf50ee65375ea9e3bc286",
+                size: 8_563_788,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/shipporimincho/",
+                    "OFL.txt"
+                ),
+                sha256: "41fba056279be5f45ff9a99e44b7b53897b42732f5806d8e666e0ab49ac6bd38",
+                size: 4_399,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Shippori Mincho",
+    label: "Shippori Mincho · しっぽり明朝",
+    lang: crate::lang::Lang::Ja,
+    korean: false,
+    serif: true,
+    note: "Literary book Mincho serif",
+    sample: SAMPLE_JA,
+};
+
+pub const BIZ_UDMINCHO: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "biz-udmincho-1.000",
+        title: "BIZ UDMincho (Morisawa)",
+        description: "High-legibility Universal Design Mincho serif for Japanese reading.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/bizudmincho",
+        files: &[
+            ModelFile {
+                name: "BIZUDMincho-Regular.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/bizudmincho/",
+                    "BIZUDMincho-Regular.ttf"
+                ),
+                sha256: "468ee6d9b149ca144809e03841bf18740ecf014e055a00da6ecaf1aaf4165af2",
+                size: 6_153_932,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "BIZUDMincho-Bold.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/bizudmincho/",
+                    "BIZUDMincho-Bold.ttf"
+                ),
+                sha256: "1f077f8f84c1e09d5c4acdd6828048180c2f733ae5ae13271f48cf01bee4ae83",
+                size: 7_107_032,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/bizudmincho/",
+                    "OFL.txt"
+                ),
+                sha256: "ef0ed524b3bd012f37015e986809eed6f67905456ebfc1ebd7fcc2765282ee01",
+                size: 4_408,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "BIZ UDMincho",
+    label: "BIZ UDMincho · BIZ UD明朝",
+    lang: crate::lang::Lang::Ja,
+    korean: false,
+    serif: true,
+    note: "Universal Design Mincho serif (Morisawa)",
+    sample: SAMPLE_JA,
+};
+
+pub const ZEN_OLD_MINCHO: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "zen-old-mincho-1.000",
+        title: "Zen Old Mincho (Yoshimichi Ohira)",
+        description: "Classic print-style Japanese Mincho serif.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/zenoldmincho",
+        files: &[
+            ModelFile {
+                name: "ZenOldMincho-Regular.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/zenoldmincho/",
+                    "ZenOldMincho-Regular.ttf"
+                ),
+                sha256: "4c051a78a21c4e8e9dccf1c754776d33f356b8cc6ef95d9b64761b9bae814b84",
+                size: 5_442_512,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "ZenOldMincho-Bold.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/zenoldmincho/",
+                    "ZenOldMincho-Bold.ttf"
+                ),
+                sha256: "d6b95c1ff45c8dac153d28961e4c37d7d03b648330c71f884d124dc652a13c0d",
+                size: 5_436_460,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/zenoldmincho/",
+                    "OFL.txt"
+                ),
+                sha256: "469d214f9842809659c827b7f2adaf40ec0df6efdd5fe18b7127665c32aafaec",
+                size: 4_399,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Zen Old Mincho",
+    label: "Zen Old Mincho · Zenオールド明朝",
+    lang: crate::lang::Lang::Ja,
+    korean: false,
+    serif: true,
+    note: "Classic paperback Mincho serif",
+    sample: SAMPLE_JA,
+};
+
+pub const NOTO_SERIF_JP: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "noto-serif-jp-2.003",
+        title: "Noto Serif JP (Google)",
+        description: "Google's Japanese Mincho serif variable font, all weights.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/notoserifjp",
+        files: &[
+            ModelFile {
+                name: "NotoSerifJP.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notoserifjp/",
+                    "NotoSerifJP%5Bwght%5D.ttf"
+                ),
+                sha256: "2fd527ba12b6a44ec30d796d633360da0aeba6c5d4af1304ce12bb4dc15a7dfc",
+                size: 13_574_352,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notoserifjp/",
+                    "OFL.txt"
+                ),
+                sha256: "5e0da210fb04058a8c0087985d2d456b931c2579811a49655721d3cf0c36b6d6",
+                size: 4_350,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Noto Serif JP",
+    label: "Noto Serif JP · 源ノ明朝",
+    lang: crate::lang::Lang::Ja,
+    korean: false,
+    serif: true,
+    note: "Google's Japanese serif, all weights",
+    sample: SAMPLE_JA,
+};
+
+pub const ZEN_MARU_GOTHIC: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "zen-maru-gothic-1.000",
+        title: "Zen Maru Gothic (Yoshimichi Ohira)",
+        description: "Soft rounded Japanese Gothic sans-serif font.",
+        licence: "OFL-1.1",
+        homepage: "https://github.com/google/fonts/tree/main/ofl/zenmarugothic",
+        files: &[
+            ModelFile {
+                name: "ZenMaruGothic-Regular.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/zenmarugothic/",
+                    "ZenMaruGothic-Regular.ttf"
+                ),
+                sha256: "a0c0b53543e0993ae2225e629c833f3d51495ad31720694ff112ce4ce11111ef",
+                size: 3_832_756,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "ZenMaruGothic-Medium.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/zenmarugothic/",
+                    "ZenMaruGothic-Medium.ttf"
+                ),
+                sha256: "3cfdb98a13571ede17fcc769f5093a97c38b80a7b9b2ab754a26b4d822092b3b",
+                size: 3_810_988,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "ZenMaruGothic-Bold.ttf",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/zenmarugothic/",
+                    "ZenMaruGothic-Bold.ttf"
+                ),
+                sha256: "fe24426b9c8b5523a0146a8235c8674eccf0493af354a53ec895c3596d9eb745",
+                size: 3_779_008,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "OFL.txt",
+                url: concat!(
+                    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/zenmarugothic/",
+                    "OFL.txt"
+                ),
+                sha256: "2a20cf7ce1909d8ee1e949095d340f7d7656705f7c810a2d6faf56800ad0cb3d",
+                size: 4_402,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Zen Maru Gothic",
+    label: "Zen Maru Gothic · Zen丸ゴシック",
+    lang: crate::lang::Lang::Ja,
+    korean: false,
+    serif: false,
+    note: "Soft rounded Gothic sans serif",
+    sample: SAMPLE_JA,
+};
+
+/// All 19 downloadable reader fonts (5 Chinese + 6 Japanese + 8 Korean).
+pub const FONT_DOWNLOADS: &[FontDownloadSpec] = &[
+    LXGW_WENKAI_SCREEN,
+    LXGW_WENKAI_TC,
+    LXGW_NEO_ZHISONG,
+    LXGW_NEO_XIHEI,
+    JF_OPENHUNINN,
+    KLEE_ONE,
+    SHIPPORI_MINCHO,
+    BIZ_UDMINCHO,
+    ZEN_OLD_MINCHO,
+    NOTO_SERIF_JP,
+    ZEN_MARU_GOTHIC,
+    NANUM_MYEONGJO,
+    RIDI_BATANG,
+    GOWUN_BATANG,
+    HAHMLET,
+    NOTO_SERIF_KR,
+    PRETENDARD,
+    GOWUN_DODUM,
+    NOTO_SANS_KR,
+];
+
+/// Ensure `GF` stays referenced even though `concat!` literals spell out URLs.
+pub fn google_fonts_base() -> &'static str {
+    GF
+}
+
+impl ModelFile {
+    /// Whether this file (or all its unpacked members) exists with the expected size in `dir`.
+    pub fn is_present(&self, dir: &Path) -> bool {
+        let ok = |name: &str, size: u64| {
+            std::fs::metadata(dir.join(name))
+                .map(|m| m.is_file() && (size == 0 || m.len() == size))
+                .unwrap_or(false)
+        };
+        match self.unpack {
+            Unpack::Keep => ok(self.name, self.size),
+            Unpack::Zip(ms) | Unpack::TarGz(ms) => ms.iter().all(|m| ok(m.name, m.size)),
+        }
+    }
+}
+
+impl Model {
+    pub fn is_present_at(&self, dir: &Path) -> bool {
+        self.files.iter().all(|f| f.is_present(dir))
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+/// Compute lowercase hex SHA-256 of a file on disk without loading it all into RAM.
+pub fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((hex, total))
+}
+
+fn save_member(reader: &mut dyn Read, dir: &Path, member: &Member) -> Result<(), String> {
+    let dest = dir.join(member.name);
+    let tmp = PathBuf::from(format!("{}.part", dest.display()));
+    let mut out = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let copied = if member.size == 0 {
+        io::copy(reader, &mut out)
+    } else {
+        io::copy(&mut reader.take(member.size + 1), &mut out)
+    }
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", member.name)
+    })?;
+    drop(out);
+    if member.size != 0 && copied != member.size {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "{}: expected {} bytes, got {copied}",
+            member.name, member.size
+        ));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        if std::fs::metadata(&dest).is_ok_and(|m| member.size == 0 || m.len() == member.size) {
+            return Ok(());
+        }
+        return Err(format!("{}: {e}", dest.display()));
+    }
+    Ok(())
+}
+
+/// Extract pinned `members` from a `.zip` archive into `dir`, checking exact sizes.
+pub fn unpack_zip_members(archive: &Path, dir: &Path, members: &[Member]) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| format!("{}: invalid zip: {e}", archive.display()))?;
+    for member in members {
+        let mut entry = zip
+            .by_name(member.path)
+            .map_err(|_| format!("{} is missing {}", archive.display(), member.path))?;
+        save_member(&mut entry, dir, member)?;
+    }
+    Ok(())
+}
+
+/// Extract pinned `members` from a `.tar.gz` / `.tgz` archive into `dir`, checking exact sizes.
+pub fn unpack_tar_gz_members(archive: &Path, dir: &Path, members: &[Member]) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let gz = flate2::read::GzDecoder::new(file);
+    let mut tar = tar::Archive::new(gz);
+    let mut found = vec![false; members.len()];
+    let entries = tar
+        .entries()
+        .map_err(|e| format!("{}: invalid tar.gz: {e}", archive.display()))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|e| format!("{}: {e}", archive.display()))?;
+        let path = entry
+            .path()
+            .map_err(|e| format!("{}: {e}", archive.display()))?;
+        let path_str = path.to_string_lossy();
+        let clean = path_str.trim_start_matches("./");
+        if let Some(idx) = members.iter().position(|m| m.path == clean) {
+            save_member(&mut entry, dir, &members[idx])?;
+            found[idx] = true;
+        }
+    }
+    for (idx, ok) in found.iter().enumerate() {
+        if !ok {
+            return Err(format!(
+                "{} is missing {}",
+                archive.display(),
+                members[idx].path
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_invariants_hold() {
+        assert_eq!(FONT_DOWNLOADS.len(), 19);
+        assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_zh()).count(), 5);
+        assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_ja()).count(), 6);
+        assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_ko()).count(), 8);
+        for f in FONT_DOWNLOADS {
+            assert!(!f.model.files.is_empty(), "{}", f.model.id);
+            for file in f.model.files {
+                assert_eq!(file.sha256.len(), 64, "{}", file.name);
+                assert!(file.size > 0, "{}", file.name);
+                assert!(file.url.starts_with("https://"), "{}", file.url);
+            }
+        }
+        assert_eq!(LTP.files.len(), 1);
+        assert_eq!(SUDACHI.files.len(), 1);
+        assert!(matches!(KIWI_WEIGHTS.unpack, Unpack::TarGz(ms) if ms.len() == 9));
+    }
+}

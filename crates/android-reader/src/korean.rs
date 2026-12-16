@@ -7,7 +7,6 @@
 
 use crate::ReaderError;
 use hanstat_analysis::korean::{self, Morpheme, RawMorpheme};
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -220,42 +219,26 @@ pub struct KiwiModelSpec {
     pub unpacked_size: u64,
 }
 
-const KIWI_ARCHIVE: &str = "kiwi_model_v0.24.1_base.tgz";
-const KIWI_URL: &str =
-    "https://github.com/bab2min/Kiwi/releases/download/v0.24.1/kiwi_model_v0.24.1_base.tgz";
-const KIWI_SHA256: &str = "50d163e1af817444ef21f7ec5ea07ef69fb347282d57a6b49260f2039d4dc346";
-const KIWI_SIZE: u64 = 87_967_233;
-const KIWI_PREFIX: &str = "models/cong/base/";
-const KIWI_FILES: [(&str, u64); 9] = [
-    ("sj.morph", 8_462_892),
-    ("default.dict", 3_090_954),
-    ("dialect.dict", 644),
-    ("multi.dict", 12_064_440),
-    ("typo.dict", 395),
-    ("combiningRule.txt", 3611),
-    ("cong.mdl", 75_854_705),
-    ("extract.mdl", 17_370),
-    ("nounchr.mdl", 9_734_234),
-];
-
 #[uniffi::export]
 pub fn kiwi_model_spec() -> KiwiModelSpec {
+    let f = &hanstat_reading_core::models::KIWI_WEIGHTS;
+    let unpacked_size = match f.unpack {
+        hanstat_reading_core::models::Unpack::TarGz(ms) => ms.iter().map(|m| m.size).sum(),
+        _ => f.size,
+    };
     KiwiModelSpec {
-        archive_name: KIWI_ARCHIVE.to_owned(),
-        url: KIWI_URL.to_owned(),
-        sha256: KIWI_SHA256.to_owned(),
-        size: KIWI_SIZE,
-        unpacked_size: KIWI_FILES.iter().map(|(_, n)| n).sum(),
+        archive_name: f.name.to_owned(),
+        url: f.url.to_owned(),
+        sha256: f.sha256.to_owned(),
+        size: f.size,
+        unpacked_size,
     }
 }
 
 /// Whether `dir` holds every model file at its expected size.
 #[uniffi::export]
 pub fn kiwi_model_complete(dir: String) -> bool {
-    let dir = Path::new(&dir);
-    KIWI_FILES.iter().all(|(name, size)| {
-        std::fs::metadata(dir.join(name)).is_ok_and(|m| m.is_file() && m.len() == *size)
-    })
+    hanstat_reading_core::models::KIWI_WEIGHTS.is_present(Path::new(&dir))
 }
 
 /// Unpack the downloaded (and checksum-verified) archive's model files
@@ -266,50 +249,24 @@ pub fn install_kiwi_model(archive: String, dir: String) -> Result<(), ReaderErro
 }
 
 fn install(archive: &Path, dir: &Path) -> Result<(), String> {
+    let hanstat_reading_core::models::Unpack::TarGz(members) =
+        hanstat_reading_core::models::KIWI_WEIGHTS.unpack
+    else {
+        return Err("Kiwi weights spec is not a tar.gz archive".into());
+    };
     let part = dir.with_extension("part");
     let _ = std::fs::remove_dir_all(&part);
-    std::fs::create_dir_all(&part).map_err(|e| format!("Cannot create {}: {e}", part.display()))?;
-    let file =
-        std::fs::File::open(archive).map_err(|e| format!("Cannot open the Kiwi model: {e}"))?;
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(file)));
-    let mut found = 0;
-    for entry in tar
-        .entries()
-        .map_err(|e| format!("Cannot read the Kiwi model: {e}"))?
-    {
-        let mut entry = entry.map_err(|e| format!("Cannot read the Kiwi model: {e}"))?;
-        let path = entry
-            .path()
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let Some((name, size)) = path
-            .strip_prefix(KIWI_PREFIX)
-            .and_then(|name| KIWI_FILES.iter().find(|(n, _)| *n == name))
-        else {
-            continue;
-        };
-        let target = part.join(name);
-        let mut out = std::fs::File::create(&target)
-            .map_err(|e| format!("Cannot write {}: {e}", target.display()))?;
-        let copied = std::io::copy(&mut (&mut entry).take(size + 1), &mut out)
-            .map_err(|e| format!("Cannot unpack {name}: {e}"))?;
-        if copied != *size {
-            return Err(format!("{name} has {copied} bytes, expected {size}"));
-        }
-        out.sync_all().map_err(|e| e.to_string())?;
-        found += 1;
-    }
-    if found != KIWI_FILES.len() {
-        return Err(format!(
-            "The Kiwi model archive has {found} of {} files",
-            KIWI_FILES.len()
-        ));
-    }
+    hanstat_reading_core::models::unpack_tar_gz_members(archive, &part, members)?;
     let _ = std::fs::remove_dir_all(dir);
     std::fs::rename(&part, dir).map_err(|e| format!("Cannot move the Kiwi model: {e}"))?;
     let _ = std::fs::remove_file(archive);
     Ok(())
+}
+
+/// Format a Kiwi grammar form as a learner reads it (shared `hanstat_analysis::korean::grammar_form`).
+#[uniffi::export]
+pub fn korean_grammar_form(form: String, tag: String) -> String {
+    hanstat_analysis::korean::grammar_form(&form, &tag)
 }
 
 #[cfg(test)]

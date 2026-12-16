@@ -30,18 +30,14 @@ pub struct LtpModelSpec {
     pub size: u64,
 }
 
-pub const LTP_FILE: &str = "cws_model.bin";
-pub const LTP_URL: &str = "https://huggingface.co/LTP/legacy/resolve/aca6c995c6ca7ab2e4cba4af34964bcc37742fe9/cws_model.bin";
-pub const LTP_SHA256: &str = "28fc2db628b27d4f69162d697d2294671784c7a61e0b4ce414e31060cfd20592";
-pub const LTP_SIZE: u64 = 31_977_765;
-
 #[uniffi::export]
 pub fn ltp_model_spec() -> LtpModelSpec {
+    let f = &hanstat_reading_core::models::LTP.files[0];
     LtpModelSpec {
-        file_name: LTP_FILE.to_owned(),
-        url: LTP_URL.to_owned(),
-        sha256: LTP_SHA256.to_owned(),
-        size: LTP_SIZE,
+        file_name: f.name.to_owned(),
+        url: f.url.to_owned(),
+        sha256: f.sha256.to_owned(),
+        size: f.size,
     }
 }
 
@@ -125,6 +121,13 @@ pub(crate) fn book_sections_full_with_segmenter(
     matcher: &VocabMatcher,
     segmenter_override: Option<&str>,
 ) -> BookSections {
+    if !korean
+        && book.epub_ref().lang.is_ja()
+        && let Some(an) = crate::japanese::analyzer()
+        && let Ok(full) = japanese_sections(book, &an)
+    {
+        return full;
+    }
     if !korean && let Ok(full) = chinese_sections(book, matcher, segmenter_override) {
         return full;
     }
@@ -169,6 +172,28 @@ pub(crate) fn book_sections_full_with_segmenter(
         auto_names: Vec::new(),
         notes: Vec::new(),
     }
+}
+
+/// The desktop's Japanese analysis of the book's file via Sudachi.
+fn japanese_sections(
+    book: &ReaderBook,
+    analyzer: &hanstat_analysis::japanese::Analyzer,
+) -> Result<BookSections, String> {
+    let (path, encoding, _) = &book.source;
+    let parsed = extract::load_for_language(path, *encoding, LanguageChoice::Japanese)?;
+    let stats =
+        hanstat_analysis::japanese::analyze_japanese(&parsed, analyzer, None, &|_, _| {}, &|| {
+            false
+        })?
+        .ok_or_else(|| "Japanese analysis cancelled".to_owned())?;
+    let notes = parsed.notes.clone();
+    let sections = sections_for_reader(book, &parsed, stats);
+    Ok(BookSections {
+        sections,
+        parsed: Some(parsed),
+        auto_names: Vec::new(),
+        notes,
+    })
 }
 
 /// The desktop's Chinese analysis of the book's file. Sections are the
@@ -248,28 +273,14 @@ fn report_notes(
             total.add_ref(st);
         }
     }
-    let mut notes = parsed.notes.clone();
-    if total.class_counts[6] > 0 && !korean {
-        notes.push(format!(
-            "{} Private Use Area characters found. Some Chinese e-books encode rare or anti-copy characters this way and render them with an embedded font; they are NOT counted as Chinese characters.",
-            total.class_counts[6]
-        ));
-    }
-    notes.extend(folding.map(str::to_owned));
-    let n = &total.norm;
-    if n.compat_ideographs
-        + n.radicals_folded
-        + n.variation_selectors
-        + n.fullwidth_folded
-        + n.invisible_removed
-        > 0
-    {
-        notes.push(format!(
-            "Normalisation: {} compatibility ideographs unified, {} Kangxi/CJK radicals folded to ideographs, {} variation selectors dropped, {} fullwidth letters/digits folded, {} invisible characters removed.",
-            n.compat_ideographs, n.radicals_folded, n.variation_selectors, n.fullwidth_folded, n.invisible_removed
-        ));
-    }
-    notes
+    analyze::build_report_notes(
+        &parsed.notes,
+        total.class_counts[6],
+        korean,
+        folding,
+        None,
+        &total.norm,
+    )
 }
 
 /// Sections of the extraction (without the navigation document, which the

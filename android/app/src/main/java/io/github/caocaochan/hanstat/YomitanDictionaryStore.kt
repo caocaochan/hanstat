@@ -8,6 +8,10 @@ import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
 import io.github.caocaochan.hanstat.readerbridge.GlossRef
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
+import io.github.caocaochan.hanstat.readerbridge.ankiHarmonicRank
+import io.github.caocaochan.hanstat.readerbridge.dictDefaultSpecs
+import io.github.caocaochan.hanstat.readerbridge.dictIsRevisionNewer
+import io.github.caocaochan.hanstat.readerbridge.dictParseRemoteIndex
 import java.io.File
 import java.io.InputStream
 
@@ -26,6 +30,11 @@ internal data class InstalledDictionary(
     val indexUrl: String = "",
     val downloadUrl: String = "",
     val ipaCount: Int = 0,
+    val pitchCount: Int = 0,
+    val kanjiCount: Int = 0,
+    val collapsed: Boolean = false,
+    val effectiveLanguage: String = "",
+    val kindLabel: String = "",
 ) {
     val isUpdatable: Boolean
         get() = indexUrl.startsWith("https://")
@@ -37,12 +46,14 @@ internal data class InstalledDictionary(
                 title.contains("발음")))
 
     val languageLabel: String
-        get() = when {
-            sourceLanguage.equals("ko", ignoreCase = true) -> "Korean"
-            sourceLanguage.startsWith("zh", ignoreCase = true) -> "Chinese"
-            sourceLanguage.equals("ja", ignoreCase = true) -> "Japanese"
-            sourceLanguage.isNotBlank() -> sourceLanguage
-            else -> inferDictionaryLanguageFromTitle(title)
+        get() = effectiveLanguage.ifBlank {
+            when {
+                sourceLanguage.equals("ko", ignoreCase = true) -> "Korean"
+                sourceLanguage.startsWith("zh", ignoreCase = true) -> "Chinese"
+                sourceLanguage.equals("ja", ignoreCase = true) -> "Japanese"
+                sourceLanguage.isNotBlank() -> sourceLanguage
+                else -> "Chinese"
+            }
         }
 }
 
@@ -52,36 +63,9 @@ internal data class DictionaryUpdateInfo(
     val downloadUrl: String,
 )
 
-/**
- * Compares two Yomitan dictionary revision strings naturally (matching desktop `dict::revision`):
- * splits into numeric vs non-numeric chunks so `"2026-11-01" > "2026-10-30"` and `"2.10" > "2.2"`.
- */
-internal fun isDictionaryRevisionNewer(installedRev: String, remoteRev: String): Boolean {
-    val a = installedRev.trim()
-    val b = remoteRev.trim()
-    if (b.isEmpty() || a == b) return false
-    if (a.isEmpty()) return true
-    val tokenRe = Regex("\\d+|\\D+")
-    val ta = tokenRe.findAll(a).map { it.value }.toList()
-    val tb = tokenRe.findAll(b).map { it.value }.toList()
-    val n = minOf(ta.size, tb.size)
-    for (i in 0 until n) {
-        val pa = ta[i]
-        val pb = tb[i]
-        if (pa == pb) continue
-        val da = pa.all { it.isDigit() }
-        val db = pb.all { it.isDigit() }
-        if (da && db) {
-            val na = pa.trimStart('0').ifEmpty { "0" }
-            val nb = pb.trimStart('0').ifEmpty { "0" }
-            if (na.length != nb.length) return nb.length > na.length
-            if (na != nb) return nb > na
-        } else {
-            return pb > pa
-        }
-    }
-    return tb.size > ta.size
-}
+/** Compares two Yomitan dictionary revision strings via `hanstat_dict::revision::is_newer`. */
+internal fun isDictionaryRevisionNewer(installedRev: String, remoteRev: String): Boolean =
+    dictIsRevisionNewer(installedRev, remoteRev)
 
 /** Fetches a dictionary's remote `index.json` over HTTPS and returns update info if a newer revision exists. */
 internal fun checkDictionaryUpdate(dict: InstalledDictionary): DictionaryUpdateInfo? {
@@ -118,9 +102,11 @@ internal fun checkDictionaryUpdate(dict: InstalledDictionary): DictionaryUpdateI
                 }
                 out.toByteArray()
             }
-            val json = org.json.JSONObject(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"))
-            val remoteRev = json.optString("revision", "").trim()
-            val dlUrl = json.optString("downloadUrl", "").trim().ifEmpty { dict.downloadUrl }
+            val parsed = runCatching {
+                dictParseRemoteIndex(bytes.toString(Charsets.UTF_8), httpsOnly = true)
+            }.getOrNull() ?: return null
+            val remoteRev = parsed.revision
+            val dlUrl = parsed.downloadUrl?.takeIf { it.isNotBlank() } ?: dict.downloadUrl
             if (!dlUrl.startsWith("https://")) return null
             if (!isDictionaryRevisionNewer(dict.revision, remoteRev)) return null
             return DictionaryUpdateInfo(dict.id, remoteRev, dlUrl)
@@ -128,21 +114,6 @@ internal fun checkDictionaryUpdate(dict: InstalledDictionary): DictionaryUpdateI
             conn.disconnect()
         }
     }
-}
-
-private fun inferDictionaryLanguageFromTitle(title: String): String {
-    val lower = title.lowercase()
-    if (title.any { it in '\uAC00'..'\uD7AF' || it in '\u1100'..'\u11FF' || it in '\u3130'..'\u318F' } ||
-        lower.contains("krdict") || lower.contains("korean") || lower.contains("nikl")
-    ) {
-        return "Korean"
-    }
-    if (title.any { it in '\u3040'..'\u30FF' } || lower.contains("jmdict") || lower.contains("japanese")) {
-        return "Japanese"
-    }
-    // Older Yomitan Chinese dictionaries (e.g. CC-CEDICT, MoeDict) often omit sourceLanguage;
-    // match desktop `src/dict/store.rs` which defaults unspecified non-Korean dicts to Chinese.
-    return "Chinese"
 }
 
 /** One-click starter dictionaries matching desktop `src/dict/jobs.rs`. */
@@ -155,32 +126,18 @@ internal data class DefaultDictionarySpec(
     val matchTokens: List<String>,
 )
 
-internal val DefaultDictionaries: List<DefaultDictionarySpec> = listOf(
-    DefaultDictionarySpec(
-        id = "cc-cedict",
-        title = "CC-CEDICT",
-        languageLabel = "Chinese",
-        subtitle = "Chinese–English · MarvNC (CC BY-SA 4.0)",
-        url = "https://github.com/MarvNC/cc-cedict-yomitan/releases/latest/download/CC-CEDICT.zip",
-        matchTokens = listOf("cc-cedict", "cedict"),
-    ),
-    DefaultDictionarySpec(
-        id = "krdict-en",
-        title = "KRDICT EN",
-        languageLabel = "Korean",
-        subtitle = "Korean–English with examples · Lyroxide v2.0.0",
-        url = "https://github.com/Lyroxide/yomitan-ko-dic/releases/download/2.0.0/KO-EN.KRDICT.261203.zip",
-        matchTokens = listOf("krdict", "한국어기초사전"),
-    ),
-    DefaultDictionarySpec(
-        id = "ko-ipa",
-        title = "Korean Pronunciation",
-        languageLabel = "Korean",
-        subtitle = "Korean IPA pronunciations · Lyroxide v2.0.0",
-        url = "https://github.com/Lyroxide/yomitan-ko-dic/releases/download/2.0.0/IPA.Korean.Pronunciation.261203.zip",
-        matchTokens = listOf("pronunciation", "발음", "ipa"),
-    ),
-)
+internal val DefaultDictionaries: List<DefaultDictionarySpec> by lazy {
+    dictDefaultSpecs().map { spec ->
+        DefaultDictionarySpec(
+            id = spec.id,
+            title = spec.title,
+            languageLabel = spec.languageLabel,
+            subtitle = spec.subtitle,
+            url = spec.url,
+            matchTokens = spec.matchTokens,
+        )
+    }
+}
 
 internal fun isDefaultDictionaryInstalled(
     spec: DefaultDictionarySpec,
@@ -202,6 +159,8 @@ internal data class DictionarySense(
     val lines: List<GlossLine> = emptyList(),
     /** All of [lines], when the lookup sent only some: past the popup's first senses, or closed folds. */
     val loadLines: (() -> List<GlossLine>)? = null,
+    /** Pre-rendered Anki-safe structured-content HTML. */
+    val ankiHtml: String = "",
 )
 
 internal data class DictionaryFreqBadge(
@@ -210,16 +169,21 @@ internal data class DictionaryFreqBadge(
     val value: Int,
 )
 
-/** Give each dictionary one vote, regardless of how many matching readings it reports. */
+/** Give each dictionary one vote via `hanstat_reading_core::anki_template::harmonic_rank`. */
 internal fun List<DictionaryFreqBadge>.harmonicRank(): Int? {
-    val ranks = groupBy { it.dictionaryTitle }.values.mapNotNull { list ->
-        list.firstOrNull { it.value > 0 }?.value
-    }
-    if (ranks.isEmpty()) return null
-    val mean = ranks.size / ranks.sumOf { 1.0 / it }
-    // Account for accumulated reciprocal roundoff before flooring (e.g. 93, 93).
-    return (mean + mean * Math.ulp(1.0) * ranks.size).toInt()
+    val grouped = groupBy { it.dictionaryTitle }.values.map { list -> list.map { it.value.toLong() } }
+    return ankiHarmonicRank(grouped)?.toInt()
 }
+
+internal data class DictionaryKanjiEntry(
+    val character: String,
+    val dictionaryTitle: String,
+    val onyomi: List<String>,
+    val kunyomi: List<String>,
+    val tags: List<String>,
+    val meanings: List<String>,
+    val stats: List<String>,
+)
 
 internal data class DictionaryLookupGroup(
     val term: String,
@@ -235,6 +199,10 @@ internal data class DictionaryLookupGroup(
     val forms: List<String> = emptyList(),
     /** IPA / pronunciation transcriptions from enabled pronunciation dictionaries. */
     val pronunciations: List<String> = emptyList(),
+    /** Japanese pitch accents: downstep positions (0: 平板). */
+    val pitch: List<Int> = emptyList(),
+    /** Kanji dictionary entries for characters in [term]. */
+    val kanji: List<DictionaryKanjiEntry> = emptyList(),
 )
 
 internal class YomitanDictionaryStore(
@@ -246,6 +214,9 @@ internal class YomitanDictionaryStore(
     private val rootDir = File(appContext.filesDir, dirName)
     private val lock = Any()
     private var engine: DictionaryEngine? = null
+    /** The open book's language for the engine ("zh", "ko", "ja"). */
+    private var bookLanguage = "zh"
+    private var freqSortTitle: String? = null
     private val lookupCache = LruCache<String, List<DictionaryLookupGroup>>(if (BuildConfig.EREADER_BUILD) 64 else 128)
     private val linesCache = LruCache<GlossRef, List<GlossLine>>(if (BuildConfig.EREADER_BUILD) 128 else 256)
 
@@ -264,14 +235,45 @@ internal class YomitanDictionaryStore(
     private fun openEngine(): DictionaryEngine {
         synchronized(lock) {
             engine?.let { return it }
+            // Off the main thread: the first open after an update also moves
+            // dictionaries imported by older releases into the shared store.
             return DictionaryEngine.open(rootDir.path).also { opened ->
-                if (BuildConfig.EREADER_BUILD) {
-                    opened.setGlossCacheCap(64u)
-                }
+                opened.setBookLanguage(bookLanguage)
+                freqSortTitle?.let { opened.setFreqSort(it) }
                 engine = opened
             }
         }
     }
+
+    /** Sort lookup groups by [title] inside Rust before truncating to 6 groups. */
+    fun setFreqSort(title: String?) {
+        val clean = title?.trim()?.takeIf { it.isNotEmpty() }
+        synchronized(lock) {
+            if (clean == freqSortTitle) return
+            freqSortTitle = clean
+            engine?.setFreqSort(clean)
+        }
+        clearCache()
+    }
+
+    fun setCollapsed(id: String, collapsed: Boolean): List<InstalledDictionary> =
+        openEngine().setCollapsed(id, collapsed).map { it.toModel() }
+
+    /**
+     * The open book's language: kanji are looked up as Japanese in a
+     * Japanese book and as Chinese otherwise. Lookups cached for another
+     * language are dropped.
+     */
+    fun setBookLanguage(code: String) {
+        synchronized(lock) {
+            if (code == bookLanguage) return
+            bookLanguage = code
+            engine?.setBookLanguage(code)
+        }
+        clearCache()
+    }
+
+    fun bookLanguageIs(code: String): Boolean = synchronized(lock) { bookLanguage == code }
 
     private fun clearCache() {
         synchronized(lookupCache) { lookupCache.evictAll() }
@@ -383,6 +385,11 @@ internal class YomitanDictionaryStore(
         maxLen = maxLen.toInt(),
         bytes = bytes.toLong(),
         ipaCount = ipaCount.toInt(),
+        pitchCount = pitchCount.toInt(),
+        kanjiCount = kanjiCount.toInt(),
+        collapsed = collapsed,
+        effectiveLanguage = effectiveLanguage,
+        kindLabel = kindLabel,
     )
 
     private fun DictLookupGroup.toModel() = DictionaryLookupGroup(
@@ -395,9 +402,22 @@ internal class YomitanDictionaryStore(
             DictionarySense(
                 it.dictionaryId, it.dictionaryTitle, it.reading, it.tags, it.glosses, it.score, it.lines,
                 it.deferred?.let { ref -> { glossLines(ref) } },
+                ankiHtml = it.ankiHtml,
             )
         },
         forms = forms,
         pronunciations = pronunciations,
+        pitch = pitch.map { it.toInt() },
+        kanji = kanji.map { k ->
+            DictionaryKanjiEntry(
+                character = k.character,
+                dictionaryTitle = k.dictionaryTitle,
+                onyomi = k.onyomi,
+                kunyomi = k.kunyomi,
+                tags = k.tags,
+                meanings = k.meanings,
+                stats = k.stats,
+            )
+        },
     )
 }

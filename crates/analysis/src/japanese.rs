@@ -12,6 +12,7 @@
 
 use crate::analyze::{SectionStats, class_index};
 use hanstat_reading_core::chars::{self, Class};
+use hanstat_reading_core::vocab::{self, Curriculum};
 use rayon::prelude::*;
 use std::ops::Range;
 use std::path::Path;
@@ -184,6 +185,43 @@ pub fn word_at<'a>(units: &[&'a Unit], at: usize) -> Option<(Range<usize>, &'a U
         }
     }
     Some((u.bytes.start..units[j - 1].bytes.end, u, inner))
+}
+
+/// Lookup hint produced from Sudachi tokens at a byte offset, shared by
+/// desktop (`src/japanese.rs::hint_at`) and Android (`crates/android-reader/src/japanese.rs::hint_at_start`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WordHint {
+    pub len: usize,
+    pub forms: Vec<String>,
+    pub reading: String,
+    pub inner: bool,
+    pub key: String,
+    pub plain: bool,
+}
+
+/// Build a dictionary-lookup hint for the Sudachi word starting at byte `at` of `para`.
+pub fn word_hint_at(para: &str, tokens: &[Token], at: usize) -> Option<WordHint> {
+    let units = mode_b_units(tokens);
+    let (bytes, u, inner) = word_at(&units, at)?;
+    let len = para.get(bytes.clone())?.chars().count();
+    let mut forms = vec![u.dictionary_form.clone()];
+    if !u.normalized_form.is_empty() && u.normalized_form != u.dictionary_form {
+        forms.push(u.normalized_form.clone());
+    }
+    let plain = bytes.len() == u.bytes.len();
+    let reading = if plain && u.surface == u.dictionary_form {
+        hanstat_reading_core::ja::to_hiragana(&u.reading)
+    } else {
+        String::new()
+    };
+    Some(WordHint {
+        len,
+        forms,
+        reading,
+        inner,
+        key: u.key().to_owned(),
+        plain,
+    })
 }
 
 /// A loaded system dictionary. Read-only: analysed from several threads.
@@ -586,31 +624,24 @@ fn tsv_rows(tsv: &'static str) -> impl Iterator<Item = (u32, &'static str, bool)
     })
 }
 
-static JLPT_TSV: &str = include_str!("../../../data/JLPT-Waller.tsv");
-
 /// The unofficial JLPT lists (Jonathan Waller, CC BY; `data/JLPT-LICENSE.txt`)
-/// by analysis key: (level, key). A word may be listed under its key, its
+/// by analysis key: (level, key), shared with Android
+/// (`hanstat_reading_core::vocab`). A word may be listed under its key, its
 /// normalized form and its kana spelling (出来る, できる), so a book's word
 /// finds its level however it is written.
 pub fn curriculum_words() -> impl Iterator<Item = (u8, &'static str)> {
-    tsv_rows(JLPT_TSV).map(|(l, k, _)| (l as u8, k))
+    vocab::entries(Curriculum::Jlpt).iter().copied()
 }
 
 /// How many words the JLPT list has at `level`, each counted once however
 /// many spellings it is listed under.
 pub fn level_word_count(level: u8) -> usize {
-    tsv_rows(JLPT_TSV)
-        .filter(|&(l, _, alt)| l == level as u32 && !alt)
-        .count()
+    vocab::level_word_count(Curriculum::Jlpt, level)
 }
 
 /// The JLPT level of an analysis key ([`Unit::key`]), see [`LEVELS`].
 pub fn curriculum_level(key: &str) -> Option<u8> {
-    use std::collections::HashMap;
-    use std::sync::LazyLock;
-    static LEVEL: LazyLock<HashMap<&'static str, u8>> =
-        LazyLock::new(|| curriculum_words().map(|(l, k)| (k, l)).collect());
-    LEVEL.get(key).copied()
+    vocab::word_level(Curriculum::Jlpt, key)
 }
 
 /// The Jiten list unpacked: its text, and where each data line starts. The
@@ -662,6 +693,42 @@ pub fn frequency_rank(key: &str) -> Option<u32> {
     let r = &*RANKS;
     let i = r.lines.binary_search_by(|&at| r.row(at).1.cmp(key)).ok()?;
     r.row(r.lines[i]).0.parse().ok()
+}
+
+/// Jiten Novel frequency rank for a Japanese dictionary headword or analysis
+/// key, trying hiragana for all-kana katakana forms (matching dictionary lookup).
+pub fn jiten_rank_for_headword(headword: &str) -> Option<u32> {
+    frequency_rank(headword).or_else(|| {
+        headword
+            .chars()
+            .all(chars::is_kana)
+            .then(|| frequency_rank(&hanstat_reading_core::ja::to_hiragana(headword)))
+            .flatten()
+    })
+}
+
+/// Approximate JLPT-equivalent band (`1` = `≈ N5` … `5` = `≈ N1`) from a Jiten
+/// Novel frequency rank for words absent from Jonathan Waller's JLPT lists.
+/// Returns `None` for rare/literary words above rank 35,000.
+pub fn frequency_band(rank: u32) -> Option<u8> {
+    match rank {
+        1..=1_500 => Some(1),
+        1_501..=3_500 => Some(2),
+        3_501..=8_000 => Some(3),
+        8_001..=18_000 => Some(4),
+        18_001..=35_000 => Some(5),
+        _ => None,
+    }
+}
+
+/// A Japanese word's exact JLPT level (`(level, false)`), or when unlisted in
+/// Waller's tables, its approximate band by Jiten Novel frequency (`(band, true)`).
+pub fn level_or_frequency_band(key: &str) -> Option<(u8, bool)> {
+    if let Some(level) = curriculum_level(key) {
+        return Some((level, false));
+    }
+    let rank = jiten_rank_for_headword(key)?;
+    frequency_band(rank).map(|b| (b, true))
 }
 
 /// A kanji's grade in KANJIDIC2 (CC BY-SA 4.0, `data/Kanji-LICENSE.txt`):
@@ -740,6 +807,602 @@ pub fn name_suggestions(names: &[(String, u32)], min: u32) -> Vec<(String, u32)>
         })
         .cloned()
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Generated furigana (§6.5) & lemma search (J4)
+// ---------------------------------------------------------------------------
+
+/// Which Japanese words get generated furigana in the reader (`Aa → Furigana`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FuriganaMode {
+    /// Unknown words and proper names (until marked known).
+    #[default]
+    UnknownOnly,
+    /// Every kanji-bearing word without book ruby.
+    AllKanji,
+    /// Only the book's own ruby.
+    Off,
+}
+
+impl FuriganaMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::UnknownOnly => "Unknown",
+            Self::AllKanji => "All",
+            Self::Off => "Off",
+        }
+    }
+
+    pub const fn pref_str(self) -> &'static str {
+        match self {
+            Self::UnknownOnly => "Unknown",
+            Self::AllKanji => "All",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn from_pref(raw: Option<&str>) -> Self {
+        match raw {
+            Some("All" | "all") => Self::AllKanji,
+            Some("Off" | "off") => Self::Off,
+            _ => Self::UnknownOnly,
+        }
+    }
+}
+
+/// One generated ruby overlay span over UTF-8 byte range `bytes` of the paragraph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuriganaSpan {
+    pub bytes: Range<usize>,
+    pub reading: String,
+}
+
+fn is_ruby_base_char(c: char) -> bool {
+    chars::is_han(c) || matches!(c, '々' | '〆' | '〇' | 'ヶ' | 'ヵ')
+}
+
+fn is_valid_hira_reading(reading: &str) -> bool {
+    !reading.is_empty()
+        && reading
+            .chars()
+            .all(|c| ('\u{3041}'..='\u{3096}').contains(&c) || matches!(c, 'ー' | 'ゝ' | 'ゞ'))
+}
+
+#[derive(Debug)]
+struct AlignSeg {
+    is_kanji: bool,
+    byte_start: usize,
+    byte_end: usize,
+    /// Number of chars if `is_kanji`, else normalized hiragana chars of the kana run.
+    kana: Vec<char>,
+    kanji_count: usize,
+}
+
+/// Align Sudachi's katakana `reading` onto the kanji runs of `surface`,
+/// matching okurigana and internal kana (`食べる` + `タベル` → `食`=`た`;
+/// `取り戻す` + `トリモドス` → `取`=`と`, `戻`=`もど`; `言い出す` + `イイダス`
+/// → `言`=`い`, `出`=`だ`). Multi-kanji runs receive group ruby.
+pub fn align_furigana(
+    surface: &str,
+    katakana_reading: &str,
+    base_offset: usize,
+) -> Vec<FuriganaSpan> {
+    if !surface.chars().any(chars::is_han) {
+        return Vec::new();
+    }
+    let hira = hanstat_reading_core::ja::to_hiragana(katakana_reading);
+    if !is_valid_hira_reading(&hira) {
+        return Vec::new();
+    }
+
+    // Split `surface` into alternating kanji-group and non-kanji segments.
+    let mut segs: Vec<AlignSeg> = Vec::new();
+    for (bi, ch) in surface.char_indices() {
+        let is_k = is_ruby_base_char(ch);
+        let end = bi + ch.len_utf8();
+        match segs.last_mut() {
+            Some(last) if last.is_kanji == is_k => {
+                last.byte_end = end;
+                if is_k {
+                    last.kanji_count += 1;
+                }
+            }
+            _ => segs.push(AlignSeg {
+                is_kanji: is_k,
+                byte_start: bi,
+                byte_end: end,
+                kana: Vec::new(),
+                kanji_count: usize::from(is_k),
+            }),
+        }
+    }
+    for seg in &mut segs {
+        if !seg.is_kanji {
+            let sub = &surface[seg.byte_start..seg.byte_end];
+            seg.kana = hanstat_reading_core::ja::to_hiragana(sub).chars().collect();
+        }
+    }
+
+    // Pure kanji word: single group ruby span.
+    if segs.len() == 1 && segs[0].is_kanji {
+        return vec![FuriganaSpan {
+            bytes: base_offset..base_offset + surface.len(),
+            reading: hira,
+        }];
+    }
+
+    let r_chars: Vec<char> = hira.chars().collect();
+    let mut r_lo = 0usize;
+    let mut r_hi = r_chars.len();
+    let mut s_lo = 0usize;
+    let mut s_hi = segs.len();
+
+    // Strip matching leading kana segment (e.g. お兄さん → お + 兄さん).
+    if s_lo < s_hi && !segs[s_lo].is_kanji {
+        let k = &segs[s_lo].kana;
+        if r_hi - r_lo >= k.len() && &r_chars[r_lo..r_lo + k.len()] == k.as_slice() {
+            r_lo += k.len();
+            s_lo += 1;
+        }
+    }
+    // Strip matching trailing kana segment (e.g. 食べる → 食 + べる).
+    if s_lo < s_hi && !segs[s_hi - 1].is_kanji {
+        let k = &segs[s_hi - 1].kana;
+        if r_hi - r_lo >= k.len() && &r_chars[r_hi - k.len()..r_hi] == k.as_slice() {
+            r_hi -= k.len();
+            s_hi -= 1;
+        }
+    }
+
+    let mid = &segs[s_lo..s_hi];
+    let r_slice = &r_chars[r_lo..r_hi];
+    if mid.is_empty() || r_slice.is_empty() {
+        return Vec::new();
+    }
+
+    // Exact backtracking over the remaining segments (typically 1..=5).
+    let mut best: Option<(i32, Vec<(usize, usize)>)> = None;
+    let mut current: Vec<(usize, usize)> = Vec::with_capacity(mid.len());
+    align_recurse(mid, r_slice, 0, 0, 0, &mut current, &mut best);
+
+    if let Some((_, ranges)) = best {
+        let mut out = Vec::new();
+        for (seg, (a, b)) in mid.iter().zip(ranges) {
+            if seg.is_kanji && a < b {
+                let reading: String = r_slice[a..b].iter().collect();
+                out.push(FuriganaSpan {
+                    bytes: base_offset + seg.byte_start..base_offset + seg.byte_end,
+                    reading,
+                });
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // Fallback when okurigana does not literally match the reading (e.g. historical
+    // kana orthography 思ふ with reading オモウ): cover the trimmed base span.
+    let byte_start = mid.first().map_or(0, |s| s.byte_start);
+    let byte_end = mid.last().map_or(surface.len(), |s| s.byte_end);
+    let reading: String = r_slice.iter().collect();
+    if reading.is_empty() || byte_start >= byte_end {
+        Vec::new()
+    } else {
+        vec![FuriganaSpan {
+            bytes: base_offset + byte_start..base_offset + byte_end,
+            reading,
+        }]
+    }
+}
+
+fn align_recurse(
+    segs: &[AlignSeg],
+    r: &[char],
+    si: usize,
+    ri: usize,
+    score: i32,
+    cur: &mut Vec<(usize, usize)>,
+    best: &mut Option<(i32, Vec<(usize, usize)>)>,
+) {
+    if si == segs.len() {
+        if ri == r.len() && best.as_ref().is_none_or(|(bs, _)| score > *bs) {
+            *best = Some((score, cur.clone()));
+        }
+        return;
+    }
+    let seg = &segs[si];
+    if !seg.is_kanji {
+        let k = &seg.kana;
+        if ri + k.len() <= r.len() && &r[ri..ri + k.len()] == k.as_slice() {
+            cur.push((ri, ri + k.len()));
+            align_recurse(segs, r, si + 1, ri + k.len(), score, cur, best);
+            cur.pop();
+        }
+        return;
+    }
+    // Minimum reading chars required by all following segments.
+    let tail_min: usize = segs[si + 1..]
+        .iter()
+        .map(|s| if s.is_kanji { 1 } else { s.kana.len() })
+        .sum();
+    if ri + 1 + tail_min > r.len() {
+        return;
+    }
+    let max_end = r.len() - tail_min;
+    if si + 1 == segs.len() {
+        // Last segment must consume to the end.
+        let len = r.len() - ri;
+        let bonus = i32::from(len >= seg.kanji_count);
+        cur.push((ri, r.len()));
+        align_recurse(segs, r, si + 1, r.len(), score + bonus, cur, best);
+        cur.pop();
+        return;
+    }
+    // Next segment is kana: jump directly to every position where it matches.
+    let next_k = &segs[si + 1].kana;
+    for end in (ri + 1)..=max_end {
+        if end + next_k.len() <= r.len() && &r[end..end + next_k.len()] == next_k.as_slice() {
+            let len = end - ri;
+            let bonus = i32::from(len >= seg.kanji_count);
+            cur.push((ri, end));
+            align_recurse(segs, r, si + 1, end, score + bonus, cur, best);
+            cur.pop();
+        }
+    }
+}
+
+/// Format `surface` with `katakana_reading` in Anki `ExpressionFurigana` form
+/// (`食べる` + `タベル` → `食[た]べる`; `図書館` + `トショカン` → `図書館[としょかん]`).
+pub fn format_anki_furigana(surface: &str, katakana_reading: &str) -> String {
+    let spans = align_furigana(surface, katakana_reading, 0);
+    if spans.is_empty() {
+        return surface.to_owned();
+    }
+    let mut out = String::with_capacity(surface.len() * 2);
+    let mut pos = 0usize;
+    for s in spans {
+        if s.bytes.start > pos {
+            out.push_str(&surface[pos..s.bytes.start]);
+        }
+        if !out.is_empty() && !out.ends_with(' ') && pos > 0 {
+            out.push(' ');
+        }
+        out.push_str(&surface[s.bytes.clone()]);
+        out.push('[');
+        out.push_str(&s.reading);
+        out.push(']');
+        pos = s.bytes.end;
+    }
+    if pos < surface.len() {
+        out.push_str(&surface[pos..]);
+    }
+    out
+}
+
+/// Generate furigana overlay spans for a Japanese paragraph (`tokens` from
+/// Sudachi), obeying `mode`, `knowledge`, and `book_ruby` (book ruby always
+/// wins over any overlapping generated span).
+pub fn generate_furigana(
+    tokens: &[Token],
+    knowledge: &hanstat_reading_core::knowledge::Knowledge,
+    mode: FuriganaMode,
+    book_ruby: &[Range<usize>],
+) -> Vec<FuriganaSpan> {
+    if mode == FuriganaMode::Off || tokens.is_empty() {
+        return Vec::new();
+    }
+    let is_known_unit = |u: &Unit| -> bool {
+        knowledge.word(u.key()).is_known() || knowledge.word(&u.surface).is_known()
+    };
+    let needs = |u: &Unit| -> bool {
+        if !u.surface.chars().any(chars::is_han) {
+            return false;
+        }
+        match mode {
+            FuriganaMode::Off => false,
+            FuriganaMode::AllKanji => true,
+            FuriganaMode::UnknownOnly => match u.kind() {
+                Kind::Name | Kind::Word | Kind::Grammar | Kind::Number => !is_known_unit(u),
+                Kind::Foreign | Kind::Symbol => false,
+            },
+        }
+    };
+
+    let mut out = Vec::new();
+    for t in tokens {
+        if !t.unit.surface.chars().any(chars::is_han) {
+            continue;
+        }
+        if t.mode_b.is_empty() || t.unit.kind() == Kind::Name {
+            if needs(&t.unit) {
+                out.extend(align_furigana(
+                    &t.unit.surface,
+                    &t.unit.reading,
+                    t.unit.bytes.start,
+                ));
+            }
+        } else {
+            if mode == FuriganaMode::UnknownOnly && is_known_unit(&t.unit) {
+                continue;
+            }
+            let kanji_parts: Vec<&Unit> = t
+                .mode_b
+                .iter()
+                .filter(|u| u.surface.chars().any(chars::is_han))
+                .collect();
+            if !kanji_parts.is_empty() && kanji_parts.iter().all(|u| needs(u)) {
+                // All kanji sub-units need furigana: align the Mode C unit to
+                // preserve compound rendaku (e.g. 株式会社 → かぶしきがいしゃ).
+                out.extend(align_furigana(
+                    &t.unit.surface,
+                    &t.unit.reading,
+                    t.unit.bytes.start,
+                ));
+            } else {
+                for u in &t.mode_b {
+                    if needs(u) {
+                        out.extend(align_furigana(&u.surface, &u.reading, u.bytes.start));
+                    }
+                }
+            }
+        }
+    }
+
+    if !book_ruby.is_empty() {
+        out.retain(|g| {
+            !book_ruby
+                .iter()
+                .any(|b| g.bytes.start < b.end && b.start < g.bytes.end)
+        });
+    }
+    out
+}
+
+/// Extract the sequence of Sudachi analysis keys for a Japanese Ctrl+F query.
+/// Single inflected verbs/adjectives collapse to their stem key (`食べていた`
+/// → `["食べる"]`), so searching either `食べる` or `食べた` matches every
+/// inflection of `食べる`.
+pub fn query_lemma_keys(analyzer: &Analyzer, query: &str) -> Vec<String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(tokens) = analyzer.tokens(trimmed) else {
+        return Vec::new();
+    };
+    let units = mode_b_units(&tokens);
+    let mut keys = Vec::new();
+    let mut i = 0;
+    while i < units.len() {
+        let u = units[i];
+        if matches!(u.kind(), Kind::Symbol) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        if matches!(u.pos.first().map(String::as_str), Some("動詞" | "形容詞")) {
+            while j < units.len() && continues_inflection(units[j - 1], units[j]) {
+                j += 1;
+            }
+        }
+        if matches!(u.kind(), Kind::Word | Kind::Name) {
+            keys.push(u.key().to_owned());
+        } else if !u.dictionary_form.is_empty() {
+            keys.push(u.dictionary_form.clone());
+        }
+        i = j;
+    }
+    keys
+}
+
+/// Find UTF-8 byte ranges in a tokenized Japanese paragraph whose lemma keys
+/// match `query_keys` (produced by [`query_lemma_keys`]). Each matched verb or
+/// adjective covers its full inflected span (`食べていた`).
+pub fn find_lemma_ranges_in_tokens(tokens: &[Token], query_keys: &[String]) -> Vec<Range<usize>> {
+    if query_keys.is_empty() || tokens.is_empty() {
+        return Vec::new();
+    }
+    let units = mode_b_units(tokens);
+    // Group units into lemma spans (folding verb/adj inflection chains).
+    let mut spans: Vec<(Range<usize>, &str)> = Vec::with_capacity(units.len());
+    let mut i = 0;
+    while i < units.len() {
+        let u = units[i];
+        if matches!(u.kind(), Kind::Symbol) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        if matches!(u.pos.first().map(String::as_str), Some("動詞" | "形容詞")) {
+            while j < units.len() && continues_inflection(units[j - 1], units[j]) {
+                j += 1;
+            }
+        }
+        let key = if matches!(u.kind(), Kind::Word | Kind::Name) {
+            u.key()
+        } else {
+            u.dictionary_form.as_str()
+        };
+        spans.push((u.bytes.start..units[j - 1].bytes.end, key));
+        i = j;
+    }
+
+    let qlen = query_keys.len();
+    let mut out = Vec::new();
+    if spans.len() < qlen {
+        return out;
+    }
+    for w in 0..=spans.len() - qlen {
+        let matched = (0..qlen).all(|k| spans[w + k].1 == query_keys[k]);
+        if matched {
+            let start = spans[w].0.start;
+            let end = spans[w + qlen - 1].0.end;
+            if start < end {
+                out.push(start..end);
+            }
+        }
+    }
+    out
+}
+
+/// Word origin (`語種`, goshu) used by the Lee–Hasebe Japanese readability
+/// formula (`docs/japanese-plan.md` §3.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goshu {
+    /// Native Japanese word (`和語`).
+    Wago,
+    /// Sino-Japanese word (`漢語`).
+    Kango,
+    /// Foreign loanword (`外来語`).
+    Gairaigo,
+    /// Proper noun (`固有名詞`).
+    Proper,
+    /// Mixed, symbol, or numeric (`混種語` / `記号`).
+    Other,
+}
+
+/// Script-based goshu fallback when no offline UniDic `goshu` table entry
+/// matches (`docs/japanese-plan.md` §3.6): proper nouns → `Proper`,
+/// kanji-only → `Kango`, katakana → `Gairaigo`, otherwise `Wago`.
+pub fn guess_goshu(unit: &Unit) -> Goshu {
+    if unit.kind() == Kind::Name {
+        return Goshu::Proper;
+    }
+    if matches!(unit.kind(), Kind::Symbol | Kind::Number | Kind::Foreign) {
+        return Goshu::Other;
+    }
+    let key = unit.key();
+    if key.is_empty() {
+        return Goshu::Other;
+    }
+    let all_han = key.chars().all(|c| chars::is_han(c) || c == '々');
+    let all_kata = key
+        .chars()
+        .all(|c| ('\u{30A1}'..='\u{30FA}').contains(&c) || c == 'ー');
+    if all_han {
+        // Multi-kanji compounds are overwhelmingly kango; single-kanji content
+        // words are often wago nouns (手, 目, 人, 水) unless Sino-Japanese,
+        // while multi-kanji pure-kanji forms are reliably kango.
+        if key.chars().count() >= 2 {
+            Goshu::Kango
+        } else {
+            Goshu::Wago
+        }
+    } else if all_kata {
+        Goshu::Gairaigo
+    } else {
+        Goshu::Wago
+    }
+}
+
+/// Lee–Hasebe Japanese readability score and its 5 component metrics
+/// (`X = 11.724 − 0.056·MSL − 0.126·%kango − 0.042·%wago − 0.145·%verbs − 0.044·%aux`).
+/// Higher `score` means easier text (6 levels from 1 Lower-elementary to 6 Upper-advanced).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeeHasebe {
+    pub score: f64,
+    /// 1 (Lower-elementary, easiest) … 6 (Upper-advanced, hardest).
+    pub level: u8,
+    pub level_label: &'static str,
+    pub mean_sentence_len: f64,
+    pub pct_kango: f64,
+    pub pct_wago: f64,
+    pub pct_verbs: f64,
+    pub pct_aux_verbs: f64,
+    pub sentences: usize,
+    pub morphemes: usize,
+}
+
+/// Optional offline UniDic `goshu` lookup `(lemma, katakana_reading) -> Option<Goshu>`.
+pub type GoshuLookup<'a> = &'a dyn Fn(&str, &str) -> Option<Goshu>;
+
+/// Compute the Lee–Hasebe readability score over tokenized paragraphs.
+/// Pass an optional `goshu_lookup` backed by UniDic; unmatched units fall back
+/// to [`guess_goshu`].
+pub fn lee_hasebe(
+    paragraphs: &[Vec<Token>],
+    goshu_lookup: Option<GoshuLookup<'_>>,
+) -> Option<LeeHasebe> {
+    let mut sentences = 0usize;
+    let mut morphemes = 0usize;
+    let mut kango = 0usize;
+    let mut wago = 0usize;
+    let mut verbs = 0usize;
+    let mut aux_verbs = 0usize;
+
+    for tokens in paragraphs {
+        let units = mode_b_units(tokens);
+        let mut open = false;
+        for u in units {
+            let pos0 = u.pos.first().map_or("", String::as_str);
+            if matches!(u.kind(), Kind::Symbol) {
+                if open && u.pos.get(1).is_some_and(|p| p == "句点") {
+                    sentences += 1;
+                    open = false;
+                }
+                continue;
+            }
+            morphemes += 1;
+            open = true;
+            if pos0 == "動詞" {
+                verbs += 1;
+            } else if pos0 == "助動詞" {
+                aux_verbs += 1;
+            }
+            let g = goshu_lookup
+                .and_then(|f| f(u.key(), &u.reading))
+                .unwrap_or_else(|| guess_goshu(u));
+            match g {
+                Goshu::Kango => kango += 1,
+                Goshu::Wago => wago += 1,
+                _ => {}
+            }
+        }
+        if open {
+            sentences += 1;
+        }
+    }
+
+    if morphemes == 0 || sentences == 0 {
+        return None;
+    }
+    let m = morphemes as f64;
+    let mean_sentence_len = m / sentences as f64;
+    let pct_kango = 100.0 * kango as f64 / m;
+    let pct_wago = 100.0 * wago as f64 / m;
+    let pct_verbs = 100.0 * verbs as f64 / m;
+    let pct_aux_verbs = 100.0 * aux_verbs as f64 / m;
+
+    let score = 11.724
+        - 0.056 * mean_sentence_len
+        - 0.126 * pct_kango
+        - 0.042 * pct_wago
+        - 0.145 * pct_verbs
+        - 0.044 * pct_aux_verbs;
+
+    let (level, level_label) = match score {
+        s if s >= 5.5 => (1, "Lower-elementary"),
+        s if s >= 4.5 => (2, "Upper-elementary"),
+        s if s >= 3.5 => (3, "Lower-intermediate"),
+        s if s >= 2.5 => (4, "Upper-intermediate"),
+        s if s >= 1.5 => (5, "Lower-advanced"),
+        _ => (6, "Upper-advanced"),
+    };
+
+    Some(LeeHasebe {
+        score,
+        level,
+        level_label,
+        mean_sentence_len,
+        pct_kango,
+        pct_wago,
+        pct_verbs,
+        pct_aux_verbs,
+        sentences,
+        morphemes,
+    })
 }
 
 /// Count a Japanese book section by section (paragraphs in parallel).
@@ -966,6 +1629,14 @@ mod tests {
         // Rare words have a rank too (the whole list is bundled).
         assert!(frequency_rank("麒麟").is_some_and(|r| r > 50_000));
         assert_eq!(frequency_rank("阿選"), None);
+        // Approximate JLPT-equivalent bands ("≈ by frequency") for non-JLPT words.
+        assert_eq!(level_or_frequency_band("出来る"), Some((1, false)));
+        assert_eq!(level_or_frequency_band("あいつ"), Some((1, true)));
+        assert_eq!(level_or_frequency_band("しまう"), Some((2, true)));
+        assert_eq!(level_or_frequency_band("魔物"), Some((3, true)));
+        assert_eq!(level_or_frequency_band("図書室"), Some((4, true)));
+        assert_eq!(level_or_frequency_band("麒麟"), None);
+        assert_eq!(level_or_frequency_band("阿選"), None);
         assert_eq!(kanji_grade('一'), Some(1));
         assert_eq!(kanji_grade('憂'), Some(8));
         assert_eq!(kanji_grade('麒'), Some(9));
@@ -1106,5 +1777,178 @@ mod tests {
         let none = Analyzer::load_with_names(dic, &["a b".to_owned()]).unwrap();
         assert!(none.names().is_empty());
         assert_eq!(surfaces(&none), before);
+    }
+
+    #[test]
+    fn align_furigana_matches_okurigana_and_edge_cases() {
+        let fmt = |s: &str, r: &str| -> Vec<(String, String)> {
+            align_furigana(s, r, 0)
+                .into_iter()
+                .map(|sp| (s[sp.bytes].to_owned(), sp.reading))
+                .collect()
+        };
+        assert_eq!(fmt("食べる", "タベル"), vec![("食".into(), "た".into())]);
+        assert_eq!(
+            fmt("美しい", "ウツクシイ"),
+            vec![("美".into(), "うつく".into())]
+        );
+        assert_eq!(
+            fmt("図書館", "トショカン"),
+            vec![("図書館".into(), "としょかん".into())]
+        );
+        assert_eq!(
+            fmt("お兄さん", "オニイサン"),
+            vec![("兄".into(), "にい".into())]
+        );
+        assert_eq!(
+            fmt("取り戻す", "トリモドス"),
+            vec![("取".into(), "と".into()), ("戻".into(), "もど".into())]
+        );
+        assert_eq!(
+            fmt("言い出す", "イイダス"),
+            vec![("言".into(), "い".into()), ("出".into(), "だ".into())]
+        );
+        assert_eq!(
+            fmt("行き来", "イキキ"),
+            vec![("行".into(), "い".into()), ("来".into(), "き".into())]
+        );
+        assert_eq!(
+            fmt("思い出", "オモイデ"),
+            vec![("思".into(), "おも".into()), ("出".into(), "で".into())]
+        );
+        assert_eq!(
+            fmt("一ヶ月", "イッカゲツ"),
+            vec![("一ヶ月".into(), "いっかげつ".into())]
+        );
+        assert_eq!(fmt("日々", "ヒビ"), vec![("日々".into(), "ひび".into())]);
+        assert_eq!(
+            fmt("ラーメン屋", "ラーメンヤ"),
+            vec![("屋".into(), "や".into())]
+        );
+        // Historical kana fallback when okurigana doesn't match reading.
+        assert_eq!(
+            fmt("思ふ", "オモウ"),
+            vec![("思ふ".into(), "おもう".into())]
+        );
+        // Pure kana / invalid reading produces nothing.
+        assert!(fmt("たべる", "タベル").is_empty());
+        assert!(fmt("食べる", "*").is_empty());
+
+        // Anki ExpressionFurigana formatting.
+        assert_eq!(format_anki_furigana("食べる", "タベル"), "食[た]べる");
+        assert_eq!(
+            format_anki_furigana("図書館", "トショカン"),
+            "図書館[としょかん]"
+        );
+        assert_eq!(
+            format_anki_furigana("取り戻す", "トリモドス"),
+            "取[と]り 戻[もど]す"
+        );
+    }
+
+    #[test]
+    fn generate_furigana_respects_mode_knowledge_names_and_book_ruby() {
+        let text = "田中は林檎を食べた。";
+        let off = |sub: &str| {
+            let s = text.find(sub).unwrap();
+            s..s + sub.len()
+        };
+        let mk = |surf: &str, pos: &[&str], dict: &str, norm: &str, read: &str| Token {
+            unit: Unit {
+                surface: surf.into(),
+                bytes: off(surf),
+                pos: pos.iter().map(|p| p.to_string()).collect(),
+                dictionary_form: dict.into(),
+                normalized_form: norm.into(),
+                reading: read.into(),
+                oov: false,
+            },
+            mode_b: Vec::new(),
+            mode_a: Vec::new(),
+        };
+        let tokens = vec![
+            mk(
+                "田中",
+                &["名詞", "固有名詞", "人名", "姓", "*", "*"],
+                "田中",
+                "田中",
+                "タナカ",
+            ),
+            mk(
+                "は",
+                &["助詞", "係助詞", "*", "*", "*", "*"],
+                "は",
+                "は",
+                "ハ",
+            ),
+            mk(
+                "林檎",
+                &["名詞", "普通名詞", "一般", "*", "*", "*"],
+                "林檎",
+                "林檎",
+                "リンゴ",
+            ),
+            mk(
+                "を",
+                &["助詞", "格助詞", "*", "*", "*", "*"],
+                "を",
+                "を",
+                "ヲ",
+            ),
+            mk(
+                "食べ",
+                &["動詞", "一般", "*", "*", "下一段-バ行", "連用形-一般"],
+                "食べる",
+                "食べる",
+                "タベ",
+            ),
+            mk(
+                "た",
+                &["助動詞", "*", "*", "*", "助動詞-タ", "終止形-一般"],
+                "た",
+                "た",
+                "タ",
+            ),
+        ];
+        let mut k = hanstat_reading_core::knowledge::Knowledge::new(false);
+        k.add_listed(["食べる"]);
+
+        // UnknownOnly: 食べる is known (skipped), 林檎 is unknown, 田中 is a name (shown until known).
+        let unk = generate_furigana(&tokens, &k, FuriganaMode::UnknownOnly, &[]);
+        let pairs = |v: &[FuriganaSpan]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|s| (text[s.bytes.clone()].to_owned(), s.reading.clone()))
+                .collect()
+        };
+        let p = |xs: &[(&str, &str)]| -> Vec<(String, String)> {
+            xs.iter()
+                .map(|&(a, b)| (a.to_owned(), b.to_owned()))
+                .collect()
+        };
+        assert_eq!(pairs(&unk), p(&[("田中", "たなか"), ("林檎", "りんご")]));
+
+        // Book ruby over 林檎 always wins.
+        let with_book = generate_furigana(&tokens, &k, FuriganaMode::UnknownOnly, &[off("林檎")]);
+        assert_eq!(pairs(&with_book), p(&[("田中", "たなか")]));
+
+        // Marking the name known hides its generated furigana in UnknownOnly.
+        k.add_listed(["田中"]);
+        let after_name_known = generate_furigana(&tokens, &k, FuriganaMode::UnknownOnly, &[]);
+        assert_eq!(pairs(&after_name_known), p(&[("林檎", "りんご")]));
+
+        // AllKanji shows every kanji word without book ruby.
+        let all = generate_furigana(&tokens, &k, FuriganaMode::AllKanji, &[]);
+        assert_eq!(
+            pairs(&all),
+            p(&[("田中", "たなか"), ("林檎", "りんご"), ("食", "た")])
+        );
+
+        // Off produces nothing.
+        assert!(generate_furigana(&tokens, &k, FuriganaMode::Off, &[]).is_empty());
+
+        // Lemma search finds 食べた via key 食べる.
+        let lemma = find_lemma_ranges_in_tokens(&tokens, &["食べる".to_owned()]);
+        assert_eq!(lemma.len(), 1);
+        assert_eq!(&text[lemma[0].clone()], "食べた");
     }
 }

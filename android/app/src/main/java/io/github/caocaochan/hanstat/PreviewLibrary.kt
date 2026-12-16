@@ -7,6 +7,15 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     Simplified("Simplified Chinese", "zh-Hans"),
     Traditional("Traditional Chinese", "zh-Hant"),
     Korean("Korean", "ko"),
+    Japanese("Japanese", "ja");
+
+    /** The dictionary engine's language code for books in this language. */
+    val dictCode: String
+        get() = when (this) {
+            Korean -> "ko"
+            Japanese -> "ja"
+            Simplified, Traditional -> "zh"
+        }
 }
 
 internal data class ReaderRuby(val base: String, val reading: String, val offset: Int? = null)

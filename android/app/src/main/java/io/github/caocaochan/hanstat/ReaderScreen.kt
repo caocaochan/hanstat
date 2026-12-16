@@ -564,7 +564,7 @@ internal fun ReaderScreen(
     }
     LaunchedEffect(native, book.language) {
         val session = native ?: return@LaunchedEffect
-        if (book.language == BookLanguage.Korean) return@LaunchedEffect
+        if (book.language == BookLanguage.Korean || book.language == BookLanguage.Japanese) return@LaunchedEffect
         scriptTarget = withContext(Dispatchers.IO) { session.scriptTarget() }
         val wanted = scriptStore.shown(scriptBookId)
         if (scriptTarget != null && wanted != session.scriptShown()) applyScript(wanted, save = false)
@@ -679,6 +679,7 @@ internal fun ReaderScreen(
                     listenChars = listenChars,
                     audioSeconds = audioSeconds,
                     audioChars = audioChars,
+                    lang = book.language.dictCode,
                 ),
                 sync,
             )
@@ -1197,8 +1198,9 @@ internal fun ReaderScreen(
             native != null -> native.cachedChapter(pos.chapter)
             else -> book.chapters.getOrNull(pos.chapter)
         }
+        val isKo = book.language == BookLanguage.Korean
         val cloze = if (pos != null && immediateChapter != null) {
-            extractSurroundingCloze(immediateChapter, pos.offset, text.length, text)
+            extractSurroundingCloze(immediateChapter, pos.offset, text.length, text, isKo)
         } else {
             AnkiSentenceCloze(body = text)
         }
@@ -1213,7 +1215,7 @@ internal fun ReaderScreen(
                     runCatching { native.chapter(book.chapters[pos.chapter].title, pos.chapter) }.getOrNull()
                 }
                 if (loadedChap != null && panel == ReaderPanel.Anki && cardText == text && cardChapterSpine == pos.chapter) {
-                    val resolved = extractSurroundingCloze(loadedChap, pos.offset, text.length, text)
+                    val resolved = extractSurroundingCloze(loadedChap, pos.offset, text.length, text, isKo)
                     cardCloze = resolved
                     cardSentence = resolved.full
                 }
@@ -1229,7 +1231,7 @@ internal fun ReaderScreen(
         cardTypedDef = typedD
         cardChapterSpine = pos?.chapter ?: visible.chapter
         val matchLen = group.matchedLength.takeIf { it > 0 } ?: group.term.length
-        val cloze = pos?.let { extractSurroundingCloze(entry, it.offset, matchLen, group.term) }
+        val cloze = pos?.let { extractSurroundingCloze(entry, it.offset, matchLen, group.term, book.language == BookLanguage.Korean) }
             ?: AnkiSentenceCloze(body = group.term)
         cardCloze = cloze
         cardSentence = cloze.full
@@ -2502,6 +2504,7 @@ internal fun ReaderScreen(
                         frequencyDictTitles = dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title },
                         bookId = book.id,
                         chapterSpine = cardChapterSpine,
+                        japanese = book.language == BookLanguage.Japanese,
                     ),
                     anki = ankiState,
                     onRefreshAnki = onRefreshAnki,
@@ -2685,6 +2688,7 @@ private class ChapterCharPrefixIndex(
         uncounted = BooleanArray(n)
         val srcStarts = entry.source?.starts
         val srcStyles = entry.source?.paragraphStyles
+        val paraCounts = io.github.caocaochan.hanstat.readerbridge.statsCountCharsBatch(entry.paragraphs, korean)
         var cursor = 0
         var acc = 0
         for (i in 0 until n) {
@@ -2695,7 +2699,7 @@ private class ChapterCharPrefixIndex(
             pEnds[i] = e
             val skip = srcStyles?.get(i)?.uncounted == true
             uncounted[i] = skip
-            if (!skip) acc += countReadingCharsRange(para, 0, para.length, korean)
+            if (!skip) acc += paraCounts.getOrNull(i)?.toInt() ?: 0
             prefix[i + 1] = acc
             cursor = e + 1
         }
@@ -2722,18 +2726,8 @@ private class ChapterCharPrefixIndex(
 }
 
 private fun countReadingCharsRange(text: String, start: Int, end: Int, korean: Boolean): Int {
-    var count = 0
-    var i = start
-    while (i < end) {
-        val cp = text.codePointAt(i)
-        if (korean) {
-            if (cp in 0xAC00..0xD7A3 || cp in 0x1100..0x1112) count++
-        } else {
-            if (cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0xF900..0xFAFF || cp in 0x20000..0x323AF) count++
-        }
-        i += Character.charCount(cp)
-    }
-    return count
+    if (end <= start) return 0
+    return countReadingChars(text.substring(start, end), korean)
 }
 
 internal fun countChapterCharsInRange(
@@ -2779,6 +2773,7 @@ private fun extractSurroundingCloze(
     offset: Int,
     matchLength: Int,
     fallbackWord: String,
+    korean: Boolean = false,
 ): AnkiSentenceCloze {
     var result: AnkiSentenceCloze? = null
     chapter.forEachParagraph { _, pStart, paragraph ->
@@ -2787,7 +2782,7 @@ private fun extractSurroundingCloze(
         if (offset in pStart..pEnd) {
             val rel = (offset - pStart).coerceIn(0, paragraph.length)
             val own = chapter.source?.originalAt(pStart, paragraph.length, paragraph) ?: paragraph
-            result = extractSentenceCloze(own, rel, matchLength, fallbackWord)
+            result = extractSentenceCloze(own, rel, matchLength, fallbackWord, korean)
         }
     }
     return result ?: AnkiSentenceCloze(body = fallbackWord)
@@ -2988,11 +2983,11 @@ private fun ReaderLookupOverlay(
         onSampleMarkKnown = onKnownWord,
         onAnki = onOpenAnki,
         onAnkiGroup = onOpenAnkiGroup,
-        quickAddAnki = ankiState.resolveCardDestination(book.language == BookLanguage.Korean)?.profile?.quickAdd == true,
+        quickAddAnki = ankiState.resolveCardDestination(book.language)?.profile?.quickAdd == true,
         onQuickAddAnki = { grp, typedR, typedD ->
             val matchLen = grp.matchedLength.takeIf { it > 0 } ?: grp.term.length
             val entry = currentEntry()
-            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term) }
+            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term, book.language == BookLanguage.Korean) }
                 ?: AnkiSentenceCloze(body = grp.term)
             val ctx = AnkiCardContext(
                 word = grp.term,
@@ -3005,12 +3000,13 @@ private fun ReaderLookupOverlay(
                 frequencyDictTitles = freqDictTitles,
                 bookId = book.id,
                 chapterSpine = currentChapterIndex(),
+                japanese = book.language == BookLanguage.Japanese,
             )
             onQuickAddAnkiCard(ctx, book.language)
         },
         onQuickAddPlainAnki = { term ->
             val entry = currentEntry()
-            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, term.length, term) }
+            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, term.length, term, book.language == BookLanguage.Korean) }
                 ?: AnkiSentenceCloze(body = term)
             val ctx = AnkiCardContext(
                 word = term,
@@ -3020,6 +3016,7 @@ private fun ReaderLookupOverlay(
                 frequencyDictTitles = freqDictTitles,
                 bookId = book.id,
                 chapterSpine = currentChapterIndex(),
+                japanese = book.language == BookLanguage.Japanese,
             )
             onQuickAddAnkiCard(ctx, book.language)
         },

@@ -44,24 +44,16 @@ pub(crate) struct ScriptSlot {
 
 /// Simplified-only against Traditional-only characters over the first 200,000 bytes.
 fn direction_of<'a>(texts: impl Iterator<Item = &'a str>) -> Option<Direction> {
-    let tables = &*hanstat_reading_core::script::TABLES;
-    let (mut trad, mut simp, mut seen) = (0u64, 0u64, 0usize);
-    for text in texts {
-        for c in text.chars() {
-            trad += u64::from(tables.trad_only.contains(&c));
-            simp += u64::from(tables.simp_only.contains(&c));
-        }
-        seen += text.len();
-        if seen > 200_000 {
-            break;
-        }
-    }
-    if trad + simp < 20 {
-        None
-    } else if trad > simp {
-        Some(Direction::Tw2s)
-    } else {
-        Some(Direction::S2tw)
+    hanstat_reading_core::script::detect_direction(texts).map(|d| match d {
+        hanstat_reading_core::script::ScriptDirection::S2tw => Direction::S2tw,
+        hanstat_reading_core::script::ScriptDirection::Tw2s => Direction::Tw2s,
+    })
+}
+
+fn to_core_dir(d: Direction) -> hanstat_reading_core::script::ScriptDirection {
+    match d {
+        Direction::S2tw => hanstat_reading_core::script::ScriptDirection::S2tw,
+        Direction::Tw2s => hanstat_reading_core::script::ScriptDirection::Tw2s,
     }
 }
 
@@ -74,11 +66,11 @@ fn style(official: bool) -> Style {
 }
 
 fn cache_path(dir: &Path, key: &str, d: Direction, official: bool) -> PathBuf {
-    let forms = if official { "official" } else { "common" };
-    dir.join(format!(
-        "{key}-{}-{forms}-{:016x}.json.zst",
-        d.name(),
-        hanconv::version()
+    dir.join(hanstat_reading_core::script::cache_filename(
+        key,
+        to_core_dir(d),
+        official,
+        hanconv::version(),
     ))
 }
 
@@ -105,15 +97,7 @@ fn write_cache(dir: &Path, key: &str, path: &Path, chapters: &[String]) {
         return;
     }
     // Other directions, forms or converter versions of this book are stale now.
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        let prefix = format!("{key}-");
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with(&prefix) && entry.path() != path {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+    hanstat_reading_core::script::prune_stale_cache(dir, key, path);
     let tmp = path.with_extension("tmp");
     if std::fs::write(&tmp, packed).is_ok() && std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -122,11 +106,7 @@ fn write_cache(dir: &Path, key: &str, path: &Path, chapters: &[String]) {
 
 /// Valid cache keys are file-name safe: the app's book ids (hex).
 fn safe_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 128
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    hanstat_reading_core::script::is_safe_cache_key(key)
 }
 
 impl ReaderBook {
@@ -164,7 +144,7 @@ impl ReaderBook {
     /// The script the 简/繁 button switches to; `None` when the book has too
     /// little Chinese text (or is Korean). Reads chapters until it knows: call off the main thread.
     pub fn script_target(&self) -> Option<ScriptTarget> {
-        if self.epub_ref().lang.is_ko() {
+        if !self.epub_ref().lang.is_zh() {
             return None;
         }
         if let Some(known) = self.known_direction() {
@@ -200,7 +180,7 @@ impl ReaderBook {
         cache_dir: String,
         key: String,
     ) -> Result<Option<ScriptTarget>, ReaderError> {
-        if self.epub_ref().lang.is_ko() {
+        if !self.epub_ref().lang.is_zh() {
             return Ok(None);
         }
         if let Ok(slot) = self.script.lock()

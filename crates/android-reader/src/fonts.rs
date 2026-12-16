@@ -1,14 +1,12 @@
-//! The font files that can show Chinese or Korean, for the reader's font
-//! choice on Android: the system's, downloaded ones and the user's own.
+//! The font files that can show Chinese, Korean, or Japanese, for the
+//! reader's font choice on Android: the system's, downloaded ones and the
+//! user's own.
 //!
-//! A port of the desktop's table reading (`src/reader/fonts.rs`, kept apart
-//! because editing `src/` changes the desktop analysis fingerprint): `name`
-//! for the family, `OS/2` for weight and style, `fvar` for a weight axis and
-//! `cmap` for Chinese and Hangul coverage. A few small reads a file.
+//! Uses the shared OpenType table reader in [`hanstat_reading_core::fonts`].
 
+use hanstat_reading_core::fonts as core_fonts;
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 /// One face of a family: a file, and its index in a collection.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -34,30 +32,47 @@ pub struct FontFamilyInfo {
     pub chinese: bool,
     /// It draws Hangul (a face has 가한글).
     pub hangul: bool,
+    /// It is a Japanese face (kana present + Japanese region/code page 932).
+    pub japanese: bool,
     pub faces: Vec<FontFaceInfo>,
 }
 
-/// The families of the font `paths` that draw Chinese or Hangul, by name
-/// (case folded), sorted by name. Unreadable files are skipped.
+/// The families of the font `paths` that draw Chinese, Hangul, or Japanese,
+/// by name (case folded), sorted by name. Unreadable files are skipped.
 #[uniffi::export]
 pub fn scan_font_files(paths: Vec<String>) -> Vec<FontFamilyInfo> {
     let mut by_name: BTreeMap<String, FontFamilyInfo> = BTreeMap::new();
     for path in paths {
-        for (names, scripts, face) in read_faces(&path).unwrap_or_default() {
+        for parsed in core_fonts::read_faces(Path::new(&path)).unwrap_or_default() {
+            let (axis_min, axis_max, named_weights) = match parsed.fvar {
+                Some(fw) => (fw.min, fw.max, fw.named_weights),
+                None => (0, 0, Vec::new()),
+            };
+            let face = FontFaceInfo {
+                path: path.clone(),
+                index: parsed.index,
+                weight: parsed.weight,
+                italic: parsed.italic,
+                axis_min,
+                axis_max,
+                named_weights,
+            };
             let e = by_name
-                .entry(names.0.to_lowercase())
+                .entry(parsed.names.primary.to_lowercase())
                 .or_insert_with(|| FontFamilyInfo {
-                    name: names.0.clone(),
+                    name: parsed.names.primary.clone(),
                     local: None,
                     chinese: false,
                     hangul: false,
+                    japanese: false,
                     faces: Vec::new(),
                 });
             if e.local.is_none() {
-                e.local = names.1.filter(|l| *l != e.name);
+                e.local = parsed.names.local.filter(|l| *l != e.name);
             }
-            e.chinese |= scripts.0;
-            e.hangul |= scripts.1;
+            e.chinese |= parsed.chinese;
+            e.hangul |= parsed.hangul;
+            e.japanese |= parsed.japanese;
             if !e
                 .faces
                 .iter()
@@ -87,8 +102,10 @@ pub struct FontDownload {
     pub id: String,
     /// The family name the files carry (what the scan finds).
     pub family: String,
-    /// The name shown, with its Chinese or Korean name.
+    /// The name shown, with its Chinese, Japanese, or Korean name.
     pub label: String,
+    /// Language code: `"zh"`, `"ko"`, or `"ja"`.
+    pub lang: String,
     pub korean: bool,
     pub serif: bool,
     /// One line on what it is.
@@ -100,581 +117,60 @@ pub struct FontDownload {
     pub files: Vec<FontDownloadFile>,
 }
 
-const GF: &str =
-    "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/";
-const SAMPLE_SC: &str = "夜深了，还想再读一页。";
-const SAMPLE_TC: &str = "夜深了，還想再讀一頁。";
-const SAMPLE_KO: &str = "밤이 깊었지만 한 페이지만 더.";
-
-/// The downloadable fonts: Chinese first, then Korean (the desktop's six,
-/// `src/models.rs`, same files and hashes).
+/// The downloadable fonts: 5 Chinese + 6 Japanese + 8 Korean, read directly from
+/// the single canonical catalog in [`hanstat_reading_core::models::FONT_DOWNLOADS`].
 #[uniffi::export]
 pub fn font_downloads() -> Vec<FontDownload> {
-    struct F<'a>(&'a str, &'a str, u64, &'a str);
-    #[allow(clippy::too_many_arguments)]
-    fn font(
-        id: &str,
-        family: &str,
-        label: &str,
-        korean: bool,
-        serif: bool,
-        note: &str,
-        sample: &str,
-        licence: &str,
-        homepage: &str,
-        files: &[F<'_>],
-    ) -> FontDownload {
-        FontDownload {
-            id: id.into(),
-            family: family.into(),
-            label: label.into(),
-            korean,
-            serif,
-            note: note.into(),
-            sample: sample.into(),
-            licence: licence.into(),
-            homepage: homepage.into(),
-            files: files
+    hanstat_reading_core::models::FONT_DOWNLOADS
+        .iter()
+        .map(|spec| FontDownload {
+            id: spec.model.id.into(),
+            family: spec.family.into(),
+            label: spec.label.into(),
+            lang: spec.lang.spec().tag.into(),
+            korean: spec.korean,
+            serif: spec.serif,
+            note: spec.note.into(),
+            sample: spec.sample.into(),
+            licence: spec.model.licence.into(),
+            homepage: spec.model.homepage.into(),
+            files: spec
+                .model
+                .files
                 .iter()
+                .filter(|f| !f.name.ends_with(".txt") && !f.name.contains("ExtraBold"))
                 .map(|f| FontDownloadFile {
-                    name: f.0.into(),
-                    url: f.1.into(),
-                    size: f.2,
-                    sha256: f.3.into(),
+                    name: f.name.into(),
+                    url: f.url.into(),
+                    size: f.size,
+                    sha256: f.sha256.into(),
                 })
                 .collect(),
-        }
-    }
-    let gf = |path: &str| format!("{GF}{path}");
-    let nanum = gf("nanummyeongjo/NanumMyeongjo-Regular.ttf");
-    let nanum_bold = gf("nanummyeongjo/NanumMyeongjo-Bold.ttf");
-    let gowun = gf("gowunbatang/GowunBatang-Regular.ttf");
-    let gowun_bold = gf("gowunbatang/GowunBatang-Bold.ttf");
-    let noto_kr = gf("notoserifkr/NotoSerifKR%5Bwght%5D.ttf");
-    let hahmlet = gf("hahmlet/Hahmlet%5Bwght%5D.ttf");
-    vec![
-        font(
-            "lxgw-wenkai-screen-1.530",
-            "LXGW WenKai Screen",
-            "LXGW WenKai Screen · 霞鹜文楷 屏幕阅读版",
-            false,
-            true,
-            "Kai (楷) style, thickened for reading on screens",
-            SAMPLE_SC,
-            "OFL-1.1",
-            "https://github.com/lxgw/LxgwWenKai-Screen",
-            &[F(
-                "LXGWWenKaiScreen.ttf",
-                "https://github.com/lxgw/LxgwWenKai-Screen/releases/download/v1.530/LXGWWenKaiScreen.ttf",
-                26_095_590,
-                "abd13364163e3cd84372b333f2fdcee9efb848634668f1c0ce5788dcd059ee61",
-            )],
-        ),
-        font(
-            "lxgw-wenkai-tc-1.530",
-            "LXGW WenKai TC",
-            "LXGW WenKai TC · 霞鶩文楷 TC",
-            false,
-            true,
-            "Kai (楷) style with Traditional character forms",
-            SAMPLE_TC,
-            "OFL-1.1",
-            "https://github.com/lxgw/LxgwWenkaiTC",
-            &[
-                F(
-                    "LXGWWenKaiTC-Regular.ttf",
-                    "https://github.com/lxgw/LxgwWenkaiTC/releases/download/v1.530/LXGWWenKaiTC-Regular.ttf",
-                    15_341_148,
-                    "6662480a3f95b4a90c80b189c679617a48adce3a505118a6af63ce5a482b83fa",
-                ),
-                F(
-                    "LXGWWenKaiTC-Medium.ttf",
-                    "https://github.com/lxgw/LxgwWenkaiTC/releases/download/v1.530/LXGWWenKaiTC-Medium.ttf",
-                    15_122_300,
-                    "649efd8516f42d36eacc05480d5dbd2713fb28fbd2bbee8ea76fc40875045c49",
-                ),
-            ],
-        ),
-        font(
-            "lxgw-neo-zhisong-1.071",
-            "LXGW Neo ZhiSong",
-            "LXGW Neo ZhiSong · 霞鹜新致宋",
-            false,
-            true,
-            "Song (宋) style serif",
-            SAMPLE_SC,
-            "IPA Font License 1.0",
-            "https://github.com/lxgw/LxgwNeoZhiSong",
-            &[F(
-                "LXGWNeoZhiSong.ttf",
-                "https://github.com/lxgw/LxgwNeoZhiSong/releases/download/v1.071/LXGWNeoZhiSong.ttf",
-                10_483_620,
-                "fd5856f9e43513ab1ed6e50abd057b37b50f15faae1ff292c028049f168cb44f",
-            )],
-        ),
-        font(
-            "lxgw-neo-xihei-1.309",
-            "LXGW Neo XiHei",
-            "LXGW Neo XiHei · 霞鹜新晰黑",
-            false,
-            false,
-            "Hei (黑) style sans serif",
-            SAMPLE_SC,
-            "IPA Font License 1.0",
-            "https://github.com/lxgw/LxgwNeoXiHei",
-            &[F(
-                "LXGWNeoXiHei.ttf",
-                "https://github.com/lxgw/LxgwNeoXiHei/releases/download/v1.309/LXGWNeoXiHei.ttf",
-                7_475_784,
-                "2e938517d1bb2d23c452829bac6c2830a4577d9eebbad22445c5c4191eb4308f",
-            )],
-        ),
-        font(
-            "jf-openhuninn-2.1",
-            "jf-openhuninn-2.1",
-            "jf open huninn · jf open 粉圓",
-            false,
-            false,
-            "Rounded sans serif with Traditional character forms",
-            SAMPLE_TC,
-            "OFL-1.1",
-            "https://github.com/justfont/open-huninn-font",
-            &[F(
-                "jf-openhuninn-2.1.ttf",
-                "https://github.com/justfont/open-huninn-font/releases/download/v2.1/jf-openhuninn-2.1.ttf",
-                4_911_464,
-                "9d5bf4932d31fe94c18cd8cfddc98bc1b14ce10f4e354c682179db290a99c825",
-            )],
-        ),
-        font(
-            "nanum-myeongjo-2.032",
-            "NanumMyeongjo",
-            "Nanum Myeongjo · 나눔명조",
-            true,
-            true,
-            "The desktop's default serif for Korean books",
-            SAMPLE_KO,
-            "OFL-1.1",
-            "https://github.com/google/fonts/tree/main/ofl/nanummyeongjo",
-            &[
-                F(
-                    "NanumMyeongjo-Regular.ttf",
-                    &nanum,
-                    3_058_408,
-                    "7ed9e8653a8ed04285d51dc343ffea6eb3d9c73afc27383ea8929ee4ffd03205",
-                ),
-                F(
-                    "NanumMyeongjo-Bold.ttf",
-                    &nanum_bold,
-                    3_074_720,
-                    "bc9ed8e60d93fe6db054b8fb988481b625f2eef8cb2317ad0e9834681b8fe3f3",
-                ),
-            ],
-        ),
-        font(
-            "ridi-batang-1.0.1",
-            "RIDIBatang",
-            "RIDIBatang · 리디바탕",
-            true,
-            true,
-            "RIDI's e-book serif",
-            SAMPLE_KO,
-            "OFL-1.1",
-            "https://ridicorp.com/ridibatang/",
-            &[F(
-                "RIDIBatang.otf",
-                "https://ridicorp.com/wp-content/themes/ridicorp/css/font/RIDIBatang.otf",
-                1_453_448,
-                "f13a49c0815d254ac15e392953a0b056613dec08ceb378e54eeed14c4fda9a54",
-            )],
-        ),
-        font(
-            "gowun-batang-2.000",
-            "Gowun Batang",
-            "Gowun Batang · 고운바탕",
-            true,
-            true,
-            "Gentle serif",
-            SAMPLE_KO,
-            "OFL-1.1",
-            "https://github.com/google/fonts/tree/main/ofl/gowunbatang",
-            &[
-                F(
-                    "GowunBatang-Regular.ttf",
-                    &gowun,
-                    8_433_296,
-                    "466c593e7147412e748af4856d5ad14709b5a860bdf62b9c2546f2c5874e9849",
-                ),
-                F(
-                    "GowunBatang-Bold.ttf",
-                    &gowun_bold,
-                    8_178_712,
-                    "dbfcaa646e5831e7478524924f02906f550285a5050699b4e38c9950b3ec4b94",
-                ),
-            ],
-        ),
-        font(
-            "hahmlet-1.002",
-            "Hahmlet",
-            "Hahmlet · 함렛",
-            true,
-            true,
-            "Modern serif, all weights",
-            SAMPLE_KO,
-            "OFL-1.1",
-            "https://github.com/google/fonts/tree/main/ofl/hahmlet",
-            &[F(
-                "Hahmlet.ttf",
-                &hahmlet,
-                3_559_144,
-                "892bffe530255770a7435226154a02f519055ff6bedf64254f37f21d15a59279",
-            )],
-        ),
-        font(
-            "noto-serif-kr-2.003",
-            "Noto Serif KR",
-            "Noto Serif KR · 본명조",
-            true,
-            true,
-            "Google's Korean serif, all weights",
-            SAMPLE_KO,
-            "OFL-1.1",
-            "https://github.com/google/fonts/tree/main/ofl/notoserifkr",
-            &[F(
-                "NotoSerifKR.ttf",
-                &noto_kr,
-                23_795_420,
-                "11f8d5de6f1b79195efba3828aaa2ec95c1178f5ae976fb23c8d53250a9938f3",
-            )],
-        ),
-        font(
-            "pretendard-1.3.9",
-            "Pretendard Variable",
-            "Pretendard · 프리텐다드",
-            true,
-            false,
-            "Clean sans serif, all weights",
-            SAMPLE_KO,
-            "OFL-1.1",
-            "https://github.com/orioncactus/pretendard",
-            &[F(
-                "PretendardVariable.ttf",
-                "https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard/dist/public/variable/PretendardVariable.ttf",
-                6_739_336,
-                "3090ccde0442bb347aa7685d9ba8b17436a60682df6e8f92a9a670de14056e22",
-            )],
-        ),
-    ]
+        })
+        .collect()
 }
 
-fn be16(b: &[u8], i: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?))
-}
-fn be32(b: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
+#[uniffi::export]
+pub fn font_weight_display_name(weight: u16) -> String {
+    core_fonts::weight_display_name(weight)
 }
 
-fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
-    if len > 16 << 20 {
-        return None;
-    }
-    f.seek(SeekFrom::Start(off)).ok()?;
-    let mut v = vec![0; len];
-    f.read_exact(&mut v).ok()?;
-    Some(v)
+#[uniffi::export]
+pub fn font_snap_weight(available: Vec<u16>, target: u16) -> u16 {
+    core_fonts::snap_weight(&available, target)
 }
 
-/// (English family, Chinese family).
-type Names = (String, Option<String>);
-/// (Chinese, Hangul): what a face draws.
-type Scripts = (bool, bool);
-
-fn read_faces(path: &str) -> Option<Vec<(Names, Scripts, FontFaceInfo)>> {
-    let mut f = File::open(path).ok()?;
-    let head = read_at(&mut f, 0, 12)?;
-    let offsets: Vec<u32> = if &head[0..4] == b"ttcf" {
-        let n = be32(&head, 8)?.min(64) as usize;
-        let tbl = read_at(&mut f, 12, n * 4)?;
-        (0..n).filter_map(|i| be32(&tbl, i * 4)).collect()
-    } else {
-        vec![0]
-    };
-    let mut out = Vec::new();
-    for (index, off) in offsets.into_iter().enumerate() {
-        if let Some((names, weight, italic, fvar, scripts)) = read_face(&mut f, off as u64) {
-            let (axis_min, axis_max, named_weights) = match fvar {
-                Some((lo, hi, named)) => (lo, hi, named),
-                None => (0, 0, Vec::new()),
-            };
-            out.push((
-                names,
-                scripts,
-                FontFaceInfo {
-                    path: path.to_owned(),
-                    index: index as u32,
-                    weight,
-                    italic,
-                    axis_min,
-                    axis_max,
-                    named_weights,
-                },
-            ));
-        }
-    }
-    Some(out)
-}
-
-// OpenType fvar: axis records and named upright weight instances (signed 16.16 design coordinates).
-fn fvar_weight_info(t: &[u8]) -> Option<(u16, u16, Vec<u16>)> {
-    let start = be16(t, 4)? as usize;
-    let axis_count = be16(t, 8)? as usize;
-    let axis_size = be16(t, 10)? as usize;
-    let inst_count = be16(t, 12).unwrap_or(0) as usize;
-    let inst_size = be16(t, 14).unwrap_or(0) as usize;
-    if axis_size < 20 || axis_count == 0 {
-        return None;
-    }
-    let mut wght_idx: Option<usize> = None;
-    let mut wght_range: Option<(u16, u16)> = None;
-    let mut slant_axes: Vec<usize> = Vec::new();
-    for i in 0..axis_count {
-        let at = start + i * axis_size;
-        let tag = t.get(at..at + 4)?;
-        if tag == b"wght" {
-            let lo = be16(t, at + 4)?;
-            let hi = be16(t, at + 12)?;
-            if lo < hi && hi <= 1000 {
-                wght_idx = Some(i);
-                wght_range = Some((lo.max(1), hi));
-            }
-        } else if tag == b"ital" || tag == b"slnt" {
-            slant_axes.push(i);
-        }
-    }
-    let (w_idx, (lo, hi)) = (wght_idx?, wght_range?);
-    let mut named = Vec::new();
-    let inst_start = start + axis_count * axis_size;
-    let min_inst = 4 + axis_count * 4;
-    if inst_count > 0 && inst_size >= min_inst {
-        for i in 0..inst_count {
-            let at = inst_start + i * inst_size;
-            if at + min_inst > t.len() {
-                break;
-            }
-            let is_slanted = slant_axes.iter().any(|&ax| {
-                let off = at + 4 + ax * 4;
-                be32(t, off).is_some_and(|raw| (raw as i32) != 0)
-            });
-            if is_slanted {
-                continue;
-            }
-            if let Some(raw) = be32(t, at + 4 + w_idx * 4) {
-                let w = ((raw as i32) as f32 / 65536.0).round();
-                if (1.0..=1000.0).contains(&w) {
-                    let w16 = (w as u16).clamp(lo, hi);
-                    if !named.contains(&w16) {
-                        named.push(w16);
-                    }
-                }
-            }
-        }
-    }
-    named.sort_unstable();
-    Some((lo, hi, named))
-}
-
-type FaceInfo = (Names, u16, bool, Option<(u16, u16, Vec<u16>)>, Scripts);
-fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
-    let dir = read_at(f, off, 12)?;
-    let n = be16(&dir, 4)? as usize;
-    let recs = read_at(f, off + 12, n * 16)?;
-    let mut tables = std::collections::HashMap::new();
-    for i in 0..n {
-        let r = &recs[i * 16..i * 16 + 16];
-        tables.insert(&r[0..4], (be32(r, 8)? as u64, be32(r, 12)? as usize));
-    }
-    // Outlines, not a bitmap-only font.
-    if !tables.contains_key(&b"glyf"[..])
-        && !tables.contains_key(&b"CFF "[..])
-        && !tables.contains_key(&b"CFF2"[..])
-    {
-        return None;
-    }
-    let (weight, italic) = match tables.get(&b"OS/2"[..]) {
-        Some(&(o, l)) => {
-            let t = read_at(f, o, l.min(100))?;
-            let weight = be16(&t, 4).unwrap_or(400);
-            let fs_sel = be16(&t, 62).unwrap_or(0);
-            (weight, fs_sel & 1 != 0)
-        }
-        None => (400, false),
-    };
-    let &(co, cl) = tables.get(&b"cmap"[..])?;
-    let cmap = read_at(f, co, cl)?;
-    let has = |cs: [char; 3]| cs.iter().all(|c| cmap_has(&cmap, *c as u32));
-    let scripts = (
-        has(['我', '的', '国']) || has(['我', '的', '國']),
-        has(['가', '한', '글']),
-    );
-    if scripts == (false, false) {
-        return None;
-    }
-    let &(no, nl) = tables.get(&b"name"[..])?;
-    let name = read_at(f, no, nl)?;
-    let names = family_names(&name)?;
-    if names.0.starts_with('@') || names.0.starts_with('.') {
-        return None;
-    }
-    let fvar = tables
-        .get(&b"fvar"[..])
-        .and_then(|&(o, l)| fvar_weight_info(&read_at(f, o, l.min(65536))?));
-    Some((names, weight, italic, fvar, scripts))
-}
-
-fn cmap_has(cmap: &[u8], c: u32) -> bool {
-    let Some(n) = be16(cmap, 2) else {
-        return false;
-    };
-    let mut best: Option<(u8, usize)> = None;
-    for i in 0..n as usize {
-        let r = 4 + i * 8;
-        let (Some(p), Some(e), Some(o)) = (be16(cmap, r), be16(cmap, r + 2), be32(cmap, r + 4))
-        else {
-            continue;
-        };
-        let rank = match (p, e) {
-            (3, 10) | (0, 4) | (0, 6) => 2,
-            (3, 1) | (0, 3) => 1,
-            _ => continue,
-        };
-        if best.is_none_or(|(b, _)| rank > b) {
-            best = Some((rank, o as usize));
-        }
-    }
-    let Some((_, o)) = best else {
-        return false;
-    };
-    match be16(cmap, o) {
-        Some(12) => {
-            let groups = be32(cmap, o + 12).unwrap_or(0) as usize;
-            let (mut lo, mut hi) = (0usize, groups);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let g = o + 16 + mid * 12;
-                let (Some(s), Some(e)) = (be32(cmap, g), be32(cmap, g + 4)) else {
-                    return false;
-                };
-                if c < s {
-                    hi = mid;
-                } else if c > e {
-                    lo = mid + 1;
-                } else {
-                    return true;
-                }
-            }
-            false
-        }
-        Some(4) => {
-            if c > 0xFFFF {
-                return false;
-            }
-            let seg2 = be16(cmap, o + 6).unwrap_or(0) as usize;
-            let ends = o + 14;
-            let starts = ends + seg2 + 2;
-            let deltas = starts + seg2;
-            let ranges = deltas + seg2;
-            for s in 0..seg2 / 2 {
-                let (Some(end), Some(start)) =
-                    (be16(cmap, ends + s * 2), be16(cmap, starts + s * 2))
-                else {
-                    return false;
-                };
-                if (c as u16) > end {
-                    continue;
-                }
-                if (c as u16) < start {
-                    return false;
-                }
-                let delta = be16(cmap, deltas + s * 2).unwrap_or(0);
-                let ro = be16(cmap, ranges + s * 2).unwrap_or(0) as usize;
-                let gid = if ro == 0 {
-                    (c as u16).wrapping_add(delta)
-                } else {
-                    let at = ranges + s * 2 + ro + (c as usize - start as usize) * 2;
-                    match be16(cmap, at) {
-                        Some(0) | None => 0,
-                        Some(g) => g.wrapping_add(delta),
-                    }
-                };
-                return gid != 0;
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-/// (English family, Chinese or Korean family) from the `name` table,
-/// preferring the typographic family (ID 16) over the legacy one (ID 1).
-fn family_names(t: &[u8]) -> Option<Names> {
-    let count = be16(t, 2)? as usize;
-    let strings = be16(t, 4)? as usize;
-    let mut en: Option<(u16, String)> = None;
-    let mut local: Option<(u16, String)> = None;
-    let mut any: Option<String> = None;
-    for i in 0..count {
-        let r = 6 + i * 12;
-        let (Some(p), Some(_e), Some(lang), Some(id), Some(len), Some(off)) = (
-            be16(t, r),
-            be16(t, r + 2),
-            be16(t, r + 4),
-            be16(t, r + 6),
-            be16(t, r + 8),
-            be16(t, r + 10),
-        ) else {
-            continue;
-        };
-        if id != 1 && id != 16 {
-            continue;
-        }
-        let Some(raw) = t.get(strings + off as usize..strings + off as usize + len as usize) else {
-            continue;
-        };
-        let s = match p {
-            0 | 3 => {
-                let u: Vec<u16> = raw
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| u16::from_be_bytes(*c))
-                    .collect();
-                String::from_utf16_lossy(&u)
-            }
-            1 => raw.iter().map(|&b| b as char).collect(),
-            _ => continue,
-        };
-        let s = s.trim().to_owned();
-        if s.is_empty() {
-            continue;
-        }
-        let better = |cur: &Option<(u16, String)>| cur.as_ref().is_none_or(|(cid, _)| id > *cid);
-        if p == 3 && lang == 0x0409 || p == 1 && lang == 0 {
-            if better(&en) {
-                en = Some((id, s.clone()));
-            }
-        } else if p == 3
-            // Chinese (PRC, Taiwan, Hong Kong, Singapore, Macao), Korean.
-            && matches!(lang, 0x0804 | 0x0404 | 0x0C04 | 0x1004 | 0x1404 | 0x0412)
-            && better(&local)
-        {
-            local = Some((id, s.clone()));
-        }
-        if any.is_none() {
-            any = Some(s);
-        }
-    }
-    let name = en.map(|x| x.1).or(any)?;
-    Some((name, local.map(|x| x.1)))
+#[uniffi::export]
+pub fn font_fits_language_family(
+    name: String,
+    chinese: bool,
+    hangul: bool,
+    japanese: bool,
+    lang: String,
+) -> bool {
+    let lang = hanstat_reading_core::lang::Lang::from_code(&lang)
+        .unwrap_or(hanstat_reading_core::lang::Lang::Zh);
+    core_fonts::fits_language_family(&name, chinese, hangul, japanese, lang)
 }
 
 #[cfg(test)]
@@ -763,9 +259,9 @@ mod tests {
         t.extend_from_slice(&(700i32 << 16).to_be_bytes());
         t.extend_from_slice(&0i32.to_be_bytes());
 
-        let (lo, hi, named) = fvar_weight_info(&t).expect("fvar parsed");
-        assert_eq!((lo, hi), (100, 900));
-        assert_eq!(named, vec![300, 700]);
+        let fw = core_fonts::fvar_weight_info(&t).expect("fvar parsed");
+        assert_eq!((fw.min, fw.max), (100, 900));
+        assert_eq!(fw.named_weights, vec![300, 700]);
     }
 }
 

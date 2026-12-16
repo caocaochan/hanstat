@@ -73,9 +73,9 @@ internal fun CharactersOverTime(
             val total = days.sumOf { it.second.toLong() }
             var cum = 0L
             val half = days.first { cum += it.second; cum * 2 >= total }.first
-            val raw = titles[id].orEmpty().ifBlank { "?" }
-            val short = if (raw.length > 16) raw.take(15) + "…" else raw
-            RunBook(id, if (korean) short else "《$short》", total, half, days.first().first, days.last().first)
+            val raw = titles[id].orEmpty()
+            val label = io.github.caocaochan.hanstat.readerbridge.statsShortBookTitle(raw, korean)
+            RunBook(id, label, total, half, days.first().first, days.last().first)
         }.sortedByDescending { it.chars }
     }
     val total = running.last()
@@ -185,15 +185,11 @@ internal fun CharactersOverTime(
 private fun BookStrip(books: List<RunBook>, first: Long, end: Long, onOpenBookById: ((String) -> Boolean)?) {
     val p = LocalYedu.current
     val rows = remember(books) {
-        val ends = ArrayList<Long>()
-        books.sortedBy { it.firstDay }.map { b ->
-            var k = ends.indexOfFirst { it < b.firstDay }
-            if (k < 0) {
-                ends += Long.MIN_VALUE
-                k = ends.lastIndex
-            }
-            ends[k] = maxOf(ends[k], b.lastDay)
-            b to k
+        val spans = books.map { b ->
+            io.github.caocaochan.hanstat.readerbridge.DaySpan(b.firstDay.toInt(), b.lastDay.toInt())
+        }
+        io.github.caocaochan.hanstat.readerbridge.statsPackInclusiveSpans(spans).mapNotNull { entry ->
+            books.getOrNull(entry.index.toInt())?.let { it to entry.row.toInt() }
         }
     }
     val count = (rows.maxOfOrNull { it.second } ?: return) + 1
@@ -259,12 +255,16 @@ internal fun withDatedBooks(
         val alreadyTimed = totals[b.bookId] ?: 0L
         val rest = b.han - alreadyTimed
         if (rest <= 0) continue
-        val days = (last - first + 1).toInt()
-        for (i in 0 until days) {
-            // Spread evenly; the remainder goes to the first days.
-            val share = (rest / days + if (i < rest % days) 1 else 0).toInt()
-            if (share == 0) continue
-            val day = first + i
+        val firstInt = first.toInt()
+        val lastInt = last.toInt()
+        val extraU64 = rest.toULong()
+        for (day in first..last) {
+            val d = day.toInt()
+            val share = (
+                io.github.caocaochan.hanstat.readerbridge.statsDatedBookThrough(firstInt, lastInt, extraU64, d + 1) -
+                    io.github.caocaochan.hanstat.readerbridge.statsDatedBookThrough(firstInt, lastInt, extraU64, d)
+                ).toInt()
+            if (share == 0) break
             val prev = out[day] ?: DailyReading(day)
             val list = prev.books.toMutableList()
             val at = list.indexOfFirst { it.bookId == b.bookId }

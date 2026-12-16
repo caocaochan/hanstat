@@ -466,6 +466,12 @@ pub fn render_book(
                     |app, cx| app.export_book_hbook(true, cx),
                 ))
                 .child(item(
+                    "bexp-mp3",
+                    "MP3 Audiobook (.mp3 + .srt/.vtt)…",
+                    Icon::SpeakerHigh,
+                    YeduApp::export_book_audiobook_mp3,
+                ))
+                .child(item(
                     "bexp-unk",
                     "Unknown words TXT…",
                     Icon::ListChecks,
@@ -804,6 +810,24 @@ fn render_full_overview(
         out = out.child(level_card(
             "JLPT LEVELS (RUNNING WORDS)",
             "Unofficial lists by Jonathan Waller",
+            &segs,
+            th,
+        ));
+    }
+    if let Some(c) = a.overview.jlpt_approx
+        && c.iter().sum::<u64>() > 0
+    {
+        let segs: Vec<(String, u64, gpui::Hsla)> = vec![
+            ("≈ N5 (≤1.5k)".to_owned(), c[1], th.green),
+            ("≈ N4 (≤3.5k)".to_owned(), c[2], th.teal),
+            ("≈ N3 (≤8k)".to_owned(), c[3], th.blue),
+            ("≈ N2 (≤18k)".to_owned(), c[4], th.mauve),
+            ("≈ N1 (≤35k)".to_owned(), c[5], th.peach),
+            ("Rare / unranked".to_owned(), c[0], th.overlay0),
+        ];
+        out = out.child(level_card(
+            "NOT IN JLPT (≈ BY FREQUENCY)",
+            "Estimated from Jiten Novel frequency rank",
             &segs,
             th,
         ));

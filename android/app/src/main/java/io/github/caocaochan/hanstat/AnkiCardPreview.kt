@@ -43,8 +43,13 @@ internal fun AnkiDroidCardSheet(
     }
 
     val korean = cardContext.korean
-    val destination = remember(anki, korean) { anki.resolveCardDestination(korean) }
-    val profile = destination?.profile ?: anki.config.profile(korean)
+    val cardLanguage = when {
+        cardContext.japanese -> BookLanguage.Japanese
+        cardContext.korean -> BookLanguage.Korean
+        else -> BookLanguage.Simplified
+    }
+    val destination = remember(anki, cardLanguage) { anki.resolveCardDestination(cardLanguage) }
+    val profile = destination?.profile ?: anki.config.profile(cardLanguage)
     val activeModel = destination?.model
     val initialFields = remember(cardContext, profile, activeModel) {
         if (activeModel != null) buildAnkiFields(profile, activeModel, cardContext) else emptyList()

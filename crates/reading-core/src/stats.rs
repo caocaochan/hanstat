@@ -1,0 +1,902 @@
+//! Reading stats counting, speed, streak, and session merge rules shared by
+//! desktop (`src/reading_stats.rs`) and Android (`ReadingStatsStore.kt`).
+
+use crate::lan::{SyncSession, SyncTombstones};
+use crate::lang::Lang;
+use crate::tree;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Days whose reading counts toward the measured speed.
+pub const SPEED_DAYS: i32 = 30;
+/// Reading time a long-term speed needs before it is shown or used.
+pub const MIN_SPEED_SECS: f64 = 600.0;
+/// Reading time a single day needs to plot on a daily reading-speed chart.
+pub const DAILY_SPEED_MIN_SECS: f64 = 120.0;
+/// Reading a day needs to count as a day read (for streaks).
+pub const DAY_READ_SECS: f64 = 60.0;
+/// Default reading speed (characters/syllables per minute) before enough timed reading exists.
+pub const DEFAULT_CPM: u32 = 250;
+/// Activity heatmap minute thresholds: level 1 (<15m), level 2 (<35m), level 3 (<75m), level 4 (75m+).
+pub const HEATMAP_MINS: [u32; 3] = [15, 35, 75];
+/// Earliest valid epoch day accepted for manual dated-book ranges (`1900-01-01`).
+pub const MIN_VALID_EPOCH_DAY: i32 = -25_567;
+
+/// Count the characters `lang` counts in `text` (Han, Hangul syllables, Japanese
+/// kana + kanji), matching `tree::counted` and Library analysis.
+pub fn count_chars(text: &str, lang: Lang) -> u64 {
+    text.chars().filter(|&c| tree::counted(lang, c)).count() as u64
+}
+
+/// Characters per minute once there is at least `min_secs` of reading time.
+pub fn speed_cpm(chars: u64, secs: f64, min_secs: f64) -> Option<f64> {
+    (secs >= min_secs && chars > 0).then(|| chars as f64 / (secs / 60.0))
+}
+
+/// Current and longest consecutive runs of days passing `ok`, ending at `today`.
+/// Today doesn't break the current run until it is over.
+pub fn streaks_by<T>(
+    days: &BTreeMap<i32, T>,
+    today: i32,
+    ok: impl Fn(i32, &T) -> bool,
+) -> (u32, u32) {
+    let pass = |d: i32| days.get(&d).is_some_and(|v| ok(d, v));
+    let mut longest = 0u32;
+    let mut run = 0u32;
+    let mut prev: Option<i32> = None;
+    for (&d, v) in days.range(..=today) {
+        if !ok(d, v) {
+            run = 0;
+            prev = None;
+            continue;
+        }
+        run = if prev == Some(d - 1) { run + 1 } else { 1 };
+        prev = Some(d);
+        longest = longest.max(run);
+    }
+    let mut current = 0u32;
+    let mut d = if pass(today) { today } else { today - 1 };
+    while pass(d) {
+        current += 1;
+        d -= 1;
+    }
+    (current, longest)
+}
+
+/// Current and longest reading streaks for a map of `day_epoch -> seconds`.
+pub fn read_streaks(day_secs: &BTreeMap<i32, f64>, today: i32, min_secs: f64) -> (u32, u32) {
+    streaks_by(day_secs, today, |_, &secs| secs >= min_secs)
+}
+
+/// Totals for a single reading day or session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionTotals {
+    pub read_secs: f64,
+    pub read_chars: u64,
+    pub listen_secs: f64,
+    pub listen_chars: u64,
+    pub audio_secs: f64,
+    pub audio_chars: u64,
+}
+
+impl SessionTotals {
+    pub fn is_empty(&self) -> bool {
+        self.read_secs <= 0.0
+            && self.read_chars == 0
+            && self.listen_secs <= 0.0
+            && self.listen_chars == 0
+            && self.audio_secs <= 0.0
+            && self.audio_chars == 0
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.read_secs += other.read_secs;
+        self.read_chars += other.read_chars;
+        self.listen_secs += other.listen_secs;
+        self.listen_chars += other.listen_chars;
+        self.audio_secs += other.audio_secs;
+        self.audio_chars += other.audio_chars;
+    }
+}
+
+/// Positive monotonic delta applied when merging two versions of the same session.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SessionDelta {
+    pub read_secs: f64,
+    pub read_chars: u64,
+    pub listen_secs: f64,
+    pub listen_chars: u64,
+    pub audio_secs: f64,
+    pub audio_chars: u64,
+}
+
+impl SessionDelta {
+    pub fn is_significant(&self) -> bool {
+        self.read_secs >= 0.5
+            || self.read_chars > 0
+            || self.listen_secs >= 0.5
+            || self.listen_chars > 0
+            || self.audio_secs >= 0.05
+            || self.audio_chars > 0
+    }
+}
+
+/// Compute the positive monotonic delta from `existing` to `incoming` and apply
+/// it to `existing` if significant.
+pub fn merge_session_totals(
+    existing: &mut SessionTotals,
+    incoming: &SessionTotals,
+) -> SessionDelta {
+    let delta = SessionDelta {
+        read_secs: (incoming.read_secs - existing.read_secs).max(0.0),
+        read_chars: incoming.read_chars.saturating_sub(existing.read_chars),
+        listen_secs: (incoming.listen_secs - existing.listen_secs).max(0.0),
+        listen_chars: incoming.listen_chars.saturating_sub(existing.listen_chars),
+        audio_secs: (incoming.audio_secs - existing.audio_secs).max(0.0),
+        audio_chars: incoming.audio_chars.saturating_sub(existing.audio_chars),
+    };
+    if delta.is_significant() {
+        existing.read_secs += delta.read_secs;
+        existing.read_chars += delta.read_chars;
+        existing.listen_secs += delta.listen_secs;
+        existing.listen_chars += delta.listen_chars;
+        existing.audio_secs += delta.audio_secs;
+        existing.audio_chars += delta.audio_chars;
+    }
+    delta
+}
+
+/// Whether `session` ended after any book or global reading-stats reset watermark.
+pub fn session_survives_tombstones(session: &SyncSession, tombstones: &SyncTombstones) -> bool {
+    let cutoff = tombstones.session_cutoff_ms(&session.book_id);
+    if cutoff == 0 {
+        true
+    } else {
+        session
+            .ended_secs
+            .max(session.started_secs)
+            .saturating_mul(1000)
+            > cutoff
+    }
+}
+
+fn sync_session_empty(s: &SyncSession) -> bool {
+    s.read_secs == 0
+        && s.read_chars == 0
+        && s.page_turns == 0
+        && s.listen_secs == 0
+        && s.listen_chars == 0
+        && s.audio_chars == 0
+        && s.audio_secs_ms == 0
+}
+
+/// Idempotently and monotonically merge `incoming` sync sessions into `existing`
+/// by `id`, optionally filtering out sessions superseded by `tombstones`.
+/// Returns the number of sessions inserted or updated.
+pub fn merge_sync_sessions(
+    existing: &mut Vec<SyncSession>,
+    incoming: &[SyncSession],
+    tombstones: Option<&SyncTombstones>,
+) -> usize {
+    let mut index: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, s) in existing.iter().enumerate() {
+        index.entry(s.id.clone()).or_insert(i);
+    }
+    let mut applied = 0usize;
+    for s in incoming {
+        if s.id.trim().is_empty() || sync_session_empty(s) {
+            continue;
+        }
+        if let Some(t) = tombstones
+            && !session_survives_tombstones(s, t)
+        {
+            continue;
+        }
+        if let Some(&pos) = index.get(&s.id) {
+            let cur = &mut existing[pos];
+            let next_title = if cur.book_title.trim().is_empty() {
+                s.book_title.clone()
+            } else {
+                cur.book_title.clone()
+            };
+            let next_lang = if cur.lang().is_zh() && !s.lang().is_zh() {
+                s.lang()
+            } else {
+                cur.lang()
+            };
+            let next_start = match (cur.started_secs, s.started_secs) {
+                (0, b) => b,
+                (a, 0) => a,
+                (a, b) => a.min(b),
+            };
+            let next_end = cur.ended_secs.max(s.ended_secs);
+            let next_read_secs = cur.read_secs.max(s.read_secs);
+            let next_read_chars = cur.read_chars.max(s.read_chars);
+            let next_turns = cur.page_turns.max(s.page_turns);
+            let next_listen_secs = cur.listen_secs.max(s.listen_secs);
+            let next_listen_chars = cur.listen_chars.max(s.listen_chars);
+            let next_audio_ms = cur.audio_secs_ms.max(s.audio_secs_ms);
+            let next_audio_chars = cur.audio_chars.max(s.audio_chars);
+            let changed = next_title != cur.book_title
+                || next_lang != cur.lang()
+                || next_start != cur.started_secs
+                || next_end != cur.ended_secs
+                || next_read_secs != cur.read_secs
+                || next_read_chars != cur.read_chars
+                || next_turns != cur.page_turns
+                || next_listen_secs != cur.listen_secs
+                || next_listen_chars != cur.listen_chars
+                || next_audio_ms > cur.audio_secs_ms.saturating_add(50)
+                || next_audio_chars != cur.audio_chars;
+            if changed {
+                cur.book_title = next_title;
+                cur.set_lang(next_lang);
+                cur.started_secs = next_start;
+                cur.ended_secs = next_end;
+                cur.read_secs = next_read_secs;
+                cur.read_chars = next_read_chars;
+                cur.page_turns = next_turns;
+                cur.listen_secs = next_listen_secs;
+                cur.listen_chars = next_listen_chars;
+                cur.audio_secs_ms = next_audio_ms;
+                cur.audio_chars = next_audio_chars;
+                applied += 1;
+            }
+        } else {
+            let pos = existing.len();
+            existing.push(s.clone());
+            index.insert(s.id.clone(), pos);
+            applied += 1;
+        }
+    }
+    applied
+}
+
+/// Split an integer `total` across buckets proportionally to `weights`,
+/// preserving the exact sum in the last bucket.
+pub fn split_proportional(total: u64, weights: &[u64]) -> Vec<u64> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    if total == 0 {
+        return vec![0; weights.len()];
+    }
+    let total_w: f64 = weights.iter().map(|&w| w.max(1) as f64).sum();
+    let mut out = vec![0u64; weights.len()];
+    let mut assigned = 0u64;
+    for i in 0..weights.len() - 1 {
+        let frac = weights[i].max(1) as f64 / total_w;
+        let v = ((total as f64 * frac) as u64).min(total - assigned);
+        out[i] = v;
+        assigned += v;
+    }
+    out[weights.len() - 1] = total.saturating_sub(assigned);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Hinnant civil-date calendar math (days since 1970-01-01)
+// ---------------------------------------------------------------------------
+
+/// Convert days since 1970-01-01 to `(year, month 1..=12, day 1..=31)`.
+pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// Convert `(year, month 1..=12, day 1..=31)` to days since 1970-01-01.
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Format an epoch day as `"YYYY-MM-DD"`.
+pub fn format_ymd(day: i32) -> String {
+    let (y, m, d) = civil_from_days(i64::from(day));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Parse `"YYYY-MM-DD"` into an epoch day, validating calendar bounds (e.g. rejects Feb 30).
+pub fn parse_ymd(s: &str) -> Option<i32> {
+    let mut parts = s.trim().split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let epoch = days_from_civil(y, i64::from(m), i64::from(d));
+    if civil_from_days(epoch) != (y, m, d) {
+        return None;
+    }
+    i32::try_from(epoch).ok()
+}
+
+// ---------------------------------------------------------------------------
+// Shared display formatters
+// ---------------------------------------------------------------------------
+
+/// Format an integer with comma thousands separators (`12,480`).
+pub fn format_int_commas(n: u64) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+/// Format a reading duration (`0 min`, `<1 min`, `14 min`, `2 h`, `2 h 15 min`).
+pub fn format_duration_hm(secs: f64) -> String {
+    if secs < 1.0 {
+        "0 min".to_owned()
+    } else if secs < 60.0 {
+        "<1 min".to_owned()
+    } else {
+        let total_mins = (secs / 60.0).round() as u64;
+        let h = total_mins / 60;
+        let m = total_mins % 60;
+        if h == 0 {
+            format!("{m} min")
+        } else if m == 0 {
+            format!("{h} h")
+        } else {
+            format!("{h} h {m} min")
+        }
+    }
+}
+
+/// Compact human-readable count for chart axis ticks (`950`, `1.2k`, `35k`, `1.4M`).
+pub fn format_compact_count(v: f64) -> String {
+    if v >= 999_500.0 {
+        let m = v / 1_000_000.0;
+        if m >= 10.0 {
+            format!("{m:.0}M")
+        } else {
+            format!("{m:.1}M")
+        }
+    } else if v >= 999.5 {
+        let k = v / 1_000.0;
+        if k >= 10.0 {
+            format!("{k:.0}k")
+        } else {
+            format!("{k:.1}k")
+        }
+    } else {
+        format!("{:.0}", v.max(0.0))
+    }
+}
+
+/// Human-readable byte size (`512 B`, `12.4 KB`, `3.2 MB`, `1.1 GB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Daily goal & dated goal history
+// ---------------------------------------------------------------------------
+
+/// A daily goal, in force from `from_day` until the next change. `0` disables that target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Goal {
+    pub from_day: i32,
+    pub minutes: u32,
+    pub chars: u64,
+}
+
+impl Goal {
+    pub fn is_set(&self) -> bool {
+        self.minutes > 0 || self.chars > 0
+    }
+
+    pub fn met_values(&self, read_secs: f64, read_chars: u64) -> bool {
+        self.is_set() && read_secs >= f64::from(self.minutes) * 60.0 && read_chars >= self.chars
+    }
+
+    /// Progress toward the goal in `0.0..=1.0` (the minimum across enabled targets; `0.0` if unset).
+    pub fn progress_values(&self, read_secs: f64, read_chars: u64) -> f32 {
+        if !self.is_set() {
+            return 0.0;
+        }
+        let mut p: f32 = 1.0;
+        if self.minutes > 0 {
+            p = p.min((read_secs / (f64::from(self.minutes) * 60.0)) as f32);
+        }
+        if self.chars > 0 {
+            p = p.min(read_chars as f32 / self.chars as f32);
+        }
+        p.clamp(0.0, 1.0)
+    }
+}
+
+/// The active goal from `goals` (oldest first) in force on `day`.
+pub fn goal_in(goals: &[Goal], day: i32) -> Option<Goal> {
+    goals
+        .iter()
+        .rev()
+        .find(|g| g.from_day <= day)
+        .copied()
+        .filter(Goal::is_set)
+}
+
+/// Record a goal change effective from `today`; earlier days keep their historical goals.
+pub fn record_goal_change(goals: &mut Vec<Goal>, today: i32, minutes: u32, chars: u64) {
+    goals.retain(|g| g.from_day < today);
+    let g = Goal {
+        from_day: today,
+        minutes,
+        chars,
+    };
+    if goals.last().map(|l| (l.minutes, l.chars)) != Some((minutes, chars)) || goals.is_empty() {
+        goals.push(g);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Option A idle-rewind reading session timer
+// ---------------------------------------------------------------------------
+
+/// Result of a single [`SessionTimerCore::tick`] step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimerTickResult {
+    pub active_ms: u64,
+    pub listen_ms: u64,
+    pub trimmed_now: bool,
+    pub idle_paused: bool,
+}
+
+/// Pure monotonic reading session timer with Option A idle handling:
+/// when the idle timeout elapses, pauses and rewinds ONLY the exact time
+/// actually ticked since the last user interaction (never wall-clock time
+/// across sleep, menus, or manual pauses).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionTimerCore {
+    pub active_ms: u64,
+    pub listen_ms: u64,
+    pub last_tick_ms: u64,
+    pub last_activity_ms: u64,
+    pub idle_ticked_ms: u64,
+    pub idle_paused: bool,
+}
+
+impl SessionTimerCore {
+    pub fn new(initial_active_ms: u64, now_ms: u64) -> Self {
+        Self {
+            active_ms: initial_active_ms,
+            listen_ms: 0,
+            last_tick_ms: now_ms,
+            last_activity_ms: now_ms,
+            idle_ticked_ms: 0,
+            idle_paused: false,
+        }
+    }
+
+    pub fn note_activity(&mut self, now_ms: u64) {
+        self.last_activity_ms = now_ms;
+        self.idle_ticked_ms = 0;
+        self.idle_paused = false;
+    }
+
+    pub fn resume_clock(&mut self, now_ms: u64) {
+        self.last_tick_ms = now_ms;
+        self.last_activity_ms = now_ms;
+        self.idle_ticked_ms = 0;
+        self.idle_paused = false;
+    }
+
+    pub fn reset(&mut self, now_ms: u64) {
+        *self = Self::new(0, now_ms);
+    }
+
+    pub fn restore_ms(&mut self, saved_active_ms: u64, now_ms: u64) {
+        self.active_ms = saved_active_ms;
+        self.last_tick_ms = now_ms;
+        self.last_activity_ms = now_ms;
+        self.idle_ticked_ms = 0;
+        self.idle_paused = false;
+    }
+
+    /// Advance the timer to `now_ms`. `idle_mins == 0` disables idle pause.
+    pub fn tick(
+        &mut self,
+        now_ms: u64,
+        menus_or_paused: bool,
+        tts_playing: bool,
+        idle_mins: u32,
+    ) -> TimerTickResult {
+        let dt = now_ms.saturating_sub(self.last_tick_ms);
+        self.last_tick_ms = now_ms;
+        let valid_dt = if dt > 0 && dt < 10_000 { dt } else { 0 };
+
+        if tts_playing {
+            self.listen_ms = self.listen_ms.saturating_add(valid_dt);
+            self.last_activity_ms = now_ms;
+            self.idle_ticked_ms = 0;
+            self.idle_paused = false;
+            return TimerTickResult {
+                active_ms: self.active_ms,
+                listen_ms: self.listen_ms,
+                trimmed_now: false,
+                idle_paused: false,
+            };
+        }
+
+        if menus_or_paused {
+            self.last_activity_ms = now_ms;
+            self.idle_ticked_ms = 0;
+            return TimerTickResult {
+                active_ms: self.active_ms,
+                listen_ms: self.listen_ms,
+                trimmed_now: false,
+                idle_paused: self.idle_paused,
+            };
+        }
+
+        let idle_ms = u64::from(idle_mins).saturating_mul(60_000);
+        if !self.idle_paused
+            && idle_ms > 0
+            && now_ms.saturating_sub(self.last_activity_ms) >= idle_ms
+        {
+            self.idle_paused = true;
+            let trim = self.idle_ticked_ms.min(self.active_ms);
+            self.active_ms = self.active_ms.saturating_sub(trim);
+            self.idle_ticked_ms = 0;
+            return TimerTickResult {
+                active_ms: self.active_ms,
+                listen_ms: self.listen_ms,
+                trimmed_now: true,
+                idle_paused: true,
+            };
+        }
+
+        if !self.idle_paused && valid_dt > 0 {
+            self.active_ms = self.active_ms.saturating_add(valid_dt);
+            self.idle_ticked_ms = self.idle_ticked_ms.saturating_add(valid_dt);
+        }
+
+        TimerTickResult {
+            active_ms: self.active_ms,
+            listen_ms: self.listen_ms,
+            trimmed_now: false,
+            idle_paused: self.idle_paused,
+        }
+    }
+}
+
+/// Pure Option A idle-rewind step in floating-point seconds, for callers (like
+/// desktop `ReaderSessionTimer`) that track `Instant` deltas directly.
+/// Returns `(reset_activity, trimmed_now)`.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_option_a_secs(
+    active_secs: &mut f64,
+    listen_secs: &mut f64,
+    idle_ticked_secs: &mut f64,
+    idle_paused: &mut bool,
+    dt_secs: f64,
+    since_activity_secs: f64,
+    menus_or_paused: bool,
+    tts_playing: bool,
+    idle_mins: u32,
+) -> (bool, bool) {
+    let valid_dt = dt_secs > 0.0 && dt_secs < 10.0;
+    if tts_playing {
+        if valid_dt {
+            *listen_secs += dt_secs;
+        }
+        *idle_ticked_secs = 0.0;
+        *idle_paused = false;
+        return (true, false);
+    }
+    if menus_or_paused {
+        *idle_ticked_secs = 0.0;
+        return (true, false);
+    }
+    let mut trimmed = false;
+    if !*idle_paused && idle_mins > 0 && since_activity_secs >= f64::from(idle_mins) * 60.0 {
+        *idle_paused = true;
+        let trim = idle_ticked_secs.min(*active_secs);
+        *active_secs = (*active_secs - trim).max(0.0);
+        *idle_ticked_secs = 0.0;
+        trimmed = true;
+    }
+    if !*idle_paused && valid_dt {
+        *active_secs += dt_secs;
+        *idle_ticked_secs += dt_secs;
+    }
+    (false, trimmed)
+}
+
+// ---------------------------------------------------------------------------
+// Chart & activity data-prep helpers
+// ---------------------------------------------------------------------------
+
+/// Activity heatmap intensity level `0..=4` using [`HEATMAP_MINS`] (`15`, `35`, `75` min).
+pub fn heatmap_level(secs: f64, chars: u64) -> u8 {
+    let mins = secs / 60.0;
+    if mins < 1.0 && chars == 0 {
+        0
+    } else if mins < f64::from(HEATMAP_MINS[0]) {
+        1
+    } else if mins < f64::from(HEATMAP_MINS[1]) {
+        2
+    } else if mins < f64::from(HEATMAP_MINS[2]) {
+        3
+    } else {
+        4
+    }
+}
+
+/// Compute clean, round Y-axis tick values up to `max_val`.
+pub fn nice_y_ticks(max_val: f64) -> (f64, Vec<f64>) {
+    if max_val <= 0.0 || !max_val.is_finite() {
+        return (1.0, vec![0.0, 1.0]);
+    }
+    let raw_step = max_val / 4.0;
+    let mag = 10.0_f64.powf(raw_step.log10().floor());
+    let norm = raw_step / mag;
+    let step = if norm <= 1.0 {
+        1.0 * mag
+    } else if norm <= 2.0 {
+        2.0 * mag
+    } else if norm <= 2.5 {
+        2.5 * mag
+    } else if norm <= 5.0 {
+        5.0 * mag
+    } else {
+        10.0 * mag
+    };
+    let top = (max_val / step).ceil() * step;
+    let mut ticks = Vec::new();
+    let mut v = 0.0;
+    while v <= top + step * 0.01 {
+        ticks.push(v);
+        v += step;
+    }
+    (top.max(max_val), ticks)
+}
+
+/// Pack inclusive `(start_day, end_day)` spans into non-overlapping timeline rows.
+/// Returns a list of rows, each containing the original indices into `spans`.
+pub fn pack_inclusive_spans(spans: &[(i32, i32)]) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by_key(|&i| (spans[i].0, spans[i].1));
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row_ends: Vec<i32> = Vec::new();
+    for idx in order {
+        let (s, e) = spans[idx];
+        if let Some(r) = row_ends.iter().position(|&end| s > end) {
+            rows[r].push(idx);
+            row_ends[r] = e;
+        } else {
+            rows.push(vec![idx]);
+            row_ends.push(e);
+        }
+    }
+    rows
+}
+
+/// Short book title for chart callouts: 16-char cap with `…`, wrapped in `《…》` for non-Korean.
+pub fn short_book_title(title: &str, korean: bool) -> String {
+    let raw = title.trim();
+    let base = if raw.is_empty() { "?" } else { raw };
+    let chars: Vec<char> = base.chars().collect();
+    let short = if chars.len() > 16 {
+        let prefix: String = chars[..15].iter().collect();
+        format!("{prefix}…")
+    } else {
+        base.to_owned()
+    };
+    if korean {
+        short
+    } else {
+        format!("《{short}》")
+    }
+}
+
+/// Cumulative whole-character allocation of `extra` characters across inclusive
+/// `[start, end]` up to `exclusive` day, putting any remainder on the earliest days.
+pub fn dated_book_through(start: i32, end: i32, extra: u64, exclusive: i32) -> u64 {
+    if extra == 0 || start > end {
+        return 0;
+    }
+    let n = (i64::from(end) - i64::from(start) + 1) as u64;
+    let clamped = i64::from(exclusive).clamp(i64::from(start), i64::from(end) + 1);
+    let days = (clamped - i64::from(start)) as u64;
+    days * (extra / n) + days.min(extra % n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_chars_by_language() {
+        assert_eq!(count_chars("你好，世界！abc 123", Lang::Zh), 4);
+        assert_eq!(count_chars("안녕하세요! 123", Lang::Ko), 5);
+        // Standalone Hangul Jamo should not count as syllables.
+        assert_eq!(count_chars("ㄱㄴㄷ가나", Lang::Ko), 2);
+        assert_eq!(count_chars("日本語のテスト。", Lang::Ja), 7);
+    }
+
+    #[test]
+    fn streaks_and_speed_match_rules() {
+        let days = BTreeMap::from([(10, 60.0), (11, 120.0), (12, 30.0), (13, 65.0), (14, 90.0)]);
+        assert_eq!(read_streaks(&days, 14, DAY_READ_SECS), (2, 2));
+        // Today (15) has no reading yet: yesterday (14) keeps current streak alive.
+        assert_eq!(read_streaks(&days, 15, DAY_READ_SECS), (2, 2));
+        // Two days later (16): current streak resets to 0.
+        assert_eq!(read_streaks(&days, 16, DAY_READ_SECS), (0, 2));
+
+        assert_eq!(speed_cpm(300, 60.0, 60.0), Some(300.0));
+        assert_eq!(speed_cpm(300, 59.9, 60.0), None);
+        assert_eq!(speed_cpm(0, 120.0, 60.0), None);
+    }
+
+    #[test]
+    fn monotonic_session_merge_is_idempotent_and_respects_tombstones() {
+        let book = "ab".repeat(32);
+        let s1 = SyncSession {
+            id: "sess-1".into(),
+            book_id: book.clone(),
+            book_title: String::new(),
+            korean: false,
+            lang: Some(Lang::Zh),
+            day_epoch: 20_000,
+            started_secs: 1000,
+            ended_secs: 1100,
+            read_secs: 90,
+            read_chars: 400,
+            listen_secs: 0,
+            listen_chars: 0,
+            page_turns: 3,
+            audio_secs_ms: 0,
+            audio_chars: 0,
+        };
+        let mut local = vec![s1.clone()];
+        assert_eq!(
+            merge_sync_sessions(&mut local, std::slice::from_ref(&s1), None),
+            0
+        );
+
+        let updated = SyncSession {
+            book_title: "雾渡".into(),
+            ended_secs: 1200,
+            read_secs: 150,
+            read_chars: 700,
+            page_turns: 5,
+            ..s1.clone()
+        };
+        assert_eq!(
+            merge_sync_sessions(&mut local, std::slice::from_ref(&updated), None),
+            1
+        );
+        assert_eq!(local[0].book_title, "雾渡");
+        assert_eq!(local[0].read_secs, 150);
+        assert_eq!(local[0].read_chars, 700);
+        assert_eq!(merge_sync_sessions(&mut local, &[updated], None), 0);
+
+        let mut tomb = SyncTombstones::default();
+        tomb.book_resets.insert(book.clone(), 2_000_000);
+        let stale = SyncSession {
+            id: "sess-old".into(),
+            ended_secs: 1500,
+            ..s1
+        };
+        assert_eq!(merge_sync_sessions(&mut local, &[stale], Some(&tomb)), 0);
+        assert_eq!(local.len(), 1);
+    }
+
+    #[test]
+    fn proportional_split_preserves_total() {
+        let parts = split_proportional(101, &[1, 1, 1]);
+        assert_eq!(parts.iter().sum::<u64>(), 101);
+        assert_eq!(parts, vec![33, 33, 35]);
+    }
+
+    #[test]
+    fn civil_date_round_trip_and_validation() {
+        let day = days_from_civil(2026, 4, 15) as i32;
+        assert_eq!(format_ymd(day), "2026-04-15");
+        assert_eq!(parse_ymd("2026-04-15"), Some(day));
+        assert_eq!(parse_ymd("2026-02-30"), None);
+        assert_eq!(
+            parse_ymd("2024-02-29"),
+            Some(days_from_civil(2024, 2, 29) as i32)
+        );
+        assert_eq!(parse_ymd("2025-02-29"), None);
+    }
+
+    #[test]
+    fn goal_history_and_progress_rules() {
+        let mut goals = Vec::new();
+        record_goal_change(&mut goals, 100, 30, 5000);
+        record_goal_change(&mut goals, 105, 20, 0);
+        assert_eq!(goal_in(&goals, 99), None);
+        let g100 = goal_in(&goals, 100).unwrap();
+        assert!(g100.met_values(1800.0, 5000));
+        assert!(!g100.met_values(1800.0, 4999));
+        assert!((g100.progress_values(1800.0, 2500) - 0.5).abs() < 1e-5);
+        assert_eq!(goal_in(&goals, 105).unwrap().minutes, 20);
+        let unset = Goal {
+            from_day: 0,
+            minutes: 0,
+            chars: 0,
+        };
+        assert_eq!(unset.progress_values(3600.0, 10_000), 0.0);
+        assert!(!unset.met_values(3600.0, 10_000));
+    }
+
+    #[test]
+    fn session_timer_option_a_rewinds_only_idle_ticked_time() {
+        let mut t = SessionTimerCore::new(0, 0);
+        // Active reading for 10 seconds with interaction at 10s
+        for s in 1..=10 {
+            t.tick(s * 1_000, false, false, 1);
+        }
+        assert_eq!(t.active_ms, 10_000);
+        t.note_activity(10_000);
+        // Tick 59 seconds without interaction
+        for s in 11..=69 {
+            t.tick(s * 1_000, false, false, 1);
+        }
+        assert_eq!(t.active_ms, 69_000);
+        // At 70s (60s since last activity), idle triggers and trims only the 59s ticked while idle
+        let res = t.tick(70_000, false, false, 1);
+        assert!(res.trimmed_now);
+        assert!(res.idle_paused);
+        assert_eq!(res.active_ms, 10_000);
+    }
+
+    #[test]
+    fn chart_helpers_and_dated_book_spread() {
+        assert_eq!(heatmap_level(0.0, 0), 0);
+        assert_eq!(heatmap_level(60.0, 100), 1);
+        assert_eq!(heatmap_level(20.0 * 60.0, 100), 2);
+        assert_eq!(heatmap_level(40.0 * 60.0, 100), 3);
+        assert_eq!(heatmap_level(80.0 * 60.0, 100), 4);
+        assert_eq!(
+            pack_inclusive_spans(&[(1, 3), (3, 3), (4, 5)]),
+            vec![vec![0, 2], vec![1]]
+        );
+        assert_eq!(short_book_title("红楼梦", false), "《红楼梦》");
+        assert_eq!(short_book_title("소설", true), "소설");
+        assert_eq!(dated_book_through(10, 12, 10, 11), 4);
+        assert_eq!(dated_book_through(10, 12, 10, 12), 7);
+        assert_eq!(dated_book_through(10, 12, 10, 13), 10);
+        assert_eq!(format_int_commas(12_480), "12,480");
+        assert_eq!(format_duration_hm(45.0), "<1 min");
+        assert_eq!(format_duration_hm(3660.0), "1 h 1 min");
+        assert_eq!(format_compact_count(12_400.0), "12k");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+    }
+}

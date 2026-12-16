@@ -762,6 +762,9 @@ internal fun LibraryScreen(
     var language by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
     var statusFilter by rememberSaveable { mutableStateOf(ShelfStatusFilter.All) }
     var coverageFilter by rememberSaveable { mutableStateOf(ShelfCoverageFilter.All) }
+    var customSortColId by rememberSaveable { mutableStateOf<String?>(null) }
+    var customFilterColId by rememberSaveable { mutableStateOf<String?>(null) }
+    var customFilterValue by rememberSaveable { mutableStateOf("") }
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
@@ -771,12 +774,23 @@ internal fun LibraryScreen(
     val importedById = remember(library.books) { library.books.mapNotNull { b -> b.imported?.let { b.id to it } }.toMap() }
     val hasImported = importedById.isNotEmpty()
     val bulkCapable = hasImported && (onBulkMarkRead != null || onBulkResetStats != null || onBulkDelete != null)
-    val hasActiveQuickFilter = statusFilter != ShelfStatusFilter.All || coverageFilter != ShelfCoverageFilter.All
+    val activeCustomSortCol = remember(customSortColId, customColumns.columns) {
+        customColumns.columns.firstOrNull { it.id == customSortColId }
+    }
+    val activeCustomFilterCol = remember(customFilterColId, customColumns.columns) {
+        customColumns.columns.firstOrNull { it.id == customFilterColId }
+    }
+    val hasActiveQuickFilter = statusFilter != ShelfStatusFilter.All ||
+        coverageFilter != ShelfCoverageFilter.All ||
+        (activeCustomFilterCol != null && customFilterValue.isNotBlank())
 
-    val filter = remember(library, sort, sortAscending, query, language, statusFilter, coverageFilter, series, summaries, bookSeconds, customColumns) {
+    val filter = remember(library, sort, sortAscending, query, language, statusFilter, coverageFilter, series, summaries, bookSeconds, customColumns, activeCustomSortCol?.id, activeCustomFilterCol?.id, customFilterValue) {
         ShelfFilter(
             library.books, sort, sortAscending, query, language, statusFilter, coverageFilter,
             series, summaries, bookSeconds, customColumns,
+            customSortColumnId = activeCustomSortCol?.id,
+            customFilterColumnId = activeCustomFilterCol?.id,
+            customFilterValue = customFilterValue,
         )
     }
     val initialMatch = remember(filter) {
@@ -878,6 +892,8 @@ internal fun LibraryScreen(
                                     onClick = {
                                         statusFilter = ShelfStatusFilter.All
                                         coverageFilter = ShelfCoverageFilter.All
+                                        customFilterColId = null
+                                        customFilterValue = ""
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 ) { Text("Reset") }
@@ -900,6 +916,65 @@ internal fun LibraryScreen(
                                     onClick = { coverageFilter = option },
                                     label = { Text(option.label) },
                                 )
+                            }
+                        }
+                        if (customColumns.columns.isNotEmpty()) {
+                            Text("Custom column", color = p.muted, style = MaterialTheme.typography.labelMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = activeCustomFilterCol == null,
+                                    onClick = { customFilterColId = null; customFilterValue = "" },
+                                    label = { Text("Any") },
+                                )
+                                customColumns.columns.forEach { col ->
+                                    FilterChip(
+                                        selected = activeCustomFilterCol?.id == col.id,
+                                        onClick = {
+                                            if (customFilterColId != col.id) {
+                                                customFilterColId = col.id
+                                                customFilterValue = ""
+                                            }
+                                        },
+                                        label = { Text(col.name) },
+                                    )
+                                }
+                            }
+                            activeCustomFilterCol?.let { col ->
+                                when (col.type) {
+                                    CustomColumnType.YesNo -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf("" to "Any", "yes" to "Yes", "no" to "No", "unset" to "Unset").forEach { (v, lbl) ->
+                                            FilterChip(
+                                                selected = customFilterValue == v,
+                                                onClick = { customFilterValue = v },
+                                                label = { Text(lbl) },
+                                            )
+                                        }
+                                    }
+                                    CustomColumnType.Rating -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf("" to "Any", "1" to "1★+", "2" to "2★+", "3" to "3★+", "4" to "4★+", "5" to "5★").forEach { (v, lbl) ->
+                                            FilterChip(
+                                                selected = customFilterValue == v,
+                                                onClick = { customFilterValue = v },
+                                                label = { Text(lbl) },
+                                            )
+                                        }
+                                    }
+                                    CustomColumnType.Number, CustomColumnType.Date, CustomColumnType.Text -> {
+                                        val hint = when (col.type) {
+                                            CustomColumnType.Number -> "Value, >=5, <=10, or 1..5"
+                                            CustomColumnType.Date -> "YYYY or YYYY-MM"
+                                            else -> "Filter ${col.name}…"
+                                        }
+                                        OutlinedTextField(
+                                            value = customFilterValue,
+                                            onValueChange = { customFilterValue = it },
+                                            placeholder = { Text(hint) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -931,14 +1006,24 @@ internal fun LibraryScreen(
                             onClick = { sortOpen = true },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         ) {
-                            FitText("Sort: ${sort.label} ▾", MaterialTheme.typography.labelLarge)
+                            val activeSortLabel = activeCustomSortCol?.name ?: sort.label
+                            FitText("Sort: $activeSortLabel ▾", MaterialTheme.typography.labelLarge)
                         }
                         DropdownMenu(sortOpen, { sortOpen = false }) {
                             ShelfSort.entries.forEach { option ->
                                 DropdownMenuItem(
-                                    text = { Text(if (option == sort) "✓ ${option.label}" else option.label) },
-                                    onClick = { sortOpen = false; onSort(option) },
+                                    text = { Text(if (activeCustomSortCol == null && option == sort) "✓ ${option.label}" else option.label) },
+                                    onClick = { sortOpen = false; customSortColId = null; onSort(option) },
                                 )
+                            }
+                            if (customColumns.columns.isNotEmpty()) {
+                                HorizontalDivider()
+                                customColumns.columns.forEach { col ->
+                                    DropdownMenuItem(
+                                        text = { Text(if (activeCustomSortCol?.id == col.id) "✓ ${col.name}" else col.name) },
+                                        onClick = { sortOpen = false; customSortColId = col.id },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1167,15 +1252,28 @@ internal data class ShelfFilter(
     val summaries: Map<String, ShelfBookSummary>,
     val bookSeconds: Map<String, Int>,
     val customColumns: CustomColumnsState,
+    val customSortColumnId: String? = null,
+    val customFilterColumnId: String? = null,
+    val customFilterValue: String = "",
 ) {
     fun apply(): List<LibraryBook> {
-        val filtered = books.filter { book ->
+        val matchingIndices: Set<Int>? = if (query.isBlank()) {
+            null
+        } else {
+            val entries = books.map { book ->
+                buildList(4) {
+                    add(book.title)
+                    if (book.subtitle.isNotBlank()) add(book.subtitle)
+                    series[book.id]?.takeIf(String::isNotBlank)?.let(::add)
+                    addAll(customColumns.textValuesFor(book.id))
+                }
+            }
+            io.github.caocaochan.hanstat.readerbridge.searchFilterIndices(query, entries)
+                .mapTo(HashSet()) { it.toInt() }
+        }
+        val filtered = books.filterIndexed { idx, book ->
             val langOk = language == null || book.language == language
-            val queryOk = query.isBlank() ||
-                book.title.contains(query, true) ||
-                book.subtitle.contains(query, true) ||
-                series[book.id]?.contains(query, true) == true ||
-                customColumns.matchesTextQuery(book.id, query)
+            val queryOk = matchingIndices == null || idx in matchingIndices
             val isRead = book.imported?.read == true || book.progress >= 100
             val statusOk = when (statusFilter) {
                 ShelfStatusFilter.All -> true
@@ -1191,7 +1289,26 @@ internal data class ShelfFilter(
                 ShelfCoverageFilter.Mid -> cov != null && cov >= 90f
                 ShelfCoverageFilter.Low -> cov != null && cov < 90f
             }
-            langOk && queryOk && statusOk && covOk
+            val filterCol = customFilterColumnId?.let { id -> customColumns.columns.firstOrNull { it.id == id } }
+            val customOk = filterCol == null || customColumns.matchesTypedFilter(book.id, filterCol, customFilterValue)
+            langOk && queryOk && statusOk && covOk && customOk
+        }
+        val sortCol = customSortColumnId?.let { id -> customColumns.columns.firstOrNull { it.id == id } }
+        if (sortCol != null) {
+            return filtered.sortedWith { a, b ->
+                val va = customColumns.valueFor(a.id, sortCol.id)
+                val vb = customColumns.valueFor(b.id, sortCol.id)
+                if (va.isBlank() && vb.isBlank()) {
+                    a.title.lowercase().compareTo(b.title.lowercase())
+                } else if (va.isBlank()) {
+                    1
+                } else if (vb.isBlank()) {
+                    -1
+                } else {
+                    val cmp = customColumns.compareValues(sortCol, va, vb)
+                    if (sortAscending) cmp else -cmp
+                }
+            }
         }
         return when (sort) {
             ShelfSort.Recent -> if (sortAscending) filtered.reversed() else filtered

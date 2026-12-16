@@ -19,7 +19,7 @@ use crate::Repaint;
 use hanstat::models::{
     Model, QWEN_TTS, QWEN_TTS_CODEC, QWEN_TTS_DESIGN, QWEN_TTS_MODEL, QWEN_TTS_SERVER,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -103,103 +103,22 @@ pub fn speaker(id: &str) -> &'static Speaker {
     SPEAKERS.iter().find(|s| s.id == id).unwrap_or(&SPEAKERS[0])
 }
 
-/// How the local voice reads. Everything but `parallel` is part of a
-/// clip's cache key: changing it makes new audio, old audio stays.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LocalSettings {
-    /// Speech language, set from the book when creating a speech profile.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub korean: bool,
-    pub speaker: String,
-    /// A kept sample's WAV hash. Base reads it in place of a named speaker.
-    pub designed: Option<String>,
-    /// Free-text style instruction (any language), e.g. "用温柔平稳的语气朗读".
-    pub instruct: String,
-    /// Sampling of the main model (the first codebook: what is said and how).
-    pub temperature: f32,
-    pub top_k: u32,
-    pub top_p: f32,
-    pub repetition_penalty: f32,
-    /// Sampling of the code predictor (the other 15 codebooks: timbre detail).
-    pub sub_temperature: f32,
-    pub sub_top_k: u32,
-    pub sub_top_p: f32,
-    /// Mixed into every chunk's seed: another value, another take.
-    pub seed: u32,
-    /// Characters per request (whole paragraphs up to this).
-    pub chunk_chars: usize,
-    /// Requests the GPU works on at once (memory: about 0.9 GB each), at
-    /// most what the card holds ([`at_once`]).
-    pub parallel: usize,
+pub use hanstat_reading_core::audio::LocalSettings;
+
+/// Whether a [`LocalSettings`] uses the Base (designed voice) or CustomVoice model.
+pub trait LocalSettingsModeExt {
+    fn mode(&self) -> Mode;
 }
 
-impl Default for LocalSettings {
-    fn default() -> Self {
-        // The server's own defaults (qwentts.cpp, Qwen's generation config).
-        LocalSettings {
-            korean: false,
-            speaker: "vivian".into(),
-            designed: None,
-            instruct: String::new(),
-            temperature: 0.9,
-            top_k: 50,
-            top_p: 1.0,
-            repetition_penalty: 1.05,
-            sub_temperature: 0.9,
-            sub_top_k: 50,
-            sub_top_p: 1.0,
-            seed: 0,
-            chunk_chars: 200,
-            parallel: 4,
-        }
-    }
-}
-
-impl LocalSettings {
-    pub fn mode(&self) -> Mode {
+impl LocalSettingsModeExt for LocalSettings {
+    fn mode(&self) -> Mode {
         if self.designed.is_some() {
             Mode::Base
         } else {
             Mode::Custom
         }
     }
-
-    /// The cache-key part: what the audio depends on.
-    pub fn key_text(&self) -> String {
-        let voice = match &self.designed {
-            Some(id) => format!("qwen3-tts-1.7b-base-q8_0|{}|cuts-{CUTS}|{id}", opus::FORMAT),
-            None => format!(
-                "{}|{}|cuts-{CUTS}|{}|{}",
-                QWEN_TTS_MODEL.id,
-                opus::FORMAT,
-                self.speaker,
-                self.instruct.trim()
-            ),
-        };
-        let mut key = format!(
-            "{voice}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            self.temperature,
-            self.top_k,
-            self.top_p,
-            self.repetition_penalty,
-            self.sub_temperature,
-            self.sub_top_k,
-            self.sub_top_p,
-            self.seed,
-            self.chunk_chars,
-        );
-        if self.korean {
-            key.push_str("|korean");
-        }
-        key
-    }
 }
-
-/// How chunks are cut into sentences, in the cache key: clips cut another
-/// way are made again. 1: by pause length (misplaced 13% of clips on
-/// 死亡万花筒, 2026-11-19); 2: pauses matched to the punctuation ([`cuts`]).
-const CUTS: u32 = 2;
 
 /// Both downloads are present.
 pub fn downloaded() -> bool {
@@ -1372,7 +1291,13 @@ fn request_body(
     let mut body = serde_json::json!({
             "max_new_tokens": budget,
             "input": text,
-            "language": if s.korean { "korean" } else { "chinese" },
+            "language": if s.japanese {
+                "japanese"
+            } else if s.korean {
+                "korean"
+            } else {
+                "chinese"
+            },
             "response_format": "wav",
             // The server takes a signed 64-bit seed.
             "seed": (seed >> 1) as i64,

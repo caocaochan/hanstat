@@ -74,6 +74,10 @@ internal data class PopupSettings(
     val freqSortDictId: String? = null,
     /** Dictionary IDs whose entries start collapsed in the popup. */
     val collapsedDictIds: Set<String> = emptySet(),
+    /** Show Japanese pitch accent downstep badges & contours in the popup. */
+    val showPitchAccent: Boolean = true,
+    /** Show Kanji dictionary info section in the popup when kanji dictionaries are installed. */
+    val showKanji: Boolean = true,
 ) {
     /** Resolve the effective palette for the dictionary popup. */
     fun resolvePalette(readerPalette: YeduPalette, appPalette: YeduPalette): YeduPalette {
@@ -162,6 +166,8 @@ internal class PopupSettingsStore(context: Context) {
             popupFontSizeSp = fontSize,
             freqSortDictId = prefs.getString("freq_sort_dict_id", null)?.takeIf { it.isNotBlank() },
             collapsedDictIds = collapsed,
+            showPitchAccent = prefs.getBoolean("show_pitch_accent", true),
+            showKanji = prefs.getBoolean("show_kanji", true),
         )
     }
 
@@ -184,6 +190,8 @@ internal class PopupSettingsStore(context: Context) {
             if (settings.popupFontSizeSp == null) remove("popup_font_size_sp") else putFloat("popup_font_size_sp", settings.popupFontSizeSp)
             if (settings.freqSortDictId.isNullOrBlank()) remove("freq_sort_dict_id") else putString("freq_sort_dict_id", settings.freqSortDictId)
             putStringSet("collapsed_dicts", settings.collapsedDictIds)
+            putBoolean("show_pitch_accent", settings.showPitchAccent)
+            putBoolean("show_kanji", settings.showKanji)
         }
     }
 }
@@ -263,6 +271,18 @@ internal fun PopupDictionarySettingsSection(
             settings.harmonicFreq,
         ) { on -> onUpdate { it.copy(harmonicFreq = on) } }
     }
+
+    AnalysisCheckRow(
+        "Show Japanese pitch accent",
+        "Display downstep numbers and pitch contour diagrams for Japanese lookups",
+        settings.showPitchAccent,
+    ) { on -> onUpdate { it.copy(showPitchAccent = on) } }
+
+    AnalysisCheckRow(
+        "Show kanji info",
+        "Show character readings, meanings and stats from installed kanji dictionaries",
+        settings.showKanji,
+    ) { on -> onUpdate { it.copy(showKanji = on) } }
 
     if (!BuildConfig.EREADER_BUILD) {
         AnalysisCheckRow(

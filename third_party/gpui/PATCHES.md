@@ -1,0 +1,36 @@
+# gpui, vendored
+
+- Source: crates.io `gpui` 0.2.2 (the version `Cargo.lock` pins). Licence:
+  Apache-2.0 (`LICENSE-APACHE`).
+- Copied: `src`, `resources`, `build.rs`, `Cargo.toml` (the published,
+  normalised one, with its `[[example]]` sections removed: the examples are
+  not copied), `README.md`.
+- Wired in with `[patch.crates-io]` in the root `Cargo.toml`, so `gpui-component`
+  and the app build against this copy; `third_party` is excluded from the
+  workspace, so its tests and lints do not run with ours.
+- Why vendored: vertical text sets Latin words sideways (turned a quarter
+  clockwise, JLREQ 3.2.3 / CLREQ). Every renderer (DirectX, Metal, Blade) already
+  applies a per-sprite transform to glyphs, but `Window::paint_glyph` always
+  passes the identity and the sprite type is crate-private. Glyph bounds are
+  public only by character, not for a glyph that shaping substituted.
+
+## Changes from upstream
+
+1. `src/window.rs`: new `Window::paint_glyph_quarter_turn`, a copy of
+   `paint_glyph` that rotates the glyph sprite a quarter turn clockwise about
+   a pivot (the same matrix as `TransformationMatrix::unit().translate(pivot)
+   .rotate(π/2).translate(-pivot)`, which `svg.rs` uses).
+2. `src/text_system.rs`: new `TextSystem::glyph_typographic_bounds`, the
+   body of `typographic_bounds` taking a glyph id instead of a character. The
+   vertical reader measures where a mark's `vert` alternate puts its ink, to
+   know how much of its cell may be squeezed.
+3. `src/taffy.rs:312`: `0.0_f32` and `1.0_f32` literals. A path dependency's
+   warnings are not capped like a registry crate's, and current rustc warns
+   that this f32 fallback (rust-lang/rust#154024) will become an error.
+
+## Updating
+
+To move to a newer gpui, copy the same files from its crates.io package,
+remove the `[[example]]` sections, re-apply the changes above and update the
+version here. If upstream gains a public transformed-glyph API, use it and
+delete this folder.

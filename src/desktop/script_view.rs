@@ -158,49 +158,36 @@ impl ChapterView {
 }
 
 /// The conversion that shows `chapters` in the other script: `None` for a book with too little
-/// Chinese to tell (Korean books never get the switch). Reads the original text only.
+/// Chinese to tell (non-Chinese books never get the switch). Reads the original text only.
 pub fn book_direction(chapters: &[ChapterView]) -> Option<Direction> {
-    let tables = &*hanstat_reading_core::script::TABLES;
-    let (mut trad, mut simp, mut seen) = (0u64, 0u64, 0usize);
-    'outer: for ch in chapters.iter().filter(|c| c.loaded) {
-        let paras = ch
-            .original
+    let texts = chapters.iter().filter(|c| c.loaded).flat_map(|ch| {
+        ch.original
             .as_ref()
-            .map_or(&ch.paragraphs, |o| &o.paragraphs);
-        for p in paras {
-            for c in p.chars() {
-                trad += u64::from(tables.trad_only.contains(&c));
-                simp += u64::from(tables.simp_only.contains(&c));
-            }
-            seen += p.len();
-            if seen > 200_000 {
-                break 'outer;
-            }
-        }
-    }
-    if trad + simp < 20 {
-        None
-    } else if trad > simp {
-        Some(Direction::Tw2s)
-    } else {
-        Some(Direction::S2tw)
+            .map_or(&ch.paragraphs, |o| &o.paragraphs)
+            .iter()
+            .map(String::as_str)
+    });
+    hanstat_reading_core::script::detect_direction(texts).map(|d| match d {
+        hanstat_reading_core::script::ScriptDirection::S2tw => Direction::S2tw,
+        hanstat_reading_core::script::ScriptDirection::Tw2s => Direction::Tw2s,
+    })
+}
+
+fn to_core_dir(d: Direction) -> hanstat_reading_core::script::ScriptDirection {
+    match d {
+        Direction::S2tw => hanstat_reading_core::script::ScriptDirection::S2tw,
+        Direction::Tw2s => hanstat_reading_core::script::ScriptDirection::Tw2s,
     }
 }
 
 /// The button's label: the script the book is shown in after the click.
 pub fn target_label(d: Direction) -> &'static str {
-    match d {
-        Direction::S2tw => "繁",
-        Direction::Tw2s => "简",
-    }
+    to_core_dir(d).target_label()
 }
 
 /// The script the book is shown in after the click, in words (the Aa menu caption).
 pub fn target_name(d: Direction) -> &'static str {
-    match d {
-        Direction::S2tw => "Traditional characters (繁體字)",
-        Direction::Tw2s => "Simplified characters (简体字)",
-    }
+    to_core_dir(d).target_name()
 }
 
 fn style(official: bool) -> Style {
@@ -212,23 +199,15 @@ fn style(official: bool) -> Style {
 }
 
 fn cache_path(book_id: &str, d: Direction, official: bool) -> PathBuf {
-    let safe: String = book_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(80)
-        .collect();
-    hanstat::models::cache_dir().join("script").join(format!(
-        "{safe}-{}-{}-{:016x}.json.zst",
-        d.name(),
-        if official { "official" } else { "common" },
-        hanconv::version()
-    ))
+    let safe = hanstat_reading_core::script::sanitize_cache_key(book_id);
+    hanstat::models::cache_dir()
+        .join("script")
+        .join(hanstat_reading_core::script::cache_filename(
+            &safe,
+            to_core_dir(d),
+            official,
+            hanconv::version(),
+        ))
 }
 
 /// What a conversion needs from the open book (taken on the UI thread).
@@ -239,7 +218,7 @@ pub struct Job {
     pub official: bool,
     pub chapters: Arc<Vec<ChapterView>>,
     pub epub: Option<Arc<hanstat_reading_core::epub::Epub>>,
-    pub korean: bool,
+    pub lang: Lang,
     pub toc: Arc<Vec<TocItem>>,
 }
 
@@ -257,13 +236,16 @@ impl Job {
             official,
             chapters: Arc::clone(&open.chapters),
             epub: open.epub.clone(),
-            korean: open.lang.is_ko(),
+            lang: open.lang,
             toc: Arc::clone(open.script.toc_original.as_ref().unwrap_or(&open.toc)),
         }
     }
 
     /// Off the UI thread: builds the unloaded chapters, then reads the cache or converts.
     pub fn run(self) -> Result<Done, String> {
+        if !self.lang.is_zh() {
+            return Err("Script conversion is only available for Chinese books.".into());
+        }
         let mut chapters: Vec<ChapterView> = self.chapters.iter().cloned().collect();
         for ch in &mut chapters {
             show_original(ch);
@@ -279,7 +261,7 @@ impl Job {
                         epub,
                         ch.spine_idx,
                         &href,
-                        Lang::from_korean(self.korean),
+                        self.lang,
                         &mut sheets,
                     );
                     hydrated.push((i, ch.clone()));
@@ -358,19 +340,10 @@ fn read_cache(path: &std::path::Path) -> Option<Conversion> {
 fn write_cache(path: &std::path::Path, c: &Conversion) {
     let Some(dir) = path.parent() else { return };
     let _ = std::fs::create_dir_all(dir);
-    // One cached conversion per book: drop older versions and the other style.
-    if let (Ok(entries), Some(stem)) = (
-        std::fs::read_dir(dir),
-        path.file_name().and_then(|n| n.to_str()),
-    ) {
-        let book = stem.split('-').next().unwrap_or("");
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if name != stem && name.split('-').next() == Some(book) {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
+    if let Some(stem) = path.file_name().and_then(|n| n.to_str())
+        && let Some(book) = stem.split('-').next()
+    {
+        hanstat_reading_core::script::prune_stale_cache(dir, book, path);
     }
     if let Ok(json) = serde_json::to_vec(c)
         && let Ok(z) = zstd::encode_all(&json[..], 3)

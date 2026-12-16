@@ -33,18 +33,17 @@ internal enum class VnStyle(val label: String) {
     Wisteria("Wisteria"), Afterglow("Afterglow"), MoonGate("Moon Gate"),
 }
 
-internal val vnScenes = linkedMapOf(
-    "moon" to "Moonlight", "lanterns" to "Lanterns", "spring" to "Blossom",
-    "snow" to "Snowfall", "grove" to "Bamboo", "autumn" to "Maples", "stars" to "Starlight",
-)
-private val localScene = Regex("local-[a-f0-9]{32}")
+internal val vnScenes: Map<String, String> by lazy {
+    io.github.caocaochan.hanstat.readerbridge.vnBuiltinScenes()
+        .associateTo(LinkedHashMap()) { it.id to it.label }
+}
 private fun Context.artFolder() = File(filesDir, "vn-backgrounds")
 
 private fun decodeScene(source: ImageDecoder.Source, maxSide: Int): Bitmap =
     ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         val w = info.size.width
         val h = info.size.height
-        require(w in 1..16384 && h in 1..16384 && w.toLong() * h <= 48_000_000L) {
+        require(w > 0 && h > 0 && io.github.caocaochan.hanstat.readerbridge.vnValidImageDimensions(w.toUInt(), h.toUInt())) {
             "Image exceeds 48 MP or 16384 pixels per side."
         }
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -95,7 +94,7 @@ internal fun rememberVnArt(id: String, maxSide: Int = 2560): Bitmap? {
             value = withContext(Dispatchers.IO) {
                 val source = when {
                     id in vnScenes -> ImageDecoder.createSource(context.assets, "vn/$id.webp")
-                    localScene.matches(id) -> ImageDecoder.createSource(File(context.artFolder(), "$id.jpg"))
+                    io.github.caocaochan.hanstat.readerbridge.vnIsValidLocalSceneId(id) -> ImageDecoder.createSource(File(context.artFolder(), "$id.jpg"))
                     else -> return@withContext null
                 }
                 try { decodeScene(source, maxSide) } catch (_: java.io.IOException) { null }
@@ -115,7 +114,7 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
     var imports by remember { mutableStateOf(emptyList<String>()) }
     LaunchedEffect(busy) {
         if (!busy) imports = withContext(Dispatchers.IO) {
-            context.artFolder().listFiles().orEmpty().filter { it.extension == "jpg" && localScene.matches(it.nameWithoutExtension) }
+            context.artFolder().listFiles().orEmpty().filter { it.extension == "jpg" && io.github.caocaochan.hanstat.readerbridge.vnIsValidLocalSceneId(it.nameWithoutExtension) }
                 .map { it.nameWithoutExtension }.sorted()
         }
     }

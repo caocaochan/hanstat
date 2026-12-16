@@ -77,10 +77,15 @@ private val apkForAbi = if (BuildConfig.EREADER_BUILD) {
     )
 }
 private const val MAX_APK = 256L * 1024 * 1024
-private val releaseTag = Regex("20[0-9]{2}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]{2}")
-private val releaseHosts = setOf("api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 
-internal data class AndroidRelease(val tag: String, val code: Long, val url: URI, val size: Long, val sha256: ByteArray)
+internal data class AndroidRelease(
+    val tag: String,
+    val code: Long,
+    val url: URI,
+    val size: Long,
+    val sha256: ByteArray,
+    val notes: String = "",
+)
 
 private sealed interface UpdateState {
     data object Idle : UpdateState
@@ -286,70 +291,15 @@ internal data class ChangelogRelease(
     val sections: List<ChangelogSectionEntry>,
 )
 
-/** Parses `CHANGELOG.md` headings (`## [version] - date`, `### Section`, `- bullet`) into structured releases. */
-internal fun parseChangelogMarkdown(markdown: String): List<ChangelogRelease> {
-    val headerRe = Regex("""^##\s+\[([^\]]+)\](?:\s*-\s*(.+))?$""")
-    val sectionRe = Regex("""^###\s+(.+)$""")
-    val releases = mutableListOf<ChangelogRelease>()
-    var curVer: String? = null
-    var curDate = ""
-    var curSections = mutableListOf<ChangelogSectionEntry>()
-    var curSecHeading: String? = null
-    var curItems = mutableListOf<String>()
-
-    fun flushSection() {
-        val h = curSecHeading
-        if (h != null && curItems.isNotEmpty()) {
-            curSections += ChangelogSectionEntry(h, curItems.toList())
-        }
-        curSecHeading = null
-        curItems = mutableListOf()
+/** Parses `CHANGELOG.md` headings via shared `hanstat_reading_core::update::parse_changelog`. */
+internal fun parseChangelogMarkdown(markdown: String): List<ChangelogRelease> =
+    io.github.caocaochan.hanstat.readerbridge.updateParseChangelog(markdown).map { r ->
+        ChangelogRelease(
+            version = r.version,
+            date = r.date,
+            sections = r.sections.map { s -> ChangelogSectionEntry(s.heading, s.items) },
+        )
     }
-
-    fun flushRelease() {
-        flushSection()
-        val v = curVer
-        if (v != null && curSections.isNotEmpty()) {
-            releases += ChangelogRelease(v, curDate, curSections.toList())
-        }
-        curVer = null
-        curDate = ""
-        curSections = mutableListOf()
-    }
-
-    for (rawLine in markdown.lineSequence()) {
-        val line = rawLine.trimEnd()
-        val hm = headerRe.matchEntire(line)
-        if (hm != null) {
-            flushRelease()
-            curVer = hm.groupValues[1].trim()
-            curDate = hm.groupValues[2].trim()
-            continue
-        }
-        if (curVer == null) continue
-        val sm = sectionRe.matchEntire(line)
-        if (sm != null) {
-            flushSection()
-            curSecHeading = sm.groupValues[1].trim()
-            continue
-        }
-        val trimmed = line.trimStart()
-        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-            val indent = line.length - trimmed.length
-            val text = trimmed.drop(2).trim()
-            if (text.isNotEmpty()) {
-                if (curSecHeading == null) curSecHeading = "Changes"
-                if (indent >= 2 && curItems.isNotEmpty()) {
-                    curItems[curItems.lastIndex] = curItems.last() + "\n  • " + text
-                } else {
-                    curItems += text
-                }
-            }
-        }
-    }
-    flushRelease()
-    return releases
-}
 
 /** Returns releases newer than [previousVersion] (up to [maxCount]), or empty if none / same version. */
 internal fun releasesSince(
@@ -361,6 +311,16 @@ internal fun releasesSince(
     val prev = normalizeVersionTag(previousVersion ?: return emptyList())
     val curr = normalizeVersionTag(currentVersion)
     if (prev.isEmpty() || curr.isEmpty() || prev == curr) return emptyList()
+    val cmp = io.github.caocaochan.hanstat.readerbridge.updateCompareVersions(prev, curr)
+    if (cmp != null) {
+        if (cmp >= 0) return emptyList()
+        return all.filter { rel ->
+            val v = normalizeVersionTag(rel.version)
+            val afterPrev = io.github.caocaochan.hanstat.readerbridge.updateCompareVersions(prev, v)
+            val upToCurr = io.github.caocaochan.hanstat.readerbridge.updateCompareVersions(v, curr)
+            afterPrev != null && upToCurr != null && afterPrev < 0 && upToCurr <= 0
+        }.take(maxCount)
+    }
     val newer = mutableListOf<ChangelogRelease>()
     for (release in all) {
         if (normalizeVersionTag(release.version) == prev) break
@@ -371,7 +331,7 @@ internal fun releasesSince(
 }
 
 internal fun normalizeVersionTag(raw: String): String =
-    raw.trim().removePrefix("v").substringBefore('-')
+    io.github.caocaochan.hanstat.readerbridge.updateNormalizeVersionTag(raw)
 
 internal fun loadBundledChangelog(context: Context): List<ChangelogRelease> = runCatching {
     context.assets.open("CHANGELOG.md").bufferedReader(Charsets.UTF_8).use {
@@ -519,27 +479,28 @@ private fun UpdateProgress(label: String) {
 
 private suspend fun latestRelease(): AndroidRelease? {
     val buffer = ByteArrayOutputStream()
-    request(URI("https://api.github.com/repos/$REPO/releases/latest"), "application/vnd.github+json").useConnection { connection ->
+    val apiUrl = io.github.caocaochan.hanstat.readerbridge.updateLatestApiUrl()
+    request(URI(apiUrl), "application/vnd.github+json").useConnection { connection ->
         connection.inputStream.use { input -> copyLimited(input, buffer, 1024 * 1024L) }
     }
-    val result = JSONObject(buffer.toString(Charsets.UTF_8.name()))
-    val tag = result.getString("tag_name")
-    check(releaseTag.matches(tag)) { "GitHub returned an unsupported release tag." }
-    val files = result.getJSONArray("assets")
-    val uploaded = (0 until files.length()).map { files.getJSONObject(it) }
-        .filter { it.optString("state") == "uploaded" }
-        .associateBy { it.optString("name") }
+    val rawJson = buffer.toString(Charsets.UTF_8.name())
     // The device's preferred ABI first (a 64-bit phone lists arm64-v8a before armeabi-v7a).
     for (name in Build.SUPPORTED_ABIS.mapNotNull { apkForAbi[it] }.distinct()) {
-        val item = uploaded[name] ?: continue
-        val url = URI(item.getString("browser_download_url"))
-        check(url == URI("https://github.com/$REPO/releases/download/$tag/$name")) { "Unexpected Android download URL." }
-        val size = item.getLong("size")
+        val parsed = runCatching {
+            io.github.caocaochan.hanstat.readerbridge.updateParseGithubRelease(rawJson, name)
+        }.getOrNull() ?: continue
+        val size = parsed.size.toLong()
         check(size in 1..MAX_APK) { "Unexpected Android APK size." }
-        val sha = item.getString("digest")
-        check(sha.matches(Regex("sha256:[0-9a-f]{64}"))) { "GitHub did not provide an APK checksum." }
-        return AndroidRelease(tag, tag.replace(".", "").toLong(), url, size,
-            sha.removePrefix("sha256:").chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+        val hex = parsed.sha256Digest ?: error("GitHub did not provide an APK checksum.")
+        val code = parsed.versionFormatted.replace(".", "").toLong()
+        return AndroidRelease(
+            tag = parsed.tag,
+            code = code,
+            url = URI(parsed.downloadUrl),
+            size = size,
+            sha256 = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),
+            notes = parsed.notes,
+        )
     }
     return null
 }
@@ -595,7 +556,7 @@ private fun openInstaller(context: Context, file: File) {
 private fun request(original: URI, accept: String): HttpURLConnection {
     var url = original
     repeat(5) {
-        check(url.scheme == "https" && url.host in releaseHosts && url.userInfo == null && url.port == -1) { "Unexpected GitHub network destination." }
+        check(url.scheme == "https" && url.host != null && io.github.caocaochan.hanstat.readerbridge.updateIsAllowedDownloadHost(url.host) && url.userInfo == null && url.port == -1) { "Unexpected GitHub network destination." }
         val connection = url.toURL().openConnection() as HttpURLConnection
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 12_000

@@ -4,8 +4,8 @@
 
 use crate::store::{ChapterBlock, ChapterView, OpenBook};
 use hanstat::anki::{Knowledge, Status};
-use hanstat::script::{self, Variant};
-use hanstat::segment::{Segmenter, SegmenterKind};
+use hanstat_analysis::reader_words;
+use hanstat_reading_core::knowledge::Names;
 use hanstat_reading_core::lan::SavedItem as LanSavedItem;
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::search::{find, norm_query};
@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
+
+pub use hanstat::japanese::FuriganaMode;
 
 /// How unknown/Anki words are highlighted inside the Reader page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,6 +53,10 @@ pub struct SavedItem {
     #[serde(default)]
     pub id: String,
     pub chapter: usize,
+    #[serde(default)]
+    pub start: u32,
+    #[serde(default)]
+    pub end: u32,
     pub chapter_label: String,
     pub excerpt: String,
     pub note: String,
@@ -94,6 +100,8 @@ impl BookmarksStore {
                     let row = SavedItem {
                         id: it.id,
                         chapter: it.spine as usize,
+                        start: it.start,
+                        end: it.end,
                         chapter_label: format!("Chapter {}", it.spine + 1),
                         excerpt: it.passage.unwrap_or_default(),
                         note: it.note,
@@ -156,8 +164,8 @@ impl BookmarksStore {
                         b.id.clone()
                     },
                     spine: b.chapter as u32,
-                    start: 0,
-                    end: 0,
+                    start: b.start,
+                    end: b.end,
                     passage: None,
                     note: if b.note.is_empty() {
                         b.excerpt.clone()
@@ -181,8 +189,8 @@ impl BookmarksStore {
                         p.id.clone()
                     },
                     spine: p.chapter as u32,
-                    start: 0,
-                    end: 0,
+                    start: p.start,
+                    end: p.end,
                     passage: Some(p.excerpt.clone()),
                     note: p.note.clone(),
                     updated_at: if p.updated_at > 0 {
@@ -238,6 +246,8 @@ impl BookmarksStore {
             list.push(SavedItem {
                 id: format!("bm-{chapter}-{now_ms}"),
                 chapter,
+                start: 0,
+                end: 0,
                 chapter_label: label,
                 excerpt,
                 note: String::new(),
@@ -258,6 +268,8 @@ impl BookmarksStore {
             SavedItem {
                 id: format!("ps-{chapter}-{now_ms}"),
                 chapter,
+                start: 0,
+                end: 0,
                 chapter_label: label,
                 excerpt,
                 note: String::new(),
@@ -310,6 +322,36 @@ pub fn search_book(book: &OpenBook, query: &str) -> Vec<SearchHit> {
     search_chapters(&book.chapters, query)
 }
 
+/// Merge sorted/unsorted byte ranges into sorted, non-overlapping ranges
+/// (delegates to shared `hanstat_reading_core::search::merge_ranges`).
+fn merge_search_ranges(ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    hanstat_reading_core::search::merge_ranges(ranges)
+}
+
+/// Cached query lemma keys so rendering a page of Japanese paragraphs does not
+/// re-tokenize the Ctrl+F query on every paragraph.
+fn cached_ja_query_keys(query: &str) -> Vec<String> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    thread_local! {
+        static LAST: std::cell::RefCell<(String, Vec<String>)> =
+            const { std::cell::RefCell::new((String::new(), Vec::new())) };
+    }
+    LAST.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.0 == query {
+            return guard.1.clone();
+        }
+        let keys = hanstat::japanese::shared_any()
+            .map(|an| hanstat::japanese::query_lemma_keys(&an, query))
+            .unwrap_or_default();
+        guard.0 = query.to_owned();
+        guard.1 = keys.clone();
+        keys
+    })
+}
+
 /// Find all UTF-8 byte ranges inside `text` matching a pre-normalized query `norm_q`
 /// (Traditional↔Simplified folded, case- and whitespace-insensitive).
 pub fn find_search_byte_ranges(text: &str, norm_q: &[char]) -> Vec<Range<usize>> {
@@ -333,17 +375,71 @@ pub fn find_search_byte_ranges(text: &str, norm_q: &[char]) -> Vec<Range<usize>>
         .collect()
 }
 
+/// Like [`find_search_byte_ranges`], plus Sudachi lemma matching for Japanese
+/// books (`食べる` highlights `食べた`, `食べていた`, etc.).
+pub fn find_search_byte_ranges_for_lang(
+    text: &str,
+    raw_query: &str,
+    norm_q: &[char],
+    lang: Lang,
+) -> Vec<Range<usize>> {
+    let mut ranges = find_search_byte_ranges(text, norm_q);
+    if lang.is_ja() && !text.is_empty() && !raw_query.trim().is_empty() {
+        let keys = cached_ja_query_keys(raw_query);
+        if !keys.is_empty()
+            && let Some(tokens) = hanstat::japanese::tokens_cached(text)
+        {
+            let lemma = hanstat::japanese::find_lemma_ranges_in_tokens(&tokens, &keys);
+            if !lemma.is_empty() {
+                ranges.extend(lemma);
+                return merge_search_ranges(ranges);
+            }
+        }
+    }
+    ranges
+}
+
 /// Search across a slice of chapters without an artificial hit cap
 /// (safe to run off the UI thread with `Arc<Vec<ChapterView>>`).
 pub fn search_chapters(chapters: &[crate::store::ChapterView], query: &str) -> Vec<SearchHit> {
+    search_chapters_for_lang(chapters, query, Lang::Zh)
+}
+
+/// Search across chapters with language-aware matching: Traditional↔Simplified
+/// folded substring search for all languages, plus Sudachi lemma matching for
+/// Japanese books (`食べる` finds `食べた`, `食べていた`).
+pub fn search_chapters_for_lang(
+    chapters: &[crate::store::ChapterView],
+    query: &str,
+    lang: Lang,
+) -> Vec<SearchHit> {
     let q = norm_query(query);
     if q.is_empty() {
         return Vec::new();
     }
+    let ja_analyzer = if lang.is_ja() {
+        hanstat::japanese::shared_any()
+    } else {
+        None
+    };
+    let ja_keys = ja_analyzer
+        .as_ref()
+        .map(|an| hanstat::japanese::query_lemma_keys(an, query))
+        .unwrap_or_default();
+
     let mut hits = Vec::new();
     let mut chars: Vec<char> = Vec::new();
     let mut char_bytes: Vec<usize> = Vec::new();
     for (ci, ch) in chapters.iter().enumerate() {
+        let ja_tokens: Option<Vec<Result<Vec<hanstat::japanese::Token>, String>>> = if let Some(an) =
+            &ja_analyzer
+            && !ja_keys.is_empty()
+        {
+            let paras: Vec<&str> = ch.paragraphs.iter().map(String::as_str).collect();
+            Some(an.tokens_many(&paras))
+        } else {
+            None
+        };
         for (pi, para) in ch.paragraphs.iter().enumerate() {
             if para.is_empty() {
                 continue;
@@ -355,46 +451,43 @@ pub fn search_chapters(chapters: &[crate::store::ChapterView], query: &str) -> V
                 char_bytes.push(bi);
             }
             char_bytes.push(para.len());
-            let found = find(&chars, &q, usize::MAX);
-            for r in found {
-                let rs = r.start as usize;
-                let re = r.end as usize;
-                let Some(&byte_start) = char_bytes.get(rs) else {
+            let mut byte_ranges: Vec<Range<usize>> = find(&chars, &q, usize::MAX)
+                .into_iter()
+                .filter_map(|r| {
+                    let s = *char_bytes.get(r.start as usize)?;
+                    let e = *char_bytes.get(r.end as usize)?;
+                    (s < e).then_some(s..e)
+                })
+                .collect();
+            if let Some(toks) = ja_tokens
+                .as_ref()
+                .and_then(|v| v.get(pi))
+                .and_then(|r| r.as_ref().ok())
+            {
+                let lemma = hanstat::japanese::find_lemma_ranges_in_tokens(toks, &ja_keys);
+                if !lemma.is_empty() {
+                    byte_ranges.extend(lemma);
+                    byte_ranges = merge_search_ranges(byte_ranges);
+                }
+            }
+            for br in byte_ranges {
+                let Ok(rs) = char_bytes.binary_search(&br.start) else {
                     continue;
                 };
-                let Some(&byte_end) = char_bytes.get(re) else {
+                let Ok(re) = char_bytes.binary_search(&br.end) else {
                     continue;
                 };
-                if byte_start >= byte_end {
+                if rs >= re {
                     continue;
                 }
-                let s = rs.saturating_sub(14);
-                let e = (re + 28).min(chars.len());
-                let mut snippet = String::with_capacity((e - s) * 3 + 6);
-                if s > 0 {
-                    snippet.push('…');
-                }
-                for &c in &chars[s..rs] {
-                    snippet.push(c);
-                }
-                let match_start = snippet.len();
-                for &c in &chars[rs..re] {
-                    snippet.push(c);
-                }
-                let match_end = snippet.len();
-                for &c in &chars[re..e] {
-                    snippet.push(c);
-                }
-                if e < chars.len() {
-                    snippet.push('…');
-                }
+                let snip = hanstat_reading_core::search::build_snippet(&chars, rs..re, 14, 28);
                 hits.push(SearchHit {
                     chapter: ci,
                     chapter_label: ch.label.clone(),
                     para_idx: pi,
-                    byte_range: byte_start..byte_end,
-                    snippet,
-                    snippet_match_range: match_start..match_end,
+                    byte_range: br,
+                    snippet: snip.text,
+                    snippet_match_range: snip.match_utf8,
                 });
             }
         }
@@ -409,21 +502,67 @@ pub struct WordMark {
     pub status: Status,
 }
 
-static READER_JIEBA: OnceLock<Option<Segmenter>> = OnceLock::new();
 static READER_JIEBA_WARM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static READER_KIWI: OnceLock<Option<Arc<hanstat::korean::Analyzer>>> = OnceLock::new();
+static ACTIVE_CHINESE_CUTTER: RwLock<Option<Arc<reader_words::ChineseCutter>>> = RwLock::new(None);
 
-fn reader_jieba() -> Option<&'static Segmenter> {
-    READER_JIEBA
-        .get_or_init(|| Segmenter::new(SegmenterKind::Jieba, &[], Variant::Simplified).ok())
+/// Build a book-accurate [`reader_words::ChineseCutter`] off the UI thread
+/// (LTP when cached and preferred, else Jieba; never downloads on the UI path).
+pub fn build_chinese_cutter_for_book(
+    prof_path: &std::path::Path,
+    user_names: &[String],
+    preferred_kind: hanstat::segment::SegmenterKind,
+) -> Option<Arc<reader_words::ChineseCutter>> {
+    let profile = hanstat::profile::Profile::load(prof_path);
+    let variant = match profile.as_ref().map(|p| p.variant.as_str()) {
+        Some("Traditional") => hanstat::script::Variant::Traditional,
+        _ => hanstat::script::Variant::Simplified,
+    };
+    let use_ltp = !matches!(preferred_kind, hanstat::segment::SegmenterKind::Jieba)
+        && hanstat::models::LTP.is_cached()
+        && hanstat::segment::load_ltp_file(&hanstat::models::LTP.dir().join("cws_model.bin"))
+            .is_ok();
+    let kind = if use_ltp {
+        hanstat::segment::SegmenterKind::Ltp
+    } else {
+        hanstat::segment::SegmenterKind::Jieba
+    };
+    let words = profile.as_ref().map(|p| p.words.as_slice());
+    let p_names = profile.as_ref().map_or(&[][..], |p| p.names.as_slice());
+    reader_words::ChineseCutter::new(kind, user_names, &[], words, p_names, variant)
+        .ok()
+        .map(Arc::new)
+}
+
+/// Install (or clear) the open Chinese book's [`reader_words::ChineseCutter`]
+/// and invalidate cached paragraph word marks.
+pub fn set_active_chinese_cutter(cutter: Option<Arc<reader_words::ChineseCutter>>) {
+    if let Ok(mut guard) = ACTIVE_CHINESE_CUTTER.write() {
+        *guard = cutter;
+    }
+    invalidate_word_mark_cache();
+}
+
+fn active_chinese_cutter() -> Option<Arc<reader_words::ChineseCutter>> {
+    ACTIVE_CHINESE_CUTTER.read().ok().and_then(|g| g.clone())
+}
+
+/// Cached Kiwi analyzer for Korean reader highlights, loaded only when the
+/// model is already cached on disk (never downloads on the UI thread).
+fn reader_kiwi() -> Option<&'static Arc<hanstat::korean::Analyzer>> {
+    if !hanstat::models::KIWI.is_some_and(|m| m.is_cached()) {
+        return None;
+    }
+    READER_KIWI
+        .get_or_init(|| hanstat::korean::Analyzer::shared(&[]).ok())
         .as_ref()
 }
 
-/// Pre-warm the Jieba segmenter AND its lazy idiom/known-word tables on a background
-/// thread so the user's first Chinese hover never stalls the UI thread (~90 ms).
+/// Pre-warm the shared Jieba dictionary (and Kiwi when already cached on disk)
+/// on a background thread so the user's first hover/page never stalls the UI.
 pub fn prewarm_reader_jieba() {
-    if let Some(seg) = reader_jieba() {
-        let _ = seg.cut_many(&["测试一下"]);
-    }
+    reader_words::prewarm_jieba();
+    let _ = reader_kiwi();
     READER_JIEBA_WARM.store(true, std::sync::atomic::Ordering::Release);
 }
 
@@ -442,6 +581,15 @@ pub fn segmented_word_len_at(para: &str, byte_start: usize, korean: bool) -> usi
         if !is_w(first) {
             return 0;
         }
+        if let Some(Some(kiwi)) = READER_KIWI.get()
+            && let Ok(tokens) = kiwi.analyze(para)
+            && let Some(tok) = tokens
+                .iter()
+                .find(|t| t.bytes.start == byte_start && t.lemma().is_some())
+            && let Some(seg) = para.get(tok.bytes.clone())
+        {
+            return seg.chars().count();
+        }
         // Only treat as a whole book word when at the start of a Hangul/Hanja run.
         if para[..byte_start].chars().next_back().is_some_and(is_w) {
             return 0;
@@ -451,31 +599,68 @@ pub fn segmented_word_len_at(para: &str, byte_start: usize, korean: bool) -> usi
     if !hanstat::chars::is_han(first) {
         return 0;
     }
-    // Never block the UI thread waiting for startup Jieba + idiom table initialization.
-    if READER_JIEBA_WARM.load(std::sync::atomic::Ordering::Acquire)
-        && let Some(Some(seg)) = READER_JIEBA.get()
+    if let Some(cutter) = active_chinese_cutter()
+        && let Some(w) = cutter.word_around(para, byte_start)
+        && w.start == byte_start
     {
-        let base_ptr = para.as_ptr() as usize;
-        let toks = seg.cut_many(&[para]).into_iter().next().unwrap_or_default();
-        for t in toks {
-            let s0 = t.as_ptr() as usize - base_ptr;
-            if s0 == byte_start && t.chars().any(hanstat::chars::is_han) {
-                return t.chars().count();
-            }
-            if s0 > byte_start {
-                break;
-            }
-        }
+        return w.word.chars().count();
+    }
+    // Never block the UI thread waiting for startup Jieba initialization.
+    if READER_JIEBA_WARM.load(std::sync::atomic::Ordering::Acquire) {
+        return reader_words::chinese_jieba_word_len_at(para, byte_start);
     }
     1
 }
 
-type MarkCacheKey = (u64, usize, u8, bool, usize, usize);
+type MarkCacheKey = (u64, usize, u8, u8, usize, usize);
 const MARK_CACHE_CAP: usize = 1024;
+
+type FuriganaCacheKey = (u64, usize, u8, usize, usize);
 
 struct MarkLruCache {
     clock: u64,
     entries: HashMap<MarkCacheKey, (u64, std::sync::Arc<Vec<WordMark>>)>,
+}
+
+struct FuriganaLruCache {
+    clock: u64,
+    entries: HashMap<FuriganaCacheKey, (u64, std::sync::Arc<Vec<crate::store::RubySpan>>)>,
+}
+
+impl FuriganaLruCache {
+    fn new() -> Self {
+        Self {
+            clock: 0,
+            entries: HashMap::with_capacity(256),
+        }
+    }
+
+    fn get(
+        &mut self,
+        key: &FuriganaCacheKey,
+    ) -> Option<std::sync::Arc<Vec<crate::store::RubySpan>>> {
+        self.clock = self.clock.wrapping_add(1);
+        let tick = self.clock;
+        let entry = self.entries.get_mut(key)?;
+        entry.0 = tick;
+        Some(std::sync::Arc::clone(&entry.1))
+    }
+
+    fn insert(&mut self, key: FuriganaCacheKey, val: std::sync::Arc<Vec<crate::store::RubySpan>>) {
+        if self.entries.len() >= MARK_CACHE_CAP && !self.entries.contains_key(&key) {
+            let mut ticks: Vec<u64> = self.entries.values().map(|(t, _)| *t).collect();
+            let evict_idx = ticks.len() / 4;
+            let (_, cutoff, _) = ticks.select_nth_unstable(evict_idx);
+            let cutoff = *cutoff;
+            self.entries.retain(|_, (t, _)| *t > cutoff);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, (self.clock, val));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 impl MarkLruCache {
@@ -514,6 +699,8 @@ impl MarkLruCache {
 thread_local! {
     static MARK_CACHE: std::cell::RefCell<MarkLruCache> =
         std::cell::RefCell::new(MarkLruCache::new());
+    static FURIGANA_CACHE: std::cell::RefCell<FuriganaLruCache> =
+        std::cell::RefCell::new(FuriganaLruCache::new());
 }
 
 static WORD_MARK_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -522,15 +709,77 @@ pub fn word_mark_cache_rev() -> u64 {
     WORD_MARK_REV.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Clear the cached per-paragraph word marks (called when known words or user names change).
+/// Clear the cached per-paragraph word marks and generated furigana (called
+/// when known words or user names change).
 pub fn invalidate_word_mark_cache() {
     WORD_MARK_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     MARK_CACHE.with(|c| c.borrow_mut().clear());
+    FURIGANA_CACHE.with(|c| c.borrow_mut().clear());
 }
 
-/// Compute word-status highlights for `rendered_text` using real word segmentation
-/// (`hanstat::segment::Segmenter` Jieba for Chinese + token-joining up to 4 tokens for known
-/// compounds, eojeol scanning for Korean) and skipping user-dictionary names.
+/// Compute merged book + generated furigana spans for a paragraph (`Lang::Ja`).
+/// Book ruby always wins over overlapping generated spans. Layout is never
+/// changed; generated spans carry `generated: true` for secondary-ink painting.
+pub fn compute_para_ruby(
+    para_text: &str,
+    book_ruby: &[crate::store::RubySpan],
+    knowledge: Option<&Knowledge>,
+    mode: FuriganaMode,
+    lang: Lang,
+) -> std::sync::Arc<Vec<crate::store::RubySpan>> {
+    use std::hash::{Hash, Hasher};
+
+    if !lang.is_ja() || mode == FuriganaMode::Off || para_text.is_empty() {
+        return std::sync::Arc::new(book_ruby.to_vec());
+    }
+
+    let mode_u8 = match mode {
+        FuriganaMode::Off => 0u8,
+        FuriganaMode::UnknownOnly => 1,
+        FuriganaMode::AllKanji => 2,
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    para_text.hash(&mut h);
+    let known_len = knowledge.map_or(0, |k| k.words.len());
+    let key = (
+        h.finish(),
+        para_text.len(),
+        mode_u8,
+        book_ruby.len(),
+        known_len,
+    );
+
+    if let Some(hit) = FURIGANA_CACHE.with(|c| c.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let Some(tokens) = hanstat::japanese::tokens_cached(para_text) else {
+        return std::sync::Arc::new(book_ruby.to_vec());
+    };
+    let empty_knowledge = Knowledge::empty(false);
+    let k = knowledge.unwrap_or(&empty_knowledge);
+    let book_ranges: Vec<Range<usize>> = book_ruby.iter().map(|r| r.bytes.clone()).collect();
+    let generated = hanstat::japanese::generate_furigana(&tokens, k, mode, &book_ranges);
+    let mut merged = Vec::with_capacity(book_ruby.len() + generated.len());
+    merged.extend(book_ruby.iter().cloned());
+    merged.extend(generated.into_iter().map(|g| crate::store::RubySpan {
+        bytes: g.bytes,
+        text: g.reading,
+        generated: true,
+    }));
+    merged.sort_by_key(|r| r.bytes.start);
+    let arc_out = std::sync::Arc::new(merged);
+    FURIGANA_CACHE.with(|c| {
+        c.borrow_mut().insert(key, std::sync::Arc::clone(&arc_out));
+    });
+    arc_out
+}
+
+/// Compute word-status highlights for `rendered_text` using the shared reader
+/// word highlighter (`hanstat_analysis::reader_words`): Traditional-folding
+/// Jieba + 4-token compound joining for Chinese, Kiwi dictionary lemmas
+/// (`먹었다 → 먹다`, `학교에서 → 학교`) when cached for Korean (falling back to
+/// particle-stripped runs otherwise), and skipping user-dictionary names.
 /// Cached per paragraph in thread-local LRU storage for instant 120 FPS rendering.
 pub fn compute_word_marks(
     rendered_text: &str,
@@ -542,8 +791,7 @@ pub fn compute_word_marks(
     use std::hash::{Hash, Hasher};
 
     static EMPTY_MARKS: OnceLock<std::sync::Arc<Vec<WordMark>>> = OnceLock::new();
-    // Japanese highlights come with its reader word features (J4).
-    if mode == WordHighlightMode::Off || rendered_text.is_empty() || lang.is_ja() {
+    if mode == WordHighlightMode::Off || rendered_text.is_empty() {
         return std::sync::Arc::clone(EMPTY_MARKS.get_or_init(|| std::sync::Arc::new(Vec::new())));
     }
 
@@ -558,7 +806,7 @@ pub fn compute_word_marks(
         h.finish(),
         rendered_text.len(),
         mode_u8,
-        lang.is_ko(),
+        lang as u8,
         knowledge.words.len(),
         user_names.len(),
     );
@@ -566,16 +814,6 @@ pub fn compute_word_marks(
     if let Some(hit) = MARK_CACHE.with(|c| c.borrow_mut().get(&key)) {
         return hit;
     }
-
-    let is_name = |w: &str| -> bool {
-        if user_names.contains(w) {
-            return true;
-        }
-        if knowledge.fold && user_names.contains(&script::fold_t2s(w)) {
-            return true;
-        }
-        false
-    };
 
     let should_show = |status: Status| -> bool {
         match mode {
@@ -585,115 +823,55 @@ pub fn compute_word_marks(
         }
     };
 
-    let mut out = Vec::new();
-
-    if lang.is_ko() {
-        // Segment Korean into contiguous Hangul/Hanja words.
-        let mut start: Option<usize> = None;
-        for (bi, ch) in rendered_text.char_indices() {
-            let is_w = hanstat::korean::is_syllable(ch) || hanstat::chars::is_han(ch);
-            if is_w {
-                if start.is_none() {
-                    start = Some(bi);
-                }
-            } else if let Some(s0) = start.take() {
-                let tok = &rendered_text[s0..bi];
-                if !is_name(tok) {
-                    let st = knowledge.word(tok);
-                    if should_show(st) {
-                        out.push(WordMark {
-                            byte_range: s0..bi,
-                            status: st,
-                        });
-                    }
-                }
-            }
+    let names = Names::new(
+        user_names.iter().map(String::as_str),
+        lang.is_zh() && knowledge.fold,
+    );
+    let marks = if lang.is_ja() {
+        let Some(tokens) = hanstat::japanese::tokens_cached(rendered_text) else {
+            return std::sync::Arc::clone(
+                EMPTY_MARKS.get_or_init(|| std::sync::Arc::new(Vec::new())),
+            );
+        };
+        let units = hanstat::japanese::mode_b_units(&tokens);
+        reader_words::highlight_japanese_units(&units, knowledge, &names, should_show)
+    } else if lang.is_ko() {
+        if let Some(kiwi) = reader_kiwi()
+            && let Ok(morphemes) = kiwi.analyze(rendered_text)
+        {
+            let mut m = Vec::new();
+            reader_words::highlight_korean_morphemes(
+                0,
+                &morphemes,
+                knowledge,
+                &names,
+                should_show,
+                &mut m,
+            );
+            m
+        } else {
+            reader_words::highlight_korean_fallback(
+                rendered_text,
+                knowledge,
+                &names,
+                true,
+                true,
+                should_show,
+            )
         }
-        if let Some(s0) = start {
-            let tok = &rendered_text[s0..];
-            if !is_name(tok) {
-                let st = knowledge.word(tok);
-                if should_show(st) {
-                    out.push(WordMark {
-                        byte_range: s0..rendered_text.len(),
-                        status: st,
-                    });
-                }
-            }
-        }
-    } else if let Some(seg) = reader_jieba() {
-        // Real Chinese word segmentation with Jieba, plus up to 4-token compound joining for
-        // known words & user-dict character names (matching `src/reader/words.rs`).
-        let base_ptr = rendered_text.as_ptr() as usize;
-        let toks = seg
-            .cut_many(&[rendered_text])
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        let spans: Vec<(usize, usize, &str)> = toks
-            .into_iter()
-            .map(|t| {
-                let s0 = t.as_ptr() as usize - base_ptr;
-                (s0, s0 + t.len(), t)
-            })
-            .collect();
+    } else if let Some(cutter) = active_chinese_cutter() {
+        cutter.highlight(rendered_text, knowledge, &names, should_show)
+    } else {
+        reader_words::highlight_chinese_jieba(rendered_text, knowledge, &names, should_show)
+    };
 
-        let mut i = 0usize;
-        while i < spans.len() {
-            let (s0, mut e0, first_tok) = spans[i];
-            if !first_tok.chars().any(hanstat::chars::is_han) {
-                i += 1;
-                continue;
-            }
-            // Check if 2..=4 contiguous Han tokens form a known compound word or user-dict name.
-            let mut best_join: Option<(usize, usize, Option<Status>)> = None;
-            let mut joined = first_tok.to_owned();
-            let mut n = 1usize;
-            while n < 4 && i + n < spans.len() {
-                let (ns, ne, ntok) = spans[i + n];
-                if ns != e0 || !ntok.chars().any(hanstat::chars::is_han) {
-                    break;
-                }
-                joined.push_str(ntok);
-                e0 = ne;
-                n += 1;
-                if joined.chars().count() > 8 {
-                    break;
-                }
-                if is_name(&joined) {
-                    best_join = Some((n, e0, None));
-                } else {
-                    let st = knowledge.word(&joined);
-                    if st != Status::NotInAnki {
-                        best_join = Some((n, e0, Some(st)));
-                    }
-                }
-            }
-
-            if let Some((step, end_b, maybe_st)) = best_join {
-                if let Some(st) = maybe_st
-                    && should_show(st)
-                {
-                    out.push(WordMark {
-                        byte_range: s0..end_b,
-                        status: st,
-                    });
-                }
-                i += step;
-            } else {
-                if !is_name(first_tok) {
-                    let st = knowledge.word(first_tok);
-                    if should_show(st) {
-                        out.push(WordMark {
-                            byte_range: s0..spans[i].1,
-                            status: st,
-                        });
-                    }
-                }
-                i += 1;
-            }
-        }
-    }
+    let out: Vec<WordMark> = marks
+        .into_iter()
+        .map(|m| WordMark {
+            byte_range: m.start..m.end,
+            status: m.status,
+        })
+        .collect();
 
     let arc_out = std::sync::Arc::new(out);
     MARK_CACHE.with(|c| {
@@ -909,41 +1087,22 @@ impl ReaderSessionTimer {
     ) {
         let dt = now.saturating_duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
-        let valid_dt = dt > 0.0 && dt < 10.0;
-
-        if tts_playing {
-            if valid_dt {
-                self.listen_secs += dt;
-            }
+        let since_activity = now
+            .saturating_duration_since(self.last_activity)
+            .as_secs_f64();
+        let (reset_activity, _) = hanstat_reading_core::stats::tick_option_a_secs(
+            &mut self.active_secs,
+            &mut self.listen_secs,
+            &mut self.idle_ticked_secs,
+            &mut self.idle_paused,
+            dt,
+            since_activity,
+            menus_open || peeking || self.paused,
+            tts_playing,
+            idle_mins,
+        );
+        if reset_activity {
             self.last_activity = now;
-            self.idle_ticked_secs = 0.0;
-            self.idle_paused = false;
-            return;
-        }
-
-        if menus_open || peeking || self.paused {
-            // Do not count menu/peek/paused time toward idle timeout so closing a panel
-            // never triggers a spurious idle pause or trims earlier active reading.
-            self.last_activity = now;
-            self.idle_ticked_secs = 0.0;
-            return;
-        }
-
-        if !self.idle_paused
-            && idle_mins > 0
-            && now.saturating_duration_since(self.last_activity).as_secs()
-                >= u64::from(idle_mins) * 60
-        {
-            self.idle_paused = true;
-            // Option A: rewind ONLY the exact seconds actually ticked since `last_activity`.
-            let trim = self.idle_ticked_secs.min(self.active_secs);
-            self.active_secs = (self.active_secs - trim).max(0.0);
-            self.idle_ticked_secs = 0.0;
-        }
-
-        if !self.idle_paused && valid_dt {
-            self.active_secs += dt;
-            self.idle_ticked_secs += dt;
         }
     }
 
@@ -1039,6 +1198,10 @@ pub struct ReaderPrefs {
     pub paragraph_spacing: Option<f32>,
     pub squeeze_punct: bool,
     pub latin_gap: bool,
+    /// Where Korean lines break (KLREQ §7.1), as on Android.
+    pub ko_breaks: hanstat_reading_core::typeset::KoBreaks,
+    /// First-line indentation for Korean paragraphs (KLREQ §7.2), as on Android.
+    pub ko_indent: hanstat_reading_core::typeset::KoIndent,
     pub margins: f32,
     pub page_width: Option<f32>,
     pub page_height: Option<f32>,
@@ -1074,6 +1237,8 @@ impl Default for ReaderPrefs {
             paragraph_spacing: None,
             squeeze_punct: true,
             latin_gap: true,
+            ko_breaks: hanstat_reading_core::typeset::KoBreaks::Auto,
+            ko_indent: hanstat_reading_core::typeset::KoIndent::None,
             margins: 1.0,
             page_width: None,
             page_height: None,
@@ -1183,9 +1348,7 @@ pub struct PageSlice {
 /// Count the characters `lang` counts in `s` (Han, Hangul syllables, kana
 /// and kanji), matching `hanstat_reading_core::tree::counted` and Library analysis.
 pub fn count_counted_chars(s: &str, lang: Lang) -> u64 {
-    s.chars()
-        .filter(|&c| hanstat_reading_core::tree::counted(lang, c))
-        .count() as u64
+    hanstat_reading_core::stats::count_chars(s, lang)
 }
 
 fn char_width_em(c: char) -> f32 {
@@ -1282,6 +1445,7 @@ fn split_paragraph_for_lines(
 
 /// Paginate a chapter into pages sized cleanly to `(content_w, content_h)` so
 /// every page fills the full viewport height without vertical scrollbars.
+#[cfg(test)]
 pub fn paginate_chapter(
     chapter: &ChapterView,
     lang: Lang,
@@ -1290,6 +1454,30 @@ pub fn paginate_chapter(
     font_size: f32,
     line_height_mult: f32,
     paragraph_spacing: Option<f32>,
+) -> Vec<PageSlice> {
+    paginate_chapter_with_ko_indent(
+        chapter,
+        lang,
+        content_w,
+        content_h,
+        font_size,
+        line_height_mult,
+        paragraph_spacing,
+        hanstat_reading_core::typeset::KoIndent::None,
+    )
+}
+
+/// Paginate a chapter using the active Korean paragraph-indent preference.
+#[allow(clippy::too_many_arguments)]
+pub fn paginate_chapter_with_ko_indent(
+    chapter: &ChapterView,
+    lang: Lang,
+    content_w: f32,
+    content_h: f32,
+    font_size: f32,
+    line_height_mult: f32,
+    paragraph_spacing: Option<f32>,
+    ko_indent: hanstat_reading_core::typeset::KoIndent,
 ) -> Vec<PageSlice> {
     let line_h = (font_size * line_height_mult).max(16.0);
     let para_gap = paragraph_spacing
@@ -1460,6 +1648,8 @@ pub fn paginate_chapter(
                         chapter.ja_indent_em(*para_idx),
                         (usable_w - (l.start_em + l.end_em) * font_size).max(font_size * 4.0),
                     )
+                } else if lang.is_ko() {
+                    (chapter.ko_indent_em(*para_idx, ko_indent), usable_w)
                 } else {
                     (2.04, usable_w)
                 };

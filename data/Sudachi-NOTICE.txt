@@ -1,0 +1,23 @@
+Sudachi and SudachiDict
+Copyright (c) Works Applications Co., Ltd.
+https://github.com/WorksApplications/sudachi.rs
+https://github.com/WorksApplications/SudachiDict
+
+This product includes the Sudachi morphological analyser (`sudachi.rs`,
+licensed under the Apache License, Version 2.0) and downloads the pinned
+SudachiDict core dictionary (`sudachi-dictionary-20261015-core.zip`,
+`system_core.dic`, licensed under the Apache License, Version 2.0) on demand
+when analysing or reading Japanese books.
+
+SudachiDict attribution
+-----------------------
+SudachiDict includes entries derived from:
+
+  * UniDic — developed by the UniDic Consortium / National Institute for
+    Japanese Language and Linguistics (NINJAL).
+    https://clrd.ninjal.ac.jp/unidic/
+
+  * mecab-ipadic-NEologd — Toshinori Sato et al.
+    https://github.com/neologd/mecab-ipadic-neologd
+
+See LICENSE-APACHE for the full text of the Apache License, Version 2.0.

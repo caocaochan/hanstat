@@ -164,12 +164,16 @@ fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
         sources.from(
             repoDir.file("Cargo.lock"),
             repoDir.dir("crates/android-reader"), repoDir.dir("crates/reading-core"), repoDir.dir("crates/analysis"),
+            repoDir.dir("crates/dict"), repoDir.dir("crates/hanconv"),
             repoDir.file("data/CEDICT-words.txt"), repoDir.file("data/chengyu.txt"), repoDir.file("data/extra-words.txt"),
             repoDir.file("data/normative-words.txt"), repoDir.file("data/Korean-curriculum-grammar.tsv"),
             repoDir.file("data/TSCharacters.txt"), repoDir.file("data/STCharacters.txt"), repoDir.file("data/STPhrases.txt"),
             repoDir.file("data/HSK30-2025.tsv"), repoDir.file("data/HSK30-2021.tsv"), repoDir.file("data/HSK20-2012.tsv"),
             repoDir.file("data/TOCFL-2024.tsv"), repoDir.file("data/Korean-curriculum-words.tsv"),
+            repoDir.file("data/JLPT-Waller.tsv"), repoDir.file("data/Jiten-Novel.tsv.gz"), repoDir.file("data/Kanji-grades.tsv"),
+            repoDir.file("data/separable-words.txt"),
             repoDir.file("data/Duru-catalogue.tsv"), repoDir.file("data/Slow-Chinese-timings.json"),
+            repoDir.file("android/app/src/main/assets/jjwxc/glyf_map.json"),
         )
         ndkPath.set(resolvedNdkPath)
         abis.set(readerAbis)

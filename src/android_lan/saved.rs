@@ -26,57 +26,7 @@ pub fn merge_into_with_tombstones(
     incoming: &[SavedItem],
     deleted: Option<&BTreeMap<String, u64>>,
 ) -> bool {
-    let mut changed = false;
-    if let Some(del_map) = deleted
-        && !del_map.is_empty()
-    {
-        let before = existing.len();
-        existing.retain(|cur| {
-            !del_map
-                .get(&cur.id)
-                .copied()
-                .is_some_and(|del_ts| del_ts > 0 && del_ts >= cur.updated_at)
-        });
-        if existing.len() != before {
-            changed = true;
-        }
-    }
-    for item in incoming {
-        if let Some(del_map) = deleted
-            && del_map
-                .get(&item.id)
-                .copied()
-                .is_some_and(|del_ts| del_ts > 0 && del_ts >= item.updated_at)
-        {
-            continue;
-        }
-        if let Some(prev) = existing.iter_mut().find(|cur| {
-            cur.id == item.id
-                || (cur.spine == item.spine
-                    && cur.start == item.start
-                    && cur.end == item.end
-                    && cur.passage == item.passage)
-        }) {
-            if item.updated_at > prev.updated_at {
-                if prev.note != item.note || prev.updated_at != item.updated_at {
-                    prev.note = item.note.clone();
-                    prev.updated_at = item.updated_at;
-                    changed = true;
-                }
-            } else if item.updated_at == 0
-                && prev.updated_at == 0
-                && prev.note.trim().is_empty()
-                && !item.note.trim().is_empty()
-            {
-                prev.note = item.note.clone();
-                changed = true;
-            }
-        } else {
-            existing.push(item.clone());
-            changed = true;
-        }
-    }
-    changed
+    lan::merge_saved_items(existing, incoming, deleted)
 }
 
 /// Merge `incoming` items into `existing` idempotently without deletion tombstones.

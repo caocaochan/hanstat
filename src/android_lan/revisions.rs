@@ -1,4 +1,4 @@
-use hanstat_reading_core::lan::{self, Place};
+use hanstat_reading_core::lan::Place;
 use hanstat_reading_core::position::BookPosition;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,18 +11,6 @@ use crate::reading_stats::{self, LeftAt};
 struct RecordedPlace {
     saved: u64,
     place: Place,
-}
-
-fn push_history(history: &mut Vec<String>, rev: &str) {
-    if !lan::is_book_id(rev) {
-        return;
-    }
-    history.retain(|h| h != rev);
-    history.push(rev.to_owned());
-    if history.len() > lan::MAX_PLACE_HISTORY {
-        let excess = history.len() - lan::MAX_PLACE_HISTORY;
-        history.drain(0..excess);
-    }
 }
 
 /// Revisions are created locally and retained when an incoming place is
@@ -63,7 +51,7 @@ impl Revisions {
             .map(|r| r.place.history.clone())
             .unwrap_or_default();
         if let Some(ref b) = base {
-            push_history(&mut history, b);
+            Place::push_history(&mut history, b);
         }
         let place = Place {
             locator,
@@ -90,14 +78,7 @@ impl Revisions {
         reading_stats::save()?;
         let saved = reading_stats::left_at(id).ok_or("Could not save reading position.")?;
         let mut incoming = incoming;
-        if let Some(ref prev_base) = incoming.base.clone() {
-            push_history(&mut incoming.history, prev_base);
-        }
-        push_history(&mut incoming.history, &incoming.revision.clone());
-        incoming.base = Some(incoming.revision.clone());
-        if incoming.updated_at == 0 {
-            incoming.updated_at = saved.saved.saturating_mul(1000);
-        }
+        incoming.accept_incoming(saved.saved.saturating_mul(1000));
         self.record(id, saved, incoming);
         self.save()
     }
@@ -107,8 +88,7 @@ impl Revisions {
             && place.revision == revision
             && let Some(record) = self.records.get_mut(id)
         {
-            record.place.base = Some(revision.to_owned());
-            push_history(&mut record.place.history, revision);
+            record.place.acknowledge(revision);
         }
     }
 
@@ -122,8 +102,7 @@ impl Revisions {
 
     fn set_base(&mut self, id: &str, base_revision: &str) {
         if let Some(record) = self.records.get_mut(id) {
-            record.place.base = Some(base_revision.to_owned());
-            push_history(&mut record.place.history, base_revision);
+            record.place.adopt_base(base_revision);
         }
     }
 

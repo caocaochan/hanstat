@@ -19,15 +19,20 @@ import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.azureClipFilename
+import io.github.caocaochan.hanstat.readerbridge.azureSsml
 import io.github.caocaochan.hanstat.readerbridge.chapterNativeNarration
 import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
+import io.github.caocaochan.hanstat.readerbridge.defaultAzureVoicesList
 import io.github.caocaochan.hanstat.readerbridge.exportAudiobookMp3
 import io.github.caocaochan.hanstat.readerbridge.exportHbook
 import io.github.caocaochan.hanstat.readerbridge.extractMp3Clip
 import io.github.caocaochan.hanstat.readerbridge.importHbook
 import io.github.caocaochan.hanstat.readerbridge.inspectHbook
+import io.github.caocaochan.hanstat.readerbridge.matchNativeSentenceClip
+import io.github.caocaochan.hanstat.readerbridge.parseAzureVoicesJson
 import io.github.caocaochan.hanstat.readerbridge.recordAzureProfile
 import io.github.caocaochan.hanstat.readerbridge.scanBookAudio
+import io.github.caocaochan.hanstat.readerbridge.validAzureRegion as rustValidAzureRegion
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -66,6 +71,7 @@ internal data class ReadAloudConfig(
     val voiceZhSimp: String = "zh-CN-XiaoxiaoNeural",
     val voiceZhTrad: String = "zh-TW-HsiaoChenNeural",
     val voiceKo: String = "ko-KR-SunHiNeural",
+    val voiceJa: String = "ja-JP-NanamiNeural",
     val azureRate: Int = 0,
     val azureRateKo: Int = 0,
     val playbackSpeed: Float = 1.0f,
@@ -80,6 +86,7 @@ internal data class ReadAloudConfig(
         BookLanguage.Simplified -> voiceZhSimp.ifBlank { "zh-CN-XiaoxiaoNeural" }
         BookLanguage.Traditional -> voiceZhTrad.ifBlank { "zh-TW-HsiaoChenNeural" }
         BookLanguage.Korean -> voiceKo.ifBlank { "ko-KR-SunHiNeural" }
+        BookLanguage.Japanese -> voiceJa.ifBlank { "ja-JP-NanamiNeural" }
     }
 
     fun rateFor(language: BookLanguage): Int =
@@ -89,10 +96,7 @@ internal data class ReadAloudConfig(
         if (language == BookLanguage.Korean) playbackSpeedKo.coerceIn(0.5f, 2.5f) else playbackSpeed.coerceIn(0.5f, 2.5f)
 }
 
-internal fun validAzureRegion(region: String): Boolean {
-    val r = region.trim()
-    return r.isNotEmpty() && r.length <= 40 && r.all { it in 'a'..'z' || it in '0'..'9' }
-}
+internal fun validAzureRegion(region: String): Boolean = rustValidAzureRegion(region)
 
 internal class BookAudioStore(context: Context, prefsName: String = "read_aloud") {
     private val appContext = context.applicationContext
@@ -163,113 +167,39 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         }
     }
 
-    /** Build uncompressed (`STORED`) incremental audio pack ZIPs on disk (max [maxPackBytes] each). */
+    /** Build uncompressed (`STORED`) incremental audio pack ZIPs on disk via shared Rust core. */
     fun buildAudioPackZips(
         files: List<Pair<String, File>>,
         maxPackBytes: Long = 64L * 1024 * 1024,
     ): List<Pair<CloudAudioPack, File>> {
         stagingDir.mkdirs()
-        val outPacks = mutableListOf<Pair<CloudAudioPack, File>>()
-        val batch = mutableListOf<Pair<String, File>>()
-        var batchBytes = 0L
-
-        fun flushBatch() {
-            if (batch.isEmpty()) return
-            val tmpZip = File(stagingDir, "pack_${System.nanoTime()}.zip")
-            val included = mutableListOf<String>()
-            try {
-                ZipOutputStream(tmpZip.outputStream().buffered()).use { zos ->
-                    zos.setMethod(ZipOutputStream.STORED)
-                    val buf = ByteArray(64 * 1024)
-                    for ((rel, file) in batch) {
-                        if (!file.isFile || file.length() <= 0L) continue
-                        val crc = CRC32()
-                        file.inputStream().use { ins ->
-                            while (true) {
-                                val n = ins.read(buf)
-                                if (n < 0) break
-                                crc.update(buf, 0, n)
-                            }
-                        }
-                        val entry = ZipEntry(rel).apply {
-                            method = ZipEntry.STORED
-                            size = file.length()
-                            compressedSize = file.length()
-                            this.crc = crc.value
-                        }
-                        zos.putNextEntry(entry)
-                        file.inputStream().use { ins -> ins.copyTo(zos, 64 * 1024) }
-                        zos.closeEntry()
-                        included.add(rel)
-                    }
-                }
-                if (included.isEmpty()) {
-                    tmpZip.delete()
-                    return
-                }
-                val digest = MessageDigest.getInstance("SHA-256")
-                tmpZip.inputStream().use { ins ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = ins.read(buf)
-                        if (n < 0) break
-                        digest.update(buf, 0, n)
-                    }
-                }
-                val hash16 = digest.digest().toHexString().take(16)
-                outPacks.add(CloudAudioPack(hash16, tmpZip.length(), included) to tmpZip)
-            } catch (e: Exception) {
-                tmpZip.delete()
-                throw e
-            } finally {
-                batch.clear()
-                batchBytes = 0L
-            }
+        val inputs = files.map { (rel, file) ->
+            io.github.caocaochan.hanstat.readerbridge.DropboxAudioPackFileInput(
+                relPath = rel,
+                filePath = file.absolutePath,
+            )
         }
-
-        for ((rel, file) in files) {
-            val len = file.length()
-            if (len !in 1L..MaxLanAudioFileBytes) continue
-            if (batch.isNotEmpty() && batchBytes + len > maxPackBytes) flushBatch()
-            batch.add(rel to file)
-            batchBytes += len
+        val built = io.github.caocaochan.hanstat.readerbridge.dropboxBuildAudioPackZips(
+            inputs,
+            stagingDir.absolutePath,
+            maxPackBytes.coerceAtLeast(0L).toULong(),
+        )
+        return built.map { pack ->
+            CloudAudioPack(pack.hash, pack.bytes.toLong(), pack.files) to File(pack.zipPath)
         }
-        flushBatch()
-        return outPacks
     }
 
-    /** Verify SHA-256 prefix of [zipFile] and extract validated missing audio files for [bookId]. */
+    /** Verify SHA-256 prefix of [zipFile] and extract validated missing audio files for [bookId] via shared Rust core. */
     fun extractAudioPackZip(bookId: String, expectedHash: String, zipFile: File): Int {
-        val digest = MessageDigest.getInstance("SHA-256")
-        zipFile.inputStream().use { ins ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = ins.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
+        return try {
+            io.github.caocaochan.hanstat.readerbridge.dropboxExtractAudioPackZip(
+                zipFile.absolutePath,
+                expectedHash,
+                bookAudioDir(bookId).absolutePath,
+            ).toInt()
+        } catch (e: Exception) {
+            throw IOException(e.message ?: "Downloaded audio pack failed SHA-256 verification.", e)
         }
-        val actualHash = digest.digest().toHexString().take(16)
-        if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-            throw IOException("Downloaded audio pack failed SHA-256 verification.")
-        }
-        var written = 0
-        ZipFile(zipFile).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                if (entry.isDirectory) continue
-                val name = entry.name
-                val size = entry.size
-                if (!isValidAudioRelPath(name) || size !in 1L..MaxLanAudioFileBytes) continue
-                val target = File(bookAudioDir(bookId), name)
-                if (target.isFile && target.length() == size) continue
-                zip.getInputStream(entry).use { ins ->
-                    if (writeSyncedAudioFile(bookId, name, ins, size)) written++
-                }
-            }
-        }
-        return written
     }
 
     fun loadConfig(): ReadAloudConfig {
@@ -300,6 +230,7 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             voiceZhSimp = prefs.getString("voice_zh_simp", "zh-CN-XiaoxiaoNeural").orEmpty().ifBlank { "zh-CN-XiaoxiaoNeural" },
             voiceZhTrad = prefs.getString("voice_zh_trad", "zh-TW-HsiaoChenNeural").orEmpty().ifBlank { "zh-TW-HsiaoChenNeural" },
             voiceKo = prefs.getString("voice_ko", "ko-KR-SunHiNeural").orEmpty().ifBlank { "ko-KR-SunHiNeural" },
+            voiceJa = prefs.getString("voice_ja", "ja-JP-NanamiNeural").orEmpty().ifBlank { "ja-JP-NanamiNeural" },
             azureRate = baseRate,
             azureRateKo = koRate,
             playbackSpeed = baseSpeed,
@@ -324,6 +255,7 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             putString("voice_zh_simp", config.voiceZhSimp.trim())
             putString("voice_zh_trad", config.voiceZhTrad.trim())
             putString("voice_ko", config.voiceKo.trim())
+            putString("voice_ja", config.voiceJa.trim())
             putInt("azure_rate", config.azureRate.coerceIn(-50, 100))
             putInt("azure_rate_ko", config.azureRateKo.coerceIn(-50, 100))
             putFloat("playback_speed", config.playbackSpeed.coerceIn(0.5f, 2.5f))
@@ -489,48 +421,15 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
                     if (config.preferNativeAudio) {
                         val native = nativeChapterNarration(reader, spine, book.id)
                         val clips = native?.clips.orEmpty()
-                        if (clips.isNotEmpty()) {
-                            val exact = clips.firstOrNull { c ->
-                                val t = c.text.trim()
-                                val tc = t.filterNot { it.isWhitespace() }
-                                t == clean || (tc.isNotEmpty() && tc == cleanCompact)
-                            }
-                            val matchedSpan: Pair<NativeAudioClip, NativeAudioClip>? = if (exact != null) {
-                                exact to exact
-                            } else {
-                                val containing = clips.firstOrNull { c ->
-                                    val tc = c.text.filterNot { it.isWhitespace() }
-                                    tc.isNotEmpty() && tc.contains(cleanCompact)
-                                }
-                                if (containing != null) {
-                                    containing to containing
-                                } else {
-                                    val parts = clips.filter { c ->
-                                        val tc = c.text.filterNot { it.isWhitespace() }
-                                        tc.isNotEmpty() && cleanCompact.contains(tc)
-                                    }
-                                    if (parts.isNotEmpty() && parts.all { it.audioPath == parts.first().audioPath }) {
-                                        parts.first() to parts.last()
-                                    } else {
-                                        null
-                                    }
-                                }
-                            }
-                            if (matchedSpan != null) {
-                                val (firstClip, lastClip) = matchedSpan
-                                if (firstClip.audioPath.lowercase().endsWith(".mp3")) {
-                                    val endMs = lastClip.endMs ?: (lastClip.beginMs + 8_000uL)
-                                    if (endMs > firstClip.beginMs) {
-                                        val ok = extractMp3Clip(
-                                            srcPath = firstClip.audioPath,
-                                            startMs = firstClip.beginMs,
-                                            endMs = endMs,
-                                            destPath = destFile.absolutePath,
-                                        )
-                                        if (ok) return@use true
-                                    }
-                                }
-                            }
+                        val matched = if (clips.isNotEmpty()) matchNativeSentenceClip(clips, clean) else null
+                        if (matched != null && matched.audioPath.lowercase().endsWith(".mp3") && matched.endMs > matched.beginMs) {
+                            val ok = extractMp3Clip(
+                                srcPath = matched.audioPath,
+                                startMs = matched.beginMs,
+                                endMs = matched.endMs,
+                                destPath = destFile.absolutePath,
+                            )
+                            if (ok) return@use true
                         }
                     }
 
@@ -647,39 +546,27 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
                 throw IOException("Azure voice list request failed (HTTP $code).")
             }
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
-            val arr = JSONArray(body)
+            val parsed = parseAzureVoicesJson(body).map { v ->
+                AzureVoiceInfo(
+                    shortName = v.shortName,
+                    displayName = v.displayName,
+                    localName = v.localName,
+                    gender = v.gender,
+                    locale = v.locale,
+                )
+            }
             val filtered = JSONArray()
-            val parsed = buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val locale = obj.optString("Locale")
-                    val localeName = obj.optString("LocaleName")
-                    val voiceType = obj.optString("VoiceType")
-                    val status = obj.optString("Status")
-                    if ((localeName.startsWith("Chinese") || locale == "ko-KR") &&
-                        voiceType.contains("Neural") &&
-                        status.equals("GA", ignoreCase = true)
-                    ) {
-                        val info = AzureVoiceInfo(
-                            shortName = obj.optString("ShortName"),
-                            displayName = obj.optString("DisplayName"),
-                            localName = obj.optString("LocalName"),
-                            gender = obj.optString("Gender"),
-                            locale = locale,
-                        )
-                        add(info)
-                        filtered.put(
-                            JSONObject().apply {
-                                put("ShortName", info.shortName)
-                                put("DisplayName", info.displayName)
-                                put("LocalName", info.localName)
-                                put("Gender", info.gender)
-                                put("Locale", info.locale)
-                            },
-                        )
-                    }
-                }
-            }.sortedWith(compareBy({ localeRank(it.locale) }, { it.shortName }))
+            for (info in parsed) {
+                filtered.put(
+                    JSONObject().apply {
+                        put("ShortName", info.shortName)
+                        put("DisplayName", info.displayName)
+                        put("LocalName", info.localName)
+                        put("Gender", info.gender)
+                        put("Locale", info.locale)
+                    },
+                )
+            }
             audioRoot.mkdirs()
             File(audioRoot, "azure_voices_$cleanRegion.json").writeText(filtered.toString(), Charsets.UTF_8)
             return parsed
@@ -702,15 +589,7 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         if (!validAzureRegion(cleanRegion) || cleanKey.isEmpty()) {
             throw IOException("Configure Azure region and key in Settings → Read-aloud voices.")
         }
-        val locale = voice.split('-').take(2).joinToString("-").ifBlank { "zh-CN" }
-        val escaped = escapeXml(text)
-        val inner = if (rate != 0) {
-            val sign = if (rate > 0) "+" else ""
-            "<prosody rate='$sign$rate%'>$escaped</prosody>"
-        } else {
-            escaped
-        }
-        val ssml = "<speak version='1.0' xml:lang='$locale'><voice name='$voice'>$inner</voice></speak>"
+        val ssml = azureSsml(text, voice, rate)
         val url = URL("https://$cleanRegion.tts.speech.microsoft.com/cognitiveservices/v1")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -756,37 +635,15 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
     companion object {
         private const val AZURE_KEY_ALIAS = "yedu-azure-tts-key"
 
-        private fun localeRank(locale: String): Int = when (locale) {
-            "zh-CN" -> 0
-            "zh-TW" -> 1
-            "zh-HK" -> 2
-            "ko-KR" -> 3
-            else -> 4
-        }
-
-        private fun escapeXml(s: String): String = buildString(s.length + 16) {
-            s.forEach { c ->
-                when (c) {
-                    '&' -> append("&amp;")
-                    '<' -> append("&lt;")
-                    '>' -> append("&gt;")
-                    '"' -> append("&quot;")
-                    '\'' -> append("&apos;")
-                    else -> append(c)
-                }
+        fun defaultAzureVoices(): List<AzureVoiceInfo> =
+            defaultAzureVoicesList().map { v ->
+                AzureVoiceInfo(
+                    shortName = v.shortName,
+                    displayName = v.displayName,
+                    localName = v.localName,
+                    gender = v.gender,
+                    locale = v.locale,
+                )
             }
-        }
-
-        fun defaultAzureVoices(): List<AzureVoiceInfo> = listOf(
-            AzureVoiceInfo("zh-CN-XiaoxiaoNeural", "Xiaoxiao", "晓晓", "Female", "zh-CN"),
-            AzureVoiceInfo("zh-CN-YunxiNeural", "Yunxi", "云希", "Male", "zh-CN"),
-            AzureVoiceInfo("zh-CN-YunjianNeural", "Yunjian", "云健", "Male", "zh-CN"),
-            AzureVoiceInfo("zh-CN-XiaoyiNeural", "Xiaoyi", "晓伊", "Female", "zh-CN"),
-            AzureVoiceInfo("zh-TW-HsiaoChenNeural", "HsiaoChen", "曉臻", "Female", "zh-TW"),
-            AzureVoiceInfo("zh-TW-YunJheNeural", "YunJhe", "雲哲", "Male", "zh-TW"),
-            AzureVoiceInfo("zh-HK-HiuMaanNeural", "HiuMaan", "曉曼", "Female", "zh-HK"),
-            AzureVoiceInfo("ko-KR-SunHiNeural", "SunHi", "선희", "Female", "ko-KR"),
-            AzureVoiceInfo("ko-KR-InJoonNeural", "InJoon", "인준", "Male", "ko-KR"),
-        )
     }
 }

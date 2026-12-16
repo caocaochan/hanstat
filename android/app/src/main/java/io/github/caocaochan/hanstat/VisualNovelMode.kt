@@ -15,6 +15,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
 import io.github.caocaochan.hanstat.readerbridge.TextAlign
+import io.github.caocaochan.hanstat.readerbridge.VnBuiltSlide
+import io.github.caocaochan.hanstat.readerbridge.VnChapterBlock
+import io.github.caocaochan.hanstat.readerbridge.VnGroupingKind
+import io.github.caocaochan.hanstat.readerbridge.vnBuildSlides
+import io.github.caocaochan.hanstat.readerbridge.vnSpeaker as nativeVnSpeaker
+import io.github.caocaochan.hanstat.readerbridge.vnSplitParagraph
 import android.graphics.Bitmap
 import android.graphics.BlendMode
 import android.graphics.BlendModeColorFilter
@@ -84,13 +90,18 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-internal const val VN_DIALOGUE_CAP = 240
-
 internal enum class VnGrouping(val label: String, val sentenceCount: Int?) {
     OneSentence("1 sentence", 1),
     TwoSentences("2 sentences", 2),
     ThreeSentences("3 sentences", 3),
     Paragraph("Whole paragraph", null),
+}
+
+private fun VnGrouping.toNative(): VnGroupingKind = when (this) {
+    VnGrouping.OneSentence -> VnGroupingKind.ONE_SENTENCE
+    VnGrouping.TwoSentences -> VnGroupingKind.TWO_SENTENCES
+    VnGrouping.ThreeSentences -> VnGroupingKind.THREE_SENTENCES
+    VnGrouping.Paragraph -> VnGroupingKind.PARAGRAPH
 }
 
 internal enum class VnPlacement(val label: String) {
@@ -212,81 +223,18 @@ internal sealed class VnSlide {
     }
 }
 
-private val VnSentenceEnders = setOf('。', '！', '？', '!', '?', '…', '．')
-private val VnClosingQuotes = setOf('」', '』', '”', '’', '》', '）', '】', '"', '\'', ')')
-private val VnOpeningQuotes = setOf('「', '『', '“', '‘', '"')
-
 /**
- * Splits a single paragraph into sentence-bounded UTF-16 local ranges, preserving quoted dialogue
- * exchanges up to [VN_DIALOGUE_CAP] when [keepDialogue] is enabled (matching desktop `src/reader/vn.rs`).
+ * Splits a single paragraph into sentence-bounded UTF-16 local ranges via the shared
+ * `hanstat_reading_core::vn` slicer, preserving quoted dialogue exchanges when [keepDialogue] is enabled.
  */
-internal fun splitVnParagraphSentences(text: String, keepDialogue: Boolean): List<IntRange> {
-    if (text.isBlank()) return emptyList()
-    val sentences = mutableListOf<IntRange>()
-    var quoteDepth = 0
-    var sawEndInQuote = false
-    var start = 0
-    var i = 0
-    while (i < text.length) {
-        val ch = text[i]
-        var closedQuoteToZero = false
-        when (ch) {
-            '「', '『', '“', '‘' -> {
-                if (quoteDepth == 0) sawEndInQuote = false
-                quoteDepth++
-            }
-            '」', '』', '”', '’' -> if (quoteDepth > 0) {
-                quoteDepth--
-                if (quoteDepth == 0) closedQuoteToZero = true
-            }
-            '"' -> if (quoteDepth > 0) {
-                quoteDepth = 0
-                closedQuoteToZero = true
-            } else {
-                sawEndInQuote = false
-                quoteDepth = 1
-            }
-        }
-        val isEnd = ch in VnSentenceEnders ||
-            (ch == '.' && i + 1 < text.length && text[i + 1] == ' ')
-        if (isEnd && quoteDepth > 0) sawEndInQuote = true
-        val canCutHere = (isEnd && (!keepDialogue || quoteDepth == 0 || (i - start) >= VN_DIALOGUE_CAP)) ||
-            (closedQuoteToZero && sawEndInQuote)
-        if (canCutHere) {
-            var end = i + 1
-            // Consume consecutive end punctuation (e.g. ？！, ……) and closing quotes.
-            while (end < text.length && (text[end] in VnSentenceEnders || text[end] in VnClosingQuotes)) {
-                val c2 = text[end]
-                if (c2 == '」' || c2 == '』' || c2 == '”' || c2 == '’') {
-                    if (quoteDepth > 0) quoteDepth--
-                }
-                end++
-            }
-            val trimmedStart = (start until end).firstOrNull { !text[it].isWhitespace() }
-            if (trimmedStart != null) {
-                var trimmedEnd = end
-                while (trimmedEnd > trimmedStart && text[trimmedEnd - 1].isWhitespace()) trimmedEnd--
-                if (trimmedEnd > trimmedStart) sentences.add(trimmedStart until trimmedEnd)
-            }
-            sawEndInQuote = false
-            start = end
-            i = end
-            continue
-        }
-        i++
+internal fun splitVnParagraphSentences(text: String, keepDialogue: Boolean): List<IntRange> =
+    vnSplitParagraph(text, keepDialogue).mapNotNull { range ->
+        val start = range.start.toInt()
+        val end = range.end.toInt()
+        if (end > start) start until end else null
     }
-    if (start < text.length) {
-        val trimmedStart = (start until text.length).firstOrNull { !text[it].isWhitespace() }
-        if (trimmedStart != null) {
-            var trimmedEnd = text.length
-            while (trimmedEnd > trimmedStart && text[trimmedEnd - 1].isWhitespace()) trimmedEnd--
-            if (trimmedEnd > trimmedStart) sentences.add(trimmedStart until trimmedEnd)
-        }
-    }
-    return sentences
-}
 
-/** Slices a [ReaderChapter] into ordered [VnSlide]s (text + image + scene breaks + spoilers). */
+/** Slices a [ReaderChapter] into ordered [VnSlide]s via `hanstat_reading_core::vn`. */
 internal fun buildVnSlides(chapter: ReaderChapter, settings: VnSettings): List<VnSlide> {
     val imported = chapter.source
     val fullBmp = imported?.illustration
@@ -297,110 +245,142 @@ internal fun buildVnSlides(chapter: ReaderChapter, settings: VnSettings): List<V
     val rules = imported?.rules.orEmpty()
     val styles = imported?.paragraphStyles.orEmpty()
     val spoilers = imported?.spoilerRanges.orEmpty()
-    val slides = mutableListOf<VnSlide>()
+
+    val paraStarts = IntArray(chapter.paragraphs.size)
+    val blocks = mutableListOf<VnChapterBlock>()
+    val images = mutableListOf<Pair<Bitmap, Int>>()
     var imgCursor = 0
     var ruleCursor = 0
-    var currentSceneImg: Bitmap? = null
-    var pendingBreak = false
 
     fun emitImagesBefore(offset: Int) {
         while (imgCursor < illustrations.size && illustrations[imgCursor].offset <= offset) {
             val art = illustrations[imgCursor++]
             if (!art.bitmap.isRecycled && !art.inline) {
-                currentSceneImg = art.bitmap
-                slides.add(VnSlide.Image(art.bitmap, art.offset, pendingBreak, art.bitmap))
-                pendingBreak = false
+                val imageIndex = images.size.toUInt()
+                images.add(art.bitmap to art.offset)
+                blocks.add(VnChapterBlock.Image(imageIndex))
             }
         }
     }
 
-    fun checkRulesBefore(offset: Int) {
+    fun emitRulesBefore(offset: Int) {
         while (ruleCursor < rules.size && rules[ruleCursor].offset <= offset) {
             ruleCursor++
-            pendingBreak = true
+            blocks.add(VnChapterBlock.Rule)
         }
     }
 
-    val groupCount = settings.grouping.sentenceCount
     chapter.forEachParagraph { index, paraStart, paragraph ->
+        paraStarts[index] = paraStart
         emitImagesBefore(paraStart)
-        checkRulesBefore(paraStart)
+        emitRulesBefore(paraStart)
         if (paragraph.isBlank() || paragraph.all { it.isWhitespace() || it == '\u3000' || it == '\u00A0' }) {
             return@forEachParagraph
         }
         val paraEnd = paraStart + paragraph.length
-        // If this entire paragraph is a DuChinese translation spoiler, attach it to the previous slide!
         val spoilerIdx = spoilers.indexOfFirst { paraStart >= it.first && paraEnd <= it.last + 1 }
         if (spoilerIdx >= 0) {
-            val prev = slides.lastOrNull() as? VnSlide.Text
-            if (prev != null && prev.spoilerText == null) {
-                slides[slides.lastIndex] = prev.copy(spoilerText = paragraph.trim(), spoilerIndex = spoilerIdx)
-                return@forEachParagraph
-            }
-        }
-
-        val pStyle = styles[index]
-        val isHeading = pStyle?.heading == true
-        val ranges = if (groupCount == null || isHeading) {
-            val s = paragraph.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
-            val e = paragraph.indexOfLast { !it.isWhitespace() } + 1
-            if (e > s) listOf(s until e) else emptyList()
-        } else {
-            splitVnParagraphSentences(paragraph, settings.keepDialogue)
-        }
-        for (range in ranges) {
-            val sliceText = paragraph.substring(range.first, range.last + 1)
-            val isDialogue = sliceText.firstOrNull()?.let { it in VnOpeningQuotes } == true
-            slides.add(
-                VnSlide.Text(
-                    paragraphIndex = index,
-                    localStart = range.first,
-                    localEnd = range.last + 1,
-                    utf16Start = paraStart + range.first,
-                    utf16End = paraStart + range.last + 1,
-                    text = sliceText,
-                    isHeading = isHeading,
-                    isDialogue = isDialogue,
-                    sceneBreak = pendingBreak,
-                    sceneImage = currentSceneImg,
+            blocks.add(
+                VnChapterBlock.Paragraph(
+                    paragraphIndex = index.toUInt(),
+                    spoiler = true,
+                    spoilerIndex = spoilerIdx.toUInt(),
                 ),
             )
-            pendingBreak = false
+            return@forEachParagraph
+        }
+        if (styles[index]?.heading == true) {
+            blocks.add(VnChapterBlock.Heading(paragraphIndex = index.toUInt()))
+        } else {
+            blocks.add(
+                VnChapterBlock.Paragraph(
+                    paragraphIndex = index.toUInt(),
+                    spoiler = false,
+                    spoilerIndex = null,
+                ),
+            )
         }
     }
     emitImagesBefore(Int.MAX_VALUE)
-    if (groupCount == null || groupCount == 1) return slides
-    val grouped = mutableListOf<VnSlide>()
-    var used = 0
-    for (slide in slides) {
-        val prev = grouped.lastOrNull() as? VnSlide.Text
-        if (slide !is VnSlide.Text || slide.isHeading || slide.sceneBreak || used >= groupCount ||
-            prev == null || prev.isHeading || prev.spoilerText != null ||
-            (slide.spoilerText != null && prev.paragraphIndex != slide.paragraphIndex)
-        ) {
-            grouped.add(slide)
-            used = 1
-            continue
+
+    val built = vnBuildSlides(
+        paragraphs = chapter.paragraphs,
+        blocks = blocks,
+        grouping = settings.grouping.toNative(),
+        keepDialogue = settings.keepDialogue,
+    )
+    val slides = ArrayList<VnSlide>(built.size)
+    var lastOffset = 0
+    for (slide in built) {
+        when (slide) {
+            is VnBuiltSlide.Image -> {
+                val (bitmap, offset) = images.getOrNull(slide.imageIndex.toInt()) ?: continue
+                lastOffset = offset
+                slides.add(VnSlide.Image(bitmap, offset, slide.sceneBreak, bitmap))
+            }
+            is VnBuiltSlide.Text -> {
+                val sceneImg = slide.sceneImageIndex?.toInt()?.let { images.getOrNull(it)?.first }
+                if (slide.fragments.isEmpty()) {
+                    slides.add(
+                        VnSlide.Text(
+                            paragraphIndex = 0,
+                            localStart = 0,
+                            localEnd = 0,
+                            utf16Start = lastOffset,
+                            utf16End = lastOffset,
+                            text = slide.text,
+                            spoilerText = slide.spoilerText,
+                            spoilerIndex = slide.spoilerIndex?.toInt(),
+                            isHeading = slide.isHeading,
+                            isDialogue = slide.isDialogue,
+                            sceneBreak = slide.sceneBreak,
+                            sceneImage = sceneImg,
+                        ),
+                    )
+                } else {
+                    val parts = slide.fragments.map { f ->
+                        val pi = f.paragraphIndex.toInt()
+                        val pStart = paraStarts.getOrElse(pi) { 0 }
+                        val lStart = f.localStart.toInt()
+                        val lEnd = f.localEnd.toInt()
+                        VnSlide.Text(
+                            paragraphIndex = pi,
+                            localStart = lStart,
+                            localEnd = lEnd,
+                            utf16Start = pStart + lStart,
+                            utf16End = pStart + lEnd,
+                            text = f.text,
+                            isHeading = slide.isHeading,
+                            isDialogue = slide.isDialogue,
+                            sceneBreak = slide.sceneBreak,
+                            sceneImage = sceneImg,
+                        )
+                    }
+                    val first = parts.first()
+                    val last = parts.last()
+                    lastOffset = last.utf16End
+                    slides.add(
+                        if (parts.size == 1) {
+                            first.copy(
+                                text = slide.text,
+                                spoilerText = slide.spoilerText,
+                                spoilerIndex = slide.spoilerIndex?.toInt(),
+                            )
+                        } else {
+                            first.copy(
+                                utf16End = last.utf16End,
+                                text = slide.text,
+                                spoilerText = slide.spoilerText,
+                                spoilerIndex = slide.spoilerIndex?.toInt(),
+                                fragments = parts,
+                            )
+                        },
+                    )
+                }
+            }
         }
-        val parts = prev.fragments.ifEmpty { listOf(prev) }.toMutableList()
-        val last = parts.last()
-        if (last.paragraphIndex == slide.paragraphIndex) {
-            parts[parts.lastIndex] = last.copy(
-                localEnd = slide.localEnd,
-                utf16End = slide.utf16End,
-                text = chapter.paragraphs[last.paragraphIndex].substring(last.localStart, slide.localEnd),
-                spoilerText = slide.spoilerText,
-                spoilerIndex = slide.spoilerIndex,
-            )
-        } else parts.add(slide)
-        grouped[grouped.lastIndex] = if (parts.size == 1) parts.single() else prev.copy(
-            fragments = parts,
-            text = parts.joinToString("\n") { it.text },
-            utf16End = slide.utf16End,
-        )
-        used++
     }
-    return grouped
+    return slides
 }
 
 // An illustration has a position but no text. Adjacent text cards share a boundary.
@@ -505,28 +485,8 @@ private fun sliceVnStyle(chapter: ReaderChapter, slide: VnSlide.Text, visibleLen
     )
 }
 
-internal fun vnSpeaker(text: String, previous: String?): String? {
-    val quote = text.indexOfAny(charArrayOf('“', '「', '『', '"', '‘'))
-    if (quote < 0) return null
-    val cue = text.take(quote).trim().ifEmpty { previous?.trim() ?: return null }
-    val name = when {
-        cue.startsWith('【') && cue.endsWith('】') -> cue.drop(1).dropLast(1)
-        cue.endsWith('：') || cue.endsWith(':') -> {
-            val label = cue.dropLast(1).trim()
-            val suffix = listOf("说道", "问道", "答道", "笑道", "低声说", "回答", "说", "问", "道", "説", "說", "問")
-                .firstOrNull { label.endsWith(it) }
-            label.removeSuffix(suffix.orEmpty())
-        }
-        else -> return null
-    }.trim()
-    if (name.isEmpty() || name.first() in "我你他她它谁" ||
-        name in setOf("有人", "众人", "男人", "女人", "老人", "旁白", "Narrator", "Chapter", "Voice", "He", "She")) return null
-    val cjk = name.length in 2..4 && name.all { it in '一'..'鿿' || it in '가'..'힣' }
-    val latin = name.length <= 28 && name.count { it == ' ' } < 2 && name.split(' ').all { word ->
-        word.isNotEmpty() && word.first() in 'A'..'Z' && word.all { it in 'a'..'z' || it in 'A'..'Z' }
-    }
-    return name.takeIf { cjk || latin }
-}
+internal fun vnSpeaker(text: String, previous: String?): String? =
+    nativeVnSpeaker(text, previous)
 
 @Composable
 private fun VnScene(

@@ -583,6 +583,17 @@ impl ChapterView {
             .map_or(&[][..], |l| l.emphasis.as_slice())
     }
 
+    /// Inline EPUB CSS visual spans (colour, background, underline, strike,
+    /// opacity) of paragraph `para`.
+    pub fn css_spans_of(&self, para: usize) -> &[InlineCssSpan] {
+        if self.converted_len_differs(para) {
+            return &[];
+        }
+        self.layout
+            .get(para)
+            .map_or(&[][..], |l| l.css_spans.as_slice())
+    }
+
     /// How the book sets paragraph `para`; the default when it says nothing.
     pub fn layout_of(&self, para: usize) -> &ParaLayout {
         static NONE: std::sync::LazyLock<ParaLayout> =
@@ -602,6 +613,46 @@ impl ChapterView {
             Some(c) if "「『（〔［｛〈《【〘〖“‘(―—…‥".contains(c) => 0.0,
             Some(_) => 1.0,
             None => 0.0,
+        }
+    }
+
+    /// The first-line indent of paragraph `para` in a Korean book, in em
+    /// (KLREQ §7.2): respects the book's own CSS/U+3000 indent when present,
+    /// otherwise applies the user's [`hanstat_reading_core::typeset::KoIndent`]
+    /// preference.
+    pub fn ko_indent_em(&self, para: usize, mode: hanstat_reading_core::typeset::KoIndent) -> f32 {
+        let l = self.layout_of(para);
+        if l.align != ParaAlign::Start {
+            return 0.0;
+        }
+        if l.own_indent {
+            return l.indent_em;
+        }
+        match mode {
+            hanstat_reading_core::typeset::KoIndent::None => 0.0,
+            hanstat_reading_core::typeset::KoIndent::EveryParagraph => 1.0,
+            hanstat_reading_core::typeset::KoIndent::AfterHeading => {
+                let mut prev_is_body_para = false;
+                for blk in &self.blocks {
+                    match blk {
+                        ChapterBlock::Paragraph {
+                            para_idx, spoiler, ..
+                        } => {
+                            if *para_idx == para {
+                                return if prev_is_body_para { 1.0 } else { 0.0 };
+                            }
+                            if !*spoiler {
+                                prev_is_body_para = true;
+                            }
+                        }
+                        ChapterBlock::Heading { .. } | ChapterBlock::Rule => {
+                            prev_is_body_para = false;
+                        }
+                        ChapterBlock::Image { .. } => {}
+                    }
+                }
+                0.0
+            }
         }
     }
 
@@ -1820,6 +1871,9 @@ fn count_preview_freq(
 pub struct RubySpan {
     pub bytes: std::ops::Range<usize>,
     pub text: String,
+    /// `true` for Sudachi-generated furigana overlays (drawn in secondary ink);
+    /// `false` for the book's own `<ruby>` annotations.
+    pub generated: bool,
 }
 
 /// Emphasis marks (傍点, CSS `text-emphasis`) over a range of a paragraph.
@@ -1842,11 +1896,24 @@ pub enum ParaAlign {
     End,
 }
 
+/// Inline EPUB CSS styling over a byte range of a paragraph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineCssSpan {
+    pub bytes: std::ops::Range<usize>,
+    pub color: Option<hanstat_reading_core::style::Color32>,
+    pub background: Option<hanstat_reading_core::style::Color32>,
+    pub underline: bool,
+    pub strike: bool,
+    pub opacity: f32,
+}
+
 /// How the book sets one paragraph. Lengths are in em of the reader's text size.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParaLayout {
     pub ruby: Vec<RubySpan>,
     pub emphasis: Vec<EmphasisSpan>,
+    /// Inline EPUB CSS visual spans (colour, background, underline, strike, opacity).
+    pub css_spans: Vec<InlineCssSpan>,
     /// `text-combine-upright` runs (縦中横): set side by side in one cell of
     /// vertical text.
     pub tcy: Vec<std::ops::Range<usize>>,
@@ -1859,6 +1926,13 @@ pub struct ParaLayout {
     /// The book gave the indent (CSS `text-indent` or leading U+3000).
     pub own_indent: bool,
     pub align: ParaAlign,
+    /// Block-level EPUB CSS visual properties.
+    pub block_color: Option<hanstat_reading_core::style::Color32>,
+    pub block_bg: Option<hanstat_reading_core::style::Color32>,
+    pub block_border_color: Option<hanstat_reading_core::style::Color32>,
+    pub block_border_width_em: f32,
+    pub block_radius_em: f32,
+    pub block_opacity: Option<f32>,
 }
 
 impl ParaLayout {
@@ -1985,6 +2059,7 @@ impl Flatten<'_> {
         let raw = std::mem::take(&mut pending.text);
         let ruby = std::mem::take(&mut pending.ruby);
         let emphasis = std::mem::take(&mut pending.emphasis);
+        let css_spans = std::mem::take(&mut pending.css_spans);
         let tcy = std::mem::take(&mut pending.tcy);
         pending.open_ruby = None;
         // Leading U+3000 is the book's own indent: counted before trimming.
@@ -2019,6 +2094,7 @@ impl Flatten<'_> {
                     Some(RubySpan {
                         bytes: shift(&r.bytes)?,
                         text: r.text,
+                        generated: false,
                     })
                 })
                 .collect(),
@@ -2028,6 +2104,15 @@ impl Flatten<'_> {
                     Some(EmphasisSpan {
                         bytes: shift(&e.bytes)?,
                         ..e
+                    })
+                })
+                .collect(),
+            css_spans: css_spans
+                .into_iter()
+                .filter_map(|s| {
+                    Some(InlineCssSpan {
+                        bytes: shift(&s.bytes)?,
+                        ..s
                     })
                 })
                 .collect(),
@@ -2049,6 +2134,18 @@ impl Flatten<'_> {
             {
                 layout.indent_em = x.clamp(-20.0, 20.0);
                 layout.own_indent = true;
+            }
+            layout.block_color = s.color;
+            layout.block_bg = s.background.filter(|c| c.a() > 0);
+            if let Some(b) = s.border.iter().find(|b| b.visible()) {
+                layout.block_border_color = b.color;
+                layout.block_border_width_em = b.width.clamp(0.0, 0.5);
+            }
+            if s.radius > 0.0 && s.radius.is_finite() {
+                layout.block_radius_em = s.radius.clamp(0.0, 1.5);
+            }
+            if s.opacity < 0.999 && s.opacity.is_finite() {
+                layout.block_opacity = Some(s.opacity.clamp(0.05, 1.0));
             }
         }
         if ideo > 0 {
@@ -2107,6 +2204,44 @@ impl Flatten<'_> {
                             }),
                         }
                     }
+                    if let Some(st) = self.style(*style)
+                        && !text.is_empty()
+                    {
+                        let bg = st.background.filter(|c| c.a() > 0);
+                        let op = if st.opacity.is_finite() {
+                            st.opacity.clamp(0.05, 1.0)
+                        } else {
+                            1.0
+                        };
+                        if st.color.is_some()
+                            || bg.is_some()
+                            || st.underline
+                            || st.strike
+                            || op < 0.999
+                        {
+                            let end = p.text.len();
+                            match p.css_spans.last_mut() {
+                                Some(last)
+                                    if last.bytes.end == start
+                                        && last.color == st.color
+                                        && last.background == bg
+                                        && last.underline == st.underline
+                                        && last.strike == st.strike
+                                        && (last.opacity - op).abs() < 0.005 =>
+                                {
+                                    last.bytes.end = end;
+                                }
+                                _ => p.css_spans.push(InlineCssSpan {
+                                    bytes: start..end,
+                                    color: st.color,
+                                    background: bg,
+                                    underline: st.underline,
+                                    strike: st.strike,
+                                    opacity: op,
+                                }),
+                            }
+                        }
+                    }
                 }
                 Inline::Break => {
                     if !p.text.ends_with('\n') && !p.text.is_empty() {
@@ -2119,7 +2254,31 @@ impl Flatten<'_> {
                         fit_page: img.fit_page,
                     });
                 }
-                Inline::Box { items, .. } => self.inlines(items, p),
+                Inline::Box { style, items, .. } => {
+                    let start = p.text.len();
+                    self.inlines(items, p);
+                    let end = p.text.len();
+                    if end > start
+                        && let Some(st) = self.style(*style)
+                    {
+                        let bg = st.background.filter(|c| c.a() > 0);
+                        let op = if st.opacity.is_finite() {
+                            st.opacity.clamp(0.05, 1.0)
+                        } else {
+                            1.0
+                        };
+                        if bg.is_some() || st.underline || st.strike || op < 0.999 {
+                            p.css_spans.push(InlineCssSpan {
+                                bytes: start..end,
+                                color: st.color,
+                                background: bg,
+                                underline: st.underline,
+                                strike: st.strike,
+                                opacity: op,
+                            });
+                        }
+                    }
+                }
                 Inline::RubyStart { annotation, .. } => {
                     p.open_ruby = Some((p.text.len(), annotation.trim().to_owned()));
                 }
@@ -2131,6 +2290,7 @@ impl Flatten<'_> {
                         p.ruby.push(RubySpan {
                             bytes: start..p.text.len(),
                             text,
+                            generated: false,
                         });
                     }
                 }
@@ -2146,6 +2306,7 @@ struct Pending {
     text: String,
     ruby: Vec<RubySpan>,
     emphasis: Vec<EmphasisSpan>,
+    css_spans: Vec<InlineCssSpan>,
     tcy: Vec<std::ops::Range<usize>>,
     open_ruby: Option<(usize, String)>,
 }
@@ -2408,36 +2569,12 @@ pub fn now_unix() -> u64 {
 
 /// Format an integer with thin comma thousands separators (`12,480`).
 pub fn fmt_int(n: u64) -> String {
-    let s = n.to_string();
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(b as char);
-    }
-    out
+    hanstat_reading_core::stats::format_int_commas(n)
 }
 
 /// Format reading duration accurately (`0 min` for zero, `<1 min` only when 1..59s).
 pub fn fmt_duration(secs: f64) -> String {
-    if secs < 1.0 {
-        "0 min".to_owned()
-    } else if secs < 60.0 {
-        "<1 min".to_owned()
-    } else {
-        let total_mins = (secs / 60.0).round() as u64;
-        let h = total_mins / 60;
-        let m = total_mins % 60;
-        if h == 0 {
-            format!("{m} min")
-        } else if m == 0 {
-            format!("{h} h")
-        } else {
-            format!("{h} h {m} min")
-        }
-    }
+    hanstat_reading_core::stats::format_duration_hm(secs)
 }
 
 /// Deterministic pleasant Catppuccin accent for books without cover art.

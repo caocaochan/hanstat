@@ -1,10 +1,10 @@
 //! A dictionary zip written by the test, imported, and looked up.
 
 use super::format::{Entry, Manifest};
-use super::import::tests::{make_zip, temp_dir};
 use super::import::{Progress, import};
 use super::lookup::Engine;
 use super::manage;
+use hanstat_dict::testing::{make_zip, temp_dir};
 use hanstat_reading_core::lang::Lang;
 use std::sync::atomic::AtomicBool;
 

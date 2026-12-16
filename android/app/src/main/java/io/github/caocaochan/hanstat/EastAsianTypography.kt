@@ -5,168 +5,82 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import java.util.Locale
 import kotlin.math.min
-import kotlin.math.pow
 
 /**
- * Print-grade East Asian typography engine for the Android native Canvas reader
- * (CLREQ / JLREQ / KLREQ), matching desktop `src/desktop/typography.rs`:
+ * East Asian typography for the Android native Canvas reader (CLREQ / JLREQ / KLREQ).
  *
- * - Optimal backward dynamic-programming paragraph composer (Knuth–Plass-style `planLines`),
- *   balancing gentle punctuation compression vs. inter-character stretch, penalizing consecutive
- *   Korean mid-word breaks, and eliminating 1-character orphan final lines across the whole paragraph.
- * - Full East Asian kinsoku line-breaking (`NO_START`, `NO_END`, unbreakable paired marks `——` /
- *   `……` / `──`, ASCII word/hyphen rules, and KLREQ §7.1 Korean Auto / Syllables / Words modes).
- * - Font-measured optical punctuation compression (CLREQ §6.3.2.2 & KLREQ §7.3.3), respecting
- *   Android 15+ shaper-compressed pairs so punctuation is never double-squeezed.
- * - Optical line-start opening bracket alignment on wrapped continuation lines and optical
- *   right-margin closing-mark alignment on justified Chinese lines (CLREQ §6.3.2.4).
- * - Quarter-em CJK–Latin/digit spacing (CLREQ §6.3.3) dropped cleanly at line start.
- * - Full East Asian justification (`MAX_GAP = 0.125em`, never stretching inside Latin words or
- *   squeezed punctuation pairs) and KLREQ §7.2 Korean justification.
- * - Supports both horizontal lines (including inline CSS styled runs) and vertical (`vertical-rl`)
- *   columns with vertical-axis punctuation squeeze and justification.
+ * The rules (optimal line breaking, kinsoku, paired marks, Korean Auto / Syllables / Words breaks,
+ * punctuation squeeze, optical margins, CJK–Latin spacing, justification, ruby bases kept whole)
+ * are the shared Rust composer `hanstat_reading_core::typeset`, also the desktop reader's. This
+ * side measures the cells with the paragraph's Paints (punctuation ink probes, skipping pairs
+ * Android 15+ already compressed while shaping), makes one native call per paragraph, and turns
+ * the result into cumulative offsets and draw pieces for horizontal lines (with inline CSS styled
+ * runs) and vertical (`vertical-rl`) columns with upright (tate-chu-yoko) runs.
  */
+/**
+ * Plain JNI entry points into the shared composer (`crates/android-reader/src/typeset.rs`):
+ * primitive arrays in, one array out. A UniFFI call per paragraph costs several JNA structures
+ * and buffer round trips, which made chapter layout 3–4× slower than composing in Kotlin.
+ */
+internal object NativeTypeset {
+    init {
+        System.loadLibrary("hanstat_android_reader")
+    }
+
+    /**
+     * Returns `[lineCount, (start, end, next, x0, width) per line, (x, sqL, sqR, space, gap) per
+     * cell]`. [korean]: -1 none, 0 Auto, 1 Syllables, 2 Words. [flags]: 1 squeeze, 2 Latin gap,
+     * 4 justify, 8 Japanese (a full stop keeps its blank mid-line). [align]: 0 start, 1 centre, 2 end. [keep]: cell `start, end` pairs.
+     */
+    @JvmStatic
+    external fun compose(
+        cps: IntArray,
+        widths: FloatArray,
+        ems: FloatArray,
+        punct: FloatArray,
+        keep: IntArray,
+        width: Float,
+        indent: Float,
+        em: Float,
+        korean: Int,
+        flags: Int,
+        align: Int,
+    ): FloatArray
+
+    /** `start, end, kind` UTF-16 triples: kind 0 set across (tate-chu-yoko), 1 sideways. */
+    @JvmStatic
+    external fun verticalRuns(text: String): IntArray
+
+    /** Canonical vertical presentation form code point for [cp], or `0` if none. */
+    @JvmStatic
+    external fun verticalPunctForm(cp: Int, includeStops: Boolean): Int
+
+    /** True for corner CJK punctuation (`，、。：；`) skipped when the font centres them. */
+    @JvmStatic
+    external fun isCornerVerticalPunct(cp: Int): Boolean
+
+    /** True when [cp] should receive CSS `text-emphasis` marks (skips spaces & punctuation). */
+    @JvmStatic
+    external fun takesEmphasis(cp: Int): Boolean
+}
+
 internal object EastAsianTypography {
-    /** Characters that may not start a line or vertical column (CLREQ / JLREQ / KLREQ 避头). */
-    const val NO_START =
-        "、。，．,.：:；;？?！!）)］]｝}〕〉》」』】〙〗〟’”｠»ヽヾーァィゥェォッャュョヮヵヶぁぃぅぇぉっゃゅょゎゕゖ々〻‐゠–〜～・…‥％%℃°′″"
-
-    /** Characters that may not end a line or vertical column (CLREQ / JLREQ / KLREQ 避尾). */
-    const val NO_END = "（(［[｛{〔〈《「『【〘〖〝‘“｟«"
-
     const val OPEN_PUNCT = "「『（《【〔〈‘“［｛〖〘"
     const val CLOSE_PUNCT = "」』）》】〕〉’”］｝〗〙。，、；：．！？"
-    const val KO_OPEN = "（｛［〔《「『〈【‘“([{"
-    const val KO_CLOSE = "）｝］〕》」』〉】’”)]}"
-    const val KO_MIDDLE = "·:;：；"
 
-    /** Maximum extra justification spacing per legal gap, in ems. */
-    private const val MAX_GAP = 0.125f
-
-    /** Korean mid-word break penalties in `planLines` (Auto mode). */
-    private const val MID_WORD = 0.5
-    private const val MID_WORD_AGAIN = 1.5
-
-    /** Pre-computed lookup bitmasks for O(1) BMP character classification (zero allocations). */
-    private const val FLAG_NO_START = 1
-    private const val FLAG_NO_END = 2
     private const val FLAG_OPEN = 4
     private const val FLAG_CLOSE = 8
-    private const val FLAG_KO_OPEN = 16
-    private const val FLAG_KO_CLOSE = 32
-    private const val FLAG_KO_MIDDLE = 64
-    private const val FLAG_PAIRED = 128
 
     private val bmpFlags = ByteArray(65536).apply {
         fun mark(s: String, bit: Int) {
             for (c in s) this[c.code] = (this[c.code].toInt() or bit).toByte()
         }
-        mark(NO_START, FLAG_NO_START)
-        mark(NO_END, FLAG_NO_END)
         mark(OPEN_PUNCT, FLAG_OPEN)
         mark(CLOSE_PUNCT, FLAG_CLOSE)
-        mark(KO_OPEN, FLAG_KO_OPEN)
-        mark(KO_CLOSE, FLAG_KO_CLOSE)
-        mark(KO_MIDDLE, FLAG_KO_MIDDLE)
-        mark("—…‥─―⋯", FLAG_PAIRED)
     }
 
-    fun isNoStart(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_NO_START) != 0
-    fun isNoEnd(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_NO_END) != 0
     fun isOpenPunct(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_OPEN) != 0
     fun isClosePunct(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_CLOSE) != 0
-    fun isKoOpen(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_KO_OPEN) != 0
-    fun isKoClose(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_KO_CLOSE) != 0
-    fun isKoMiddle(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_KO_MIDDLE) != 0
-    fun isPaired(a: Int, b: Int): Boolean = a == b && a in 0..0xFFFF && (bmpFlags[a].toInt() and FLAG_PAIRED) != 0
-
-    fun isHan(cp: Int): Boolean =
-        cp in 0x4E00..0x9FFF ||
-            cp in 0x3400..0x4DBF ||
-            cp in 0xF900..0xFAFF ||
-            cp in 0x20000..0x2A6DF ||
-            cp in 0x2A700..0x2B73F ||
-            cp in 0x2B740..0x2B81F ||
-            cp in 0x2B820..0x2CEAF ||
-            cp in 0x2CEB0..0x2EBEF ||
-            cp in 0x30000..0x3134F ||
-            cp in 0x2F800..0x2FA1F
-
-    fun isHangulSyllable(cp: Int): Boolean = cp in 0xAC00..0xD7A3
-
-    fun isHangul(cp: Int): Boolean =
-        isHangulSyllable(cp) || cp in 0x1100..0x11FF || cp in 0x3130..0x318F ||
-            cp in 0xA960..0xA97F || cp in 0xD7B0..0xD7FF
-
-    fun isWide(cp: Int): Boolean =
-        isHan(cp) ||
-            isHangul(cp) ||
-            cp in 0x3040..0x30FF ||
-            cp in 0x31F0..0x31FF ||
-            cp in 0x3000..0x303F ||
-            cp in 0xFF00..0xFFEF ||
-            cp in 0xFE30..0xFE4F
-
-    fun isCjk(cp: Int): Boolean =
-        isWide(cp) ||
-            cp == 0x2014 || cp == 0x2026 ||
-            cp == '“'.code || cp == '”'.code || cp == '‘'.code || cp == '’'.code
-
-    fun isIdeograph(cp: Int): Boolean = isHan(cp) || cp in 0x3040..0x30FF
-
-    fun isLatinAlnum(cp: Int): Boolean =
-        Character.isLetterOrDigit(cp) && !isWide(cp) && !isHangul(cp)
-
-    fun isKoLetter(cp: Int): Boolean = isHangulSyllable(cp) || isHan(cp)
-
-    fun isWesternMark(cp: Int): Boolean =
-        cp in 0x2018..0x201F || cp == 0x2026 || cp == 0x2014
-
-    fun isAlnum(cp: Int): Boolean = Character.isLetterOrDigit(cp)
-
-    private fun isMidWord(a: Int, b: Int): Boolean =
-        isKoLetter(a) && isKoLetter(b) && (isHangulSyllable(a) || isHangulSyllable(b))
-
-    private fun breakOk(a: Int, b: Int): Boolean {
-        if (b == ' '.code) return false
-        if (a == ' '.code || a == 0x3000) return true
-        if (isNoStart(b) || isNoEnd(a)) return false
-        if (isPaired(a, b)) return false
-        if (isCjk(a) || isCjk(b)) return true
-        return a == '-'.code && isAlnum(b)
-    }
-
-    private fun koBreakOk(a: Int, b: Int, allowSyllables: Boolean): Boolean {
-        if (b == ' '.code) return false
-        if (a == ' '.code || a == 0x3000) return true
-        if (isNoStart(b) || isNoEnd(a) || b == '·'.code) return false
-        if (isPaired(a, b)) return false
-        if (isKoLetter(a) && isKoLetter(b)) return allowSyllables
-        val cjkMarkA = isCjk(a) && !isWesternMark(a) && !isKoLetter(a)
-        val cjkMarkB = isCjk(b) && !isWesternMark(b) && !isKoLetter(b)
-        if (cjkMarkA || cjkMarkB) return true
-        return a == '-'.code && isAlnum(b)
-    }
-
-    private fun isKoSpace(cps: IntArray, ws: FloatArray, i: Int): Boolean {
-        if (i <= 0 || i + 1 >= cps.size) return false
-        if (cps[i] != ' '.code || ws[i] <= 0f) return false
-        val prev = cps[i - 1]
-        val next = cps[i + 1]
-        return (isAlnum(prev) || isKoLetter(prev)) && (isAlnum(next) || isKoLetter(next))
-    }
-
-    private fun isKoLetterGap(a: Int, b: Int): Boolean = !isPaired(a, b) && isMidWord(a, b)
-
-    private fun gapOpens(
-        cpA: Int,
-        cpB: Int,
-        sqRA: Float,
-        sqLB: Float,
-    ): Boolean {
-        if (isPaired(cpA, cpB) || sqRA > 0f || sqLB > 0f) return false
-        return cpA == ' '.code || isCjk(cpA) || isCjk(cpB)
-    }
 
     /** Cached single-glyph ink probe per (typeface, fakeBold, locale, char). */
     private data class ProbeKey(
@@ -198,13 +112,19 @@ internal object EastAsianTypography {
         val cell = probe.measureText(s)
         val roomRatio = synchronized(probeBounds) {
             probe.getTextBounds(s, 0, 1, probeBounds)
-            val raw = when {
-                probeBounds.isEmpty || cell < 200f * 0.8f -> 0f
-                open && probeBounds.left >= cell * 0.42f -> min(probeBounds.left.toFloat(), cell * 0.5f) / 200f
-                !open && probeBounds.right <= cell * 0.58f -> min(cell - probeBounds.right, cell * 0.5f) / 200f
-                else -> 0f
+            if (probeBounds.isEmpty) {
+                0f
+            } else {
+                kotlin.math.abs(
+                    io.github.caocaochan.hanstat.readerbridge.typesetProbePunctRoom(
+                        open,
+                        cell,
+                        200f,
+                        probeBounds.left.toFloat(),
+                        probeBounds.right.toFloat(),
+                    ),
+                ) / 200f
             }
-            if (raw > 0.2f) raw else 0f
         }
         val m = GlyphMetrics(cell / 200f, roomRatio)
         synchronized(probeCache) {
@@ -213,6 +133,78 @@ internal object EastAsianTypography {
         }
         return m
     }
+
+    /** The shared composer's answer for one paragraph: lines and per-cell fits. */
+    private class Composed(val lineCount: Int, val lines: IntArray, val fits: FloatArray)
+
+    /**
+     * Compose [n] measured cells natively. [punct]: squeezable blank, positive for an opening
+     * mark, negative for a closing one. [keep]: cell ranges never broken inside.
+     */
+    private fun compose(
+        n: Int,
+        cps: IntArray,
+        ws: FloatArray,
+        ems: FloatArray,
+        punct: FloatArray,
+        keep: List<IntRange>,
+        width: Float,
+        indent: Float,
+        em: Float,
+        korean: Int,
+        squeezePunct: Boolean,
+        latinGap: Boolean,
+        justify: Boolean,
+        japanese: Boolean = false,
+    ): Composed {
+        val keepArr = IntArray(keep.size * 2)
+        keep.forEachIndexed { k, r ->
+            keepArr[k * 2] = r.first
+            keepArr[k * 2 + 1] = r.last + 1
+        }
+        val flags = (if (squeezePunct) 1 else 0) or
+            (if (latinGap) 2 else 0) or
+            (if (justify) 4 else 0) or
+            (if (japanese) 8 else 0)
+        val out = NativeTypeset.compose(
+            cps.copyOf(n), ws.copyOf(n), ems.copyOf(n), punct.copyOf(n), keepArr,
+            width, indent, em, korean, flags, 0,
+        )
+        val lineCount = out[0].toInt()
+        val lines = IntArray(lineCount * 3)
+        for (l in 0 until lineCount) {
+            lines[l * 3] = out[1 + l * 5].toInt()
+            lines[l * 3 + 1] = out[2 + l * 5].toInt()
+            lines[l * 3 + 2] = out[3 + l * 5].toInt()
+        }
+        return Composed(lineCount, lines, out.copyOfRange(1 + lineCount * 5, out.size))
+    }
+
+    /** UTF-16 ranges (ruby bases) to cell ranges; one-cell ranges dropped. */
+    private fun keepCells(keep: List<IntRange>?, n: Int, uStart: IntArray): List<IntRange> {
+        if (keep.isNullOrEmpty()) return emptyList()
+        fun cellAt(u: Int): Int {
+            var lo = 0
+            var hi = n
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (uStart[mid] < u) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+        return keep.mapNotNull { r ->
+            val s = cellAt(r.first)
+            val e = cellAt(r.last + 1)
+            if (e - s > 1) s until e else null
+        }
+    }
+
+    private fun koBreaks(korean: Boolean, koBreaks: KoreanLineBreaks): Int =
+        if (!korean) -1 else when (koBreaks) {
+            KoreanLineBreaks.Auto -> 0
+            KoreanLineBreaks.Syllables -> 1
+            KoreanLineBreaks.Words -> 2
+        }
 
     /**
      * One composed horizontal line returned by [composeHorizontal].
@@ -235,12 +227,9 @@ internal object EastAsianTypography {
         (cp in 0x4E00..0x9FFF) || (cp in 0x3400..0x4DBF) || (cp in 0xAC00..0xD7A3)
 
     /**
-     * Compose a horizontal paragraph using Knuth–Plass-style backward DP, font-measured CLREQ/KLREQ
-     * punctuation squeeze, CJK–Latin quarter-em spacing, optical margin alignment, and full
-     * East Asian / Korean justification.
-     *
-     * Supports both plain paragraphs (`piecePaints == null`) and paragraphs containing inline CSS
-     * styled runs (`piecePaints` provides the `Paint` and `styleId` per UTF-16 code unit).
+     * Compose a horizontal paragraph. Supports plain paragraphs (`piecePaints == null`) and
+     * paragraphs with inline CSS styled runs (`piecePaints` gives the `Paint` per UTF-16 unit).
+     * [keep]: UTF-16 ranges (ruby bases) kept on one line unless longer than half of it.
      */
     fun composeHorizontal(
         paragraph: String,
@@ -256,26 +245,21 @@ internal object EastAsianTypography {
         koBreaks: KoreanLineBreaks,
         piecePaints: Array<Paint>? = null,
         styleBoundaries: BooleanArray? = null,
+        keep: List<IntRange>? = null,
+        japanese: Boolean = false,
     ): List<ComposedLine> {
         val len = paragraph.length
         if (len == 0) return emptyList()
 
-        // 1. Build per-code-point atom arrays (primitive arrays -> zero boxing/GC churn).
-        val maxAtoms = len
-        val uStart = IntArray(maxAtoms)
-        val uEnd = IntArray(maxAtoms)
-        val cps = IntArray(maxAtoms)
-        val ws = FloatArray(maxAtoms)
-        val spaces = FloatArray(maxAtoms)
-        val sqL = FloatArray(maxAtoms)
-        val sqR = FloatArray(maxAtoms)
-        // Punctuation class: 0 = none, 1 = opening, 2 = closing; punctRoom = squeezable blank px.
-        val pKind = ByteArray(maxAtoms)
-        val pRoom = FloatArray(maxAtoms)
-
+        // 1. Measure one cell per code point.
+        val uStart = IntArray(len)
+        val uEnd = IntArray(len)
+        val cps = IntArray(len)
+        val ws = FloatArray(len)
+        val ems = FloatArray(len)
+        val punct = FloatArray(len)
         var n = 0
         var ui = 0
-        var hasAnyCjk = false
         while (ui < len) {
             val cp = paragraph.codePointAt(ui)
             val clen = Character.charCount(cp)
@@ -287,25 +271,20 @@ internal object EastAsianTypography {
             } else if (cp == 0x3000 && w <= 0f) {
                 w = em
             }
+            val p = piecePaints?.get(ui) ?: basePaint
             uStart[n] = ui
             uEnd[n] = end
             cps[n] = cp
             ws[n] = w
-            if (!hasAnyCjk && isCjk(cp)) hasAnyCjk = true
-
+            ems[n] = p.textSize
             if (squeezePunct && clen == 1) {
                 val open = isOpenPunct(cp)
-                val close = !open && isClosePunct(cp)
-                if ((open || close) && !(korean && isWesternMark(cp))) {
-                    val p = piecePaints?.get(ui) ?: basePaint
+                if (open || isClosePunct(cp)) {
                     val m = probePunct(p, cp.toChar(), open)
-                    if (m.roomRatio > 0f) {
-                        val naturalCell = m.cellRatio * p.textSize
-                        // Skip pairs Android 15+ already compressed during shaping.
-                        if (w >= naturalCell * 0.95f) {
-                            pKind[n] = if (open) 1 else 2
-                            pRoom[n] = m.roomRatio * p.textSize
-                        }
+                    // Skip pairs Android 15+ already compressed during shaping.
+                    if (m.roomRatio > 0f && w >= m.cellRatio * p.textSize * 0.95f) {
+                        val room = m.roomRatio * p.textSize
+                        punct[n] = if (open) room else -room
                     }
                 }
             }
@@ -313,181 +292,31 @@ internal object EastAsianTypography {
             ui = end
         }
 
-        // 2. Apply adjacent punctuation compression (CLREQ §6.3.2.2 / KLREQ §7.3.3).
-        if (korean) {
-            if (squeezePunct) {
-                applyKoPunctuation(n, cps, spaces, sqL, sqR, pKind, pRoom, em)
-            }
-            // Desktop clears classes after KLREQ pass so Chinese compression doesn't touch Korean.
-            for (i in 0 until n) {
-                pKind[i] = 0
-                pRoom[i] = 0f
-            }
-        } else if (squeezePunct) {
-            for (i in 1 until n) {
-                val ka = pKind[i - 1].toInt()
-                val kb = pKind[i].toInt()
-                if (ka == 0 || kb == 0) continue
-                if (ka == 2 && sqR[i - 1] == 0f) {
-                    sqR[i - 1] = pRoom[i - 1]
-                } else if (kb == 1 && sqL[i] == 0f) {
-                    sqL[i] = pRoom[i]
-                }
-            }
-        }
-
-        // 3. Apply quarter-em CJK–Latin/digit spacing (CLREQ §6.3.3); dropped at line start.
-        if (latinGap && !korean) {
-            for (i in 1 until n) {
-                val a = cps[i - 1]
-                val b = cps[i]
-                if ((isIdeograph(a) && isLatinAlnum(b)) || (isLatinAlnum(a) && isIdeograph(b))) {
-                    val p = piecePaints?.get(uStart[i]) ?: basePaint
-                    spaces[i] += p.textSize * 0.25f
-                }
-            }
-        }
-
-        // Don't double-indent if the source paragraph already starts with an ideographic space.
-        val effectiveIndent = if (n > 0 && cps[0] == 0x3000) 0f else firstLineIndent
-        val effectiveJustify = justify && (korean || hasAnyCjk)
-
-        // Map Android's 3 Korean line-break modes to DP parameters:
-        // - Words: strict word breaks (allowSyllables = false)
-        // - Auto: allow syllable fallback with KLREQ mid-word penalties (matches desktop)
-        // - Syllables: free syllable breaks (zero mid-word penalty)
-        val koAllowSyllables = koBreaks != KoreanLineBreaks.Words
-        val koMidWordPenalty = if (koBreaks == KoreanLineBreaks.Auto) MID_WORD else 0.0
-        val koMidWordAgainPenalty = if (koBreaks == KoreanLineBreaks.Auto) MID_WORD_AGAIN else 0.0
-
-        // 4. Plan optimal line breaks with backward DP.
-        val plan = planLines(
-            n = n,
-            cps = cps,
-            ws = ws,
-            spaces = spaces,
-            sqL = sqL,
-            sqR = sqR,
-            pKind = pKind,
-            pRoom = pRoom,
+        // 2. Break, squeeze, space and justify (shared with the desktop).
+        val c = compose(
+            n, cps, ws, ems, punct, keepCells(keep, n, uStart),
             width = availWidth.coerceAtLeast(em * 2f),
-            indent = effectiveIndent,
+            indent = firstLineIndent,
             em = em,
-            justify = effectiveJustify,
-            korean = korean,
-            koSyllables = koAllowSyllables,
-            midWordPenalty = koMidWordPenalty,
-            midWordAgainPenalty = koMidWordAgainPenalty,
+            korean = koBreaks(korean, koBreaks),
+            squeezePunct = squeezePunct,
+            latinGap = latinGap,
+            justify = justify,
+            japanese = japanese,
         )
 
-        // 5. Materialize each line with compression, optical margin alignment, and justification.
-        val out = ArrayList<ComposedLine>(plan.size)
-        for (lineNo in plan.indices) {
-            val lp = plan[lineNo]
-            val start = lp.start
-            val end = lp.end
+        // 3. Offsets and draw pieces per line.
+        val out = ArrayList<ComposedLine>(c.lineCount)
+        for (lineNo in 0 until c.lineCount) {
+            val start = c.lines[lineNo * 3]
+            val end = c.lines[lineNo * 3 + 1]
             val count = end - start
             if (count <= 0) continue
-
-            val lastLine = lp.next >= n
-            val forced = lp.end != lp.next
-            val lineIndent = if (lineNo == 0) effectiveIndent else 0f
-            val avail = (availWidth - lineIndent).coerceAtLeast(em)
-
-            val lSqL = FloatArray(count) { sqL[start + it] }
-            val lSqR = FloatArray(count) { sqR[start + it] }
-            val lSpace = FloatArray(count) { if (it == 0) 0f else spaces[start + it] }
-
-            // Optical line-start opening bracket alignment on wrapped continuation lines (CLREQ §6.3.2.4):
-            // pull opening brackets flush with the left margin by removing their blank left half.
-            var opticalLeadSaved = 0f
-            if (squeezePunct && !korean && lineNo > 0 && pKind[start].toInt() == 1 && lSqL[0] == 0f) {
-                val room = pRoom[start]
-                lSqL[0] = room
-                opticalLeadSaved = room
-            }
-
-            // Line compression when DP packed an extra character via gentle squeeze.
-            val needShrink = (lp.shrink - opticalLeadSaved).coerceAtLeast(0f)
-            if (needShrink > 0f) {
-                if (korean && !koAllowSyllables) {
-                    var room = 0f
-                    for (i in 0 until count) {
-                        if (isKoSpaceLocal(cps, ws, start, count, i)) room += ws[start + i]
-                    }
-                    if (room > 0f) {
-                        val ratio = (needShrink / room).coerceAtMost(0.2f)
-                        for (i in 0 until count) {
-                            if (isKoSpaceLocal(cps, ws, start, count, i)) {
-                                lSqR[i] = ws[start + i] * ratio
-                            }
-                        }
-                    }
-                } else {
-                    compressLine(start, count, pKind, pRoom, lSqL, lSqR, lSpace, needShrink)
-                }
-            }
-
-            // Trim trailing ASCII spaces from visible measurement (they hang outside the measure).
-            var visibleLen = count
-            while (visibleLen > 0 && cps[start + visibleLen - 1] == ' '.code) visibleLen--
-
-            val justifyOk = !(lastLine || forced)
-
-            // Optical right-margin alignment for justified Chinese lines (CLREQ §6.3.2.4):
-            // gently trim half of a trailing closing mark's blank right side so ink aligns cleanly
-            // with full-width ideographs on neighboring lines.
-            if (squeezePunct && !korean && effectiveJustify && justifyOk && visibleLen > 2) {
-                val lastLocal = visibleLen - 1
-                val lastIdx = start + lastLocal
-                if (pKind[lastIdx].toInt() == 2 && lSqR[lastLocal] == 0f) {
-                    val trim = pRoom[lastIdx] * 0.5f
-                    var curNatural = 0f
-                    for (i in 0 until visibleLen) {
-                        curNatural += lSpace[i] + ws[start + i] - lSqL[i] - lSqR[i]
-                    }
-                    var openGaps = 0
-                    for (i in 0 until visibleLen - 1) {
-                        if (gapOpens(cps[start + i], cps[start + i + 1], lSqR[i], lSqL[i + 1])) {
-                            openGaps++
-                        }
-                    }
-                    if (openGaps > 0 && (avail - (curNatural - trim)) <= openGaps * MAX_GAP * em) {
-                        lSqR[lastLocal] = trim
-                    }
-                }
-            }
-
-            var natural = 0f
-            for (i in 0 until visibleLen) {
-                natural += lSpace[i] + ws[start + i] - lSqL[i] - lSqR[i]
-            }
-
-            // Full East Asian / Korean justification.
-            val gaps = FloatArray(count)
-            val room = avail - natural
-            if (effectiveJustify && justifyOk && visibleLen > 1 && room > 0f) {
-                if (korean) {
-                    spreadKorean(cps, ws, start, visibleLen, koAllowSyllables, em, room, gaps)
-                } else {
-                    var openCount = 0
-                    for (i in 0 until visibleLen - 1) {
-                        if (gapOpens(cps[start + i], cps[start + i + 1], lSqR[i], lSqL[i + 1])) {
-                            openCount++
-                        }
-                    }
-                    if (openCount > 0) {
-                        val each = room / openCount
-                        if (each <= MAX_GAP * em) {
-                            for (i in 0 until visibleLen - 1) {
-                                if (gapOpens(cps[start + i], cps[start + i + 1], lSqR[i], lSqL[i + 1])) {
-                                    gaps[i] = each
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            val f = c.fits
+            val lSqL = FloatArray(count) { f[(start + it) * 5 + 1] }
+            val lSqR = FloatArray(count) { f[(start + it) * 5 + 2] }
+            val lSpace = FloatArray(count) { f[(start + it) * 5 + 3] }
+            val gaps = FloatArray(count) { f[(start + it) * 5 + 4] }
 
             // Build UTF-16 cumulative charOffsets and draw pieces `(squeezeStarts, squeezeShift)`.
             val lineUStart = uStart[start]
@@ -588,7 +417,9 @@ internal object EastAsianTypography {
      * [offsets] stores cumulative vertical cell positions from column top (size = `utf16Len + 1`).
      * [centerOffsets] (when non-null) stores `naturalCell * 0.5f - sqT` per local UTF-16 start index
      * so `drawVerticalLine` paints each glyph at `top + centerOffsets[i]` without shifting squeezed
-     * or justified glyphs out of their ink bounds.
+     * or justified glyphs out of their ink bounds. [sideways] (when non-null) marks local UTF-16
+     * units of Latin set sideways; [across] holds local `start, end` pairs set across in one
+     * upright cell by the shared rule (the book's own `text-combine-upright` runs come as style runs).
      */
     internal class ComposedVerticalColumn(
         val utf16Start: Int,
@@ -596,12 +427,14 @@ internal object EastAsianTypography {
         val height: Float,
         val offsets: FloatArray,
         val centerOffsets: FloatArray?,
+        val sideways: BooleanArray? = null,
+        val across: IntArray? = null,
     )
 
     /**
-     * Compose a vertical (`vertical-rl`) paragraph into kinsoku-respecting columns using the same
-     * Knuth–Plass DP composer, vertical-axis punctuation squeeze (CLREQ §6.3.2), vertical CJK–Latin
-     * quarter-em spacing, vertical justification, and `text-combine-upright` (tate-chu-yoko) runs.
+     * Compose a vertical (`vertical-rl`) paragraph into columns with the same composer:
+     * vertical-axis punctuation squeeze (CLREQ §6.3.2), CJK–Latin quarter-em spacing,
+     * justification, and `text-combine-upright` (tate-chu-yoko) runs as one upright cell.
      */
     fun composeVertical(
         paragraph: String,
@@ -614,202 +447,104 @@ internal object EastAsianTypography {
         latinGap: Boolean,
         justify: Boolean,
         combineRanges: List<IntRange>? = null,
+        koBreaks: KoreanLineBreaks = KoreanLineBreaks.Auto,
+        keep: List<IntRange>? = null,
+        japanese: Boolean = false,
     ): List<ComposedVerticalColumn> {
         val len = paragraph.length
         if (len == 0) return emptyList()
 
-        // 1. Build per-unit vertical atoms (a tate-chu-yoko combine run is 1 upright cell).
-        val maxAtoms = len
-        val uStart = IntArray(maxAtoms)
-        val uEnd = IntArray(maxAtoms)
-        val cps = IntArray(maxAtoms)
-        val ws = FloatArray(maxAtoms)
-        val spaces = FloatArray(maxAtoms)
-        val sqT = FloatArray(maxAtoms)
-        val sqB = FloatArray(maxAtoms)
-        val pKind = ByteArray(maxAtoms)
-        val pRoom = FloatArray(maxAtoms)
+        // Runs set across (two half-width digits, `!?`) or sideways (Latin), the desktop's rule.
+        val runs = NativeTypeset.verticalRuns(paragraph)
+        val autoAcross = ArrayList<IntRange>()
+        val sidewaysAt = BooleanArray(len)
+        var anySideways = false
+        for (r in 0 until runs.size / 3) {
+            val rs = runs[r * 3]
+            val re = runs[r * 3 + 1]
+            val across = runs[r * 3 + 2] == 0
+            if (combineRanges?.any { it.first < re && rs <= it.last } == true) continue
+            if (across) {
+                autoAcross.add(rs until re)
+            } else {
+                for (u in rs until re) sidewaysAt[u] = true
+                anySideways = true
+            }
+        }
+        val allAcross = if (autoAcross.isEmpty()) combineRanges else combineRanges.orEmpty() + autoAcross
 
+        // 1. Measure one cell per code point (an upright run is one cell).
+        val uStart = IntArray(len)
+        val uEnd = IntArray(len)
+        val cps = IntArray(len)
+        val ws = FloatArray(len)
+        val ems = FloatArray(len) { em }
+        val punct = FloatArray(len)
         var n = 0
         var ui = 0
-        var hasAnyCjk = false
         while (ui < len) {
-            val combine = combineRanges?.firstOrNull { it.first == ui }
+            val combine = allAcross?.firstOrNull { it.first == ui }
             if (combine != null && combine.last + 1 <= len) {
-                val end = combine.last + 1
                 uStart[n] = ui
-                uEnd[n] = end
-                cps[n] = 0x4E00 // Treat combined upright cell as an ideographic cell for breaks/gaps
+                uEnd[n] = combine.last + 1
+                cps[n] = 0x4E00 // breaks and gaps as an ideograph
                 ws[n] = em * 1.04f
-                hasAnyCjk = true
                 n++
-                ui = end
+                ui = combine.last + 1
                 continue
             }
             val cp = paragraph.codePointAt(ui)
             val clen = Character.charCount(cp)
             val end = (ui + clen).coerceAtMost(len)
+            val sideways = sidewaysAt[ui]
             val cellH = when {
                 cp == '\n'.code -> 0f
-                cp in 0x20..0x7E -> em * 0.62f
+                // Sideways Latin at the letters' own advances.
+                sideways -> basePaint.measureText(paragraph, ui, end)
+                cp == ' '.code -> em * 0.5f
                 else -> em * 1.04f
             }
             uStart[n] = ui
             uEnd[n] = end
-            cps[n] = cp
+            // A lone upright letter or digit breaks and spaces as an ideograph.
+            cps[n] = if (!sideways && cp in 0x21..0x7E && Character.isLetterOrDigit(cp)) 0x4E00 else cp
             ws[n] = cellH
-            if (!hasAnyCjk && isCjk(cp)) hasAnyCjk = true
-
-            if (squeezePunct && clen == 1 && !korean) {
+            if (squeezePunct && clen == 1 && !korean && !sideways) {
                 val open = isOpenPunct(cp)
-                val close = !open && isClosePunct(cp)
-                if (open || close) {
+                if (open || isClosePunct(cp)) {
                     val room = verticalPunctRoom(basePaint, cp.toChar(), open, cellH)
-                    if (room > 0f) {
-                        pKind[n] = if (open) 1 else 2
-                        pRoom[n] = room
-                    }
+                    if (room > 0f) punct[n] = if (open) room else -room
                 }
             }
             n++
             ui = end
         }
 
-        // 2. Adjacent vertical punctuation squeeze (CLREQ §6.3.2.2 along the vertical axis).
-        if (squeezePunct && !korean) {
-            for (i in 1 until n) {
-                val ka = pKind[i - 1].toInt()
-                val kb = pKind[i].toInt()
-                if (ka == 0 || kb == 0) continue
-                if (ka == 2 && sqB[i - 1] == 0f) {
-                    sqB[i - 1] = pRoom[i - 1]
-                } else if (kb == 1 && sqT[i] == 0f) {
-                    sqT[i] = pRoom[i]
-                }
-            }
-        }
-
-        // 3. Vertical CJK–Latin quarter-em spacing (CLREQ §6.3.3).
-        if (latinGap && !korean) {
-            for (i in 1 until n) {
-                val a = cps[i - 1]
-                val b = cps[i]
-                if ((isIdeograph(a) && isLatinAlnum(b)) || (isLatinAlnum(a) && isIdeograph(b))) {
-                    spaces[i] += em * 0.25f
-                }
-            }
-        }
-
-        val effectiveIndent = if (n > 0 && cps[0] == 0x3000) 0f else firstColIndent
-        val effectiveJustify = justify && (korean || hasAnyCjk)
-
-        // 4. Plan optimal columns with backward DP.
-        val plan = planLines(
-            n = n,
-            cps = cps,
-            ws = ws,
-            spaces = spaces,
-            sqL = sqT,
-            sqR = sqB,
-            pKind = pKind,
-            pRoom = pRoom,
+        // 2. Break, squeeze, space and justify along the column.
+        val c = compose(
+            n, cps, ws, ems, punct, keepCells(keep, n, uStart),
             width = availHeight.coerceAtLeast(em * 2f),
-            indent = effectiveIndent,
+            indent = firstColIndent,
             em = em,
-            justify = effectiveJustify,
-            korean = korean,
-            koSyllables = true,
-            midWordPenalty = MID_WORD,
-            midWordAgainPenalty = MID_WORD_AGAIN,
+            korean = koBreaks(korean, koBreaks),
+            squeezePunct = squeezePunct && !korean,
+            latinGap = latinGap,
+            justify = justify,
+            japanese = japanese,
         )
 
-        // 5. Materialize each vertical column with optical alignment, squeeze, and justification.
-        val out = ArrayList<ComposedVerticalColumn>(plan.size)
-        for (colNo in plan.indices) {
-            val lp = plan[colNo]
-            val start = lp.start
-            val end = lp.end
+        // 3. Offsets and glyph centres per column.
+        val out = ArrayList<ComposedVerticalColumn>(c.lineCount)
+        for (colNo in 0 until c.lineCount) {
+            val start = c.lines[colNo * 3]
+            val end = c.lines[colNo * 3 + 1]
             val count = end - start
             if (count <= 0) continue
-
-            val lastCol = lp.next >= n
-            val forced = lp.end != lp.next
-            val colIndent = if (colNo == 0) effectiveIndent else 0f
-            val avail = (availHeight - colIndent).coerceAtLeast(em)
-
-            val cSqT = FloatArray(count) { sqT[start + it] }
-            val cSqB = FloatArray(count) { sqB[start + it] }
-            val cSpace = FloatArray(count) { if (it == 0) 0f else spaces[start + it] }
-
-            // Optical column-top opening bracket alignment on continuation columns.
-            var opticalLeadSaved = 0f
-            if (squeezePunct && !korean && colNo > 0 && pKind[start].toInt() == 1 && cSqT[0] == 0f) {
-                val room = pRoom[start]
-                cSqT[0] = room
-                opticalLeadSaved = room
-            }
-
-            val needShrink = (lp.shrink - opticalLeadSaved).coerceAtLeast(0f)
-            if (needShrink > 0f) {
-                compressLine(start, count, pKind, pRoom, cSqT, cSqB, cSpace, needShrink)
-            }
-
-            var visibleLen = count
-            while (visibleLen > 0 && cps[start + visibleLen - 1] == ' '.code) visibleLen--
-
-            val justifyOk = !(lastCol || forced)
-
-            // Optical column-bottom closing-mark alignment on justified columns.
-            if (squeezePunct && !korean && effectiveJustify && justifyOk && visibleLen > 2) {
-                val lastLocal = visibleLen - 1
-                val lastIdx = start + lastLocal
-                if (pKind[lastIdx].toInt() == 2 && cSqB[lastLocal] == 0f) {
-                    val trim = pRoom[lastIdx] * 0.5f
-                    var curNatural = 0f
-                    for (i in 0 until visibleLen) {
-                        curNatural += cSpace[i] + ws[start + i] - cSqT[i] - cSqB[i]
-                    }
-                    var openGaps = 0
-                    for (i in 0 until visibleLen - 1) {
-                        if (gapOpens(cps[start + i], cps[start + i + 1], cSqB[i], cSqT[i + 1])) {
-                            openGaps++
-                        }
-                    }
-                    if (openGaps > 0 && (avail - (curNatural - trim)) <= openGaps * MAX_GAP * em) {
-                        cSqB[lastLocal] = trim
-                    }
-                }
-            }
-
-            var natural = 0f
-            for (i in 0 until visibleLen) {
-                natural += cSpace[i] + ws[start + i] - cSqT[i] - cSqB[i]
-            }
-
-            val gaps = FloatArray(count)
-            val room = avail - natural
-            if (effectiveJustify && justifyOk && visibleLen > 1 && room > 0f) {
-                if (korean) {
-                    spreadKorean(cps, ws, start, visibleLen, true, em, room, gaps)
-                } else {
-                    var openCount = 0
-                    for (i in 0 until visibleLen - 1) {
-                        if (gapOpens(cps[start + i], cps[start + i + 1], cSqB[i], cSqT[i + 1])) {
-                            openCount++
-                        }
-                    }
-                    if (openCount > 0) {
-                        val each = room / openCount
-                        if (each <= MAX_GAP * em) {
-                            for (i in 0 until visibleLen - 1) {
-                                if (gapOpens(cps[start + i], cps[start + i + 1], cSqB[i], cSqT[i + 1])) {
-                                    gaps[i] = each
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            val f = c.fits
+            val cSqT = FloatArray(count) { f[(start + it) * 5 + 1] }
+            val cSqB = FloatArray(count) { f[(start + it) * 5 + 2] }
+            val cSpace = FloatArray(count) { f[(start + it) * 5 + 3] }
+            val gaps = FloatArray(count) { f[(start + it) * 5 + 4] }
 
             val colUStart = uStart[start]
             val colUEnd = uEnd[end - 1]
@@ -838,6 +573,14 @@ internal object EastAsianTypography {
                 for (u in localU + 1..localUEnd) offsets[u] = acc
             }
 
+            val colSideways = if (anySideways) {
+                BooleanArray(colULen) { sidewaysAt[colUStart + it] }.takeIf { a -> a.any { it } }
+            } else null
+            val colAcross = autoAcross
+                .filter { it.first >= colUStart && it.last < colUEnd }
+                .flatMap { listOf(it.first - colUStart, it.last + 1 - colUStart) }
+                .takeIf { it.isNotEmpty() }
+                ?.toIntArray()
             out.add(
                 ComposedVerticalColumn(
                     utf16Start = colUStart,
@@ -845,19 +588,14 @@ internal object EastAsianTypography {
                     height = offsets[colULen],
                     offsets = offsets,
                     centerOffsets = centers,
+                    sideways = colSideways,
+                    across = colAcross,
                 ),
             )
         }
         return out
     }
 
-    /**
-     * Vertical-axis squeezable blank room for a punctuation mark in `vertical-rl` mode.
-     * - Rotated brackets (`「『（《【〔〈［｛〖〘` and their closers) rotate 90° CW, so their
-     *   horizontal left/right blank maps directly to vertical top/bottom blank!
-     * - Corner punctuation (`，。、：；`) is drawn in the upper-right of the vertical cell
-     *   (`y - 0.24em`), leaving its bottom ~42% of the cell blank.
-     */
     /**
      * Vertical-axis squeezable blank room for a punctuation mark in `vertical-rl` mode.
      * - Upright full-height marks (`！`, `？`, `．`) occupy the full vertical cell and must NOT
@@ -867,354 +605,93 @@ internal object EastAsianTypography {
      * - Vertical brackets (`「」『』（）《》【】〔〕〈〉［］｛｝〖〗〘〙` and curly quotes mapped to
      *   `﹁﹂﹃﹄`) have ink in the bottom half (opening) or top half (closing).
      */
-    private fun verticalPunctRoom(paint: Paint, ch: Char, open: Boolean, cellH: Float): Float {
-        if (ch == '！' || ch == '？' || ch == '．') return 0f
-        if (ch == '，' || ch == '。' || ch == '、' || ch == '：' || ch == '；') {
-            return cellH * 0.42f
-        }
-        if ((ch == '“' || ch == '”' || ch == '‘' || ch == '’') && paint.hasGlyph("﹁")) {
-            return cellH * 0.42f
-        }
-        val m = probePunct(paint, ch, open)
-        if (m.roomRatio > 0f) {
-            return (m.roomRatio * paint.textSize).coerceAtMost(cellH * 0.48f)
-        }
-        return 0f
-    }
+    private val verticalFormCache = java.util.WeakHashMap<Typeface, HashMap<String, Boolean>>()
 
-    /** KLREQ §7.3.3 Korean punctuation spacing and squeezing (port of desktop `apply_ko_punctuation`). */
-    private fun applyKoPunctuation(
-        n: Int,
-        cps: IntArray,
-        spaces: FloatArray,
-        sqL: FloatArray,
-        sqR: FloatArray,
-        pKind: ByteArray,
-        pRoom: FloatArray,
-        em: Float,
-    ) {
-        for (i in 1 until n) {
-            val a = cps[i - 1]
-            val b = cps[i]
-            if (Character.isWhitespace(a) || Character.isWhitespace(b)) continue
-            val closing = isKoClose(a)
-            val opening = isKoOpen(b)
-            if (!closing && !opening) continue
-            val after = if (pKind[i - 1].toInt() == 2) pRoom[i - 1] else 0f
-            val before = if (pKind[i].toInt() == 1) pRoom[i] else 0f
-            when {
-                (closing && opening) || (closing && isKoMiddle(b)) || (isKoMiddle(a) && opening) -> {
-                    sqR[i - 1] = after
-                    sqL[i] = before
-                    spaces[i] = em * if (closing && opening) 0.5f else 0.25f
-                }
-                opening && isKoOpen(a) -> {
-                    sqL[i] = before
-                }
-                closing && isKoClose(b) -> {
-                    sqR[i - 1] = after
-                }
-                opening && i + 1 < n && isKoOpen(cps[i + 1]) -> {
-                    spaces[i] = (em * 0.5f - before).coerceAtLeast(0f)
-                }
-                closing && i >= 2 && isKoClose(cps[i - 2]) -> {
-                    spaces[i] = (em * 0.5f - after).coerceAtLeast(0f)
-                }
-            }
-        }
-    }
-
-    private fun isKoSpaceLocal(cps: IntArray, ws: FloatArray, start: Int, count: Int, i: Int): Boolean {
-        if (i <= 0 || i + 1 >= count) return false
-        val idx = start + i
-        if (cps[idx] != ' '.code || ws[idx] <= 0f) return false
-        val prev = cps[idx - 1]
-        val next = cps[idx + 1]
-        return (isAlnum(prev) || isKoLetter(prev)) && (isAlnum(next) || isKoLetter(next))
-    }
-
-    /** Compress punctuation whitespace first (right to left), then CJK–Latin gaps down to 50%. */
-    private fun compressLine(
-        start: Int,
-        count: Int,
-        pKind: ByteArray,
-        pRoom: FloatArray,
-        lSqL: FloatArray,
-        lSqR: FloatArray,
-        lSpace: FloatArray,
-        needIn: Float,
-    ) {
-        var need = needIn
-        for (i in count - 1 downTo 0) {
-            val idx = start + i
-            val kind = pKind[idx].toInt()
-            val room = when {
-                kind == 1 && lSqL[i] == 0f -> pRoom[idx]
-                kind == 2 && lSqR[i] == 0f -> pRoom[idx]
-                else -> 0f
-            }
-            if (room > 0f) {
-                val take = min(need, room)
-                if (kind == 1) lSqL[i] += take else lSqR[i] += take
-                need -= take
-                if (need <= 0f) return
-            }
-        }
-        var totalSpace = 0f
-        for (i in 1 until count) totalSpace += lSpace[i]
-        if (totalSpace > 0f) {
-            val scale = (1f - need / totalSpace).coerceAtLeast(0.5f)
-            for (i in 1 until count) lSpace[i] *= scale
-        }
-    }
-
-    /** KLREQ §7.2 Korean justification (port of desktop `spread_korean`). */
-    private fun spreadKorean(
-        cps: IntArray,
-        ws: FloatArray,
-        start: Int,
-        visibleLen: Int,
-        syllables: Boolean,
-        em: Float,
-        room: Float,
-        gaps: FloatArray,
-    ) {
-        var left = room
-        val cap = if (syllables) 0.5f else 1.0f
-        var spaceRoom = 0f
-        for (i in 0 until visibleLen) {
-            if (isKoSpaceLocal(cps, ws, start, visibleLen, i)) {
-                spaceRoom += ws[start + i] * cap
-            }
-        }
-        if (spaceRoom > 0f) {
-            val k = (left / spaceRoom).coerceAtMost(1f)
-            for (i in 0 until visibleLen) {
-                if (isKoSpaceLocal(cps, ws, start, visibleLen, i)) {
-                    gaps[i] = ws[start + i] * cap * k
-                }
-            }
-            left -= spaceRoom * k
-        }
-        if (left > 0.01f) {
-            var count = 0
-            for (i in 0 until visibleLen - 1) {
-                if (isKoLetterGap(cps[start + i], cps[start + i + 1])) count++
-            }
-            if (count > 0) {
-                val maxEach = if (syllables) MAX_GAP * em else 0.03f * em
-                val each = (left / count).coerceAtMost(maxEach)
-                for (i in 0 until visibleLen - 1) {
-                    if (isKoLetterGap(cps[start + i], cps[start + i + 1])) {
-                        gaps[i] += each
-                    }
-                }
-            }
-        }
-    }
-
-    private class LinePlan(
-        val start: Int,
-        val end: Int,
-        val next: Int,
-        val shrink: Float,
-    )
+    private val centredCache = HashMap<ProbeKey, Boolean>()
 
     /**
-     * Optimal backward DP line composer (CLREQ / KLREQ), direct port of desktop
-     * `src/desktop/typography.rs::plan_lines`.
+     * Whether the font (by the paint's locale) centres [ch] in its em box, as Taiwan and Hong
+     * Kong fonts set 、。，：；. A centred mark stands the same in vertical text, and is not
+     * swapped for the presentation form, which Android's CJK fonts do not localise (the corner
+     * form in every region).
      */
-    private fun planLines(
-        n: Int,
-        cps: IntArray,
-        ws: FloatArray,
-        spaces: FloatArray,
-        sqL: FloatArray,
-        sqR: FloatArray,
-        pKind: ByteArray,
-        pRoom: FloatArray,
-        width: Float,
-        indent: Float,
-        em: Float,
-        justify: Boolean,
-        korean: Boolean,
-        koSyllables: Boolean,
-        midWordPenalty: Double,
-        midWordAgainPenalty: Double,
-    ): List<LinePlan> {
-        val sumNatural = DoubleArray(n + 1)
-        val sumMin = DoubleArray(n + 1)
-        val sumGaps = IntArray(n + 1)
-        val sumStretch = DoubleArray(n + 1)
-        val sumLetters = IntArray(n + 1)
-        val sumVisible = IntArray(n + 1)
-
-        var mNatural = 0.0
-        var mMin = 0.0
-        var mGaps = 0
-        var mStretch = 0.0
-        var mLetters = 0
-        var mVisible = 0
-
-        for (i in 0 until n) {
-            val adv = (spaces[i] + ws[i] - sqL[i] - sqR[i]).toDouble()
-            if (cps[i] != ' '.code) mVisible = i + 1
-            mNatural += adv
-            if (!korean) {
-                val room = when {
-                    pKind[i].toInt() == 1 && sqL[i] == 0f -> pRoom[i]
-                    pKind[i].toInt() == 2 && sqR[i] == 0f -> pRoom[i]
-                    else -> 0f
-                }
-                mMin += adv - (room + spaces[i] * 0.5f).toDouble()
-                if (i > 0 && gapOpens(cps[i - 1], cps[i], sqR[i - 1], sqL[i])) mGaps++
-                if (isAlnum(cps[i])) mLetters++
-            } else {
-                val space = isKoSpace(cps, ws, i)
-                mMin += adv - if (justify && !koSyllables && space) ws[i].toDouble() * 0.2 else 0.0
-                if (space) {
-                    mStretch += ws[i].toDouble() * if (koSyllables) 0.5 else 1.0
-                }
-                if (i > 0 && isKoLetterGap(cps[i - 1], cps[i])) mGaps++
-                if (isHangulSyllable(cps[i])) mLetters++
-            }
-            sumNatural[i + 1] = mNatural
-            sumMin[i + 1] = mMin
-            sumGaps[i + 1] = mGaps
-            sumStretch[i + 1] = mStretch
-            sumLetters[i + 1] = mLetters
-            sumVisible[i + 1] = mVisible
+    private fun inkCentred(paint: Paint, ch: Char): Boolean {
+        val key = ProbeKey(paint.typeface, paint.isFakeBoldText, paint.textLocale, ch)
+        synchronized(centredCache) { centredCache[key]?.let { return it } }
+        val probe = Paint(paint).apply {
+            textSize = 200f
+            letterSpacing = 0f
         }
-
-        fun measure(i: Int): Float = width - if (i == 0) indent else 0f
-        fun visible(i: Int, j: Int): Int = maxOf(sumVisible[j], i)
-        fun natural(i: Int, j: Int): Float =
-            (sumNatural[visible(i, j)] - sumNatural[i]).toFloat() - spaces[i]
-        fun canBreakAt(a: Int, b: Int): Boolean =
-            if (korean) koBreakOk(a, b, koSyllables) else breakOk(a, b)
-
-        val lines = ArrayList<LinePlan>()
-        var start = 0
-        while (start < n) {
-            var end = start
-            while (end < n && cps[end] != '\n'.code) end++
-            val next = end + if (end < n) 1 else 0
-            if (start == end || natural(start, end) <= measure(start) + 0.01f) {
-                lines.add(LinePlan(start, end, next, 0f))
-                start = next
-                continue
-            }
-
-            val breaks = IntArray(end - start + 2)
-            var bLen = 0
-            breaks[bLen++] = start
-            for (i in start + 1 until end) {
-                if (canBreakAt(cps[i - 1], cps[i])) breaks[bLen++] = i
-            }
-            breaks[bLen++] = end
-
-            val cost = DoubleArray(bLen)
-            val choices = IntArray(bLen) { -1 }
-
-            for (k in bLen - 2 downTo 0) {
-                val i = breaks[k]
-                val avail = measure(i)
-                val leadingGap = spaces[i] * if (korean) 1.0f else 0.5f
-
-                // Binary search: count of candidates in breaks[k+1..bLen-1] that fit with max compression.
-                var lo = k + 1
-                var hi = bLen
-                while (lo < hi) {
-                    val mid = (lo + hi) ushr 1
-                    val j = breaks[mid]
-                    val minW = (sumMin[visible(i, j)] - sumMin[i]).toFloat() - leadingGap
-                    if (minW <= avail + 0.01f) lo = mid + 1 else hi = mid
-                }
-                val lastFit = lo - 1
-
-                var best = Double.POSITIVE_INFINITY
-                val firstTry = maxOf(k + 1, lastFit - 7)
-                for (b in lastFit downTo firstTry) {
-                    val j = breaks[b]
-                    val room = avail - natural(i, j)
-                    val vis = visible(i, j)
-                    val gaps = (sumGaps[vis] - sumGaps[i + 1]).coerceAtLeast(0)
-                    val stretch = if (!korean) {
-                        gaps * em * MAX_GAP
-                    } else {
-                        (sumStretch[vis] - sumStretch[i]).toFloat() +
-                            gaps * em * if (koSyllables) MAX_GAP else 0.03f
-                    }
-                    val badness: Double = when {
-                        j == end && i != start && (sumLetters[j] - sumLetters[i]) == 1 && (justify || korean) -> {
-                            // Avoid a lonely 1-character orphan on the final line of a paragraph.
-                            100.0
-                        }
-                        room < -0.01f -> {
-                            // Prefer gentle punctuation compression over stretching the whole line.
-                            0.35 * (room / em).toDouble().pow(2)
-                        }
-                        j == end || !justify -> 0.0
-                        room <= stretch + 0.01f -> {
-                            val floor = if (korean) 0.01f else em * MAX_GAP
-                            (room / maxOf(stretch, floor)).toDouble().pow(2)
-                        }
-                        else -> 2.0 + (room / em).toDouble().pow(2)
-                    }
-                    val words: Double = if (korean && midWordPenalty > 0.0) {
-                        val inI = i > start && i < end && isMidWord(cps[i - 1], cps[i])
-                        val inJ = j > start && j < end && isMidWord(cps[j - 1], cps[j])
-                        when {
-                            inI && inJ -> midWordPenalty + midWordAgainPenalty
-                            inJ -> midWordPenalty
-                            else -> 0.0
-                        }
-                    } else {
-                        0.0
-                    }
-                    val score = cost[b] + 1.0 + badness + words
-                    if (score < best) {
-                        best = score
-                        choices[k] = b
-                    }
-                    if (!justify && !korean) break
-                }
-                cost[k] = if (best.isFinite()) best else cost[k + 1] + 1000.0
-            }
-
-            var i = start
-            while (i < end) {
-                // partitionPoint for breaks[k] >= i
-                var lo = 0
-                var hi = bLen
-                while (lo < hi) {
-                    val mid = (lo + hi) ushr 1
-                    if (breaks[mid] < i) lo = mid + 1 else hi = mid
-                }
-                val k = lo
-                val j = if (k < bLen && breaks[k] == i && choices[k] >= 0) {
-                    breaks[choices[k]]
-                } else {
-                    // Emergency break for an unbreakable token wider than the measure.
-                    var jj = i + 1
-                    while (jj < end && (isPaired(cps[jj - 1], cps[jj]) || natural(i, jj + 1) <= measure(i) + 0.01f)) {
-                        jj++
-                    }
-                    var llo = 0
-                    var lhi = bLen
-                    while (llo < lhi) {
-                        val mid = (llo + lhi) ushr 1
-                        if (breaks[mid] <= jj) llo = mid + 1 else lhi = mid
-                    }
-                    if (llo > 0 && breaks[llo - 1] > i) breaks[llo - 1] else jj
-                }
-                val shrink = (natural(i, j) - measure(i)).coerceAtLeast(0f)
-                val lineNext = if (j == end) next else j
-                lines.add(LinePlan(i, j, lineNext, shrink))
-                i = j
-            }
-            start = next
+        val s = ch.toString()
+        val b = Rect()
+        probe.getTextBounds(s, 0, 1, b)
+        val fm = probe.fontMetrics
+        val cx = (b.left + b.right) * 0.5f / probe.measureText(s)
+        val cy = ((b.top + b.bottom) * 0.5f - fm.ascent) / (fm.descent - fm.ascent)
+        val centred = !b.isEmpty && cx in 0.3f..0.7f && cy in 0.3f..0.7f
+        synchronized(centredCache) {
+            if (centredCache.size > 1024) centredCache.clear()
+            centredCache[key] = centred
         }
-        return lines
+        return centred
     }
+
+    /**
+     * The vertical presentation form drawn for [cp] in vertical text, when the font has it:
+     * brackets and quotes turned, the dash and ellipsis upright, and 、。，：； in the corner
+     * unless the font centres them ([inkCentred]): as the desktop's `vert` feature, the mark
+     * follows the font's region.
+     */
+    internal fun verticalForm(cp: Int, paint: Paint): String? {
+        if (NativeTypeset.isCornerVerticalPunct(cp) && inkCentred(paint, cp.toChar())) {
+            return null
+        }
+        val mapped = NativeTypeset.verticalPunctForm(cp, includeStops = true)
+        if (mapped == 0) return null
+        val form = String(Character.toChars(mapped))
+        val tf = paint.typeface ?: return form.takeIf { paint.hasGlyph(it) }
+        val has = synchronized(verticalFormCache) {
+            verticalFormCache.getOrPut(tf) { HashMap(32) }.getOrPut(form) { paint.hasGlyph(form) }
+        }
+        return if (has) form else null
+    }
+
+    private val verticalRoomCache = HashMap<ProbeKey, Float>()
+
+    /**
+     * The blank a mark leaves in its vertical cell ([cellH] high), as the reader draws it
+     * ([verticalForm], the em box centred in the cell): above the ink for an opening bracket,
+     * below it for a closing mark; 0 unless the ink keeps to one half.
+     */
+    private fun verticalPunctRoom(paint: Paint, ch: Char, open: Boolean, cellH: Float): Float {
+        val key = ProbeKey(paint.typeface, paint.isFakeBoldText, paint.textLocale, ch)
+        val share = synchronized(verticalRoomCache) { verticalRoomCache[key] } ?: run {
+            val probe = Paint(paint).apply {
+                textSize = 200f
+                letterSpacing = 0f
+            }
+            val s = verticalForm(ch.code, probe) ?: ch.toString()
+            val cell = 200f * cellH / paint.textSize.coerceAtLeast(1f)
+            val fm = probe.fontMetrics
+            val baseline = cell * 0.5f - (fm.ascent + fm.descent) * 0.5f
+            val bounds = Rect()
+            probe.getTextBounds(s, 0, s.length, bounds)
+            val top = (baseline + bounds.top) / cell
+            val bottom = (baseline + bounds.bottom) / cell
+            val blank = when {
+                bounds.isEmpty -> 0f
+                open && top >= 0.42f -> min(top, 0.5f)
+                !open && bottom <= 0.58f -> min(1f - bottom, 0.5f)
+                else -> 0f
+            }
+            val v = if (blank * cell > 200f * 0.2f) blank else 0f
+            synchronized(verticalRoomCache) {
+                if (verticalRoomCache.size > 1024) verticalRoomCache.clear()
+                verticalRoomCache[key] = v
+            }
+            v
+        }
+        return share * cellH
+    }
+
 }

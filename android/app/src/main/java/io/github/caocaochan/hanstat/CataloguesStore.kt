@@ -3,6 +3,9 @@ package io.github.caocaochan.hanstat
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.LruCache
 import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.DuChineseChapterInput
@@ -10,7 +13,15 @@ import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
 import io.github.caocaochan.hanstat.readerbridge.SlowChineseEpisodeEntry
 import io.github.caocaochan.hanstat.readerbridge.buildDuchineseEpub
 import io.github.caocaochan.hanstat.readerbridge.buildSlowChineseEpub
+import io.github.caocaochan.hanstat.readerbridge.duchineseEpubChapterLabel
+import io.github.caocaochan.hanstat.readerbridge.duchineseEpubModified
+import io.github.caocaochan.hanstat.readerbridge.duchineseExtractCsrfToken
+import io.github.caocaochan.hanstat.readerbridge.duchineseParseArticleLesson
+import io.github.caocaochan.hanstat.readerbridge.duchineseParsePastedCookies
+import io.github.caocaochan.hanstat.readerbridge.duchineseParsePublishedCatalogue
+import io.github.caocaochan.hanstat.readerbridge.duchineseResolveUrl
 import io.github.caocaochan.hanstat.readerbridge.duruCatalogueEntries
+import io.github.caocaochan.hanstat.readerbridge.duruVerifyFile
 import io.github.caocaochan.hanstat.readerbridge.parseSlowChineseArchive
 import io.github.caocaochan.hanstat.readerbridge.parseSlowChineseTranscript
 import io.github.caocaochan.hanstat.readerbridge.slowChineseSyncedPaths
@@ -20,9 +31,12 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.nio.ByteBuffer
+import java.security.KeyStore
 import java.security.MessageDigest
-import java.time.LocalDate
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -64,6 +78,7 @@ internal data class DuChineseCourse(
     val releaseAt: String?,
     val articleLessonId: String? = null,
     val articleFree: Boolean = false,
+    val largeImageUrl: String? = null,
 ) {
     val level: DuChineseLevel
         get() = levels.map(DuChineseLevel::parse).minByOrNull { it.rank } ?: DuChineseLevel.Unknown
@@ -83,6 +98,14 @@ internal data class DuChineseCourse(
             return if (clean.startsWith("http")) clean else "https://duchinese.net$clean"
         }
 
+    /** Canonical `<dc:source>` URL matching desktop's `duchinese::epub_source_url`. */
+    val epubSourceUrl: String
+        get() = if (lessonsUrl.startsWith("http")) lessonsUrl else "https://duchinese.net$lessonsUrl"
+
+    /** Canonical EPUB cover URL matching desktop (`large_image_url` preferred over `medium_image_url`). */
+    val epubCoverUrl: String?
+        get() = largeImageUrl?.takeIf { it.isNotBlank() } ?: imageUrl?.takeIf { it.isNotBlank() }
+
     fun catalogueKey(traditional: Boolean): String =
         "duchinese:$id:${if (traditional) "trad" else "simp"}"
 }
@@ -94,6 +117,7 @@ internal data class DuChineseLesson(
     val free: Boolean,
     val crdUrl: String?,
     val audioUrl: String?,
+    val releaseAt: String? = null,
 ) {
     val readable: Boolean get() = !crdUrl.isNullOrBlank()
     val hasAudio: Boolean get() = !audioUrl.isNullOrBlank()
@@ -302,20 +326,8 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     private fun duruPreviewFile(entry: DuruEditionEntry): File =
         File(duruPreviewDir, "duru_${entry.id}_${entry.sha256.take(12)}.epub")
 
-    private fun verifyDuruFile(file: File, entry: DuruEditionEntry): Boolean {
-        if (!file.isFile || file.length() != entry.bytes.toLong()) return false
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(32 * 1024)
-        file.inputStream().use { input ->
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        val sha = digest.digest().joinToString("") { "%02x".format(it) }
-        return sha.equals(entry.sha256, ignoreCase = true)
-    }
+    private fun verifyDuruFile(file: File, entry: DuruEditionEntry): Boolean =
+        file.isFile && duruVerifyFile(file.absolutePath, entry.bytes, entry.sha256)
 
     suspend fun downloadDuruForEstimate(
         entry: DuruEditionEntry,
@@ -464,8 +476,63 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         )
     }
 
+    private fun duCookieKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(DU_COOKIE_KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                DU_COOKIE_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    private fun sealCookiePayload(plain: String): String = runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, duCookieKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val blob = ByteArray(1 + iv.size + ct.size)
+        blob[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, blob, 1, iv.size)
+        System.arraycopy(ct, 0, blob, 1 + iv.size, ct.size)
+        "enc:" + Base64.encodeToString(blob, Base64.NO_WRAP)
+    }.getOrElse { "plain:$plain" }
+
+    private fun unsealCookiePayload(stored: String): String? = when {
+        stored.startsWith("enc:") -> runCatching {
+            val blob = Base64.decode(stored.removePrefix("enc:"), Base64.NO_WRAP)
+            val ivLen = blob[0].toInt() and 0xFF
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, duCookieKey(), GCMParameterSpec(128, blob, 1, ivLen))
+            String(cipher.doFinal(blob, 1 + ivLen, blob.size - 1 - ivLen), Charsets.UTF_8)
+        }.getOrNull()
+        stored.startsWith("plain:") -> stored.removePrefix("plain:")
+        else -> stored
+    }
+
     private fun loadCookies(): MutableMap<String, String> {
-        val raw = accountPrefs.getString("cookies_json", null) ?: return linkedMapOf()
+        val sealed = accountPrefs.getString("cookies_enc", null)
+        val raw = if (sealed != null) {
+            unsealCookiePayload(sealed)
+        } else {
+            // Migrate legacy plaintext cookies_json into Keystore-sealed storage.
+            val legacy = accountPrefs.getString("cookies_json", null)
+            if (legacy != null) {
+                accountPrefs.edit {
+                    putString("cookies_enc", sealCookiePayload(legacy))
+                    remove("cookies_json")
+                }
+            }
+            legacy
+        } ?: return linkedMapOf()
         return runCatching {
             val obj = JSONObject(raw)
             linkedMapOf<String, String>().apply {
@@ -483,7 +550,8 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         val obj = JSONObject()
         cookies.forEach { (k, v) -> obj.put(k, v) }
         accountPrefs.edit {
-            putString("cookies_json", obj.toString())
+            putString("cookies_enc", sealCookiePayload(obj.toString()))
+            remove("cookies_json")
             if (email != null) putString("email", email)
             if (verified != null) putBoolean("verified", verified)
         }
@@ -491,6 +559,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
 
     fun signOutDuChinese() {
         accountPrefs.edit {
+            remove("cookies_enc")
             remove("cookies_json")
             remove("email")
             putBoolean("verified", false)
@@ -557,23 +626,11 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     }
 
     suspend fun signInDuChineseWithCookie(rawInput: String): DuChineseAccountState {
-        val trimmed = rawInput.trim().removePrefix("Cookie:").removePrefix("cookie:").trim()
-        if (trimmed.isEmpty()) {
+        if (rawInput.isBlank()) {
             throw IOException("Paste your DuChinese session cookie or Cookie header.")
         }
         val cookies = linkedMapOf<String, String>()
-        if (trimmed.contains('=')) {
-            trimmed.split(';').forEach { part ->
-                val idx = part.indexOf('=')
-                if (idx > 0) {
-                    val k = part.substring(0, idx).trim()
-                    val v = part.substring(idx + 1).trim()
-                    if (k.isNotEmpty() && v.isNotEmpty()) cookies[k] = v
-                }
-            }
-        } else {
-            cookies["_reader-server_session"] = trimmed
-        }
+        duchineseParsePastedCookies(rawInput).forEach { cookies[it.name] = it.value }
         if (cookies.isEmpty()) {
             throw IOException("No valid cookie pairs found in that input.")
         }
@@ -635,7 +692,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         }
         if (cookies.isNotEmpty()) saveCookies(cookies)
 
-        val coverBytes = course.imageUrl
+        val coverBytes = course.epubCoverUrl
             ?.takeIf { it.startsWith(DU_STATIC) }
             ?.let { url -> runCatching { fetchBytes(url, maxBytes = 4 * 1024 * 1024) }.getOrNull() }
 
@@ -654,7 +711,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
             chapterInputs.add(
                 DuChineseChapterInput(
                     lessonId = lesson.id,
-                    label = lesson.title.ifBlank { "Chapter ${idx + 1}" },
+                    label = duchineseEpubChapterLabel(idx.toUInt(), lesson.title),
                     crdJson = crdBytes,
                 ),
             )
@@ -674,15 +731,15 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         }
         onProgress("Building EPUB for ${course.title}…")
         val epubFile = File(stagingDir, "du_${course.id}_${System.nanoTime()}.epub")
-        val today = LocalDate.now().toString()
+        val modified = duchineseEpubModified(lessons.map { it.releaseAt })
         val builtCount = buildDuchineseEpub(
             courseId = course.id,
             title = course.title,
             description = course.description,
-            sourceUrl = course.pageUrl,
+            sourceUrl = course.epubSourceUrl,
             traditional = traditional,
             translations = includeTranslations,
-            modified = today,
+            modified = modified,
             coverBytes = coverBytes,
             chapters = chapterInputs,
             destPath = epubFile.absolutePath,
@@ -762,14 +819,56 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         }.sortedBy { it.coursePosition }
     }
 
+    @Volatile private var duNextRequestAtMs: Long = 0L
+    @Volatile private var duHoldUntilMs: Long = 0L
+    private val duPaceLock = Any()
+
+    private suspend fun paceDuRequest() {
+        val waitMs = synchronized(duPaceLock) {
+            val now = System.currentTimeMillis()
+            if (duHoldUntilMs > now) {
+                val secs = ((duHoldUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+                throw IOException("DuChinese asked to slow down — please wait ${secs}s before retrying.")
+            }
+            val delayFor = (duNextRequestAtMs - now).coerceAtLeast(0L)
+            duNextRequestAtMs = maxOf(now, duNextRequestAtMs) + 350L
+            delayFor
+        }
+        if (waitMs > 0L) {
+            kotlinx.coroutines.delay(waitMs)
+        }
+    }
+
+    private fun parseRetryAfterSeconds(header: String?): Long? {
+        val clean = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        clean.toLongOrNull()?.let { return it.coerceIn(5L, 600L) }
+        return runCatching {
+            val dt = java.time.ZonedDateTime.parse(clean, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+            val diff = java.time.Duration.between(java.time.Instant.now(), dt.toInstant()).seconds
+            diff.coerceIn(5L, 600L)
+        }.getOrNull()
+    }
+
+    private fun recordDuHold(code: Int, retryAfterHeader: String?): Long {
+        val secs = parseRetryAfterSeconds(retryAfterHeader) ?: when (code) {
+            429 -> 60L
+            503 -> 30L
+            else -> 45L
+        }
+        duHoldUntilMs = System.currentTimeMillis() + secs * 1000L
+        return secs
+    }
+
     private suspend fun duGet(
         pathOrUrl: String,
         accept: String,
         cookies: MutableMap<String, String>,
     ): Pair<Int, ByteArray> {
         var current = resolveDuUrl(pathOrUrl)
-        repeat(5) {
+        var retriedBackoff = false
+        repeat(6) {
             currentCoroutineContext().ensureActive()
+            paceDuRequest()
             val onSite = current.startsWith("$DU_BASE/")
             val conn = openConnection(current, accept = accept, includeDuCookies = false).apply {
                 instanceFollowRedirects = false
@@ -781,6 +880,16 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
             try {
                 val code = conn.responseCode
                 if (onSite) absorbSetCookies(conn, cookies)
+                if (code == 429 || code == 503 || code == 403) {
+                    val secs = recordDuHold(code, conn.getHeaderField("Retry-After"))
+                    if (!retriedBackoff && secs <= 15L && code != 403) {
+                        retriedBackoff = true
+                        duHoldUntilMs = 0L
+                        kotlinx.coroutines.delay(secs * 1000L)
+                        return@repeat
+                    }
+                    throw IOException("DuChinese rate-limited requests (HTTP $code). Please wait ${secs}s before trying again.")
+                }
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location")
                     if (!loc.isNullOrBlank()) {
@@ -880,6 +989,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     }
 
     companion object {
+        private const val DU_COOKIE_KEY_ALIAS = "yedu-duchinese-cookies"
         const val USER_AGENT = "hanstat-android/1.0"
         const val DU_BASE = "https://duchinese.net"
         const val DU_STATIC = "https://static.duchinese.net/"
@@ -888,10 +998,10 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         const val SLOW_ARCHIVE_URL =
             "https://kitchenknif.github.io/SlowChinese/menu/archive.html"
 
-        private fun resolveDuUrl(url: String): String = when {
-            url.startsWith("/") && !url.startsWith("//") -> "$DU_BASE$url"
-            url.startsWith("$DU_BASE/") || url.startsWith(DU_STATIC) -> url
-            else -> throw IOException("DuChinese pointed outside its site ($url).")
+        private fun resolveDuUrl(url: String): String = try {
+            duchineseResolveUrl(url)
+        } catch (e: Exception) {
+            throw IOException(e.message ?: "DuChinese pointed outside its site ($url).", e)
         }
 
         private fun cookieHeader(cookies: Map<String, String>): String =
@@ -917,96 +1027,32 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
             }
         }
 
-        internal fun extractFormToken(html: String): String? {
-            val startIdx = html.indexOf("action=\"/accounts/sign_in\"").let { if (it >= 0) it else 0 }
-            val form = html.substring(startIdx)
-            val nameIdx = form.indexOf("name=\"authenticity_token\"")
-            if (nameIdx < 0) return null
-            val tagStart = form.lastIndexOf('<', nameIdx)
-            val tagEnd = form.indexOf('>', nameIdx)
-            if (tagStart < 0 || tagEnd < 0) return null
-            val tag = form.substring(tagStart, tagEnd)
-            val valMarker = "value=\""
-            val vStart = tag.indexOf(valMarker)
-            if (vStart < 0) return null
-            val vEnd = tag.indexOf('"', vStart + valMarker.length)
-            if (vEnd < 0) return null
-            val value = tag.substring(vStart + valMarker.length, vEnd)
-            return value.takeIf { it.isNotEmpty() }?.replace("&amp;", "&")?.replace("&#x2F;", "/")
-        }
+        internal fun extractFormToken(html: String): String? = duchineseExtractCsrfToken(html)
 
         internal fun parsePublishedDuCatalogue(jsonText: String): Pair<Long, List<DuChineseCourse>> {
-            val root = JSONObject(jsonText)
-            val format = root.optInt("format", 0)
-            if (format != 1) {
-                throw IOException("The DuChinese catalogue format ($format) requires a newer version of 夜读.")
+            val res = try {
+                duchineseParsePublishedCatalogue(jsonText)
+            } catch (e: Exception) {
+                throw IOException(e.message ?: "Could not parse DuChinese catalogue.", e)
             }
-            val fetched = root.optLong("fetched", 0L)
-            val out = ArrayList<DuChineseCourse>()
-            val coursesArr = root.optJSONArray("courses") ?: JSONArray()
-            for (i in 0 until coursesArr.length()) {
-                val obj = coursesArr.optJSONObject(i) ?: continue
-                val idLong = obj.optLong("id", 0L)
-                val title = obj.optString("title").trim()
-                if (idLong == 0L || title.isEmpty()) continue
-                val levelsArr = obj.optJSONArray("levels")
-                val levels = buildList {
-                    if (levelsArr != null) {
-                        for (j in 0 until levelsArr.length()) {
-                            val lv = levelsArr.optString(j).trim()
-                            if (lv.isNotEmpty()) add(lv)
-                        }
-                    }
-                }
-                val image = obj.optString("medium_image_url").takeIf { it.isNotBlank() && it != "null" }
-                    ?: obj.optString("large_image_url").takeIf { it.isNotBlank() && it != "null" }
-                out.add(
-                    DuChineseCourse(
-                        id = idLong.toULong(),
-                        title = title,
-                        description = obj.optString("description").trim(),
-                        group = obj.optString("group").trim(),
-                        levels = levels,
-                        lessonCount = obj.optInt("lesson_count", 0),
-                        placeholderCount = obj.optInt("placeholder_count", 0),
-                        lessonsUrl = obj.optString("lessons_url").trim(),
-                        imageUrl = image,
-                        releaseAt = obj.optString("release_at").takeIf { it.isNotBlank() && it != "null" },
-                    ),
+            val courses = res.courses.map { c ->
+                DuChineseCourse(
+                    id = c.id,
+                    title = c.title,
+                    description = c.description,
+                    group = c.group,
+                    levels = c.levels,
+                    lessonCount = c.lessonCount.toInt(),
+                    placeholderCount = c.placeholderCount.toInt(),
+                    lessonsUrl = c.lessonsUrl,
+                    imageUrl = c.mediumImageUrl ?: c.largeImageUrl,
+                    releaseAt = c.releaseAt,
+                    articleLessonId = c.articleLessonId,
+                    articleFree = c.articleFree,
+                    largeImageUrl = c.largeImageUrl,
                 )
             }
-            val articlesArr = root.optJSONArray("articles") ?: JSONArray()
-            for (i in 0 until articlesArr.length()) {
-                val obj = articlesArr.optJSONObject(i) ?: continue
-                if (obj.optBoolean("has_course", false)) continue
-                if (!obj.isNull("course") || !obj.isNull("course_position")) continue
-                val lessonId = obj.opt("id")?.toString()?.trim().orEmpty()
-                val canonical = obj.optString("canonical_url").trim()
-                val path = canonical.removePrefix(DU_BASE)
-                if (lessonId.isEmpty() || !path.startsWith("/lessons/")) continue
-                val digest = MessageDigest.getInstance("SHA-256").digest(lessonId.toByteArray(Charsets.UTF_8))
-                val high = ByteBuffer.wrap(digest, 0, 8).long.toULong() or (1uL shl 63)
-                val image = obj.optString("medium_image_url").takeIf { it.isNotBlank() && it != "null" }
-                    ?: obj.optString("large_image_url").takeIf { it.isNotBlank() && it != "null" }
-                val level = obj.optString("level").trim()
-                out.add(
-                    DuChineseCourse(
-                        id = high,
-                        title = obj.optString("title").trim(),
-                        description = obj.optString("synopsis").takeIf { it != "null" }.orEmpty().trim(),
-                        group = "articles",
-                        levels = if (level.isNotEmpty()) listOf(level) else emptyList(),
-                        lessonCount = 1,
-                        placeholderCount = 0,
-                        lessonsUrl = path,
-                        imageUrl = image,
-                        releaseAt = obj.optString("release_at").takeIf { it.isNotBlank() && it != "null" },
-                        articleLessonId = lessonId,
-                        articleFree = obj.optBoolean("free", false),
-                    ),
-                )
-            }
-            return fetched to out
+            return res.fetched.toLong() to courses
         }
 
         internal fun parseDuLessonObject(obj: JSONObject, fallbackOrder: Int): DuChineseLesson {
@@ -1014,6 +1060,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
             val pos = if (obj.isNull("course_position")) Int.MAX_VALUE - 10000 + fallbackOrder else obj.optInt("course_position", fallbackOrder)
             val crd = obj.optString("crd_url").takeIf { it.isNotBlank() && it != "null" }
             val audio = obj.optString("audio_url").takeIf { it.isNotBlank() && it != "null" }
+            val releaseAt = obj.optString("release_at").takeIf { it.isNotBlank() && it != "null" }
             return DuChineseLesson(
                 id = id,
                 title = obj.optString("title").trim(),
@@ -1021,48 +1068,21 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
                 free = obj.optBoolean("free", false),
                 crdUrl = crd,
                 audioUrl = audio,
+                releaseAt = releaseAt,
             )
         }
 
         internal fun parseDuArticleLesson(html: String, expectedId: String): DuChineseLesson? {
-            val marker = "window.lesson = "
-            val start = html.indexOf(marker)
-            if (start < 0) return null
-            val jsonStart = html.indexOf('{', start + marker.length)
-            if (jsonStart < 0) return null
-            // Balance braces to extract the single JSON object cleanly.
-            var depth = 0
-            var inString = false
-            var escaped = false
-            var end = -1
-            for (i in jsonStart until html.length) {
-                val ch = html[i]
-                if (inString) {
-                    if (escaped) {
-                        escaped = false
-                    } else if (ch == '\\') {
-                        escaped = true
-                    } else if (ch == '"') {
-                        inString = false
-                    }
-                } else {
-                    when (ch) {
-                        '"' -> inString = true
-                        '{' -> depth++
-                        '}' -> {
-                            depth--
-                            if (depth == 0) {
-                                end = i + 1
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-            if (end <= jsonStart) return null
-            val obj = runCatching { JSONObject(html.substring(jsonStart, end)) }.getOrNull() ?: return null
-            val lesson = parseDuLessonObject(obj, 0)
-            return lesson.takeIf { it.id == expectedId }
+            val rec = runCatching { duchineseParseArticleLesson(html, expectedId) }.getOrNull() ?: return null
+            return DuChineseLesson(
+                id = rec.id,
+                title = rec.title,
+                coursePosition = rec.coursePosition?.toInt() ?: 0,
+                free = rec.free,
+                crdUrl = rec.crdUrl,
+                audioUrl = rec.audioUrl,
+                releaseAt = rec.releaseAt,
+            )
         }
 
         private fun sanitizeFilename(raw: String, fallback: String): String {

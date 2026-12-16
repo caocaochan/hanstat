@@ -57,21 +57,12 @@ fn insert(db: &Connection, book_id: &str, word: &str, fields: &Fields) -> Result
 /// Anchor on the root lookup, even for nested dictionary popups. Searching
 /// for the spelling instead would pick the wrong sentence for repeated words
 /// and miss separable verbs such as 帮了我一个忙.
-fn sentence_at(text: &str, pos: usize) -> &str {
+fn sentence_at(text: &str, pos: usize, korean: bool) -> String {
     if pos >= text.len() || !text.is_char_boundary(pos) {
-        return "";
+        return String::new();
     }
-    let end =
-        |c: char| hanstat_reading_core::chars::is_sentence_end(c) || matches!(c, '.' | '\n' | '\r');
-    let closing = |c: char| matches!(c, '”' | '’' | '」' | '』' | '》' | '）');
-    let start = text[..pos]
-        .rfind(end)
-        .map_or(0, |i| text.ceil_char_boundary(i + 1));
-    let stop = pos + text[pos..].find(end).unwrap_or(text.len() - pos);
-    let rest = text[stop..].trim_start_matches(|c| end(c) || closing(c));
-    text[start..text.len() - rest.len()]
-        .trim_start_matches(closing)
-        .trim()
+    hanstat_reading_core::anki_template::extract_surrounding_cloze(text, Some(pos), "", korean)
+        .full()
 }
 
 /// Capture the location and reader-specific data on click. Glossary parsing
@@ -87,7 +78,7 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
     let mut fields = Fields::new();
     fields.insert(
         "sentence".into(),
-        sentence_at(paragraph, root.byte_start).into(),
+        sentence_at(paragraph, root.byte_start, book.lang.is_ko()),
     );
     fields.insert("book".into(), book.title.clone());
     fields.insert(
@@ -282,31 +273,32 @@ mod tests {
     #[test]
     fn setup_is_per_language_and_requires_deck_and_mapped_field() {
         let mut settings = AnkiCardSettings::default();
-        assert!(!settings.profile(false).configured());
+        use hanstat_reading_core::lang::Lang;
+        assert!(!settings.profile(Lang::Zh).configured());
         settings.chinese.deck = "Reading".into();
-        assert!(!settings.profile(false).configured());
+        assert!(!settings.profile(Lang::Zh).configured());
         settings.chinese.fields = vec![("Word".into(), " ".into())];
-        assert!(!settings.profile(false).configured());
+        assert!(!settings.profile(Lang::Zh).configured());
         settings.chinese.fields[0].1 = "{expression}".into();
-        assert!(settings.profile(false).configured());
+        assert!(settings.profile(Lang::Zh).configured());
         settings.korean.fields = settings.chinese.fields.clone();
-        assert!(!settings.profile(true).configured());
+        assert!(!settings.profile(Lang::Ko).configured());
         settings.url = "invalid".into();
         assert!(
             check_anki_duplicates_blocking(
                 &settings,
                 &[crate::dict_popup::AnkiCardData {
                     headword: "책".into(),
-                    korean: true,
+                    lang: Lang::Ko,
                     ..Default::default()
                 }],
-                true
+                Lang::Ko
             )
             .unwrap()
             .is_empty()
         );
         settings.enabled = false;
-        assert!(settings.profile(false).configured());
+        assert!(settings.profile(Lang::Zh).configured());
     }
 
     #[test]
@@ -314,15 +306,18 @@ mod tests {
         let text = "“谁能帮忙？”他说：“她帮了我一个忙！”后来呢？";
         let page_start = text.find("她").unwrap();
         assert_eq!(
-            sentence_at(text, page_start + "她".len()),
+            sentence_at(text, page_start + "她".len(), false),
             "他说：“她帮了我一个忙！”"
         );
         let repeated = "读书。每天都读书。";
         assert_eq!(
-            sentence_at(repeated, repeated.rfind("读书").unwrap()),
+            sentence_at(repeated, repeated.rfind("读书").unwrap(), false),
             "每天都读书。"
         );
-        assert_eq!(sentence_at("가요. 또 가요.", "가요. 또 ".len()), "또 가요.");
+        assert_eq!(
+            sentence_at("가요. 또 가요.", "가요. 또 ".len(), true),
+            "또 가요."
+        );
     }
 
     #[test]

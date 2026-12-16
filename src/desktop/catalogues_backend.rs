@@ -265,33 +265,25 @@ pub fn import_duchinese_course(
                 .to_owned(),
         );
     }
-    let cover_bytes = course
-        .large_image_url
-        .as_deref()
-        .or(course.medium_image_url.as_deref())
-        .and_then(|url| {
-            let p = du_store::cover_path(&root, course.id);
-            du_store::read_cached(&p).or_else(|| {
-                let b = client.file(url).ok()?;
-                let _ = du_store::write_cached(&p, &b);
-                Some(b)
-            })
-        });
+    let cover_bytes = du_data::epub_cover_url(course).and_then(|url| {
+        let p = du_store::cover_path(&root, course.id);
+        du_store::read_cached(&p).or_else(|| {
+            let b = client.file(url).ok()?;
+            let _ = du_store::write_cached(&p, &b);
+            Some(b)
+        })
+    });
     let epub_chapters: Vec<du_epub::Chapter<'_>> = chapters_for_epub
         .iter()
         .enumerate()
         .map(|(i, (l, t))| du_epub::Chapter {
             lesson: &l.id,
-            label: format!("{}. {}", i + 1, l.title),
+            label: du_data::epub_chapter_label(i, &l.title),
             text: t,
         })
         .collect();
-    let modified = lessons
-        .iter()
-        .filter_map(|l| l.release_at.as_deref())
-        .max()
-        .unwrap_or("2026-01-01");
-    let source = format!("{}{}", du_api::BASE, course.lessons_url);
+    let modified = du_data::epub_modified(lessons.iter().map(|l| l.release_at.as_deref()));
+    let source = du_data::epub_source_url(course);
     let epub_book = du_epub::Book {
         course: course.id,
         title: &course.title,
@@ -358,6 +350,126 @@ pub fn import_duchinese_course(
     });
     records.save()?;
     Ok(dest)
+}
+
+/// Fetch (or read from cache) the cover image bytes for a DuChinese course.
+pub fn fetch_duchinese_cover_bytes(course: &du_data::Course) -> Option<Vec<u8>> {
+    let url = du_data::epub_cover_url(course)?;
+    let root = du_store::cache_root();
+    let p = du_store::cover_path(&root, course.id);
+    if let Some(cached) = du_store::read_cached(&p) {
+        return Some(cached);
+    }
+    let client = du_api::Client::new(load_du_session());
+    let bytes = client.file(url).ok()?;
+    let _ = du_store::write_cached(&p, &bytes);
+    Some(bytes)
+}
+
+/// Download any missing chapter audio MP3s (and `.crd` timing files) for an
+/// already-imported DuChinese course, updating `duchinese.json` in place.
+pub fn download_duchinese_missing_audio(
+    course: &du_data::Course,
+    traditional: bool,
+) -> Result<usize, String> {
+    let client = du_api::Client::new(load_du_session());
+    let root = du_store::cache_root();
+    let lessons = du_data::in_order(
+        client
+            .lessons(course)
+            .map_err(|e| format!("Failed to fetch chapters: {e:?}"))?,
+    );
+    let mut downloaded = 0usize;
+    let mut audio_hashes: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for lesson in &lessons {
+        if let Some(crd_url) = lesson.crd_url.as_deref() {
+            let hash = du_data::crd_hash(crd_url);
+            let crd_path = du_store::crd_path(&root, &lesson.id, hash);
+            if !crd_path.is_file()
+                && let Ok(b) = client.file(crd_url)
+            {
+                let _ = du_store::write_cached(&crd_path, &b);
+            }
+        }
+        if let Some(audio_url) = lesson.audio_url.as_deref() {
+            let ahash = du_data::audio_hash(audio_url);
+            let apath = du_store::audio_path(&root, &lesson.id, ahash);
+            if !apath.is_file()
+                && let Ok(abytes) = client.file(audio_url)
+            {
+                let _ = du_store::write_cached(&apath, &abytes);
+                downloaded += 1;
+            }
+            if apath.is_file() {
+                audio_hashes.insert(lesson.id.clone(), ahash.to_owned());
+            }
+        }
+    }
+    if !audio_hashes.is_empty() {
+        let mut records = du_store::Records::load();
+        if let Some(rec) = records
+            .books
+            .iter_mut()
+            .find(|r| r.course.id == course.id && r.traditional == traditional)
+        {
+            rec.audio = true;
+            for ch in &mut rec.chapters {
+                if let Some(h) = audio_hashes.get(&ch.lesson) {
+                    ch.audio = h.clone();
+                }
+            }
+            let _ = records.save();
+        }
+    }
+    Ok(downloaded)
+}
+
+/// Estimated Korean vocabulary coverage for a 두루책방 book before importing.
+#[derive(Clone, Debug)]
+pub struct DuruCoverageEstimate {
+    pub coverage_pct: f64,
+    pub total_chars: u64,
+    pub unknown_unique_words: u64,
+}
+
+/// Download (or reuse cached) Duru EPUB and estimate Korean vocabulary coverage
+/// against the user's current Korean `Knowledge`.
+pub fn estimate_duru_coverage(
+    ed: &DuruEdition,
+    knowledge: &hanstat::anki::Knowledge,
+) -> Result<DuruCoverageEstimate, String> {
+    let path = download_duru_edition(ed)?;
+    let opts = hanstat::extract::InputOptions {
+        encoding: hanstat::extract::EncodingChoice::Auto,
+        language: hanstat::extract::LanguageChoice::Korean,
+    };
+    let book = opts.load(&path, None)?;
+    let prep = hanstat::analyze::analyze_book(
+        &book,
+        hanstat::segment::SegmenterKind::Kiwi,
+        &[],
+        &[],
+        &|_, _| {},
+    )?;
+    let included = vec![true; book.sections.len()];
+    let report = hanstat::analyze::build_report(&book, &prep, &included, false);
+    let cov = hanstat::anki::BookCoverage::compute(
+        knowledge,
+        &report.char_freq,
+        &report.word_freq,
+        &Default::default(),
+        false,
+    );
+    let unknown_unique_words = cov
+        .unique_words
+        .total
+        .saturating_sub(cov.unique_words.known);
+    Ok(DuruCoverageEstimate {
+        coverage_pct: cov.running_words.percent(),
+        total_chars: report.han_total,
+        unknown_unique_words,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +560,7 @@ pub fn download_duru_edition(ed: &DuruEdition) -> Result<PathBuf, String> {
     let real =
         duru_core::by_hash(ed.hash).ok_or_else(|| format!("Unknown Duru edition {}", ed.title))?;
     let dir = hanstat::models::cache_dir().join("duru");
-    real.download(&http_agent(), &dir)
+    duru_core::download(real, &http_agent(), &dir)
 }
 
 // ---------------------------------------------------------------------------
@@ -490,51 +602,15 @@ pub const JJ_SESSION_SLOT: Slot = Slot {
     label: "hanstat: JJWXC session",
 };
 
-const JJWXC_LOGIN_URL: &str = "https://m.jjwxc.net/my/login?login_mode=jjwxc";
-const JJWXC_DEFAULT_UA: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+const JJWXC_LOGIN_URL: &str = hanstat_reading_core::catalogues::jjwxc::LOGIN_URL;
+const JJWXC_DEFAULT_UA: &str = hanstat_reading_core::catalogues::jjwxc::DESKTOP_UA;
 
 /// Serialize access to the `--jjwxc-web` helper so two WebView instances never
 /// contend for the same profile directory.
 static JJ_WEBVIEW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const JJ_LOGIN_PROBE: &str = r#"(() => {
-  const visible = el => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
-  const captcha = document.querySelector('#captcha_wrapper *');
-  const code = document.getElementById('checkdevicecode');
-  const title = document.getElementById('current_device_title');
-  return {
-    host: location.host,
-    path: location.pathname,
-    ready: document.readyState,
-    form: !!document.getElementById('loginname'),
-    code: visible(code),
-    challenge: visible(captcha) || (visible(title) && !visible(code))
-  };
-})()"#;
-
-const JJ_VIP_PROBE: &str = r#"(() => {
-  if (window.__yeduStale) return { status: 'navigating' };
-  if (location.pathname.indexOf(__PATH__) !== 0) {
-    if (location.pathname.indexOf('/login') >= 0) return { status: 'locked', signIn: true };
-    return { status: 'navigating' };
-  }
-  const text = document.body ? document.body.innerText || '' : '';
-  const li = document.querySelector('ul.content_ul > li');
-  if (!li) {
-    if (text.includes('请先登') || text.includes('请登入') || text.includes('请登录')) return { status: 'locked', signIn: true };
-    if (text.includes('需要购买') || text.includes('购买本章') || text.includes('订阅本章')) return { status: 'locked', signIn: false };
-    if (text.includes('访问过于频繁') || text.includes('操作过于频繁')) return { status: 'rate' };
-    if (text.includes('Unable to Complete Request')) return { status: 'error', detail: 'unable to complete request' };
-    return { status: 'waiting' };
-  }
-  const t = (li.textContent || '').trim();
-  if (!t || t.includes('vip内容加载中') || t.length < 40) return { status: 'waiting' };
-  if (t.includes('vip内容加载失败') || t.includes('vip内容解码错误')) return { status: 'error', detail: t.slice(0, 80) };
-  const m = (document.documentElement.innerHTML || '').match(/jjwxcfont_[a-zA-Z0-9_]+/);
-  const note = document.getElementById('note_str');
-  return { status: 'ok', html: li.innerHTML, note: note ? note.innerHTML || '' : '', font: m ? m[0] : '' };
-})()"#;
+const JJ_LOGIN_PROBE: &str = hanstat_reading_core::catalogues::jjwxc::LOGIN_PROBE_JS;
+const JJ_VIP_PROBE: &str = hanstat_reading_core::catalogues::jjwxc::VIP_PROBE_JS;
 
 fn jjwxc_webview_profile() -> PathBuf {
     hanstat::models::app_dir().join("jjwxc").join("webview")
@@ -751,6 +827,290 @@ pub fn open_jjwxc_signin_webview() -> Result<bool, String> {
         }
     }
     Ok(false)
+}
+
+/// Outcome from one step of the native JJWXC sign-in / device-code session.
+#[derive(Clone, Debug)]
+pub enum JjwxcNativeAuthOutcome {
+    Success,
+    CodeRequired {
+        target: String,
+        via_phone: bool,
+        error: Option<String>,
+    },
+    Failed(String),
+}
+
+/// Commands sent to the persistent native JJWXC WebView login worker.
+pub enum JjwxcAuthCmd {
+    SendCode(std::sync::mpsc::Sender<Result<String, String>>),
+    VerifyCode {
+        code: String,
+        reply: std::sync::mpsc::Sender<JjwxcNativeAuthOutcome>,
+    },
+    Close,
+}
+
+fn jjwxc_await_login_result(
+    web: &mut hanstat::jjwxc_core::web::Web,
+    baseline_err: &str,
+) -> JjwxcNativeAuthOutcome {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while web.alive() && std::time::Instant::now() < deadline {
+        web.poll();
+        if let Some(s) = web.eval(JJ_LOGIN_PROBE, Duration::from_secs(3)) {
+            if s["ready"] != "complete" {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            if s["code"] == true {
+                let target = s["target"].as_str().unwrap_or("").trim().to_owned();
+                let via_phone = s["viaPhone"] == true;
+                let err_txt = s["err"].as_str().unwrap_or("").trim().to_owned();
+                let error = (!err_txt.is_empty() && err_txt != baseline_err).then_some(err_txt);
+                return JjwxcNativeAuthOutcome::CodeRequired {
+                    target,
+                    via_phone,
+                    error,
+                };
+            }
+            if s["challenge"] == true {
+                let _ = web.show("Complete JJWXC verification · 夜读");
+                let cap_deadline = std::time::Instant::now() + Duration::from_secs(180);
+                while web.alive() && !web.take_closed() && std::time::Instant::now() < cap_deadline
+                {
+                    web.poll();
+                    if let Some(cs) = web.eval(JJ_LOGIN_PROBE, Duration::from_secs(3))
+                        && cs["ready"] == "complete"
+                    {
+                        if cs["code"] == true {
+                            let _ = web.hide();
+                            return JjwxcNativeAuthOutcome::CodeRequired {
+                                target: cs["target"].as_str().unwrap_or("").trim().to_owned(),
+                                via_phone: cs["viaPhone"] == true,
+                                error: None,
+                            };
+                        }
+                        if cs["form"] != true && cs["challenge"] != true {
+                            let cookies = web.cookies().unwrap_or_default();
+                            if !cookies.is_empty()
+                                && jjwxc_client_with(Some(&web.user_agent), cookies.clone())
+                                    .check_signed_in()
+                                    .unwrap_or(false)
+                            {
+                                let _ = save_jj_session_cookies(&cookies);
+                                let _ = web.hide();
+                                return JjwxcNativeAuthOutcome::Success;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                return JjwxcNativeAuthOutcome::Failed(
+                    "JJWXC verification was cancelled before completing.".to_owned(),
+                );
+            }
+            let err_txt = s["err"].as_str().unwrap_or("").trim().to_owned();
+            if !err_txt.is_empty() && err_txt != baseline_err && s["form"] == true {
+                return JjwxcNativeAuthOutcome::Failed(err_txt);
+            }
+            if s["form"] != true && s["host"].as_str().unwrap_or("").ends_with("jjwxc.net") {
+                let cookies = web.cookies().unwrap_or_default();
+                if !cookies.is_empty()
+                    && jjwxc_client_with(Some(&web.user_agent), cookies.clone())
+                        .check_signed_in()
+                        .unwrap_or(false)
+                {
+                    let _ = save_jj_session_cookies(&cookies);
+                    return JjwxcNativeAuthOutcome::Success;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let cookies = web.cookies().unwrap_or_default();
+    if !cookies.is_empty()
+        && jjwxc_client_with(Some(&web.user_agent), cookies.clone())
+            .check_signed_in()
+            .unwrap_or(false)
+    {
+        let _ = save_jj_session_cookies(&cookies);
+        return JjwxcNativeAuthOutcome::Success;
+    }
+    JjwxcNativeAuthOutcome::Failed(
+        "JJWXC sign-in timed out. You can also try “Open WebView login”.".to_owned(),
+    )
+}
+
+/// Start a native JJWXC email/password sign-in driven through the embedded WebView.
+/// If JJWXC requires a new-device verification code, keeps the WebView session
+/// alive on a background thread and returns a command channel for `SendCode` / `VerifyCode`.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub fn start_jjwxc_native_signin(
+    email: String,
+    password: String,
+) -> (
+    JjwxcNativeAuthOutcome,
+    Option<std::sync::mpsc::Sender<JjwxcAuthCmd>>,
+) {
+    let (init_tx, init_rx) = std::sync::mpsc::channel();
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<JjwxcAuthCmd>();
+    let cmd_tx_ret = cmd_tx.clone();
+    std::thread::Builder::new()
+        .name("yedu-jjwxc-auth".into())
+        .spawn(move || {
+            let _guard = JJ_WEBVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let profile = jjwxc_webview_profile();
+            let _ = std::fs::create_dir_all(&profile);
+            let mut web = match hanstat::jjwxc_core::web::Web::start(&profile) {
+                Ok(w) => w,
+                Err(e) => {
+                    let _ = init_tx.send(JjwxcNativeAuthOutcome::Failed(format!(
+                        "Could not start JJWXC WebView: {e}"
+                    )));
+                    return;
+                }
+            };
+            let initial = sync_webview_cookies(&mut web);
+            if !initial.is_empty()
+                && jjwxc_client_with(Some(&web.user_agent), initial.clone())
+                    .check_signed_in()
+                    .unwrap_or(false)
+            {
+                let _ = save_jj_session_cookies(&initial);
+                let _ = init_tx.send(JjwxcNativeAuthOutcome::Success);
+                return;
+            }
+            if let Err(e) = web.load(JJWXC_LOGIN_URL) {
+                let _ = init_tx.send(JjwxcNativeAuthOutcome::Failed(e));
+                return;
+            }
+            // Wait for login form
+            let mut ready = false;
+            for _ in 0..45 {
+                web.poll();
+                if let Some(s) = web.eval(JJ_LOGIN_PROBE, Duration::from_secs(3))
+                    && s["ready"] == "complete"
+                {
+                    if s["form"] == true && s["code"] != true {
+                        ready = true;
+                        break;
+                    }
+                    if s["form"] != true {
+                        let cookies = web.cookies().unwrap_or_default();
+                        if !cookies.is_empty()
+                            && jjwxc_client_with(Some(&web.user_agent), cookies.clone())
+                                .check_signed_in()
+                                .unwrap_or(false)
+                        {
+                            let _ = save_jj_session_cookies(&cookies);
+                            let _ = init_tx.send(JjwxcNativeAuthOutcome::Success);
+                            return;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if !ready {
+                let _ = init_tx.send(JjwxcNativeAuthOutcome::Failed(
+                    "Could not load the JJWXC login form. Try “Open WebView login”.".to_owned(),
+                ));
+                return;
+            }
+            let email_js = serde_json::to_string(&email).unwrap_or_else(|_| "\"\"".to_owned());
+            let pass_js = serde_json::to_string(&password).unwrap_or_else(|_| "\"\"".to_owned());
+            let fill_js = format!(
+                r#"(() => {{
+                  const f = document.getElementById('login');
+                  const u = document.getElementById('loginname');
+                  const p = document.getElementById('loginpass');
+                  if (!f || !u || !p) return 'missing';
+                  u.value = {email_js};
+                  p.value = {pass_js};
+                  const rule = document.getElementById('login_registerRule'); if (rule) rule.checked = true;
+                  const keep = f.querySelector('input[name=cookietime]'); if (keep) keep.checked = true;
+                  const err = document.getElementById('errormessage'); if (err) err.innerHTML = '';
+                  const rid = f.querySelector('.shumei_captcha_rid');
+                  if (document.getElementById('captcha_wrapper') && rid && !rid.value) {{
+                    const t = setInterval(() => {{
+                      if (!rid.value) return;
+                      clearInterval(t);
+                      document.getElementById('login_button').click();
+                    }}, 300);
+                    return 'captcha';
+                  }}
+                  document.getElementById('login_button').click();
+                  return 'ok';
+                }})()"#
+            );
+            let res = web.eval(&fill_js, Duration::from_secs(4));
+            if res.as_ref().and_then(|v| v.as_str()) == Some("captcha") {
+                let _ = web.show("Complete JJWXC verification · 夜读");
+            }
+            let outcome = jjwxc_await_login_result(&mut web, "");
+            let keep_alive = matches!(outcome, JjwxcNativeAuthOutcome::CodeRequired { .. });
+            let _ = init_tx.send(outcome);
+            if !keep_alive {
+                return;
+            }
+            // Wait for device-code commands until signed in, closed, or 10 minutes elapse.
+            let session_deadline = std::time::Instant::now() + Duration::from_secs(600);
+            while web.alive() && std::time::Instant::now() < session_deadline {
+                web.poll();
+                match cmd_rx.recv_timeout(Duration::from_millis(120)) {
+                    Ok(JjwxcAuthCmd::SendCode(reply)) => {
+                        let js = r#"(() => {
+                          if (typeof getCodeDevice === 'function') { getCodeDevice(); return 'ok'; }
+                          const b = document.querySelector('.sendcode'); if (b) { b.click(); return 'ok'; }
+                          return 'none';
+                        })()"#;
+                        let v = web.eval(js, Duration::from_secs(4));
+                        if v.as_ref().and_then(|x| x.as_str()) == Some("ok") {
+                            let _ = reply.send(Ok("Verification code requested from JJWXC.".to_owned()));
+                        } else {
+                            let _ = reply.send(Err("Could not find the Send Code button on JJWXC.".to_owned()));
+                        }
+                    }
+                    Ok(JjwxcAuthCmd::VerifyCode { code, reply }) => {
+                        let before_err = web
+                            .eval(JJ_LOGIN_PROBE, Duration::from_secs(3))
+                            .and_then(|v| v["err"].as_str().map(str::to_owned))
+                            .unwrap_or_default();
+                        let code_js = serde_json::to_string(&code).unwrap_or_else(|_| "\"\"".to_owned());
+                        let verify_js = format!(
+                            r#"(() => {{
+                              const i = document.getElementById('checkdevicecode');
+                              if (!i) return 'missing';
+                              i.value = {code_js};
+                              if (window.jQuery) jQuery(i).trigger('input');
+                              const b = document.getElementById('login_button');
+                              if (b) {{ b.removeAttribute('disabled'); b.click(); }}
+                              return 'ok';
+                            }})()"#
+                        );
+                        let _ = web.eval(&verify_js, Duration::from_secs(4));
+                        let out = jjwxc_await_login_result(&mut web, &before_err);
+                        let done = matches!(out, JjwxcNativeAuthOutcome::Success);
+                        let _ = reply.send(out);
+                        if done {
+                            break;
+                        }
+                    }
+                    Ok(JjwxcAuthCmd::Close) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })
+        .ok();
+    match init_rx.recv() {
+        Ok(out @ JjwxcNativeAuthOutcome::CodeRequired { .. }) => (out, Some(cmd_tx_ret)),
+        Ok(out) => (out, None),
+        Err(_) => (
+            JjwxcNativeAuthOutcome::Failed("JJWXC sign-in worker stopped unexpectedly.".to_owned()),
+            None,
+        ),
+    }
 }
 
 /// Sign out of JJWXC by clearing both the encrypted session slot and the

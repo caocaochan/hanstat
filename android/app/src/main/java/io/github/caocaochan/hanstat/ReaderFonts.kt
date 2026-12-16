@@ -147,20 +147,8 @@ internal fun availableBodyWeights(faces: List<FontFaceInfo>): List<Int> {
     return upright.map { it.weight.toInt() }.filter { it > 0 }.distinct().sorted()
 }
 
-internal fun weightDisplayName(weight: Int): String = when (weight) {
-    100 -> "Thin (100)"
-    200 -> "ExtraLight (200)"
-    300 -> "Light (300)"
-    350 -> "350"
-    400 -> "Regular (400)"
-    450 -> "450"
-    500 -> "Medium (500)"
-    600 -> "SemiBold (600)"
-    700 -> "Bold (700)"
-    800 -> "ExtraBold (800)"
-    900 -> "Black (900)"
-    else -> weight.toString()
-}
+internal fun weightDisplayName(weight: Int): String =
+    io.github.caocaochan.hanstat.readerbridge.fontWeightDisplayName(weight.coerceIn(1, 1000).toUShort())
 
 /**
  * The reader's chosen font families, app-wide as on the desktop (`serif`, `sans`, `kai`,
@@ -235,6 +223,7 @@ internal object ReaderTypefaces {
         BookLanguage.Simplified -> "zh_hans_"
         BookLanguage.Traditional -> "zh_hant_"
         BookLanguage.Korean -> "ko_"
+        BookLanguage.Japanese -> "ja_"
     }
 
     fun slotKey(slot: ReaderFontSlot, language: BookLanguage): String =
@@ -246,7 +235,7 @@ internal object ReaderTypefaces {
             ReaderFontSlot.Sans -> "zh_sans"
             ReaderFontSlot.Kai -> null
         }
-        BookLanguage.Korean -> null
+        BookLanguage.Korean, BookLanguage.Japanese -> null
     }
 
     fun slot(font: ReaderFont, korean: Boolean): String =
@@ -564,22 +553,30 @@ internal object FontDownloads {
     }
 }
 
-private val REGION_SUFFIX = Regex("\\b(JP|KR|SC|TC|HK|J|K|HC)$")
-
 /**
- * A family to offer for Korean or Chinese books. Pan-CJK families come as regional cuts named
- * with a suffix (Noto … CJK JP/KR/SC/TC/HK, Source Han … J/K/SC/TC/HC): offer only the cuts for
- * the script, since each also draws the others' characters in its own region's forms.
+ * A family to offer for Chinese, Korean, or Japanese books: delegates to shared
+ * `hanstat_reading_core::fonts::fits_language_family`.
  */
-internal fun fitsScript(info: FontFamilyInfo, korean: Boolean): Boolean {
-    if (if (korean) !info.hangul else !info.chinese) return false
-    val region = REGION_SUFFIX.find(info.name)?.value ?: return true
-    return if (korean) region == "KR" || region == "K" else region in setOf("SC", "TC", "HK", "HC")
+internal fun fitsScript(info: FontFamilyInfo, korean: Boolean): Boolean =
+    io.github.caocaochan.hanstat.readerbridge.fontFitsLanguageFamily(
+        info.name, info.chinese, info.hangul, info.japanese, if (korean) "ko" else "zh",
+    )
+
+internal fun fitsLanguage(info: FontFamilyInfo, language: BookLanguage): Boolean {
+    val code = when (language) {
+        BookLanguage.Japanese -> "ja"
+        BookLanguage.Korean -> "ko"
+        BookLanguage.Simplified, BookLanguage.Traditional -> "zh"
+    }
+    return io.github.caocaochan.hanstat.readerbridge.fontFitsLanguageFamily(
+        info.name, info.chinese, info.hangul, info.japanese, code,
+    )
 }
 
 private const val SAMPLE_ZH = "夜深了，还想再读一页。"
 private const val SAMPLE_ZH_TC = "夜深了，還想再讀一頁。"
 private const val SAMPLE_KO = "밤이 깊었지만 한 페이지만 더."
+private const val SAMPLE_JA = "夜が更けても、もう一頁だけ。"
 
 /**
  * Aa → Fonts: the typeface the book uses, and the family for it among the installed fonts that
@@ -629,6 +626,7 @@ internal fun ReaderFontPanel(
     }
     val sample = when (selectedLang) {
         BookLanguage.Korean -> SAMPLE_KO
+        BookLanguage.Japanese -> SAMPLE_JA
         BookLanguage.Traditional -> SAMPLE_ZH_TC
         BookLanguage.Simplified -> SAMPLE_ZH
     }
@@ -638,6 +636,7 @@ internal fun ReaderFontPanel(
         FilterChip(selectedLang == BookLanguage.Simplified, { selectedLang = BookLanguage.Simplified }, { Text("Simplified") })
         FilterChip(selectedLang == BookLanguage.Traditional, { selectedLang = BookLanguage.Traditional }, { Text("Traditional") })
         FilterChip(selectedLang == BookLanguage.Korean, { selectedLang = BookLanguage.Korean }, { Text("Korean") })
+        FilterChip(selectedLang == BookLanguage.Japanese, { selectedLang = BookLanguage.Japanese }, { Text("Japanese") })
     }
     Text("Font slot", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -661,6 +660,7 @@ internal fun ReaderFontPanel(
         BookLanguage.Simplified -> "Simplified Chinese"
         BookLanguage.Traditional -> "Traditional Chinese"
         BookLanguage.Korean -> "Korean"
+        BookLanguage.Japanese -> "Japanese"
     }
     val slotDesc = if (selectedSlot == ReaderFontSlot.Kai) {
         "Used for EPUB Kai / FangSong passages (letters, epigraphs, citations) in $langLabel books."
@@ -707,7 +707,7 @@ internal fun ReaderFontPanel(
 
     // Order (user, 2026-12-07): your own fonts, then downloads, then the device's.
     val list = families
-    val fitting = list.orEmpty().filter { fitsScript(it.info, korean) }
+    val fitting = list.orEmpty().filter { fitsLanguage(it.info, selectedLang) }
     val installedRow: @Composable (InstalledFont) -> Unit = { f ->
         FontOption(
             selected = chosen?.family.equals(f.name, ignoreCase = true),
@@ -734,8 +734,13 @@ internal fun ReaderFontPanel(
         Text("Add a font file…")
     }
 
+    val selectedLangCode = when (selectedLang) {
+        BookLanguage.Korean -> "ko"
+        BookLanguage.Japanese -> "ja"
+        else -> "zh"
+    }
     val installedNames = list.orEmpty().map { it.name.lowercase() }.toSet()
-    val offers = FontDownloads.catalogue.filter { it.korean == korean && it.family.lowercase() !in installedNames }
+    val offers = FontDownloads.catalogue.filter { it.lang == selectedLangCode && it.family.lowercase() !in installedNames }
     val downloaded = fitting.filter { it.source == FontSource.Downloaded }
     if (list != null && (offers.isNotEmpty() || downloaded.isNotEmpty())) {
         SectionHeading("Downloads")

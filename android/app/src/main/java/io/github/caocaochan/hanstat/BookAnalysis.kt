@@ -116,13 +116,9 @@ private enum class AnalysisExportKind(val label: String, val mime: String, val e
     EpubCopy("EPUB copy (.epub)", "application/epub+zip", "epub"),
 }
 
-internal fun difficultyBandForCoverage(coveragePercent: Float): Pair<String, Int> = when {
-    coveragePercent >= 98f -> "Easy" to 0
-    coveragePercent >= 95f -> "Comfortable" to 1
-    coveragePercent >= 90f -> "Moderate" to 2
-    coveragePercent >= 85f -> "Challenging" to 3
-    coveragePercent >= 80f -> "Hard" to 4
-    else -> "Very hard" to 5
+internal fun difficultyBandForCoverage(coveragePercent: Float): Pair<String, Int> {
+    val info = io.github.caocaochan.hanstat.readerbridge.difficultyBandForCoverage(coveragePercent)
+    return info.label to info.index.toInt()
 }
 
 private data class SectionCount(val index: Int, val title: String, val characters: Int)
@@ -471,9 +467,8 @@ private fun RealBookAnalysisScreen(
                     val bandColor = when (bandIdx) {
                         0 -> p.green
                         1 -> p.teal
-                        2 -> p.accent
-                        3 -> p.yellow
-                        4 -> p.peach
+                        2 -> p.yellow
+                        3 -> p.peach
                         else -> p.red
                     }
                     val langLabel = if (isKorean) "Korean" else book.language.label
@@ -1044,20 +1039,16 @@ internal fun projectedCoverageExcludingNames(
     totalWords: Long,
     knownOccurrences: Long,
     excludedNameOccurrences: Long,
-): Float {
-    val denom = (totalWords - excludedNameOccurrences).coerceAtLeast(1L)
-    return ((knownOccurrences.coerceAtMost(denom).toFloat() / denom.toFloat()) * 100f).coerceIn(0f, 100f)
-}
+): Float = io.github.caocaochan.hanstat.readerbridge.projectedCoverageExcludingNames(
+    totalWords.coerceAtLeast(0L).toULong(),
+    knownOccurrences.coerceAtLeast(0L).toULong(),
+    excludedNameOccurrences.coerceAtLeast(0L).toULong(),
+)
 
 internal fun difficultyExplanation(bandIdx: Int, milestones: List<CoverageMilestone>): String {
-    val base = when (bandIdx) {
-        0 -> "Easy (98%+ known): smooth extensive reading with rare lookups."
-        1 -> "Comfortable (95–98% known): fluent reading with occasional lookups."
-        2 -> "Moderate (90–95% known): readable with a popup dictionary; great for growing vocabulary."
-        3 -> "Challenging (85–90% known): regular lookups; pre-studying top unknown words helps."
-        4 -> "Hard (80–85% known): frequent lookups; pre-study or audio support makes it smoother."
-        else -> "Very hard (<80% known): dense with new vocabulary; best tackled after more reading or pre-study."
-    }
+    val base = io.github.caocaochan.hanstat.readerbridge.difficultyExplanationForIndex(
+        bandIdx.coerceIn(0, 4).toUByte(),
+    )
     val nextTarget = milestones.firstOrNull { !it.alreadyReached && it.wordsNeeded > 0u }
     return if (nextTarget != null) {
         val needed = nextTarget.wordsNeeded.toInt()
@@ -1540,22 +1531,12 @@ private fun GrammarCountRow(row: AnalyzedGrammarRow) {
     HorizontalDivider(color = p.border)
 }
 
-/** Final consonants U+11A8…U+11C2 as the compatibility jamo people type and read. */
-private const val FINAL_JAMO = "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
-
 /**
- * A Kiwi grammar form as a learner reads it: lone final consonants (ᆫ) as
- * ㄴ, and endings marked with hyphens as in textbooks (-었-, -다, -ㄴ).
+ * A Kiwi grammar form as a learner reads it: delegates to shared
+ * `hanstat_analysis::korean::grammar_form`.
  */
-internal fun grammarForm(form: String, tag: String): String {
-    val shown = form.map { c -> if (c in '\u11A8'..'\u11C2') FINAL_JAMO[c - '\u11A8'] else c }.joinToString("")
-    val base = tag.removeSuffix("-I")
-    return when {
-        base == "EP" -> "-$shown-"
-        base.startsWith("E") -> "-$shown"
-        else -> shown
-    }
-}
+internal fun grammarForm(form: String, tag: String): String =
+    io.github.caocaochan.hanstat.readerbridge.koreanGrammarForm(form, tag)
 
 /** Plain-English names for the Kiwi (Sejong) tags that count as grammar. */
 private fun grammarTagLabel(tag: String): String = when (tag.removeSuffix("-I")) {

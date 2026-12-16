@@ -9,3 +9,6 @@
 
 # Kiwi's JNI code reads and writes its Java classes' fields and methods by name.
 -keep class kr.pe.bab2min.** { *; }
+
+# Plain JNI entry points (crates/android-reader/src/typeset.rs) bind by class and method name.
+-keep class io.github.caocaochan.hanstat.NativeTypeset { native <methods>; }

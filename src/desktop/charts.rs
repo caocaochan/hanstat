@@ -1164,52 +1164,12 @@ pub struct RunningTotalData {
 
 /// Compact human-readable character count for Y-axis ticks (`950`, `1.2k`, `35k`, `1.4M`).
 fn fmt_compact_count(v: f64) -> String {
-    if v >= 999_500.0 {
-        let m = v / 1_000_000.0;
-        if m >= 10.0 {
-            format!("{m:.0}M")
-        } else {
-            format!("{m:.1}M")
-        }
-    } else if v >= 999.5 {
-        let k = v / 1_000.0;
-        if k >= 10.0 {
-            format!("{k:.0}k")
-        } else {
-            format!("{k:.1}k")
-        }
-    } else {
-        format!("{:.0}", v.max(0.0))
-    }
+    hanstat_reading_core::stats::format_compact_count(v)
 }
 
 /// Compute clean, round Y-axis tick values up to `max_val`.
 fn nice_y_ticks(max_val: f64) -> (f64, Vec<f64>) {
-    if max_val <= 0.0 {
-        return (1.0, vec![0.0, 1.0]);
-    }
-    let raw_step = max_val / 4.0;
-    let mag = 10.0_f64.powf(raw_step.log10().floor());
-    let norm = raw_step / mag;
-    let step = if norm <= 1.0 {
-        1.0 * mag
-    } else if norm <= 2.0 {
-        2.0 * mag
-    } else if norm <= 2.5 {
-        2.5 * mag
-    } else if norm <= 5.0 {
-        5.0 * mag
-    } else {
-        10.0 * mag
-    };
-    let top = (max_val / step).ceil() * step;
-    let mut ticks = Vec::new();
-    let mut v = 0.0;
-    while v <= top + step * 0.01 {
-        ticks.push(v);
-        v += step;
-    }
-    (top.max(max_val), ticks)
+    hanstat_reading_core::stats::nice_y_ticks(max_val)
 }
 
 /// Evaluate the cumulative stepped/ramped curve at fractional day `x`.
@@ -1303,35 +1263,14 @@ fn running_x_ticks(first: i32, end: i32) -> Vec<(f32, String)> {
 }
 
 fn civil_to_day(y: i32, m: i32, d: i32) -> i32 {
-    let y = y as i64 - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
-    let doy = (153 * mp + 2) / 5 + d as u64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    (era * 146_097 + doe as i64 - 719_468) as i32
+    hanstat_reading_core::stats::days_from_civil(i64::from(y), i64::from(m), i64::from(d)) as i32
 }
 
 /// Pack inclusive book spans into non-overlapping rows for the
 /// bottom "Books" timeline strip (matching pre-GPUI `charts::span_rows`).
 fn pack_span_rows(books: &[RunningTotalBook]) -> Vec<Vec<usize>> {
-    let mut order: Vec<usize> = (0..books.len()).collect();
-    order.sort_by_key(|&i| (books[i].start_day, books[i].end_day));
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut row_ends: Vec<i32> = Vec::new();
-
-    for idx in order {
-        let s = books[idx].start_day;
-        let e = books[idx].end_day;
-        if let Some(r) = row_ends.iter().position(|&end| s > end) {
-            rows[r].push(idx);
-            row_ends[r] = e;
-        } else {
-            rows.push(vec![idx]);
-            row_ends.push(e);
-        }
-    }
-    rows
+    let spans: Vec<(i32, i32)> = books.iter().map(|b| (b.start_day, b.end_day)).collect();
+    hanstat_reading_core::stats::pack_inclusive_spans(&spans)
 }
 
 #[test]

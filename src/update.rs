@@ -21,67 +21,21 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The repository's number, which a rename leaves as it is. Releases are looked
-/// up by it: by name, a lookup would go to whatever repository has the name.
-const REPO_ID: u64 = 1458135302;
-/// The repository's name, and the one it is to get. GitHub's API gives download
-/// URLs under the present name, so a copy that knows only the old one refuses
-/// every release made after the rename.
-const REPOS: [&str; 2] = ["caocaochan/hanstat", "caocaochan/yedu"];
-pub const RELEASES_PAGE: &str = "https://github.com/caocaochan/hanstat/releases/latest";
-/// The project's home page (README, downloads, issues).
-pub const WEBSITE: &str = "https://github.com/caocaochan/hanstat";
+use hanstat_reading_core::update as core_update;
+pub use hanstat_reading_core::update::{
+    RELEASES_PAGE, REPO_ID, REPOS, Version, WEBSITE, format_version, parse_version,
+};
+
 const OLD_SUFFIX: &str = "hanstat-old";
 const NEW_SUFFIX: &str = "hanstat-new";
 const USER_AGENT: &str = concat!("hanstat/", env!("CARGO_PKG_VERSION"));
 
-/// Releases are versioned `yyyy.mm.dd.nn` (nn counts releases on that day
-/// from 00), tagged without a `v`. The count has two digits so that GitHub's
-/// release list, which orders a day's releases by tag name as text, puts .10
-/// after .09; releases up to 2026.11.17.10 have one digit (.0–.10), which
-/// parses the same. Older releases (up to v0.7.1) were `v0.x.y`, read as
-/// `(0, x, y, 0)`, so they sort before every dated one.
-pub type Version = (u64, u64, u64, u64);
-
-/// `2026.11.18.00` (or an older `2026.11.15.0`), or a legacy `0.8.0` / `v0.8.0`; anything else
-/// (pre-release suffixes included) is `None`.
-pub fn parse_version(s: &str) -> Option<Version> {
-    let parts: Vec<u64> = s
-        .strip_prefix('v')
-        .unwrap_or(s)
-        .split('.')
-        .map(|p| p.parse().ok())
-        .collect::<Option<_>>()?;
-    match parts[..] {
-        [y, m, d, n] if (1..=12).contains(&m) && (1..=31).contains(&d) => Some((y, m, d, n)),
-        [a, b, c] => Some((a, b, c, 0)),
-        _ => None,
-    }
-}
-
-/// Cargo needs a SemVer version without leading zeros, so Cargo.toml holds
-/// `yyyy.Mdd.n` (2026.1115.0 for 2026.11.15.00, 2027.105.2 for 2027.01.05.02).
 fn from_cargo(s: &str) -> Option<Version> {
-    let mut it = s.split('.').map(|p| p.parse::<u64>().ok());
-    let (y, md, n) = (it.next()??, it.next()??, it.next()??);
-    if it.next().is_some() {
-        return None;
-    }
-    let (m, d) = (md / 100, md % 100);
-    ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d, n))
+    core_update::from_cargo_version(s)
 }
 
 pub fn current_version() -> Version {
     from_cargo(env!("CARGO_PKG_VERSION")).expect("Cargo.toml version is yyyy.Mdd.n")
-}
-
-/// `2026.11.15.00` (legacy versions as `0.8.0`).
-pub fn format_version((a, b, c, n): Version) -> String {
-    if a == 0 {
-        format!("{a}.{b}.{c}")
-    } else {
-        format!("{a}.{b:02}.{c:02}.{n:02}")
-    }
 }
 
 /// This build's version as released, e.g. `2026.11.15.00`.
@@ -99,25 +53,6 @@ pub struct Release {
     pub zip_url: String,
     pub sha256_url: String,
     pub size: u64,
-}
-
-#[derive(Deserialize)]
-struct ApiRelease {
-    tag_name: String,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    prerelease: bool,
-    assets: Vec<ApiAsset>,
-}
-
-#[derive(Deserialize)]
-struct ApiAsset {
-    name: String,
-    size: u64,
-    browser_download_url: String,
 }
 
 /// The release zip's asset name for this platform. It has no version in it,
@@ -138,41 +73,16 @@ const HAS_RELEASE: bool = cfg!(any(
     all(target_os = "macos", target_arch = "aarch64")
 ));
 
-/// Parse the `releases/latest` API response. Asset URLs must point at this
-/// repository's own release downloads, under one of its names.
+/// Parse the `releases/latest` API response via shared `hanstat_reading_core::update`.
 fn parse_release(json: &str) -> Result<Release, String> {
-    let r: ApiRelease =
-        serde_json::from_str(json).map_err(|e| format!("Unexpected GitHub response: {e}"))?;
-    if r.draft || r.prerelease {
-        return Err(format!("{} is not a final release", r.tag_name));
-    }
-    let version = parse_version(&r.tag_name)
-        .ok_or_else(|| format!("Unrecognised release tag {:?}", r.tag_name))?;
-    let zip_name = ZIP_NAME;
-    let sha_name = format!("{zip_name}.sha256");
-    let ours = |url: &str, name: &str| {
-        REPOS.iter().any(|repo| {
-            url == format!(
-                "https://github.com/{repo}/releases/download/{}/{name}",
-                r.tag_name
-            )
-        })
-    };
-    let find = |name: &str| {
-        r.assets
-            .iter()
-            .find(|a| a.name == name && ours(&a.browser_download_url, name))
-            .ok_or_else(|| format!("Release {} has no {name}", r.tag_name))
-    };
-    let zip = find(zip_name)?;
-    let sha = find(&sha_name)?;
+    let parsed = core_update::parse_github_release(json, ZIP_NAME, true)?;
     Ok(Release {
-        version,
-        tag: r.tag_name.clone(),
-        notes: r.body.unwrap_or_default().trim().to_owned(),
-        zip_url: zip.browser_download_url.clone(),
-        sha256_url: sha.browser_download_url.clone(),
-        size: zip.size,
+        version: parsed.version,
+        tag: parsed.tag,
+        notes: parsed.notes,
+        zip_url: parsed.download_url,
+        sha256_url: parsed.sha256_url.unwrap_or_default(),
+        size: parsed.size,
     })
 }
 
@@ -198,20 +108,7 @@ pub fn check() -> Result<Option<Release>, String> {
 
 /// The hash from a `sha256sum`-style line: `<hex>  <file name>`.
 fn parse_sha256_file(text: &str, file: &str) -> Result<String, String> {
-    let text = text.trim_start_matches('\u{feff}');
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        if let (Some(hash), Some(name)) = (parts.next(), parts.next())
-            && name.trim_start_matches('*') == file
-            && hash.len() == 64
-            && hash.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Ok(hash.to_ascii_lowercase());
-        }
-    }
-    Err(format!(
-        "No SHA-256 for {file} in the release's checksum file"
-    ))
+    core_update::parse_sha256_file(text, file)
 }
 
 fn hex(bytes: &[u8]) -> String {

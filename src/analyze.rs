@@ -480,18 +480,7 @@ fn sorted_freq<K: Ord + Clone>(m: &HashMap<K, u32>) -> Vec<(K, u32)> {
 /// character as one ([`crate::anki::fold_char`]), each shown as the book
 /// most often writes it.
 fn folded_freq(han: &HashMap<char, u32>) -> Vec<(char, u32)> {
-    // Folded character → (count, shown as, its count).
-    let mut groups: HashMap<char, (u32, char, u32)> = HashMap::new();
-    for (&c, &n) in han {
-        let g = groups
-            .entry(crate::anki::fold_char(c, true))
-            .or_insert((0, c, 0));
-        g.0 += n;
-        if n > g.2 || (n == g.2 && c < g.1) {
-            (g.1, g.2) = (c, n);
-        }
-    }
-    sorted_freq(&groups.into_values().map(|(n, c, _)| (c, n)).collect())
+    hanstat_analysis::analyze::folded_char_freq(han, true)
 }
 
 /// `fold`: count the Traditional and Simplified forms of a character as one
@@ -567,32 +556,14 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
         han_in_words += count as u64 * *n as u64;
     }
 
-    let mut notes = book.notes.clone();
-    if total.class_counts[6] > 0 && !korean {
-        notes.push(format!(
-            "{} Private Use Area characters found. Some Chinese e-books encode rare or anti-copy characters this way and render them with an embedded font; they are NOT counted as Chinese characters.",
-            total.class_counts[6]
-        ));
-    }
-    if let Some(n) = prep.folding_note {
-        notes.push(n.to_owned());
-    }
-    if let Some(n) = &prep.llm_note {
-        notes.push(n.clone());
-    }
-    let n = &total.norm;
-    if n.compat_ideographs
-        + n.radicals_folded
-        + n.variation_selectors
-        + n.fullwidth_folded
-        + n.invisible_removed
-        > 0
-    {
-        notes.push(format!(
-            "Normalisation: {} compatibility ideographs unified, {} Kangxi/CJK radicals folded to ideographs, {} variation selectors dropped, {} fullwidth letters/digits folded, {} invisible characters removed.",
-            n.compat_ideographs, n.radicals_folded, n.variation_selectors, n.fullwidth_folded, n.invisible_removed
-        ));
-    }
+    let notes = hanstat_analysis::analyze::build_report_notes(
+        &book.notes,
+        total.class_counts[6],
+        korean,
+        prep.folding_note,
+        prep.llm_note.as_deref(),
+        &total.norm,
+    );
 
     Report {
         title: book.title.clone(),
@@ -662,26 +633,5 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
 
 /// CSV (UTF-8 with BOM so Excel detects it) of a frequency list.
 pub fn freq_csv<K: std::fmt::Display>(items: &[(K, u32)], header: &str) -> String {
-    let total: u64 = items.iter().map(|(_, n)| *n as u64).sum();
-    let mut s = String::from("\u{FEFF}");
-    s.push_str(&format!("rank,{header},count,percent,cumulative_percent\n"));
-    let mut acc = 0u64;
-    for (i, (k, n)) in items.iter().enumerate() {
-        acc += *n as u64;
-        let k = k.to_string();
-        let k = if k.contains([',', '"']) {
-            format!("\"{}\"", k.replace('"', "\"\""))
-        } else {
-            k
-        };
-        s.push_str(&format!(
-            "{},{},{},{:.4},{:.4}\n",
-            i + 1,
-            k,
-            n,
-            *n as f64 * 100.0 / total.max(1) as f64,
-            acc as f64 * 100.0 / total.max(1) as f64
-        ));
-    }
-    s
+    hanstat_reading_core::vocab::format_freq_csv(items, header)
 }

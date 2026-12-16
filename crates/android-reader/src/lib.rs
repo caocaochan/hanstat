@@ -1,16 +1,27 @@
 mod analysis;
+mod anki;
 mod audio;
 mod catalogues;
 mod cut;
 mod dict;
+mod dict_legacy;
 mod fonts;
 mod gloss;
+mod japanese;
 mod korean;
 mod library;
 mod library_stats;
 mod script;
+mod shared_ui;
+mod stats;
+mod sync;
+mod typeset;
 pub use script::ScriptTarget;
+mod vn;
 mod vocab;
+pub use anki::{
+    AnkiScriptForms, anki_default_field_template, anki_freq_marker_name, anki_resolve_scripts,
+};
 pub use audio::{
     AudioProfileSummary, BookAudioSummary, HbookImportResult, HbookInspectInfo, NativeAudioClip,
     NativeChapterAudio, SpokenSentence, azure_clip_filename, chapter_native_narration,
@@ -22,22 +33,45 @@ pub use catalogues::{
     build_duchinese_epub, build_slow_chinese_epub, duru_catalogue_entries,
     parse_slow_chinese_archive, parse_slow_chinese_transcript,
 };
-pub use dict::{DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense, DictionaryEngine};
+pub use dict::{
+    DefaultDictInfo, DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense,
+    DictionaryEngine, dict_default_specs, dict_is_revision_newer,
+};
 pub use fonts::{
     FontDownload, FontDownloadFile, FontFaceInfo, FontFamilyInfo, font_downloads, scan_font_files,
 };
+pub use japanese::{
+    GeneratedFuriganaSpan, SudachiModelSpec, Utf16Span, japanese_format_anki_furigana,
+    japanese_generate_furigana_utf16, japanese_highlight_chapter_utf16,
+    japanese_search_lemma_utf16, japanese_word_level_badges, load_sudachi_model,
+    sudachi_model_loaded, sudachi_model_spec, unload_sudachi_model,
+};
 pub use library::{
-    CollectionReport, MarkReadPreview, ReadingPathBookInput, ReadingPathOptions, ReadingPathResult,
-    ReadingPathStep, ShelfBookSummary, build_and_save_book_profile, compute_across_books_learned,
-    compute_collection_report, compute_reading_path, compute_reading_path_v2, preview_mark_read,
-    reading_path_step_study_tsv, reading_path_step_study_tsv_v2, summarize_cached_profiles,
+    MarkReadPreview, ReadingPathBookInput, ReadingPathOptions, ReadingPathResult, ReadingPathStep,
+    ShelfBookSummary, build_and_save_book_profile, compute_across_books_learned,
+    compute_reading_path, compute_reading_path_v2, preview_mark_read, reading_path_step_study_tsv,
+    reading_path_step_study_tsv_v2, summarize_cached_profiles,
+};
+pub use stats::{
+    StreakSummary, stats_compute_streaks, stats_count_chars, stats_count_chars_batch,
+    stats_merge_sessions_json, stats_speed_cpm, stats_split_proportional,
+};
+pub use sync::{
+    SyncMergeJson, SyncPlaceChange, sync_canonical_column_key, sync_compare_places_json,
+    sync_dict_title_key, sync_is_valid_audio_rel_path, sync_merge_custom_columns_json,
+    sync_merge_lastingtales_json, sync_merge_lookups_json, sync_merge_read_books_json,
+    sync_merge_saved_items_json, sync_merge_tombstones_json, sync_parse_danmei_code,
+};
+pub use vn::{
+    VnBuiltSlide, VnChapterBlock, VnGroupingKind, VnSlideFragment, VnTextRange, vn_build_slides,
+    vn_speaker, vn_split_paragraph,
 };
 pub use vocab::{
     AnalyzedCharRow, AnalyzedGrammarRow, AnalyzedSectionRow, AnalyzedWordRow, BookAnalysisReport,
     BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan, KnownWordEntry,
     PinyinToneSpan, SuggestedWord, VocabMatcher, VocabSnapshotInput, WordKnowledgeStatus,
     curriculum_level_metas, fold_chinese_t2s, parse_imported_word_list, pinyin_tone_spans,
-    word_level_badges,
+    word_level_badges, word_level_badges_for_lang,
 };
 
 use hanstat_reading_core::epub::Epub;
@@ -45,10 +79,7 @@ use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
 use hanstat_reading_core::position::{BookPosition, ChapterOffsets};
 use hanstat_reading_core::script::{fold_s2t, fold_t2s};
 use hanstat_reading_core::search;
-use hanstat_reading_core::style::{Align, Display, Emphasis, Family, Float, Len, Style, VAlign};
-use hanstat_reading_core::tree::{
-    self, Block, BlockKind, Chapter, Child, Img, Inline, LinkTarget, SheetCache,
-};
+use hanstat_reading_core::tree::{self, Chapter, SheetCache};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -115,6 +146,7 @@ pub enum TextLanguage {
     Auto,
     Chinese,
     Korean,
+    Japanese,
 }
 
 impl From<TextLanguage> for LanguageChoice {
@@ -123,6 +155,7 @@ impl From<TextLanguage> for LanguageChoice {
             TextLanguage::Auto => Self::Auto,
             TextLanguage::Chinese => Self::Chinese,
             TextLanguage::Korean => Self::Korean,
+            TextLanguage::Japanese => Self::Japanese,
         }
     }
 }
@@ -140,6 +173,7 @@ pub struct BookInfo {
     pub title: String,
     pub author: String,
     pub korean: bool,
+    pub lang: String,
     pub traditional: bool,
     pub text_encoding: Option<String>,
     pub chapter_count: u32,
@@ -202,6 +236,7 @@ pub struct TextLook {
     /// CSS `text-emphasis-color` as 0xAARRGGBB; None = current text color.
     pub emphasis_color: Option<u32>,
     pub emphasis_under: bool,
+    pub emphasis_left: bool,
     /// CSS `vertical-align`: 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
     /// CSS `font-family` slot: 0 = default, 1 = serif, 2 = sans, 3 = kai.
@@ -212,111 +247,162 @@ pub struct TextLook {
 
 impl Default for TextLook {
     fn default() -> Self {
-        Self {
-            scale: 1.0,
-            bold: false,
-            italic: false,
-            opacity: 1.0,
-            letter_spacing: 0.0,
-            color: None,
-            background: None,
-            underline: false,
-            strike: false,
-            emphasis: String::new(),
-            emphasis_color: None,
-            emphasis_under: false,
-            valign: 0,
-            family: 0,
-            combine: false,
-        }
+        hanstat_reading_core::chapter::TextLook::default().into()
     }
 }
 
-fn emphasis_code(e: &Emphasis) -> String {
-    match e {
-        Emphasis::None => String::new(),
-        Emphasis::Auto(false) => "\u{0001}".to_owned(),
-        Emphasis::Auto(true) => "\u{0002}".to_owned(),
-        Emphasis::Mark(m) => (*m).to_owned(),
-        Emphasis::Custom(m) => m.to_string(),
-    }
-}
-
+#[cfg(test)]
 impl TextLook {
-    fn of(style: &Style, include_bg: bool) -> Self {
-        let scale = if style.font.is_finite() && style.font > 0.0 {
-            style.font.clamp(0.4, 4.0)
-        } else {
-            1.0
+    fn same(&self, other: &Self) -> bool {
+        let to_core = |l: &Self| hanstat_reading_core::chapter::TextLook {
+            scale: l.scale,
+            bold: l.bold,
+            italic: l.italic,
+            opacity: l.opacity,
+            letter_spacing: l.letter_spacing,
+            color: l.color,
+            background: l.background,
+            underline: l.underline,
+            strike: l.strike,
+            emphasis: l.emphasis.clone(),
+            emphasis_color: l.emphasis_color,
+            emphasis_under: l.emphasis_under,
+            emphasis_left: l.emphasis_left,
+            valign: l.valign,
+            family: l.family,
+            combine: l.combine,
         };
-        let spacing = if style.font > 0.0 {
-            style.letter_spacing / style.font
-        } else {
-            0.0
-        };
-        let valign = match style.valign {
-            VAlign::Baseline => 0,
-            VAlign::Super => 1,
-            VAlign::Sub => 2,
-        };
-        let family = match style.family {
-            Family::Default => 0,
-            Family::Serif => 1,
-            Family::Sans => 2,
-            Family::Kai => 3,
-        };
-        Self {
-            scale,
-            bold: style.weight >= 600,
-            italic: style.italic,
-            opacity: style.opacity.clamp(0.0, 1.0),
-            letter_spacing: if spacing.is_finite() {
-                spacing.clamp(-0.2, 2.0)
-            } else {
-                0.0
-            },
-            color: style.color.map(|c| {
-                let [r, g, b, a] = c.to_srgba_unmultiplied();
-                ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-            }),
-            background: if include_bg {
-                style.background.map(|c| {
-                    let [r, g, b, a] = c.to_srgba_unmultiplied();
-                    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-                })
-            } else {
-                None
-            },
-            underline: style.underline,
-            strike: style.strike,
-            emphasis: emphasis_code(&style.emphasis),
-            emphasis_color: style.emphasis_color.map(|c| {
-                let [r, g, b, a] = c.to_srgba_unmultiplied();
-                ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-            }),
-            emphasis_under: style.emphasis_under,
-            valign,
-            family,
-            combine: style.combine,
+        to_core(self).same(&to_core(other))
+    }
+}
+
+impl From<hanstat_reading_core::chapter::TextAlign> for TextAlign {
+    fn from(a: hanstat_reading_core::chapter::TextAlign) -> Self {
+        match a {
+            hanstat_reading_core::chapter::TextAlign::Start => Self::Start,
+            hanstat_reading_core::chapter::TextAlign::Center => Self::Center,
+            hanstat_reading_core::chapter::TextAlign::End => Self::End,
         }
     }
+}
 
-    fn same(&self, other: &Self) -> bool {
-        (self.scale - other.scale).abs() < 0.005
-            && self.bold == other.bold
-            && self.italic == other.italic
-            && (self.opacity - other.opacity).abs() < 0.005
-            && (self.letter_spacing - other.letter_spacing).abs() < 0.005
-            && self.color == other.color
-            && self.background == other.background
-            && self.underline == other.underline
-            && self.strike == other.strike
-            && self.emphasis == other.emphasis
-            && self.emphasis_color == other.emphasis_color
-            && self.emphasis_under == other.emphasis_under
-            && self.valign == other.valign
-            && self.family == other.family
-            && self.combine == other.combine
+impl From<hanstat_reading_core::chapter::TextLook> for TextLook {
+    fn from(l: hanstat_reading_core::chapter::TextLook) -> Self {
+        Self {
+            scale: l.scale,
+            bold: l.bold,
+            italic: l.italic,
+            opacity: l.opacity,
+            letter_spacing: l.letter_spacing,
+            color: l.color,
+            background: l.background,
+            underline: l.underline,
+            strike: l.strike,
+            emphasis: l.emphasis,
+            emphasis_color: l.emphasis_color,
+            emphasis_under: l.emphasis_under,
+            emphasis_left: l.emphasis_left,
+            valign: l.valign,
+            family: l.family,
+            combine: l.combine,
+        }
+    }
+}
+
+impl From<hanstat_reading_core::chapter::RubyAnnotation> for RubyAnnotation {
+    fn from(r: hanstat_reading_core::chapter::RubyAnnotation) -> Self {
+        Self {
+            start: r.start,
+            end: r.end,
+            reading: r.reading,
+        }
+    }
+}
+
+impl From<hanstat_reading_core::chapter::ReaderImage> for ReaderImage {
+    fn from(i: hanstat_reading_core::chapter::ReaderImage) -> Self {
+        Self {
+            path: i.path,
+            fit_page: i.fit_page,
+            offset: i.offset,
+            inline: i.inline,
+            width: i.width,
+            width_pct: i.width_pct,
+            height: i.height,
+            height_pct: i.height_pct,
+            max_width_pct: i.max_width_pct,
+            float_side: i.float_side,
+        }
+    }
+}
+
+impl From<hanstat_reading_core::chapter::ReaderRule> for ReaderRule {
+    fn from(r: hanstat_reading_core::chapter::ReaderRule) -> Self {
+        Self {
+            offset: r.offset,
+            width: r.width,
+            width_pct: r.width_pct,
+            thickness: r.thickness,
+            opacity: r.opacity,
+            space_before: r.space_before,
+            space_before_pct: r.space_before_pct,
+            inset_start: r.inset_start,
+            inset_end: r.inset_end,
+        }
+    }
+}
+
+impl From<hanstat_reading_core::chapter::ChapterLink> for ChapterLink {
+    fn from(l: hanstat_reading_core::chapter::ChapterLink) -> Self {
+        Self {
+            start: l.start,
+            end: l.end,
+            spine: l.spine,
+            fragment: l.fragment,
+        }
+    }
+}
+
+impl From<hanstat_reading_core::chapter::StyledRun> for StyledRun {
+    fn from(r: hanstat_reading_core::chapter::StyledRun) -> Self {
+        Self {
+            start: r.start,
+            end: r.end,
+            look: r.look.into(),
+        }
+    }
+}
+
+impl From<hanstat_reading_core::chapter::ParagraphStyle> for ParagraphStyle {
+    fn from(p: hanstat_reading_core::chapter::ParagraphStyle) -> Self {
+        Self {
+            start: p.start,
+            heading: p.heading,
+            align: p.align.into(),
+            indent: p.indent,
+            quote: p.quote,
+            break_before: p.break_before,
+            look: p.look.into(),
+            runs: p.runs.into_iter().map(Into::into).collect(),
+            line_height: p.line_height,
+            space_before: p.space_before,
+            space_before_pct: p.space_before_pct,
+            reader_gap: p.reader_gap,
+            inset_start: p.inset_start,
+            inset_end: p.inset_end,
+            uncounted: p.uncounted,
+            break_after: p.break_after,
+            background: p.background,
+            border_color: p.border_color,
+            border_top: p.border_top,
+            border_right: p.border_right,
+            border_bottom: p.border_bottom,
+            border_left: p.border_left,
+            border_radius: p.border_radius,
+            pad_top: p.pad_top,
+            pad_bottom: p.pad_bottom,
+            list_item: p.list_item,
+        }
     }
 }
 
@@ -449,6 +535,65 @@ pub struct ReaderMatch {
     pub utf16_start: u32,
     pub utf16_end: u32,
     pub excerpt: String,
+    pub excerpt_match_start: u32,
+    pub excerpt_match_end: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct QuoteDims {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Dimensions `(width, height)` for a quote aspect (`"square"`, `"landscape"`/`"horizontal"`,
+/// `"portrait"`/`"vertical"`).
+#[uniffi::export]
+pub fn quote_aspect_dims(aspect: String) -> QuoteDims {
+    let a = match aspect.as_str() {
+        "landscape" | "horizontal" => hanstat_reading_core::quote::QuoteAspect::Horizontal,
+        "portrait" | "vertical" => hanstat_reading_core::quote::QuoteAspect::Vertical,
+        _ => hanstat_reading_core::quote::QuoteAspect::Square,
+    };
+    let (width, height) = a.dims();
+    QuoteDims { width, height }
+}
+
+/// Format the optional quote card footer line (`author · chapter · date`).
+#[uniffi::export]
+pub fn quote_format_meta_line(
+    author: Option<String>,
+    chapter: Option<String>,
+    date: Option<String>,
+) -> Option<String> {
+    hanstat_reading_core::quote::format_meta_line(
+        author.as_deref(),
+        chapter.as_deref(),
+        date.as_deref(),
+    )
+}
+
+/// Library fuzzy + `*`/`?` glob + Traditional↔Simplified search against one entry's texts.
+#[uniffi::export]
+pub fn search_query_matches(query: String, texts: Vec<String>) -> bool {
+    let q = search::Query::new(&query);
+    q.matches(texts.iter().map(String::as_str))
+}
+
+/// Batch library search: returns the 0-based indices of `entries` matching `query`.
+#[uniffi::export]
+pub fn search_filter_indices(query: String, entries: Vec<Vec<String>>) -> Vec<u32> {
+    let q = search::Query::new(&query);
+    if q.is_empty() {
+        return (0..entries.len() as u32).collect();
+    }
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, texts)| {
+            q.matches(texts.iter().map(String::as_str))
+                .then_some(i as u32)
+        })
+        .collect()
 }
 
 pub(crate) struct CachedChapter {
@@ -500,6 +645,7 @@ impl ReaderBook {
             title: self.epub.title.clone(),
             author: self.epub.author.clone(),
             korean: self.epub.lang.is_ko(),
+            lang: self.epub.lang.tag().to_owned(),
 
             traditional: self.epub.language.as_deref().is_some_and(|tag| {
                 tag.split(['-', '_']).any(|part| {
@@ -558,13 +704,10 @@ impl ReaderBook {
     pub fn chapter(&self, spine: u32) -> Result<ChapterSource, ReaderError> {
         let spine_paths = &self.epub.spine;
         self.with_chapter(spine, |path, chapter| {
-            let mut annotations = ChapterDetails::default();
-            annotations.block(
-                &chapter.tree.root,
+            let annotations = hanstat_reading_core::chapter::ChapterDetails::build(
                 &chapter.tree,
                 &chapter.offsets,
                 spine_paths,
-                BlockContext::default(),
             );
             let mut text: String = chapter.tree.chars.iter().collect();
             let original = self
@@ -588,12 +731,12 @@ impl ReaderBook {
             ChapterSource {
                 path: path.to_owned(),
                 text,
-                ruby: annotations.ruby,
-                images: annotations.images,
-                rules: annotations.rules,
-                paragraphs: annotations.paragraphs,
+                ruby: annotations.ruby.into_iter().map(Into::into).collect(),
+                images: annotations.images.into_iter().map(Into::into).collect(),
+                rules: annotations.rules.into_iter().map(Into::into).collect(),
+                paragraphs: annotations.paragraphs.into_iter().map(Into::into).collect(),
                 spoiler_ranges,
-                links: annotations.links,
+                links: annotations.links.into_iter().map(Into::into).collect(),
                 original,
             }
         })
@@ -623,17 +766,73 @@ impl ReaderBook {
     }
 
     pub fn find(&self, query: String, max_results: u32) -> Vec<ReaderMatch> {
-        let query = search::norm_query(&query);
+        let raw_query = query;
+        let query = search::norm_query(&raw_query);
         let limit = (max_results as usize).min(search::MAX_HITS);
         let mut results = Vec::new();
         if query.is_empty() || limit == 0 {
             return results;
         }
+        let ja_analyzer = if self.epub.lang.is_ja() {
+            japanese::analyzer()
+        } else {
+            None
+        };
+        let ja_keys = ja_analyzer
+            .as_ref()
+            .map(|an| hanstat_analysis::japanese::query_lemma_keys(an, &raw_query))
+            .unwrap_or_default();
         // Search has its own style cache so it does not hold the visible chapter lock.
         let mut sheets = SheetCache::default();
         for (spine, path) in self.epub.spine.iter().enumerate() {
             let chapter = tree::build(&self.epub, path, &mut sheets);
-            let hits = search::find(&chapter.chars, &query, limit - results.len());
+            let remaining = limit - results.len();
+            let mut hits = search::find(&chapter.chars, &query, remaining);
+            if let Some(an) = &ja_analyzer
+                && !ja_keys.is_empty()
+            {
+                let mut para_start = 0usize;
+                let mut lemma_hits = Vec::new();
+                while para_start < chapter.chars.len() {
+                    let mut para_end = para_start;
+                    while para_end < chapter.chars.len() && chapter.chars[para_end] != '\0' {
+                        para_end += 1;
+                    }
+                    if para_end > para_start {
+                        let para: String = chapter.chars[para_start..para_end].iter().collect();
+                        if let Ok(tokens) = an.tokens(&para) {
+                            let byte_ranges =
+                                hanstat_analysis::japanese::find_lemma_ranges_in_tokens(
+                                    &tokens, &ja_keys,
+                                );
+                            if !byte_ranges.is_empty() {
+                                let char_bytes: Vec<usize> = para
+                                    .char_indices()
+                                    .map(|(b, _)| b)
+                                    .chain(std::iter::once(para.len()))
+                                    .collect();
+                                for br in byte_ranges {
+                                    if let (Ok(rs), Ok(re)) = (
+                                        char_bytes.binary_search(&br.start),
+                                        char_bytes.binary_search(&br.end),
+                                    ) && rs < re
+                                    {
+                                        lemma_hits.push(
+                                            (para_start + rs) as u32..(para_start + re) as u32,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    para_start = para_end + 1;
+                }
+                if !lemma_hits.is_empty() {
+                    hits.extend(lemma_hits);
+                    hits = search::merge_ranges(hits);
+                    hits.truncate(remaining);
+                }
+            }
             if hits.is_empty() {
                 continue;
             }
@@ -643,19 +842,21 @@ impl ReaderBook {
                 .map(|s| s.chars().collect());
             let shown_chars = shown.as_deref().unwrap_or(&chapter.chars);
             results.extend(hits.into_iter().filter_map(|range| {
-                let start = (range.start as usize).saturating_sub(18);
-                let end = (range.end as usize + 36).min(chapter.chars.len());
-                let excerpt = shown_chars[start..end]
-                    .iter()
-                    .map(|&ch| if ch == '\0' { ' ' } else { ch })
-                    .collect();
+                let snip = search::build_snippet(
+                    shown_chars,
+                    range.start as usize..range.end as usize,
+                    18,
+                    36,
+                );
                 Some(ReaderMatch {
                     spine: spine as u32,
                     start: range.start,
                     end: range.end,
                     utf16_start: offsets.to_utf16(range.start)?,
                     utf16_end: offsets.to_utf16(range.end)?,
-                    excerpt,
+                    excerpt: snip.text,
+                    excerpt_match_start: snip.match_utf16.start,
+                    excerpt_match_end: snip.match_utf16.end,
                 })
             }));
             if results.len() == limit {
@@ -753,631 +954,6 @@ impl ReaderBook {
             offsets,
         });
         Ok(run(path, cache.entries.last().unwrap()))
-    }
-}
-
-#[derive(Clone, Copy)]
-struct BlockContext {
-    heading: bool,
-    align: TextAlign,
-    indent: bool,
-    quote: bool,
-    break_before: bool,
-    break_after: bool,
-    /// A text paragraph's block (desktop `paragraph_kind`): reader spacing.
-    reader_gap: bool,
-    inset_start: f32,
-    inset_end: f32,
-    line_height: f32,
-    uncounted: bool,
-    background: Option<u32>,
-    border_color: Option<u32>,
-    border_top: f32,
-    border_right: f32,
-    border_bottom: f32,
-    border_left: f32,
-    border_radius: f32,
-    pad_top: f32,
-    pad_bottom: f32,
-    list_item: bool,
-}
-
-impl Default for BlockContext {
-    fn default() -> Self {
-        Self {
-            heading: false,
-            align: TextAlign::Start,
-            indent: true,
-            quote: false,
-            break_before: false,
-            break_after: false,
-            reader_gap: true,
-            inset_start: 0.0,
-            inset_end: 0.0,
-            line_height: 0.0,
-            uncounted: false,
-            background: None,
-            border_color: None,
-            border_top: 0.0,
-            border_right: 0.0,
-            border_bottom: 0.0,
-            border_left: 0.0,
-            border_radius: 0.0,
-            pad_top: 0.0,
-            pad_bottom: 0.0,
-            list_item: false,
-        }
-    }
-}
-
-/// Vertical space waiting for the next paragraph or rule: CSS margins
-/// collapse (the largest positive plus the most negative), padding doesn't.
-#[derive(Default)]
-struct PendingSpace {
-    fixed: f32,
-    pos: f32,
-    neg: f32,
-    pct: f32,
-}
-
-impl PendingSpace {
-    fn margin(&mut self, len: Len) {
-        match len {
-            Len::Base(v) if v.is_finite() && v >= 0.0 => self.pos = self.pos.max(v),
-            Len::Base(v) if v.is_finite() => self.neg = self.neg.min(v),
-            Len::Pct(p) if p.is_finite() && p > 0.0 => self.pct = self.pct.max(p / 100.0),
-            _ => {}
-        }
-    }
-
-    fn padding(&mut self, pad: f32) {
-        if pad > 0.0 {
-            self.fixed += self.pos + self.neg + pad;
-            self.pos = 0.0;
-            self.neg = 0.0;
-        }
-    }
-
-    fn take(&mut self) -> (f32, f32) {
-        let base = (self.fixed + self.pos + self.neg).clamp(0.0, 40.0);
-        let pct = self.pct.clamp(0.0, 0.6);
-        *self = Self::default();
-        (base, pct)
-    }
-}
-
-/// A block whose text the reader spaces with its paragraph spacing, as the
-/// desktop's `paragraph_kind`: a flow block with text, not a heading, no
-/// background or border.
-fn text_paragraph(block: &Block, style: &Style) -> bool {
-    if !matches!(block.kind, BlockKind::Flow)
-        || block.heading
-        || style.background.is_some()
-        || style.border.iter().any(|b| b.visible())
-    {
-        return false;
-    }
-    let (mut any_inline, mut text, mut link_text, mut other) = (false, false, false, false);
-    for child in &block.children {
-        let Child::Inline(items) = child else {
-            continue;
-        };
-        any_inline = true;
-        for item in items {
-            match item {
-                Inline::Text { text: t, link, .. } if !t.trim().is_empty() => {
-                    if link.is_some() {
-                        link_text = true;
-                    } else {
-                        text = true;
-                    }
-                }
-                Inline::Image { .. } | Inline::Box { .. } | Inline::RubyStart { .. } => {
-                    other = true
-                }
-                _ => {}
-            }
-        }
-    }
-    // Text, or a blank line (`<p>　　</p>`, `<p><br/></p>`), which the
-    // reader folds into its spacing; a contents entry (only a link) keeps
-    // the book's spacing.
-    any_inline && (text || (!link_text && !other))
-}
-
-fn base_len(len: Len) -> f32 {
-    match len {
-        Len::Base(v) if v.is_finite() => v,
-        _ => 0.0,
-    }
-}
-
-#[derive(Default)]
-struct ChapterDetails {
-    ruby: Vec<RubyAnnotation>,
-    images: Vec<ReaderImage>,
-    rules: Vec<ReaderRule>,
-    paragraphs: Vec<ParagraphStyle>,
-    links: Vec<ChapterLink>,
-    cursor_src: u32,
-    pending_break: bool,
-    space: PendingSpace,
-}
-
-impl ChapterDetails {
-    fn utf16_cursor(&self, offsets: &ChapterOffsets) -> u32 {
-        offsets.to_utf16(self.cursor_src).unwrap_or(0)
-    }
-
-    fn image(&mut self, img: &Img, style: &Style, offsets: &ChapterOffsets, inline: bool) {
-        if !inline {
-            // Images keep the reader's own space around them.
-            self.space = PendingSpace::default();
-        }
-        let (width, width_pct) = match style.width {
-            Len::Base(v) if v.is_finite() && v > 0.0 => (v, 0.0),
-            Len::Pct(p) if p.is_finite() && p > 0.0 => (0.0, (p / 100.0).min(1.0)),
-            _ => match img.attr_w {
-                Some(px) if px.is_finite() && px > 0.0 && !img.fit_page => (px / 16.0, 0.0),
-                _ => (0.0, 0.0),
-            },
-        };
-        let (height, height_pct) = match style.height {
-            Len::Base(v) if v.is_finite() && v > 0.0 => (v, 0.0),
-            Len::Pct(p) if p.is_finite() && p > 0.0 => (0.0, (p / 100.0).min(1.0)),
-            _ => match img.attr_h {
-                Some(px) if px.is_finite() && px > 0.0 && !img.fit_page => (px / 16.0, 0.0),
-                _ => (0.0, 0.0),
-            },
-        };
-        let max_width_pct = match style.max_width {
-            Len::Pct(p) if p.is_finite() && p > 0.0 => (p / 100.0).min(1.0),
-            _ => 0.0,
-        };
-        let float_side = match style.float {
-            Float::None => 0,
-            Float::Left => 1,
-            Float::Right => 2,
-        };
-        self.images.push(ReaderImage {
-            path: img.path.clone(),
-            fit_page: img.fit_page,
-            offset: self.utf16_cursor(offsets),
-            inline,
-            width,
-            width_pct,
-            height,
-            height_pct,
-            max_width_pct,
-            float_side,
-        });
-    }
-
-    fn advance_separator(&mut self, chars: &[char]) {
-        if chars.get(self.cursor_src as usize) == Some(&'\0') {
-            self.cursor_src += 1;
-        }
-    }
-
-    fn record_paragraph(
-        &mut self,
-        src: u32,
-        ctx: BlockContext,
-        look: &TextLook,
-        offsets: &ChapterOffsets,
-    ) {
-        let Some(start) = offsets.to_utf16(src) else {
-            return;
-        };
-        if self.paragraphs.last().is_some_and(|p| p.start == start) {
-            return;
-        }
-        let break_before = self.pending_break || ctx.break_before;
-        self.pending_break = false;
-        let (space_before, space_before_pct) = self.space.take();
-        self.paragraphs.push(ParagraphStyle {
-            start,
-            heading: ctx.heading,
-            align: ctx.align,
-            indent: ctx.indent,
-            quote: ctx.quote,
-            break_before,
-            look: look.clone(),
-            runs: Vec::new(),
-            line_height: ctx.line_height,
-            space_before,
-            space_before_pct,
-            reader_gap: ctx.reader_gap,
-            inset_start: ctx.inset_start,
-            inset_end: ctx.inset_end,
-            uncounted: ctx.uncounted,
-            break_after: ctx.break_after,
-            background: ctx.background,
-            border_color: ctx.border_color,
-            border_top: ctx.border_top,
-            border_right: ctx.border_right,
-            border_bottom: ctx.border_bottom,
-            border_left: ctx.border_left,
-            border_radius: ctx.border_radius,
-            pad_top: ctx.pad_top,
-            pad_bottom: ctx.pad_bottom,
-            list_item: ctx.list_item,
-        });
-    }
-
-    fn rule(&mut self, style: &Style, ctx: BlockContext, offsets: &ChapterOffsets) {
-        let (space_before, space_before_pct) = self.space.take();
-        let border = style
-            .border
-            .iter()
-            .find(|b| b.visible())
-            .copied()
-            .unwrap_or_default();
-        let (width, width_pct) = match style.width {
-            Len::Base(v) if v.is_finite() && v > 0.0 => (v, 0.0),
-            Len::Pct(p) if p.is_finite() && p > 0.0 => (0.0, (p / 100.0).min(1.0)),
-            _ => (0.0, 0.0),
-        };
-        self.rules.push(ReaderRule {
-            offset: self.utf16_cursor(offsets),
-            width,
-            width_pct,
-            thickness: if border.visible() {
-                border.width.clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
-            opacity: style.opacity.clamp(0.0, 1.0),
-            space_before,
-            space_before_pct,
-            inset_start: ctx.inset_start,
-            inset_end: ctx.inset_end,
-        });
-    }
-
-    /// Notes a run of `text` set as `look` in the current paragraph, when
-    /// that differs from the paragraph's own look.
-    fn run(&mut self, src: u32, len: u32, look: TextLook, offsets: &ChapterOffsets) {
-        let Some(paragraph) = self.paragraphs.last_mut() else {
-            return;
-        };
-        if look.same(&paragraph.look) {
-            return;
-        }
-        let (Some(start), Some(end)) = (offsets.to_utf16(src), offsets.to_utf16(src + len)) else {
-            return;
-        };
-        if end <= start || start < paragraph.start {
-            return;
-        }
-        if let Some(last) = paragraph.runs.last_mut()
-            && last.end == start
-            && last.look.same(&look)
-        {
-            last.end = end;
-            return;
-        }
-        paragraph.runs.push(StyledRun { start, end, look });
-    }
-
-    /// A paragraph set entirely in one run takes that run's look.
-    fn settle_runs(&mut self, end_src: u32, offsets: &ChapterOffsets) {
-        let Some(paragraph) = self.paragraphs.last_mut() else {
-            return;
-        };
-        let Some(end) = offsets.to_utf16(end_src) else {
-            return;
-        };
-        if let [only] = paragraph.runs.as_slice()
-            && only.start == paragraph.start
-            && only.end >= end
-        {
-            paragraph.look = only.look.clone();
-            paragraph.runs.clear();
-        }
-    }
-
-    fn record_link(
-        &mut self,
-        src: u32,
-        len: u32,
-        link_id: u32,
-        chapter: &Chapter,
-        offsets: &ChapterOffsets,
-        spine_paths: &[String],
-    ) {
-        let Some(LinkTarget::Chapter { path, fragment }) = chapter.links.get(link_id as usize)
-        else {
-            return;
-        };
-        let Some(spine) = spine_paths.iter().position(|p| p == path) else {
-            return;
-        };
-        let (Some(start), Some(end)) = (offsets.to_utf16(src), offsets.to_utf16(src + len)) else {
-            return;
-        };
-        if end <= start {
-            return;
-        }
-        let spine = spine as u32;
-        if let Some(last) = self.links.last_mut()
-            && last.end == start
-            && last.spine == spine
-            && last.fragment == *fragment
-        {
-            last.end = end;
-            return;
-        }
-        self.links.push(ChapterLink {
-            start,
-            end,
-            spine,
-            fragment: fragment.clone(),
-        });
-    }
-
-    fn block(
-        &mut self,
-        block: &Block,
-        chapter: &Chapter,
-        offsets: &ChapterOffsets,
-        spine_paths: &[String],
-        parent: BlockContext,
-    ) {
-        let style = &chapter.styles[block.style as usize];
-        let align = match style.align {
-            Align::Center => TextAlign::Center,
-            Align::End => TextAlign::End,
-            Align::Start | Align::Justify => TextAlign::Start,
-        };
-        let heading = parent.heading || block.heading;
-        let list_item = parent.list_item || style.display == Display::ListItem;
-        let has_box_border = style.border.iter().enumerate().any(|(i, b)| {
-            b.visible()
-                && !(i == 3
-                    && !style.border[0].visible()
-                    && !style.border[1].visible()
-                    && !style.border[2].visible()
-                    && style.background.is_none())
-        });
-        let own_quote = !parent.quote
-            && !list_item
-            && style.background.is_none()
-            && !has_box_border
-            && (style.border[3].visible()
-                || (!block.paragraph
-                    && !heading
-                    && matches!(style.margin[3], Len::Base(v) if v >= 1.2)));
-        let quote = parent.quote || own_quote;
-        let indent = if heading || align == TextAlign::Center || quote || list_item {
-            false
-        } else {
-            match style.indent {
-                Some(Len::Base(v)) => v > 0.05,
-                Some(Len::Pct(v)) => v > 0.5,
-                _ => block.paragraph || parent.indent,
-            }
-        };
-        if style.break_before {
-            self.pending_break = true;
-            // A forced break drops the margins collapsed before it.
-            self.space = PendingSpace::default();
-        }
-        let rule = matches!(block.kind, BlockKind::Rule);
-        let reader_gap = text_paragraph(block, style);
-        // A text paragraph: none of its own margins (the reader's spacing
-        // after it stands in); other blocks keep the book's.
-        if !reader_gap {
-            self.space.margin(style.margin[0]);
-        }
-        let pad = |i: usize| base_len(style.padding[i]).max(0.0);
-        let has_box = !rule && (style.background.is_some() || has_box_border);
-        if !has_box {
-            self.space.padding(pad(0));
-        }
-        // A quote's left margin is the reader's quote indent.
-        let start_side = if own_quote {
-            0.0
-        } else {
-            base_len(style.margin[3]).max(0.0)
-        };
-        let line_height = match (style.line_height, style.line_height_abs) {
-            (Some(f), _) if f.is_finite() && f > 0.0 => f,
-            (None, Some(abs)) if abs.is_finite() && abs > 0.0 && style.font > 0.0 => {
-                abs / style.font
-            }
-            _ => parent.line_height,
-        };
-        let background = style
-            .background
-            .map(|c| {
-                let [r, g, b, a] = c.to_srgba_unmultiplied();
-                ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-            })
-            .or(parent.background);
-        let b_width = |i: usize| {
-            if has_box_border && style.border[i].visible() {
-                style.border[i].width.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        };
-        let border_color = if has_box_border {
-            style
-                .border
-                .iter()
-                .find(|b| b.visible())
-                .and_then(|b| b.color)
-                .map(|c| {
-                    let [r, g, b, a] = c.to_srgba_unmultiplied();
-                    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-                })
-                .or(parent.border_color)
-        } else {
-            parent.border_color
-        };
-        let ctx = BlockContext {
-            heading,
-            align,
-            indent,
-            quote,
-            break_before: false,
-            break_after: parent.break_after || style.break_after,
-            reader_gap,
-            inset_start: if rule {
-                parent.inset_start
-            } else {
-                parent.inset_start + start_side + pad(3)
-            },
-            inset_end: if rule {
-                parent.inset_end
-            } else {
-                parent.inset_end + base_len(style.margin[1]).max(0.0) + pad(1)
-            },
-            line_height,
-            uncounted: parent.uncounted || block.uncounted,
-            background,
-            border_color,
-            border_top: if has_box_border {
-                b_width(0)
-            } else {
-                parent.border_top
-            },
-            border_right: if has_box_border {
-                b_width(1)
-            } else {
-                parent.border_right
-            },
-            border_bottom: if has_box_border {
-                b_width(2)
-            } else {
-                parent.border_bottom
-            },
-            border_left: if has_box_border {
-                b_width(3)
-            } else {
-                parent.border_left
-            },
-            border_radius: if has_box {
-                style.radius.clamp(0.0, 2.0)
-            } else {
-                parent.border_radius
-            },
-            pad_top: if has_box {
-                pad(0).max(0.35)
-            } else {
-                parent.pad_top
-            },
-            pad_bottom: if has_box {
-                pad(2).max(0.35)
-            } else {
-                parent.pad_bottom
-            },
-            list_item,
-        };
-        match &block.kind {
-            BlockKind::Image(img) => self.image(img, style, offsets, false),
-            BlockKind::Rule => self.rule(style, parent, offsets),
-            BlockKind::Flow => {}
-        }
-        let look = TextLook::of(style, false);
-        for child in &block.children {
-            match child {
-                Child::Block(child_block) => {
-                    self.block(child_block, chapter, offsets, spine_paths, ctx)
-                }
-                Child::Inline(items) => {
-                    self.inlines(items, chapter, offsets, spine_paths, ctx, &look)
-                }
-            }
-            self.advance_separator(&chapter.chars);
-        }
-        if style.break_after {
-            self.pending_break = true;
-            self.space = PendingSpace::default();
-        } else {
-            if !has_box {
-                self.space.padding(pad(2));
-            }
-            if !reader_gap {
-                self.space.margin(style.margin[2]);
-            }
-        }
-    }
-
-    fn inlines(
-        &mut self,
-        items: &[Inline],
-        chapter: &Chapter,
-        offsets: &ChapterOffsets,
-        spine_paths: &[String],
-        ctx: BlockContext,
-        look: &TextLook,
-    ) {
-        let mut open_ruby = None;
-        let mut at_segment_start = true;
-        for item in items {
-            match item {
-                Inline::RubyStart { annotation, .. } => open_ruby = Some((annotation, None, None)),
-                Inline::Text {
-                    text,
-                    src,
-                    style,
-                    link,
-                } => {
-                    let len = text.chars().count() as u32;
-                    if !text.is_empty() {
-                        if at_segment_start {
-                            self.record_paragraph(*src, ctx, look, offsets);
-                            at_segment_start = false;
-                        }
-                        let mut run_look = TextLook::of(&chapter.styles[*style as usize], true);
-                        if let Some(link_id) = *link {
-                            self.record_link(*src, len, link_id, chapter, offsets, spine_paths);
-                            // Let the active reader theme's accent paint default UA-blue links.
-                            if run_look.color == Some(0xFF26_8BD2) {
-                                run_look.color = None;
-                            }
-                        }
-                        self.run(*src, len, run_look, offsets);
-                        self.cursor_src = *src + len;
-                    }
-                    if let Some((_, start, end)) = &mut open_ruby {
-                        start.get_or_insert(*src);
-                        *end = Some(*src + len);
-                    }
-                }
-                Inline::Break => {
-                    if !at_segment_start {
-                        self.settle_runs(self.cursor_src, offsets);
-                    }
-                    self.advance_separator(&chapter.chars);
-                    at_segment_start = true;
-                }
-                Inline::RubyEnd => {
-                    if let Some((reading, Some(start), Some(end))) = open_ruby.take()
-                        && let (Some(start), Some(end)) =
-                            (offsets.to_utf16(start), offsets.to_utf16(end))
-                    {
-                        self.ruby.push(RubyAnnotation {
-                            start,
-                            end,
-                            reading: reading.clone(),
-                        });
-                    }
-                }
-                Inline::Image { img, style, .. } => {
-                    self.image(img, &chapter.styles[*style as usize], offsets, true)
-                }
-                Inline::Box { items, .. } => {
-                    self.inlines(items, chapter, offsets, spine_paths, ctx, look)
-                }
-                Inline::Anchor(_) => {}
-            }
-        }
-        if !at_segment_start {
-            self.settle_runs(self.cursor_src, offsets);
-        }
     }
 }
 

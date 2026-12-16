@@ -1,6 +1,7 @@
 package io.github.caocaochan.hanstat
 
 import android.util.AtomicFile
+import io.github.caocaochan.hanstat.readerbridge.syncMergeSavedItemsJson
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -117,57 +118,9 @@ internal class ReaderSavedItems(
         }
     }
 
-    private fun read(): List<ReaderSavedItem> {
-        val bytes = try {
-            file.readFully()
-        } catch (missing: FileNotFoundException) {
-            if (file.baseFile.exists()) throw missing
-            return emptyList()
-        }
-        val document = JSONObject(bytes.toString(Charsets.UTF_8))
-        if (document.getInt("version") != 1) throw IOException("Unsupported saved-item format")
-        val entries = document.getJSONArray("items")
-        return List(entries.length()) { index ->
-            val entry = entries.getJSONObject(index)
-            val chapter = entry.getInt("chapter")
-            val offset = entry.getInt("offset")
-            val end = entry.getInt("end")
-            if (chapter < 0 || offset < 0 || end < offset) throw IOException("Invalid saved position")
-            ReaderSavedItem(
-                position = ReaderPosition(chapter, offset),
-                endOffset = end,
-                passage = if (entry.isNull("passage")) null else entry.getString("passage"),
-                note = entry.getString("note"),
-                id = entry.getString("id"),
-                updatedAt = entry.optLong("updated_at", 0L).coerceAtLeast(0L),
-            )
-        }
-    }
+    private fun read(): List<ReaderSavedItem> = readFrom(file)
 
-    private fun write(items: List<ReaderSavedItem>) {
-        val entries = JSONArray()
-        for (item in items) {
-            entries.put(JSONObject()
-                .put("id", item.id)
-                .put("chapter", item.position.chapter)
-                .put("offset", item.position.offset)
-                .put("end", item.endOffset)
-                .put("passage", item.passage ?: JSONObject.NULL)
-                .put("note", item.note)
-                .apply {
-                    if (item.updatedAt > 0L) put("updated_at", item.updatedAt)
-                })
-        }
-        val bytes = JSONObject().put("version", 1).put("items", entries).toString().toByteArray(Charsets.UTF_8)
-        val output = file.startWrite()
-        try {
-            output.write(bytes)
-        } catch (failure: IOException) {
-            file.failWrite(output)
-            throw failure
-        }
-        file.finishWrite(output)
-    }
+    private fun write(items: List<ReaderSavedItem>) = writeTo(file, items)
 
     internal companion object {
         val fileLock = Mutex()
@@ -244,40 +197,40 @@ internal class ReaderSavedItems(
             if (incoming.isEmpty() && deleted.isEmpty()) return@withContext false
             fileLock.withLock {
                 val file = savedFile(context, bookKey)
-                val existing = runCatching { readFrom(file) }.getOrDefault(emptyList()).toMutableList()
-                var changed = false
-                if (deleted.isNotEmpty()) {
-                    val before = existing.size
-                    existing.removeAll { cur ->
-                        val delTs = deleted[cur.id] ?: 0L
-                        delTs > 0L && delTs >= cur.updatedAt
-                    }
-                    if (existing.size != before) changed = true
+                val existing = runCatching { readFrom(file) }.getOrDefault(emptyList())
+                fun toWire(items: List<ReaderSavedItem>) = JSONArray(
+                    items.map {
+                        LanSavedItem(
+                            id = it.id,
+                            spine = it.position.chapter,
+                            start = it.position.offset,
+                            end = it.endOffset,
+                            passage = it.passage,
+                            note = it.note,
+                            updatedAt = it.updatedAt,
+                        ).json()
+                    },
+                ).toString()
+                val deletedJson = if (deleted.isEmpty()) {
+                    null
+                } else {
+                    JSONObject().apply { deleted.forEach { (k, v) -> put(k, v) } }.toString()
                 }
-                for (item in incoming) {
-                    val delTs = deleted[item.id] ?: 0L
-                    if (delTs > 0L && delTs >= item.updatedAt) continue
-                    val idx = existing.indexOfFirst(item::matchesItem)
-                    if (idx < 0) {
-                        existing.add(item)
-                        changed = true
-                    } else {
-                        val cur = existing[idx]
-                        if (item.updatedAt > cur.updatedAt) {
-                            if (cur.note != item.note || cur.updatedAt != item.updatedAt) {
-                                existing[idx] = cur.copy(note = item.note, updatedAt = item.updatedAt)
-                                changed = true
-                            }
-                        } else if (item.updatedAt == 0L && cur.updatedAt == 0L &&
-                            cur.note.isBlank() && item.note.isNotBlank()
-                        ) {
-                            existing[idx] = cur.copy(note = item.note)
-                            changed = true
-                        }
+                val res = syncMergeSavedItemsJson(toWire(existing), toWire(incoming), deletedJson)
+                if (res.changed) {
+                    val merged = JSONArray(res.json).readSavedItems().map {
+                        ReaderSavedItem(
+                            position = ReaderPosition(it.spine, it.start),
+                            endOffset = it.end,
+                            passage = it.passage,
+                            note = it.note,
+                            id = it.id,
+                            updatedAt = it.updatedAt,
+                        )
                     }
+                    writeTo(file, merged)
                 }
-                if (changed) writeTo(file, existing)
-                changed
+                res.changed
             }
         }
 

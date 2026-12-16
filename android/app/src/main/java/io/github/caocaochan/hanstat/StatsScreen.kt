@@ -62,6 +62,8 @@ internal fun StatsScreen(
                 libraryBookIds = books.mapTo(HashSet()) { it.id },
                 syncActive = offlineLibrary.isSyncActive,
                 onDeleteBookStats = offlineLibrary::deleteBookReadingStats,
+                loadDailyTotalsForLang = offlineLibrary::loadDailyTotalsForLang,
+                japaneseBookIds = books.filter { it.language == BookLanguage.Japanese }.mapTo(HashSet()) { it.id },
             )
             StatsPage.Collection -> CollectionPreview(books, offlineLibrary, onOpenBook, onActivity = null)
         }

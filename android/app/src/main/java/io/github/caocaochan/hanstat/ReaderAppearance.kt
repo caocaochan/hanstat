@@ -179,71 +179,50 @@ internal enum class ReaderTheme(
     val title: String,
     val id: String? = null,
     val dark: Boolean = false,
-    c: IntArray? = null,
-    w: IntArray? = null,
 ) {
     FollowApp("Follow app"),
-    SolarizedLight("Solarized Light", "solarized-light", false,
-        intArrayOf(0xfdf6e3, 0xeee8d5, 0xeee8d5, 0x657b83, 0x586e75, 0x657b83, 0x93a1a1, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16),
-        intArrayOf(0xdc322f, 0x268bd2, 0xb58900, 0x2aa198, 0x859900)),
-    Ecru("Ecru", "ecru", false,
-        intArrayOf(0xf7f6eb, 0xf7f6eb, 0xf7f6eb, 0x20201f, 0x20201f, 0x63625e, 0xa5a59d, 0x979797, 0xf0b400, 0x2a9d9d, 0xcf222e, 0xbc4c00),
-        intArrayOf(0xcf222e, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0x1a7f37)),
-    Paper("Paper", "paper", false,
-        intArrayOf(0xfdfdfc, 0xe6e6e3, 0xf1f1ef, 0x1b1b1b, 0x3a3a3a, 0x5c5c5c, 0x8c8c8c, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0xcf222e, 0xbc4c00),
-        intArrayOf(0xcf222e, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0x1a7f37)),
-    CatppuccinLatte("Catppuccin Latte", "catppuccin-latte", false,
-        intArrayOf(0xeff1f5, 0xdce0e8, 0xe6e9ef, 0x4c4f69, 0x4c4f69, 0x5c5f77, 0x8c8fa1, 0x1e66f5, 0xdf8e1d, 0x179299, 0xd20f39, 0xfe640b),
-        intArrayOf(0xd20f39, 0x1e66f5, 0xdf8e1d, 0x179299, 0x40a02b)),
-    RosePineDawn("Rosé Pine Dawn", "rose-pine-dawn", false,
-        intArrayOf(0xfaf4ed, 0xf2e9e1, 0xf2e9e1, 0x464261, 0x464261, 0x797593, 0x9893a5, 0x286983, 0xea9d34, 0x56949f, 0xb4637a, 0xd7827e),
-        intArrayOf(0xb4637a, 0x907aa9, 0xea9d34, 0x56949f, 0x286983)),
-    GruvboxLight("Gruvbox Light", "gruvbox-light", false,
-        intArrayOf(0xfbf1c7, 0xebdbb2, 0xf2e5bc, 0x3c3836, 0x3c3836, 0x665c54, 0x928374, 0x076678, 0xd79921, 0x689d6a, 0x9d0006, 0xaf3a03),
-        intArrayOf(0x9d0006, 0x076678, 0xd79921, 0x689d6a, 0x79740e)),
-    DarkPaper("Paper (dark)", "paper-dark", true,
-        intArrayOf(0x2c1f1b, 0x211713, 0x3d3324, 0xede6d3, 0xede6d3, 0xc4b8a5, 0xae9d87, 0xd4ad75, 0xc19753, 0xa9b5a0, 0xd78a80, 0xd3956d),
-        intArrayOf(0xd78a80, 0x9fb3c1, 0xc19753, 0x8db8ad, 0xb2b988)),
-    SolarizedDark("Solarized Dark", "solarized-dark", true,
-        intArrayOf(0x002b36, 0x073642, 0x073642, 0x839496, 0x93a1a1, 0x839496, 0x586e75, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16),
-        intArrayOf(0xdc322f, 0x268bd2, 0xb58900, 0x2aa198, 0x859900)),
-    CatppuccinFrappe("Catppuccin Frappé", "catppuccin-frappe", true,
-        intArrayOf(0x303446, 0x232634, 0x292c3c, 0xc6d0f5, 0xc6d0f5, 0xb5bfe2, 0x838ba7, 0x8caaee, 0xe5c890, 0x81c8be, 0xe78284, 0xef9f76),
-        intArrayOf(0xe78284, 0x8caaee, 0xe5c890, 0x81c8be, 0xa6d189)),
-    CatppuccinMacchiato("Catppuccin Macchiato", "catppuccin-macchiato", true,
-        intArrayOf(0x24273a, 0x181926, 0x1e2030, 0xcad3f5, 0xcad3f5, 0xb8c0e0, 0x8087a2, 0x8aadf4, 0xeed49f, 0x8bd5ca, 0xed8796, 0xf5a97f),
-        intArrayOf(0xed8796, 0x8aadf4, 0xeed49f, 0x8bd5ca, 0xa6da95)),
-    CatppuccinMocha("Catppuccin Mocha", "catppuccin-mocha", true,
-        intArrayOf(0x1e1e2e, 0x11111b, 0x181825, 0xcdd6f4, 0xcdd6f4, 0xbac2de, 0x7f849c, 0x89b4fa, 0xf9e2af, 0x94e2d5, 0xf38ba8, 0xfab387),
-        intArrayOf(0xf38ba8, 0x89b4fa, 0xf9e2af, 0x94e2d5, 0xa6e3a1)),
-    RosePine("Rosé Pine", "rose-pine", true,
-        intArrayOf(0x191724, 0x1f1d2e, 0x1f1d2e, 0xe0def4, 0xe0def4, 0x908caa, 0x6e6a86, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xeb6f92, 0xebbcba),
-        intArrayOf(0xeb6f92, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0x31748f)),
-    RosePineMoon("Rosé Pine Moon", "rose-pine-moon", true,
-        intArrayOf(0x232136, 0x2a273f, 0x2a273f, 0xe0def4, 0xe0def4, 0x908caa, 0x6e6a86, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xeb6f92, 0xea9a97),
-        intArrayOf(0xeb6f92, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0x3e8fb0)),
-    GruvboxDark("Gruvbox Dark", "gruvbox-dark", true,
-        intArrayOf(0x282828, 0x1d2021, 0x32302f, 0xebdbb2, 0xebdbb2, 0xd5c4a1, 0x928374, 0x83a598, 0xfabd2f, 0x8ec07c, 0xfb4934, 0xfe8019),
-        intArrayOf(0xfb4934, 0x83a598, 0xfabd2f, 0x8ec07c, 0xb8bb26)),
-    Nord("Nord", "nord", true,
-        intArrayOf(0x2e3440, 0x3b4252, 0x3b4252, 0xd8dee9, 0xe5e9f0, 0xd8dee9, 0x4c566a, 0x88c0d0, 0xebcb8b, 0x8fbcbb, 0xbf616a, 0xd08770),
-        intArrayOf(0xbf616a, 0x5e81ac, 0xebcb8b, 0x8fbcbb, 0xa3be8c)),
-    TokyoNight("Tokyo Night", "tokyo-night", true,
-        intArrayOf(0x1a1b26, 0x16161e, 0x16161e, 0xc0caf5, 0xc0caf5, 0xa9b1d6, 0x565f89, 0x7aa2f7, 0xe0af68, 0x7dcfff, 0xf7768e, 0xff9e64),
-        intArrayOf(0xf7768e, 0x7aa2f7, 0xe0af68, 0x73daca, 0x9ece6a)),
-    Black("Black", "black", true,
-        intArrayOf(0x000000, 0x000000, 0x111111, 0xbdbdbd, 0xc8c8c8, 0x9e9e9e, 0x6e6e6e, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0xff6b6b, 0xff9f43),
-        intArrayOf(0xff6b6b, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0x7cc46f)),
+    SolarizedLight("Solarized Light", "solarized-light", false),
+    Ecru("Ecru", "ecru", false),
+    Paper("Paper", "paper", false),
+    CatppuccinLatte("Catppuccin Latte", "catppuccin-latte", false),
+    RosePineDawn("Rosé Pine Dawn", "rose-pine-dawn", false),
+    GruvboxLight("Gruvbox Light", "gruvbox-light", false),
+    DarkPaper("Paper (dark)", "paper-dark", true),
+    SolarizedDark("Solarized Dark", "solarized-dark", true),
+    CatppuccinFrappe("Catppuccin Frappé", "catppuccin-frappe", true),
+    CatppuccinMacchiato("Catppuccin Macchiato", "catppuccin-macchiato", true),
+    CatppuccinMocha("Catppuccin Mocha", "catppuccin-mocha", true),
+    RosePine("Rosé Pine", "rose-pine", true),
+    RosePineMoon("Rosé Pine Moon", "rose-pine-moon", true),
+    GruvboxDark("Gruvbox Dark", "gruvbox-dark", true),
+    Nord("Nord", "nord", true),
+    TokyoNight("Tokyo Night", "tokyo-night", true),
+    Black("Black", "black", true),
     Custom("Custom");
 
-    /** The desktop theme's colours; null for Follow app and Custom. */
-    val colors: ReaderColors? = if (c != null && w != null) ReaderColors(c, w) else null
+    /** The shared theme's colours from `hanstat_reading_core::theme`; null for Follow app and Custom. */
+    val colors: ReaderColors? by lazy {
+        val themeId = id ?: return@lazy null
+        sharedColorsById[themeId]
+    }
 
     companion object {
-        val builtIn: List<ReaderTheme> get() = entries.filter { it.colors != null }
+        private val sharedColorsById: Map<String, ReaderColors> by lazy {
+            io.github.caocaochan.hanstat.readerbridge.themeBuiltInList().associate { t ->
+                t.id to ReaderColors(
+                    t.colors.map { it.toInt() }.toIntArray(),
+                    t.words.map { it.toInt() }.toIntArray(),
+                )
+            }
+        }
 
-        /** The built-in theme the desktop saves as [id], if Android has it. */
-        fun byId(id: String): ReaderTheme? = entries.firstOrNull { it.id == id && it.colors != null }
+        val builtIn: List<ReaderTheme> get() = entries.filter { it.id != null }
+
+        /** The built-in theme the desktop saves as [id] (including legacy `"oled-black"`), if Android has it. */
+        fun byId(id: String): ReaderTheme? {
+            val resolved = if (id == "oled-black") "black" else id
+            return entries.firstOrNull { it.id == resolved && it.id != null }
+        }
     }
 }
 
@@ -299,7 +278,7 @@ internal data class CustomReaderColors(
             parsePageColor(wordYoung) ?: cyanC,
             parsePageColor(wordMature) ?: app.green,
         )
-        val isDark = pageC.luminance() < 0.2f
+        val isDark = io.github.caocaochan.hanstat.readerbridge.themeIsDarkSurface(pageC.toArgb().toUInt())
         return app.copy(
             dark = isDark,
             base = pageC,
@@ -396,71 +375,25 @@ internal data class CustomReaderColors(
 }
 
 /**
- * Port of desktop `src/reader/theme.rs` EPUB dark-mode contrast flipping:
+ * Shared EPUB dark-mode contrast flipping (`hanstat_reading_core::theme`):
  * on dark themes, dark book text colours flip HSL lightness so they stay readable, and light
  * book backgrounds turn dark.
  */
 internal object BookColors {
-    private fun linear(v: Float): Float =
-        if (v <= 0.04045f) v / 12.92f else Math.pow(((v + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+    fun luminance(argb: Int): Float =
+        io.github.caocaochan.hanstat.readerbridge.themeLuminance(argb.toUInt())
 
-    fun luminance(argb: Int): Float {
-        val r = linear(((argb ushr 16) and 0xFF) / 255f)
-        val g = linear(((argb ushr 8) and 0xFF) / 255f)
-        val b = linear((argb and 0xFF) / 255f)
-        return 0.2126f * r + 0.7152f * g + 0.0722f * b
-    }
+    fun contrast(a: Int, b: Int): Float =
+        io.github.caocaochan.hanstat.readerbridge.themeContrast(a.toUInt(), b.toUInt())
 
-    fun contrast(a: Int, b: Int): Float {
-        val la = luminance(a)
-        val lb = luminance(b)
-        val hi = maxOf(la, lb)
-        val lo = minOf(la, lb)
-        return (hi + 0.05f) / (lo + 0.05f)
-    }
+    fun flip(argb: Int): Int =
+        io.github.caocaochan.hanstat.readerbridge.themeFlipArgb(argb.toUInt()).toInt()
 
-    fun flip(argb: Int): Int {
-        val a = (argb ushr 24) and 0xFF
-        val r = ((argb ushr 16) and 0xFF) / 255f
-        val g = ((argb ushr 8) and 0xFF) / 255f
-        val b = (argb and 0xFF) / 255f
-        val max = maxOf(r, g, b)
-        val min = minOf(r, g, b)
-        val d = max - min
-        val l = (max + min) * 0.5f
-        val s = if (d == 0f) 0f else d / (1f - kotlin.math.abs(2f * l - 1f))
-        val h = when {
-            d == 0f -> 0f
-            max == r -> ((g - b) / d + if (g < b) 6f else 0f) / 6f
-            max == g -> ((b - r) / d + 2f) / 6f
-            else -> ((r - g) / d + 4f) / 6f
-        }
-        val newL = 1f - l
-        val c = (1f - kotlin.math.abs(2f * newL - 1f)) * s
-        val x = c * (1f - kotlin.math.abs((h * 6f) % 2f - 1f))
-        val m = newL - c * 0.5f
-        val (rf, gf, bf) = when ((h * 6f).toInt().coerceIn(0, 5)) {
-            0 -> Triple(c, x, 0f)
-            1 -> Triple(x, c, 0f)
-            2 -> Triple(0f, c, x)
-            3 -> Triple(0f, x, c)
-            4 -> Triple(x, 0f, c)
-            else -> Triple(c, 0f, x)
-        }
-        fun ch(v: Float) = ((v + m).coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
-        return (a shl 24) or (ch(rf) shl 16) or (ch(gf) shl 8) or ch(bf)
-    }
+    fun bookText(argb: Int, pageArgb: Int, dark: Boolean): Int =
+        io.github.caocaochan.hanstat.readerbridge.themeBookTextArgb(argb.toUInt(), pageArgb.toUInt(), dark).toInt()
 
-    fun bookText(argb: Int, pageArgb: Int, dark: Boolean): Int {
-        if (!dark || ((argb ushr 24) and 0xFF) == 0) return argb
-        val opaque = argb or 0xFF000000.toInt()
-        val before = contrast(opaque, pageArgb)
-        if (before >= 3.0f) return argb
-        val flipped = flip(argb)
-        return if (contrast(flipped or 0xFF000000.toInt(), pageArgb) > before) flipped else argb
-    }
-
-    fun bookFill(argb: Int, dark: Boolean): Int = if (dark) flip(argb) else argb
+    fun bookFill(argb: Int, dark: Boolean): Int =
+        io.github.caocaochan.hanstat.readerbridge.themeBookFillArgb(argb.toUInt(), dark).toInt()
 }
 
 internal data class ReaderDisplay(
@@ -828,15 +761,17 @@ internal class ReaderThemeStore(context: Context) {
 
     fun save(theme: SavedReaderTheme): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
         val themes = all().toMutableList()
-        val clean = SavedReaderTheme(
-            name = theme.name.trim(),
-            paper = theme.colors.page.trim(),
-            ink = theme.colors.ink.trim(),
-            colors = theme.colors,
-        )
-        if (clean.name.isEmpty() || !clean.colors.valid()) {
+        val paperHex = theme.paper.trim()
+        val inkHex = theme.ink.trim()
+        if (theme.name.trim().isEmpty() || parsePageColor(paperHex) == null || parsePageColor(inkHex) == null || !theme.colors.valid()) {
             return@synchronized themes
         }
+        val clean = SavedReaderTheme(
+            name = theme.name.trim(),
+            paper = paperHex,
+            ink = inkHex,
+            colors = theme.colors,
+        )
         val at = themes.indexOfFirst { it.name.equals(clean.name, ignoreCase = true) }
         if (at == -1) themes.add(clean) else themes[at] = clean
         store(themes)

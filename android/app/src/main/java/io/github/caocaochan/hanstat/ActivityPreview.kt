@@ -83,8 +83,13 @@ internal fun dailyGoalMet(
 ): Boolean {
     if (record == null) return false
     val secs = if (goalListening) record.seconds + record.listenSeconds else record.seconds
-    val chars = if (goalListening) record.chars + record.listenChars else record.chars
-    return dailyGoalProgress(secs, chars - record.manualChars, goalMinutes, goalChars) >= 1f
+    val chars = (if (goalListening) record.chars + record.listenChars else record.chars) - record.manualChars
+    return io.github.caocaochan.hanstat.readerbridge.statsGoalMet(
+        secs.coerceAtLeast(0).toULong(),
+        chars.coerceAtLeast(0).toULong(),
+        goalMinutes.coerceAtLeast(0).toUInt(),
+        goalChars.coerceAtLeast(0).toULong(),
+    )
 }
 
 internal data class DailySpeedPoint(
@@ -125,6 +130,8 @@ internal fun ActivityPreview(
     libraryBookIds: Set<String>? = null,
     syncActive: Boolean = false,
     onDeleteBookStats: ((String) -> Unit)? = null,
+    loadDailyTotalsForLang: (suspend (String, Long, Long) -> Map<Long, DailyReading>)? = null,
+    japaneseBookIds: Set<String> = emptySet(),
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
@@ -157,12 +164,31 @@ internal fun ActivityPreview(
         selectedDay = minOf(next, today).toEpochDay()
     }
     val korean = group == "Korean"
-    val allTime by produceState(emptyMap<Long, DailyReading>(), korean, statsVersion, today) {
-        value = loadDailyTotals(korean, 0L, today.toEpochDay())
+    val japanese = group == "Japanese"
+    val langCode = when (group) {
+        "Korean" -> "ko"
+        "Japanese" -> "ja"
+        else -> "zh"
+    }
+    val allTime by produceState(emptyMap<Long, DailyReading>(), langCode, statsVersion, today) {
+        value = if (loadDailyTotalsForLang != null) {
+            loadDailyTotalsForLang(langCode, 0L, today.toEpochDay())
+        } else if (japanese) {
+            emptyMap()
+        } else {
+            loadDailyTotals(korean, 0L, today.toEpochDay())
+        }
     }
     // Subtract the entire book's timed history before selecting a period.
-    val totals = remember(allTime, readBooks, korean, dayStartHour, goalListening, today) {
-        withDatedBooks(allTime, readBooks.filter { it.korean == korean }, dayStartHour, goalListening, today.toEpochDay())
+    val totals = remember(allTime, readBooks, langCode, japaneseBookIds, dayStartHour, goalListening, today) {
+        val matchingBooks = readBooks.filter { rb ->
+            when (langCode) {
+                "ja" -> rb.bookId in japaneseBookIds
+                "ko" -> rb.korean && rb.bookId !in japaneseBookIds
+                else -> !rb.korean && rb.bookId !in japaneseBookIds
+            }
+        }
+        withDatedBooks(allTime, matchingBooks, dayStartHour, goalListening, today.toEpochDay())
     }
     val days = when (period) {
         ActivityPeriod.Day -> listOf(day)
@@ -205,7 +231,7 @@ internal fun ActivityPreview(
     PreviewPanel {
         // Language, metric, and period on tidy rows so nothing wraps awkwardly.
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Chinese", "Korean").forEach { option ->
+            listOf("Chinese", "Korean", "Japanese").forEach { option ->
                 FilterChip(group == option, { group = option }, { Text(option) })
             }
             ActivityChartMetric.entries.forEach { option ->
@@ -368,7 +394,9 @@ internal fun ActivityPreview(
         if (speedPoints.isNotEmpty()) {
             ReadingSpeedOverTime(speedPoints, locale)
         }
-        val booksRead = remember(allTime) { aggregateBooksReadInReader(allTime) }
+        val booksRead = remember(allTime, goalListening) {
+            aggregateBooksReadInReader(allTime, goalListening = goalListening)
+        }
         var confirmDeleteBookStats by remember { mutableStateOf<ReaderBookAggregate?>(null) }
         if (booksRead.isNotEmpty()) {
             SectionHeading("Books read in the reader")
@@ -488,13 +516,18 @@ internal fun ActivityPreview(
 
 internal data class ReaderBookAggregate(val bookId: String, val bookTitle: String, val seconds: Int, val chars: Int)
 
-internal fun aggregateBooksReadInReader(allTime: Map<Long, DailyReading>): List<ReaderBookAggregate> {
+internal fun aggregateBooksReadInReader(
+    allTime: Map<Long, DailyReading>,
+    goalListening: Boolean = false,
+): List<ReaderBookAggregate> {
     val byId = LinkedHashMap<String, Triple<String, Int, Int>>()
     allTime.values.forEach { day ->
         day.books.forEach { b ->
             val prev = byId[b.bookId]
             val title = b.bookTitle.ifBlank { prev?.first ?: b.bookId }
-            byId[b.bookId] = Triple(title, (prev?.second ?: 0) + b.seconds, (prev?.third ?: 0) + b.chars)
+            val secs = b.seconds + if (goalListening) b.listenSeconds else 0
+            val chars = b.chars + if (goalListening) b.listenChars else 0
+            byId[b.bookId] = Triple(title, (prev?.second ?: 0) + secs, (prev?.third ?: 0) + chars)
         }
     }
     return byId.entries
@@ -623,19 +656,15 @@ private fun ReadingSpeedOverTime(
     }
 }
 
-/** Desktop's shade steps (`library_reading::day_level`): none, <15, <30, <60, 60+ min. */
+/** Shared shade steps (`reading_core::stats::heatmap_level`): none, <15, <35, <75, 75+ min. */
 internal fun heatLevel(record: DailyReading?, goalListening: Boolean = false): Int {
     if (record == null) return 0
     val secs = if (goalListening) record.seconds + record.listenSeconds else record.seconds
     val chars = if (goalListening) record.chars + record.listenChars else record.chars
-    val minutes = secs / 60
-    return when {
-        minutes < 1 && chars == 0 -> 0
-        minutes < 15 -> 1
-        minutes < 30 -> 2
-        minutes < 60 -> 3
-        else -> 4
-    }
+    return io.github.caocaochan.hanstat.readerbridge.statsHeatmapLevel(
+        secs.coerceAtLeast(0).toULong(),
+        chars.coerceAtLeast(0).toULong(),
+    ).toInt()
 }
 
 /**

@@ -199,16 +199,8 @@ internal class LanPeerStore(context: Context) {
     }
 }
 
-internal fun isPrivateIpv4(address: String): Boolean {
-    val parts = address.split('.')
-    if (parts.size != 4) return false
-    val nums = parts.map { it.toIntOrNull() ?: return false }
-    if (nums.any { it !in 0..255 }) return false
-    return nums[0] == 10 ||
-        (nums[0] == 172 && nums[1] in 16..31) ||
-        (nums[0] == 192 && nums[1] == 168) ||
-        (nums[0] == 169 && nums[1] == 254)
-}
+internal fun isPrivateIpv4(address: String): Boolean =
+    io.github.caocaochan.hanstat.readerbridge.syncIsPrivateIpv4(address)
 
 /**
  * Foreground-only mDNS/DNS-SD browser for `_yedu._tcp.` persistent desktop listeners

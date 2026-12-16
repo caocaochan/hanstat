@@ -71,23 +71,15 @@ internal data class YeduPalette(
 }
 
 internal fun YeduPalette.frequencyBadgeColors(slot: Int?): Pair<Color, Color> {
-    // Match desktop's golden-angle hue spacing, with the popup accent for the mean.
-    val tint = if (slot == null) accent else {
-        val hsl = FloatArray(3)
-        ColorUtils.colorToHSL(wordColors[1].toArgb(), hsl)
-        Color.hsl(
-            (hsl[0] + slot * 137.50776f) % 360f,
-            hsl[1].coerceIn(0.35f, 1f),
-            hsl[2].coerceIn(0.35f, 0.8f),
-        )
-    }
-    val bg = ColorUtils.blendARGB(base.toArgb(), tint.toArgb(), if (dark) 0.16f else 0.12f)
-    val target = if (BookColors.luminance(bg) < 0.179f) Color.White else Color.Black
-    for (step in 0..9) {
-        val ink = ColorUtils.blendARGB(tint.toArgb(), target.toArgb(), step / 10f)
-        if (BookColors.contrast(ink, bg) >= 4.6f) return tint to Color(ink)
-    }
-    return tint to target
+    val pair = io.github.caocaochan.hanstat.readerbridge.themeFrequencyBadgeColors(
+        accentRgb = (accent.toArgb() and 0x00FFFFFF).toUInt(),
+        wordNewRgb = (wordColors[1].toArgb() and 0x00FFFFFF).toUInt(),
+        surfaceRgb = (base.toArgb() and 0x00FFFFFF).toUInt(),
+        dark = dark,
+        slot = slot?.toUInt(),
+    )
+    return Color(0xFF000000.toInt() or pair.tintRgb.toInt()) to
+        Color(0xFF000000.toInt() or pair.inkRgb.toInt())
 }
 
 // Color tokens from https://catppuccin.com/palette/. Contrast comes from role choices.

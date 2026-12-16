@@ -1432,6 +1432,308 @@ pub fn render(d: &BookReportData, theme_id: &str, scale: u32) -> RgbaImage {
     page.img
 }
 
+pub struct CollectionExportBook {
+    pub id: String,
+    pub title: String,
+    pub format: String,
+    pub chars: u64,
+    pub known_pct: Option<f64>,
+    pub style_offset: f64,
+    pub progress_pct: u8,
+    pub marked_read: bool,
+    pub cover: Option<image::DynamicImage>,
+}
+
+pub struct CollectionExportData {
+    pub language_label: String,
+    pub date: String,
+    pub total_books: usize,
+    pub finished_books: usize,
+    pub total_chars: u64,
+    pub unique_words: u64,
+    pub weighted_known_pct: Option<f64>,
+    pub books: Vec<CollectionExportBook>,
+}
+
+/// Render a high-DPI PNG summary card of the user's library collection, matching
+/// Android's `CollectionImageExport.kt` layout and metrics.
+pub fn render_collection_png(data: &CollectionExportData, theme_id: &str) -> RgbaImage {
+    let th = reader_theme_by_id(theme_id);
+    let width: u32 = 1024;
+    let margin = 52.0_f32;
+    let body_w = width as f32 - 2.0 * margin;
+    let row_h = 84.0_f32;
+    let has_diff_bar = data.books.iter().any(|b| b.known_pct.is_some());
+    let rows_top = if has_diff_bar { 318.0_f32 } else { 264.0_f32 };
+    let included: Vec<&CollectionExportBook> = data.books.iter().take(36).collect();
+    let remaining = data.total_books.saturating_sub(included.len());
+    let height =
+        (rows_top + included.len() as f32 * row_h + if remaining > 0 { 88.0 } else { 48.0 }).ceil()
+            as u32;
+
+    let bg_rgb = th.desk;
+    let card_rgb = th.page;
+    let surface_rgb = th.bar;
+    let mut img = RgbaImage::from_pixel(width, height, rgba(bg_rgb, 255));
+
+    // Header
+    draw_text_mixed(
+        &mut img,
+        FontRole::UiSemiBold,
+        44.0,
+        margin,
+        78.0,
+        -0.4,
+        &format!("{} library", data.language_label),
+        rgba(th.text, 255),
+    );
+    let book_word = if data.total_books == 1 {
+        "book"
+    } else {
+        "books"
+    };
+    let subtitle = format!(
+        "夜读 · {} {} · {} finished · {}",
+        data.total_books, book_word, data.finished_books, data.date
+    );
+    draw_text_mixed(
+        &mut img,
+        FontRole::UiRegular,
+        24.0,
+        margin,
+        126.0,
+        0.0,
+        &subtitle,
+        rgba(th.muted, 255),
+    );
+
+    // 4-KPI summary bar
+    fill_rounded_rect_aa(
+        &mut img,
+        margin,
+        156.0,
+        body_w,
+        82.0,
+        16.0,
+        rgba(card_rgb, 255),
+    );
+    let kpis: [(String, &str); 4] = [
+        (fmt_int(data.total_books as u64), "Books"),
+        (fmt_int(data.total_chars), "Characters"),
+        (
+            if data.unique_words > 0 {
+                fmt_int(data.unique_words)
+            } else {
+                "—".to_owned()
+            },
+            "Unique words",
+        ),
+        (
+            data.weighted_known_pct
+                .map(|p| format!("{p:.1}%"))
+                .unwrap_or_else(|| "—".to_owned()),
+            "Coverage",
+        ),
+    ];
+    let cell_w = body_w / 4.0;
+    for (idx, (val, lbl)) in kpis.iter().enumerate() {
+        let left = margin + 18.0 + idx as f32 * cell_w;
+        draw_text_mixed(
+            &mut img,
+            FontRole::UiSemiBold,
+            30.0,
+            left,
+            195.0,
+            -0.2,
+            val,
+            rgba(th.text, 255),
+        );
+        draw_text_mixed(
+            &mut img,
+            FontRole::UiRegular,
+            19.0,
+            left,
+            224.0,
+            0.0,
+            lbl,
+            rgba(th.muted, 255),
+        );
+    }
+
+    // 5-band difficulty distribution stacked bar
+    if has_diff_bar {
+        let mut counts = [0u32; 5];
+        for b in &data.books {
+            if let Some(p) = b.known_pct {
+                let d = Difficulty::from_percent(p - b.style_offset);
+                counts[(d as usize).min(4)] += 1;
+            }
+        }
+        let total = counts.iter().sum::<u32>().max(1) as f32;
+        let band_rgbs = [th.words[4], th.cyan, th.yellow, th.orange, th.red];
+        let mut x = margin;
+        for (i, &c) in counts.iter().enumerate() {
+            if c > 0 {
+                let seg_w = body_w * (c as f32 / total);
+                fill_rounded_rect_aa(
+                    &mut img,
+                    x,
+                    260.0,
+                    seg_w,
+                    14.0,
+                    3.0,
+                    rgba(band_rgbs[i], 255),
+                );
+                x += seg_w;
+            }
+        }
+        draw_text_mixed(
+            &mut img,
+            FontRole::UiRegular,
+            18.0,
+            margin,
+            298.0,
+            0.0,
+            "Difficulty mix · Easy (green) → Very hard (red)",
+            rgba(th.muted, 255),
+        );
+    }
+
+    // Book rows
+    for (idx, book) in included.iter().enumerate() {
+        let top = rows_top + idx as f32 * row_h;
+        let cov_x = margin;
+        let cov_y = top + 4.0;
+        let cov_w = 46.0_f32;
+        let cov_h = 64.0_f32;
+        fill_rounded_rect_aa(
+            &mut img,
+            cov_x,
+            cov_y,
+            cov_w,
+            cov_h,
+            6.0,
+            rgba(surface_rgb, 255),
+        );
+        if let Some(cov) = &book.cover {
+            let thumb = cov
+                .resize_to_fill(
+                    cov_w as u32,
+                    cov_h as u32,
+                    image::imageops::FilterType::Lanczos3,
+                )
+                .to_rgba8();
+            for ty in 0..thumb.height() {
+                for tx in 0..thumb.width() {
+                    let fx = tx as f32 + 0.5 - cov_w * 0.5;
+                    let fy = ty as f32 + 0.5 - cov_h * 0.5;
+                    let d = sd_rounded_box(fx, fy, cov_w * 0.5, cov_h * 0.5, 6.0);
+                    let a = (0.5 - d).clamp(0.0, 1.0);
+                    if a > 0.001 {
+                        let px = cov_x as u32 + tx;
+                        let py = cov_y as u32 + ty;
+                        if px < img.width() && py < img.height() {
+                            blend_px(img.get_pixel_mut(px, py), *thumb.get_pixel(tx, ty), a);
+                        }
+                    }
+                }
+            }
+        }
+
+        let text_left = margin + 60.0;
+        let text_max_w = body_w - 60.0 - 150.0;
+        let title_str = truncate_text(FontRole::Literary, 26.0, 0.0, &book.title, text_max_w);
+        draw_text_mixed(
+            &mut img,
+            FontRole::Literary,
+            26.0,
+            text_left,
+            top + 30.0,
+            0.0,
+            &title_str,
+            rgba(th.text, 255),
+        );
+
+        let mut parts: Vec<String> = Vec::new();
+        if !book.format.is_empty() {
+            parts.push(book.format.clone());
+        }
+        if book.chars > 0 {
+            parts.push(format!("{} ch", fmt_int(book.chars)));
+        }
+        if let Some(p) = book.known_pct {
+            parts.push(format!("{p:.1}% known"));
+        }
+        let detail = truncate_text(
+            FontRole::UiRegular,
+            19.0,
+            0.0,
+            &parts.join(" · "),
+            text_max_w,
+        );
+        draw_text_mixed(
+            &mut img,
+            FontRole::UiRegular,
+            19.0,
+            text_left,
+            top + 58.0,
+            0.0,
+            &detail,
+            rgba(th.muted, 255),
+        );
+
+        // Right-aligned status badge
+        let (badge_txt, badge_rgb) = if book.marked_read {
+            ("Finished".to_owned(), th.words[4])
+        } else if book.progress_pct > 0 {
+            (format!("{}%", book.progress_pct), th.accent)
+        } else {
+            ("Unread".to_owned(), th.muted)
+        };
+        let bw = measure_text_mixed(FontRole::UiSemiBold, 18.0, 0.0, &badge_txt) + 24.0;
+        let bx = margin + body_w - bw;
+        let by = top + 20.0;
+        let pill_bg = lerp_rgb(bg_rgb, badge_rgb, if th.dark { 0.22 } else { 0.14 });
+        fill_rounded_rect_aa(&mut img, bx, by, bw, 30.0, 15.0, rgba(pill_bg, 255));
+        draw_text_mixed(
+            &mut img,
+            FontRole::UiSemiBold,
+            18.0,
+            bx + 12.0,
+            by + 21.0,
+            0.0,
+            &badge_txt,
+            rgba(badge_rgb, 255),
+        );
+    }
+
+    if remaining > 0 {
+        let foot_y = rows_top + included.len() as f32 * row_h + 44.0;
+        draw_text_mixed(
+            &mut img,
+            FontRole::UiRegular,
+            21.0,
+            margin,
+            foot_y,
+            0.0,
+            &format!("+{remaining} more books in collection"),
+            rgba(th.muted, 255),
+        );
+    }
+
+    img
+}
+
+pub fn save_collection_png(
+    data: &CollectionExportData,
+    theme_id: &str,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let img = render_collection_png(data, theme_id);
+    img.save(path)
+        .map_err(|e| format!("Failed to save collection PNG: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1623,5 +1925,47 @@ mod tests {
         let pace = render(&d, THEMES[2], 1);
         dump("pace", &pace);
         assert!(pace.height() * 3 < print.height());
+    }
+
+    #[test]
+    fn collection_png_renders_summary_and_books() {
+        let data = CollectionExportData {
+            language_label: "Chinese".into(),
+            date: "2026-12-16".into(),
+            total_books: 2,
+            finished_books: 1,
+            total_chars: 185_000,
+            unique_words: 9_420,
+            weighted_known_pct: Some(94.6),
+            books: vec![
+                CollectionExportBook {
+                    id: "a".into(),
+                    title: "三体".into(),
+                    format: "EPUB".into(),
+                    chars: 120_000,
+                    known_pct: Some(96.2),
+                    style_offset: 0.0,
+                    progress_pct: 100,
+                    marked_read: true,
+                    cover: None,
+                },
+                CollectionExportBook {
+                    id: "b".into(),
+                    title: "여름날의 터널".into(),
+                    format: "EPUB".into(),
+                    chars: 65_000,
+                    known_pct: Some(91.5),
+                    style_offset: 0.0,
+                    progress_pct: 42,
+                    marked_read: false,
+                    cover: None,
+                },
+            ],
+        };
+        let dark = render_collection_png(&data, THEMES[0]);
+        let light = render_collection_png(&data, THEMES[3]);
+        assert_eq!(dark.width(), 1024);
+        assert!(dark.height() >= 480);
+        assert_ne!(dark.get_pixel(0, 0), light.get_pixel(0, 0));
     }
 }

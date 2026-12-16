@@ -60,20 +60,7 @@ impl Session {
     /// From what a browser's developer tools show: `a=b; c=d`, or one
     /// value alone, taken as the session cookie.
     pub fn from_pasted(s: &str) -> Option<Session> {
-        let s = s.trim().trim_start_matches("Cookie:").trim();
-        let mut cookies = BTreeMap::new();
-        for part in s.split(';') {
-            let part = part.trim();
-            if let Some((k, v)) = part.split_once('=') {
-                let (k, v) = (k.trim(), v.trim());
-                if !k.is_empty() && !v.is_empty() && !k.contains(char::is_whitespace) {
-                    cookies.insert(k.to_owned(), v.to_owned());
-                }
-            }
-        }
-        if cookies.is_empty() && !s.is_empty() && !s.contains(char::is_whitespace) {
-            cookies.insert(SESSION_COOKIE.to_owned(), s.to_owned());
-        }
+        let cookies = hanstat_reading_core::catalogues::duchinese::parse_pasted_cookies(s);
         (!cookies.is_empty()).then_some(Session {
             cookies,
             email: String::new(),
@@ -524,23 +511,7 @@ impl Client {
 }
 
 fn parse_published(body: &[u8]) -> Result<(u64, Vec<Course>), String> {
-    #[derive(Deserialize)]
-    struct Published {
-        format: u32,
-        fetched: u64,
-        courses: Vec<Course>,
-        articles: Vec<ArticleListing>,
-    }
-    let p: Published = serde_json::from_slice(body)
-        .map_err(|e| format!("夜读 can't read the catalogue on GitHub ({e})"))?;
-    if p.format != 1 {
-        return Err("The catalogue on GitHub needs a newer 夜读".to_owned());
-    }
-    let mut courses = p.courses;
-    for a in p.articles {
-        courses.extend(a.into_course()?);
-    }
-    Ok((p.fetched, courses))
+    hanstat_reading_core::catalogues::duchinese::parse_published_catalogue(body)
 }
 
 /// Up to [`BACKGROUND_SPREAD`], different each time.
@@ -577,21 +548,13 @@ fn retry_after(value: &str, now: jiff::Timestamp) -> Option<Duration> {
 /// The public reader bootstraps from a JSON object embedded in its HTML.
 /// Decode only that object, including only the media links this session received.
 fn article_lesson(page: &[u8], expected_id: &str) -> Result<Lesson, Error> {
-    let missing = || {
+    let html = std::str::from_utf8(page).map_err(|_| {
         Error::Other(format!(
             "DuChinese's reader page is missing article {expected_id}"
         ))
-    };
-    let (_, json) = std::str::from_utf8(page)
-        .ok()
-        .and_then(|html| html.split_once("window.lesson = "))
-        .ok_or_else(missing)?;
-    let lesson = Lesson::deserialize(&mut serde_json::Deserializer::from_str(json))
-        .map_err(|e| Error::Other(format!("Invalid DuChinese article {expected_id}: {e}")))?;
-    if lesson.id != expected_id {
-        return Err(missing());
-    }
-    Ok(lesson)
+    })?;
+    hanstat_reading_core::catalogues::duchinese::parse_article_lesson_html(html, expected_id)
+        .map_err(Error::Other)
 }
 
 fn offline(e: ureq::Error) -> Error {

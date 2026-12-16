@@ -23,15 +23,18 @@
 use crate::anki::{self, Knowledge};
 use crate::chars;
 use hanstat_reading_core::lang::Lang;
+use hanstat_reading_core::vocab::{self, Curriculum};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-static HSK_TSV: &str = include_str!("../data/HSK30-2025.tsv");
-static HSK2021_TSV: &str = include_str!("../data/HSK30-2021.tsv");
-static HSK2_TSV: &str = include_str!("../data/HSK20-2012.tsv");
-static TOCFL_TSV: &str = include_str!("../data/TOCFL-2024.tsv");
+/// The bundled lists, shared with Android (`hanstat_reading_core::vocab`):
+/// (level, word), each word once, at the lowest level it is introduced.
+static HSK: LazyLock<&[(u8, &str)]> = LazyLock::new(|| vocab::entries(Curriculum::Hsk2025));
+static HSK2021: LazyLock<&[(u8, &str)]> = LazyLock::new(|| vocab::entries(Curriculum::Hsk2021));
+static HSK2: LazyLock<&[(u8, &str)]> = LazyLock::new(|| vocab::entries(Curriculum::Hsk2));
+static TOCFL: LazyLock<&[(u8, &str)]> = LazyLock::new(|| vocab::entries(Curriculum::Tocfl));
 
 /// HSK 3.0 bands (2025 and 2021 lists): 1–6, and 7 for the shared 7–9 list.
 pub const BANDS: [u8; 7] = [1, 2, 3, 4, 5, 6, 7];
@@ -147,23 +150,6 @@ pub fn tocfl_label(levels: &[u8]) -> String {
     format!("TOCFL {}", parts.join(", "))
 }
 
-/// `level<TAB>word[<TAB>note]` lines, each word once, at its lowest level.
-fn parse_levels(tsv: &'static str) -> Vec<(u8, &'static str)> {
-    tsv.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let mut f = l.split('\t');
-            let b = f.next().unwrap().parse().expect("level number");
-            (b, f.next().expect("level<TAB>word"))
-        })
-        .collect()
-}
-
-/// (band, word), each word once, at the lowest band it is introduced.
-static HSK: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HSK_TSV));
-static HSK2021: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HSK2021_TSV));
-static HSK2: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HSK2_TSV));
-static TOCFL: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(TOCFL_TSV));
 /// One of the bundled graded lists, for showing a word's level (the
 /// dictionary popup).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,27 +163,6 @@ pub enum LevelList {
     Tocfl,
 }
 
-/// Folded word → lowest level, per list.
-type LevelMap = std::collections::HashMap<String, u8>;
-
-fn level_map(list: &[(u8, &'static str)]) -> LevelMap {
-    let mut m = LevelMap::with_capacity(list.len());
-    for &(level, w) in list {
-        let e = m.entry(crate::script::fold_t2s(w)).or_insert(level);
-        *e = (*e).min(level);
-    }
-    m
-}
-
-static LEVEL_MAPS: LazyLock<[LevelMap; 4]> = LazyLock::new(|| {
-    [
-        level_map(&HSK),
-        level_map(&HSK2021),
-        level_map(&HSK2),
-        level_map(&TOCFL),
-    ]
-});
-
 impl LevelList {
     pub const ALL: [LevelList; 4] = [
         LevelList::Hsk,
@@ -209,9 +174,17 @@ impl LevelList {
     /// The level `word` is introduced at, matched in Simplified (a
     /// Traditional word finds its Simplified entry and back).
     pub fn level(self, word: &str) -> Option<u8> {
-        LEVEL_MAPS[self as usize]
-            .get(&crate::script::fold_t2s(word))
-            .copied()
+        vocab::word_level(self.curriculum(), word)
+    }
+
+    /// The shared table it is ([`vocab::entries`]).
+    pub const fn curriculum(self) -> Curriculum {
+        match self {
+            LevelList::Hsk => Curriculum::Hsk2025,
+            LevelList::Hsk2021 => Curriculum::Hsk2021,
+            LevelList::Hsk2 => Curriculum::Hsk2,
+            LevelList::Tocfl => Curriculum::Tocfl,
+        }
     }
 
     /// The list's short name and the level, apart: ("HSK", "7–9"),
@@ -396,60 +369,9 @@ impl ReadBook {
     }
 }
 
-/// The words a read book teaches: of its words occurring at least
-/// `min_count` times, the most frequent `percent`% (rounded up). `words` is
-/// most frequent first, as a profile keeps them.
-pub fn read_selection(words: &[(String, u32)], percent: u8, min_count: u32) -> Vec<&(String, u32)> {
-    let mut often: Vec<&(String, u32)> = words.iter().filter(|(_, n)| *n >= min_count).collect();
-    // Stable: words of equal count keep the profile's order.
-    often.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    let take = (often.len() * percent.min(100) as usize).div_ceil(100);
-    often.truncate(take);
-    often
-}
-
-/// A book read as [`across_books`] takes it: its word counts and the words
-/// it took ([`ReadBook::words`]).
-pub type ReadCounts<'a> = (&'a [(String, u32)], &'a [String]);
-
-/// The words books read teach together, beyond what each teaches alone
-/// ([`ReadBook::words`]): a word none of them took counts as known once it
-/// occurs in two or more of them, `min_count` or more times in all. (Two
-/// books, so that the share a book leaves out of its own frequent words,
-/// [`read_selection`], stays left out until the word is met elsewhere too.)
-/// `books`: each book read, its word counts and the words it took. `fold`:
-/// Traditional and Simplified spellings count as one word, given in its
-/// Simplified form. Most met first.
-pub fn across_books(books: &[ReadCounts<'_>], min_count: u32, fold: bool) -> Vec<String> {
-    let taken: HashSet<String> = books
-        .iter()
-        .flat_map(|(_, t)| t.iter())
-        .map(|w| anki::fold(w, fold))
-        .collect();
-    // Folded word → (meetings, books, spelling).
-    let mut met: std::collections::HashMap<String, (u64, u32, String)> = Default::default();
-    for (words, _) in books {
-        let mut here: HashSet<String> = HashSet::new();
-        for (w, n) in words.iter() {
-            let k = anki::fold(w, fold);
-            if taken.contains(&k) {
-                continue;
-            }
-            let e = met.entry(k.clone()).or_insert((0, 0, k.clone()));
-            e.0 += *n as u64;
-            if here.insert(k) {
-                e.1 += 1;
-            }
-        }
-    }
-    let mut out: Vec<(u64, String)> = met
-        .into_values()
-        .filter(|(n, b, _)| *b >= 2 && *n >= min_count as u64)
-        .map(|(n, _, w)| (n, w))
-        .collect();
-    out.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    out.into_iter().map(|x| x.1).collect()
-}
+/// Shared with Android: what a read book teaches alone, and what read books
+/// teach together.
+pub use hanstat_reading_core::known::{ReadCounts, across_books, read_selection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum WordSource {
@@ -1140,54 +1062,18 @@ pub fn read_list_for(lang: Lang, path: &Path) -> Result<WordList, String> {
 
 /// Distinct Chinese words (runs of Han characters), in file order.
 pub fn parse_word_list(text: &str) -> Vec<String> {
-    let is_main = chars::is_han;
-    let mut norm = chars::NormStats::default();
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let l = line.trim_start_matches('\u{feff}').trim();
-        if l.is_empty() || l.starts_with('#') {
-            continue;
-        }
-        let Some(item) = l
-            .split(|c: char| matches!(c, '\t' | ',' | ';') || c.is_whitespace())
-            .find(|t| t.chars().any(is_main))
-        else {
-            continue;
-        };
-        let cleaned = anki::clean_field(item, &mut norm);
-        for w in cleaned
-            .split(|c: char| !is_main(c))
-            .filter(|w| !w.is_empty())
-        {
-            if seen.insert(w.to_owned()) {
-                out.push(w.to_owned());
-            }
-        }
-    }
-    out
+    hanstat_reading_core::vocab::parse_chinese_word_list(text)
 }
 
 /// Format a word list as UTF-8 CSV (with BOM so Excel detects UTF-8), one
 /// `word` per row. Re-importable via [`read_word_list`] / [`read_korean_list`].
 pub fn format_word_list_csv(words: &[String]) -> String {
-    let mut s = String::from("\u{FEFF}word\n");
-    for w in words {
-        if w.contains([',', '"', '\n', '\r']) {
-            s.push('"');
-            s.push_str(&w.replace('"', "\"\""));
-            s.push_str("\"\n");
-        } else {
-            s.push_str(w);
-            s.push('\n');
-        }
-    }
-    s
+    hanstat_reading_core::vocab::format_word_list_csv(words)
 }
 
 /// Format a word list as plain UTF-8 text, one word per line.
 pub fn format_word_list_txt(words: &[String]) -> String {
-    words.join("\n")
+    hanstat_reading_core::vocab::format_word_list_txt(words)
 }
 
 #[cfg(test)]

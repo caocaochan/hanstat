@@ -105,6 +105,51 @@ impl Place {
     pub fn has_ancestor(&self, rev: &str) -> bool {
         self.base.as_deref() == Some(rev) || self.history.iter().any(|h| h == rev)
     }
+
+    /// Record `rev` into a bounded ancestor history (`MAX_PLACE_HISTORY`).
+    pub fn push_history(history: &mut Vec<String>, rev: &str) {
+        if !is_book_id(rev) {
+            return;
+        }
+        history.retain(|h| h != rev);
+        history.push(rev.to_owned());
+        if history.len() > MAX_PLACE_HISTORY {
+            let excess = history.len() - MAX_PLACE_HISTORY;
+            history.drain(0..excess);
+        }
+    }
+
+    /// Normalize an incoming place when accepting it locally: fold its previous
+    /// `base` and `revision` into `history`, set `base = Some(revision)`, and
+    /// backfill `updated_at` if zero.
+    pub fn accept_incoming(&mut self, fallback_updated_at: u64) {
+        if let Some(prev_base) = self.base.clone() {
+            Self::push_history(&mut self.history, &prev_base);
+        }
+        let rev = self.revision.clone();
+        Self::push_history(&mut self.history, &rev);
+        self.base = Some(rev);
+        if self.updated_at == 0 {
+            self.updated_at = fallback_updated_at;
+        }
+    }
+
+    /// Advance `base` and `history` after a peer acknowledged `revision`.
+    pub fn acknowledge(&mut self, revision: &str) -> bool {
+        if self.revision != revision {
+            return false;
+        }
+        self.base = Some(revision.to_owned());
+        Self::push_history(&mut self.history, revision);
+        true
+    }
+
+    /// Mark a peer's `base_revision` as superseded by this local place so the
+    /// next sync fast-forwards the peer to this place.
+    pub fn adopt_base(&mut self, base_revision: &str) {
+        self.base = Some(base_revision.to_owned());
+        Self::push_history(&mut self.history, base_revision);
+    }
 }
 
 pub fn compare_places(local: Option<&Place>, incoming: &Place) -> PlaceChange {
@@ -394,7 +439,33 @@ impl ReadBookSync {
     }
 }
 
+/// Canonical lookup map key for `(word, lang)`: Chinese folds T→S, other
+/// languages carry a `\0<lang_tag>:` prefix.
+pub fn lookup_key(word: &str, lang: Lang) -> String {
+    let w = word.trim();
+    if w.is_empty() {
+        return String::new();
+    }
+    match lang {
+        Lang::Zh => crate::script::fold_t2s(w),
+        _ => format!("\0{}:{w}", lang.tag()),
+    }
+}
+
+/// Language of a key produced by [`lookup_key`].
+pub fn lookup_key_lang(key: &str) -> Lang {
+    key.strip_prefix('\0')
+        .and_then(|k| k.split_once(':'))
+        .and_then(|(tag, _)| Lang::from_code(tag))
+        .unwrap_or(Lang::Zh)
+}
+
 impl LookupSync {
+    /// Canonical deduplication key for this lookup record.
+    pub fn key(&self) -> String {
+        lookup_key(&self.word, self.lang())
+    }
+
     /// The merged record of two counts of the same word: idempotent and order-free.
     pub fn merged(&self, other: &LookupSync) -> LookupSync {
         let newer = if other.last > self.last { other } else { self };
@@ -412,6 +483,41 @@ impl LookupSync {
             book: newer.book.clone(),
         }
     }
+}
+
+/// Merge `incoming` lookup records into `local` idempotently by [`LookupSync::key`].
+/// Returns the number of records inserted or updated.
+pub fn merge_lookups(local: &mut Vec<LookupSync>, incoming: &[LookupSync]) -> usize {
+    let mut index: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, item) in local.iter().enumerate() {
+        let k = item.key();
+        if !k.is_empty() {
+            index.entry(k).or_insert(i);
+        }
+    }
+    let mut changed = 0usize;
+    for inc in incoming {
+        if inc.count == 0 {
+            continue;
+        }
+        let k = inc.key();
+        if k.is_empty() {
+            continue;
+        }
+        if let Some(&pos) = index.get(&k) {
+            let next = local[pos].merged(inc);
+            if next != local[pos] {
+                local[pos] = next;
+                changed += 1;
+            }
+        } else {
+            let pos = local.len();
+            local.push(inc.clone());
+            index.insert(k, pos);
+            changed += 1;
+        }
+    }
+    changed
 }
 
 impl VocabularyConfig {
@@ -433,6 +539,159 @@ impl VocabularyConfig {
             || !self.taken_back_ko.is_empty()
             || !self.lookups.is_empty()
     }
+
+    /// Merge `incoming` vocabulary sets, imported word lists, read books,
+    /// taken-back words, and lookups into `self`. Returns `true` if anything changed.
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        fn union_u8(dst: &mut Vec<u8>, src: &[u8]) -> bool {
+            let mut changed = false;
+            for &v in src {
+                if !dst.contains(&v) {
+                    dst.push(v);
+                    changed = true;
+                }
+            }
+            if changed {
+                dst.sort_unstable();
+            }
+            changed
+        }
+        fn union_str(dst: &mut Vec<String>, src: &[String]) -> bool {
+            let mut seen: BTreeSet<String> = dst.iter().cloned().collect();
+            let mut changed = false;
+            for w in src {
+                let t = w.trim();
+                if !t.is_empty() && seen.insert(t.to_owned()) {
+                    dst.push(t.to_owned());
+                    changed = true;
+                }
+            }
+            changed
+        }
+
+        let mut changed = false;
+        changed |= union_u8(&mut self.hsk2025, &incoming.hsk2025);
+        changed |= union_u8(&mut self.hsk2021, &incoming.hsk2021);
+        changed |= union_u8(&mut self.hsk2, &incoming.hsk2);
+        changed |= union_u8(&mut self.tocfl, &incoming.tocfl);
+        changed |= union_u8(&mut self.korean_levels, &incoming.korean_levels);
+
+        changed |= union_str(&mut self.unknown_zh, &incoming.unknown_zh);
+        changed |= union_str(&mut self.marked_zh, &incoming.marked_zh);
+        let before_zh = self.marked_zh.len();
+        self.marked_zh.retain(|w| !self.unknown_zh.contains(w));
+        if self.marked_zh.len() != before_zh {
+            changed = true;
+        }
+        changed |= union_str(&mut self.names_zh, &incoming.names_zh);
+
+        changed |= union_str(&mut self.unknown_ko, &incoming.unknown_ko);
+        changed |= union_str(&mut self.marked_ko, &incoming.marked_ko);
+        let before_ko = self.marked_ko.len();
+        self.marked_ko.retain(|w| !self.unknown_ko.contains(w));
+        if self.marked_ko.len() != before_ko {
+            changed = true;
+        }
+        changed |= union_str(&mut self.names_ko, &incoming.names_ko);
+
+        changed |= union_str(&mut self.taken_back_zh, &incoming.taken_back_zh);
+        changed |= union_str(&mut self.taken_back_ko, &incoming.taken_back_ko);
+
+        for list in &incoming.lists {
+            let inc_lang = list.lang();
+            if let Some(existing) = self
+                .lists
+                .iter_mut()
+                .find(|l| l.name == list.name && l.lang() == inc_lang)
+            {
+                changed |= union_str(&mut existing.words, &list.words);
+            } else {
+                let mut words = Vec::new();
+                union_str(&mut words, &list.words);
+                self.lists.push(VocabularyListSync {
+                    lang: list.lang,
+                    name: list.name.clone(),
+                    korean: list.korean,
+                    words,
+                });
+                changed = true;
+            }
+        }
+
+        if ReadBookSync::merge(&mut self.read_books, &incoming.read_books) {
+            changed = true;
+        }
+        if merge_lookups(&mut self.lookups, &incoming.lookups) > 0 {
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// Canonical keys tracked for LWW scalar settings sync across desktop and Android.
+pub const SYNC_SETTING_KEYS: [&str; 8] = [
+    "direction",
+    "typography",
+    "theme",
+    "dict_order",
+    "dict_enabled",
+    "tracker",
+    "skip_hapax",
+    "lastingtales",
+];
+
+/// Pure LWW predicate for scalar settings sync.
+pub fn should_apply_scalar_setting(local_ts: u64, incoming_ts: u64, fallback_ts: u64) -> bool {
+    let eff = if incoming_ts > 0 {
+        incoming_ts
+    } else {
+        fallback_ts
+    };
+    if local_ts == 0 { true } else { eff > local_ts }
+}
+
+/// Per-category Unix millisecond timestamps for LWW scalar settings sync.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct SettingsSyncTimestamps {
+    pub updated_at: BTreeMap<String, u64>,
+}
+
+impl SettingsSyncTimestamps {
+    pub fn get(&self, key: &str) -> u64 {
+        self.updated_at.get(key).copied().unwrap_or(0)
+    }
+
+    pub fn touch_at(&mut self, key: &str, now_ms: u64) {
+        let entry = self.updated_at.entry(key.to_owned()).or_insert(0);
+        *entry = (*entry).max(now_ms);
+    }
+
+    pub fn adopt(&mut self, key: &str, ts: u64) {
+        if ts == 0 {
+            return;
+        }
+        let entry = self.updated_at.entry(key.to_owned()).or_insert(0);
+        if ts > *entry {
+            *entry = ts;
+        }
+    }
+
+    pub fn should_apply(&self, key: &str, incoming_ts: u64, fallback_ts: u64) -> bool {
+        should_apply_scalar_setting(self.get(key), incoming_ts, fallback_ts)
+    }
+}
+
+/// Truncate `text` to at most `max_bytes` UTF-8 bytes without splitting a code point.
+pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -448,6 +707,67 @@ pub struct SavedItem {
     /// Unix milliseconds when this saved item was created or last edited (0 = legacy).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub updated_at: u64,
+}
+
+/// Merge `incoming` saved items into `existing` idempotently (matching by `id`
+/// or identical `(spine, start, end, passage)`), applying LWW deletion
+/// tombstones and note-edit timestamps. Returns whether `existing` changed.
+pub fn merge_saved_items(
+    existing: &mut Vec<SavedItem>,
+    incoming: &[SavedItem],
+    deleted: Option<&BTreeMap<String, u64>>,
+) -> bool {
+    let mut changed = false;
+    if let Some(del_map) = deleted
+        && !del_map.is_empty()
+    {
+        let before = existing.len();
+        existing.retain(|cur| {
+            !del_map
+                .get(&cur.id)
+                .copied()
+                .is_some_and(|del_ts| del_ts > 0 && del_ts >= cur.updated_at)
+        });
+        if existing.len() != before {
+            changed = true;
+        }
+    }
+    for item in incoming {
+        if let Some(del_map) = deleted
+            && del_map
+                .get(&item.id)
+                .copied()
+                .is_some_and(|del_ts| del_ts > 0 && del_ts >= item.updated_at)
+        {
+            continue;
+        }
+        if let Some(prev) = existing.iter_mut().find(|cur| {
+            cur.id == item.id
+                || (cur.spine == item.spine
+                    && cur.start == item.start
+                    && cur.end == item.end
+                    && cur.passage == item.passage)
+        }) {
+            if item.updated_at > prev.updated_at {
+                if prev.note != item.note || prev.updated_at != item.updated_at {
+                    prev.note = item.note.clone();
+                    prev.updated_at = item.updated_at;
+                    changed = true;
+                }
+            } else if item.updated_at == 0
+                && prev.updated_at == 0
+                && prev.note.trim().is_empty()
+                && !item.note.trim().is_empty()
+            {
+                prev.note = item.note.clone();
+                changed = true;
+            }
+        } else {
+            existing.push(item.clone());
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -531,12 +851,247 @@ pub struct CustomColumnsSync {
     pub deleted_columns: BTreeMap<String, u64>,
 }
 
+/// LWW merge decision for one custom column cell.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CustomCellAction {
+    Keep,
+    /// Set cell value (or advance its timestamp when the value is unchanged).
+    Set,
+    /// Clear cell value with an explicit deletion timestamp.
+    Clear,
+}
+
+/// Decide how an incoming custom column cell `(inc_has_value, inc_ts)` merges
+/// into a local cell `(has_local, same_value, local_ts)`.
+pub fn lww_custom_cell(
+    has_local: bool,
+    same_value: bool,
+    local_ts: u64,
+    inc_has_value: bool,
+    inc_ts: u64,
+) -> CustomCellAction {
+    if inc_has_value {
+        if !has_local {
+            if local_ts == 0 || inc_ts > local_ts {
+                CustomCellAction::Set
+            } else {
+                CustomCellAction::Keep
+            }
+        } else if same_value {
+            if inc_ts > local_ts {
+                CustomCellAction::Set
+            } else {
+                CustomCellAction::Keep
+            }
+        } else if inc_ts > local_ts {
+            CustomCellAction::Set
+        } else {
+            CustomCellAction::Keep
+        }
+    } else if inc_ts > local_ts {
+        CustomCellAction::Clear
+    } else {
+        CustomCellAction::Keep
+    }
+}
+
+fn norm_column_kind(kind: &str) -> &'static str {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "yesno" | "bool" => "bool",
+        "number" => "number",
+        "rating" => "rating",
+        "date" => "date",
+        _ => "text",
+    }
+}
+
 impl CustomColumnsSync {
     pub fn any(&self) -> bool {
         !self.columns.is_empty()
             || !self.values.is_empty()
             || !self.updated.is_empty()
             || !self.deleted_columns.is_empty()
+    }
+
+    /// Merge `incoming` custom columns, cell values, clear timestamps, and
+    /// deleted-column tombstones into `self`. Returns `true` if `self` changed.
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+
+        // 1. Merge deleted-column tombstones (LWW max) and prune superseded local columns.
+        for (key, &del_ts) in &incoming.deleted_columns {
+            if key.trim().is_empty() || del_ts == 0 {
+                continue;
+            }
+            let entry = self.deleted_columns.entry(key.clone()).or_insert(0);
+            if del_ts > *entry {
+                *entry = del_ts;
+                changed = true;
+            }
+        }
+        let removed_ids: BTreeSet<String> = self
+            .columns
+            .iter()
+            .filter(|col| {
+                let key = canonical_column_key(&col.kind, &col.name);
+                self.deleted_columns
+                    .get(&key)
+                    .copied()
+                    .is_some_and(|del_ts| del_ts > col.created_at)
+            })
+            .map(|col| col.id.clone())
+            .collect();
+        if !removed_ids.is_empty() {
+            self.columns.retain(|c| !removed_ids.contains(&c.id));
+            for row in self.values.values_mut() {
+                row.retain(|cid, _| !removed_ids.contains(cid));
+            }
+            for row in self.updated.values_mut() {
+                row.retain(|cid, _| !removed_ids.contains(cid));
+            }
+            self.values.retain(|_, row| !row.is_empty());
+            self.updated.retain(|_, row| !row.is_empty());
+            changed = true;
+        }
+
+        // 2. Map or create incoming columns (skipping columns superseded by a tombstone).
+        let mut id_map: BTreeMap<String, String> = BTreeMap::new();
+        for inc in incoming.columns.iter().take(MAX_CUSTOM_COLUMNS) {
+            let clean_name = inc.name.trim();
+            if clean_name.is_empty() {
+                continue;
+            }
+            let norm_kind = norm_column_kind(&inc.kind);
+            let key = canonical_column_key(norm_kind, clean_name);
+            if self
+                .deleted_columns
+                .get(&key)
+                .copied()
+                .is_some_and(|del_ts| del_ts > inc.created_at)
+            {
+                continue;
+            }
+            if let Some(existing) = self
+                .columns
+                .iter_mut()
+                .find(|c| c.id == inc.id || canonical_column_key(&c.kind, &c.name) == key)
+            {
+                if inc.created_at > existing.created_at {
+                    existing.created_at = inc.created_at;
+                    changed = true;
+                }
+                id_map.insert(inc.id.clone(), existing.id.clone());
+            } else if self.columns.len() < MAX_CUSTOM_COLUMNS {
+                let new_id =
+                    if !inc.id.trim().is_empty() && self.columns.iter().all(|c| c.id != inc.id) {
+                        inc.id.clone()
+                    } else {
+                        let mut n = self.columns.len() + 1;
+                        loop {
+                            let candidate = format!("col-{n}");
+                            if self.columns.iter().all(|c| c.id != candidate) {
+                                break candidate;
+                            }
+                            n += 1;
+                        }
+                    };
+                self.columns.push(CustomColumnDefSync {
+                    id: new_id.clone(),
+                    name: clean_name.to_owned(),
+                    kind: norm_kind.to_owned(),
+                    created_at: inc.created_at,
+                });
+                id_map.insert(inc.id.clone(), new_id);
+                changed = true;
+            }
+        }
+
+        // 3. Merge cell values and explicit clear timestamps.
+        let mut all_books: BTreeSet<&str> = BTreeSet::new();
+        for bid in incoming.values.keys() {
+            all_books.insert(bid.as_str());
+        }
+        for bid in incoming.updated.keys() {
+            all_books.insert(bid.as_str());
+        }
+        for book_id in all_books {
+            if !is_book_id(book_id) {
+                continue;
+            }
+            let inc_val_row = incoming.values.get(book_id);
+            let inc_ts_row = incoming.updated.get(book_id);
+            let mut raw_col_ids: BTreeSet<&str> = BTreeSet::new();
+            if let Some(m) = inc_val_row {
+                for k in m.keys() {
+                    raw_col_ids.insert(k.as_str());
+                }
+            }
+            if let Some(m) = inc_ts_row {
+                for k in m.keys() {
+                    raw_col_ids.insert(k.as_str());
+                }
+            }
+            for raw_col_id in raw_col_ids {
+                let Some(local_col_id) = id_map.get(raw_col_id) else {
+                    continue;
+                };
+                let inc_ts = inc_ts_row
+                    .and_then(|m| m.get(raw_col_id))
+                    .copied()
+                    .unwrap_or(0);
+                let clean = inc_val_row
+                    .and_then(|m| m.get(raw_col_id))
+                    .map(|s| s.trim())
+                    .unwrap_or("");
+                let local_val = self
+                    .values
+                    .get(book_id)
+                    .and_then(|m| m.get(local_col_id))
+                    .map(String::as_str);
+                let local_ts = self
+                    .updated
+                    .get(book_id)
+                    .and_then(|m| m.get(local_col_id))
+                    .copied()
+                    .unwrap_or(0);
+                match lww_custom_cell(
+                    local_val.is_some(),
+                    local_val == Some(clean),
+                    local_ts,
+                    !clean.is_empty(),
+                    inc_ts,
+                ) {
+                    CustomCellAction::Keep => {}
+                    CustomCellAction::Set => {
+                        self.values
+                            .entry(book_id.to_owned())
+                            .or_default()
+                            .insert(local_col_id.clone(), clean.to_owned());
+                        if inc_ts > 0 {
+                            self.updated
+                                .entry(book_id.to_owned())
+                                .or_default()
+                                .insert(local_col_id.clone(), inc_ts);
+                        }
+                        changed = true;
+                    }
+                    CustomCellAction::Clear => {
+                        if let Some(row) = self.values.get_mut(book_id) {
+                            row.remove(local_col_id);
+                            if row.is_empty() {
+                                self.values.remove(book_id);
+                            }
+                        }
+                        self.updated
+                            .entry(book_id.to_owned())
+                            .or_default()
+                            .insert(local_col_id.clone(), inc_ts);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
     }
 }
 
@@ -707,6 +1262,195 @@ impl SyncTombstones {
     }
 }
 
+/// Persistent cross-device sync tombstones, local-only ignore list, and
+/// per-book/per-voice import timestamps shared by desktop and Android.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct LocalSyncTombstones {
+    /// Synced LWW tombstones shared over LAN & Dropbox.
+    pub synced: SyncTombstones,
+    /// Book IDs removed "from this device only" (never auto-re-downloaded, never synced).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored_books: BTreeSet<String>,
+    /// Book SHA-256 id -> Unix ms when imported/re-imported (or synced peer's `added_at`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_added_at: BTreeMap<String, u64>,
+    /// Custom voice 32-hex id -> Unix ms when saved/imported (or synced peer's `added_at`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voice_added_at: BTreeMap<String, u64>,
+}
+
+impl LocalSyncTombstones {
+    pub fn added_at(&self, book_id: &str) -> u64 {
+        self.book_added_at.get(book_id).copied().unwrap_or(0)
+    }
+
+    pub fn voice_added_at(&self, voice_id: &str) -> u64 {
+        self.voice_added_at.get(voice_id).copied().unwrap_or(0)
+    }
+
+    /// Record a user-initiated custom voice save or `.voice` import (supersedes any older deletion).
+    pub fn record_voice_added_manual(&mut self, voice_id: &str, now_ms: u64) {
+        if !is_voice_id(voice_id) {
+            return;
+        }
+        let prev_del = self
+            .synced
+            .deleted_voices
+            .get(voice_id)
+            .copied()
+            .unwrap_or(0);
+        let eff = now_ms.max(prev_del.saturating_add(1));
+        let entry = self.voice_added_at.entry(voice_id.to_owned()).or_insert(0);
+        *entry = (*entry).max(eff);
+    }
+
+    /// Record a custom voice restored from cloud sync while preserving the peer's `added_at`.
+    pub fn record_voice_synced_import(&mut self, voice_id: &str, peer_added_at: u64) {
+        if !is_voice_id(voice_id) || peer_added_at == 0 {
+            return;
+        }
+        let entry = self.voice_added_at.entry(voice_id.to_owned()).or_insert(0);
+        *entry = (*entry).max(peer_added_at);
+    }
+
+    /// Record deletion of a custom voice across synced devices.
+    pub fn record_voice_deleted(&mut self, voice_id: &str, now_ms: u64) {
+        if !is_voice_id(voice_id) || now_ms == 0 {
+            return;
+        }
+        let prev_added = self.voice_added_at.remove(voice_id).unwrap_or(0);
+        let eff = now_ms.max(prev_added.saturating_add(1));
+        let entry = self
+            .synced
+            .deleted_voices
+            .entry(voice_id.to_owned())
+            .or_insert(0);
+        *entry = (*entry).max(eff);
+    }
+
+    pub fn is_voice_download_suppressed(&self, voice_id: &str, remote_added_at: u64) -> bool {
+        self.synced.is_voice_deleted(voice_id, remote_added_at)
+    }
+
+    pub fn should_delete_local_voice(&self, voice_id: &str) -> bool {
+        self.synced
+            .is_voice_deleted(voice_id, self.voice_added_at(voice_id))
+    }
+
+    /// Record a user-initiated "Delete on all devices".
+    pub fn record_book_deleted_all(&mut self, book_id: &str, now_ms: u64) {
+        if !is_book_id(book_id) || now_ms == 0 {
+            return;
+        }
+        let prev_added = self.book_added_at.remove(book_id).unwrap_or(0);
+        let eff = now_ms.max(prev_added.saturating_add(1));
+        let entry = self
+            .synced
+            .deleted_books
+            .entry(book_id.to_owned())
+            .or_insert(0);
+        *entry = (*entry).max(eff);
+        self.ignored_books.remove(book_id);
+    }
+
+    /// Record a user-initiated "Remove from this device only".
+    pub fn record_book_deleted_local(&mut self, book_id: &str) {
+        if !is_book_id(book_id) {
+            return;
+        }
+        self.ignored_books.insert(book_id.to_owned());
+    }
+
+    /// Record a user-initiated import or manual cloud download (clears local ignore
+    /// and supersedes any older deletion tombstone for this SHA-256).
+    pub fn record_book_added_manual(&mut self, book_id: &str, now_ms: u64) {
+        if !is_book_id(book_id) {
+            return;
+        }
+        self.ignored_books.remove(book_id);
+        let prev_del = self.synced.deleted_books.get(book_id).copied().unwrap_or(0);
+        let effective_ts = now_ms.max(prev_del.saturating_add(1));
+        let entry = self.book_added_at.entry(book_id.to_owned()).or_insert(0);
+        *entry = (*entry).max(effective_ts);
+    }
+
+    /// Record a sync-imported book while preserving the peer's original `added_at`
+    /// timestamp (so an offline deletion tombstone from a third device can still win).
+    pub fn record_book_synced_import(&mut self, book_id: &str, peer_added_at: u64) {
+        if !is_book_id(book_id) {
+            return;
+        }
+        self.ignored_books.remove(book_id);
+        if peer_added_at > 0 {
+            let entry = self.book_added_at.entry(book_id.to_owned()).or_insert(0);
+            *entry = (*entry).max(peer_added_at);
+        }
+    }
+
+    /// Record a user-initiated "Reset reading data" for one book.
+    pub fn record_book_reset(&mut self, book_id: &str, now_ms: u64) {
+        if !is_book_id(book_id) || now_ms == 0 {
+            return;
+        }
+        let entry = self
+            .synced
+            .book_resets
+            .entry(book_id.to_owned())
+            .or_insert(0);
+        *entry = (*entry).max(now_ms);
+    }
+
+    /// Record a user-initiated "Reset all reading stats".
+    pub fn record_stats_reset(&mut self, now_ms: u64) {
+        self.synced.stats_reset_at = self.synced.stats_reset_at.max(now_ms);
+    }
+
+    /// Record deletion of a bookmark/highlight/saved passage.
+    pub fn record_saved_item_deleted(&mut self, book_id: &str, item_id: &str, now_ms: u64) {
+        if !is_book_id(book_id) || item_id.trim().is_empty() || item_id.len() > 64 || now_ms == 0 {
+            return;
+        }
+        let map = self
+            .synced
+            .deleted_saved_items
+            .entry(book_id.to_owned())
+            .or_default();
+        let entry = map.entry(item_id.to_owned()).or_insert(0);
+        *entry = (*entry).max(now_ms);
+    }
+
+    /// Record a book's read mark taken away, so a synced device that still has the
+    /// mark can't bring it back (in Library or not).
+    pub fn record_read_unmarked(&mut self, book_id: &str, now_ms: u64) {
+        if !is_book_id(book_id) || now_ms == 0 {
+            return;
+        }
+        let entry = self
+            .synced
+            .unmarked_read
+            .entry(book_id.to_owned())
+            .or_insert(0);
+        *entry = (*entry).max(now_ms);
+    }
+
+    /// Whether auto-sync should skip downloading `book_id` with the given remote `added_at`.
+    pub fn is_auto_download_suppressed(&self, book_id: &str, remote_added_at: u64) -> bool {
+        self.ignored_books.contains(book_id)
+            || self.synced.is_book_deleted(book_id, remote_added_at)
+    }
+
+    /// Whether an existing local book should be removed due to a newer global deletion tombstone.
+    pub fn should_delete_local_book(&self, book_id: &str) -> bool {
+        self.synced.is_book_deleted(book_id, self.added_at(book_id))
+    }
+
+    /// Merge incoming synced tombstones. Returns `true` if our stored tombstones changed.
+    pub fn merge_remote(&mut self, incoming: &SyncTombstones) -> bool {
+        self.synced.merge(incoming)
+    }
+}
+
 pub fn validate_tombstones(t: &SyncTombstones) -> Result<(), &'static str> {
     if t.deleted_books.len() > MAX_TOMBSTONES
         || t.book_resets.len() > MAX_TOMBSTONES
@@ -786,6 +1530,95 @@ impl LastingTalesSync {
             || !self.removed.is_empty()
             || self.post_mode.is_some()
             || self.fetch_journeys_on_start.is_some()
+    }
+
+    /// Merge `incoming` LastingTales links, unlink tombstones, and sync settings
+    /// into `self` (LWW by `updated_at`, preserving the higher
+    /// `last_posted_progress` on identical journeys). Returns `true` if anything
+    /// changed.
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        for (book_id, &del_ts) in &incoming.removed {
+            if !is_book_id(book_id) {
+                continue;
+            }
+            let prev_del = self.removed.get(book_id).copied().unwrap_or(0);
+            if del_ts > prev_del {
+                self.removed.insert(book_id.clone(), del_ts);
+                changed = true;
+            }
+            if let Some(local) = self.links.get(book_id)
+                && local.updated_at < del_ts
+            {
+                self.links.remove(book_id);
+                changed = true;
+            }
+        }
+        for (book_id, inc) in &incoming.links {
+            if !is_book_id(book_id) {
+                continue;
+            }
+            if let Some(&del_ts) = self.removed.get(book_id)
+                && del_ts > inc.updated_at
+            {
+                continue;
+            }
+            match self.links.get_mut(book_id) {
+                None => {
+                    self.removed.remove(book_id);
+                    self.links.insert(book_id.clone(), inc.clone());
+                    changed = true;
+                }
+                Some(local) => {
+                    let same_journey =
+                        local.journey_id.is_some() && local.journey_id == inc.journey_id;
+                    let max_progress = match (local.last_posted_progress, inc.last_posted_progress)
+                    {
+                        (Some(a), Some(b)) if same_journey => Some(a.max(b)),
+                        (Some(a), None) if same_journey => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (_, b) => b,
+                    };
+                    let adopt_incoming = inc.updated_at > local.updated_at
+                        || (inc.updated_at == local.updated_at
+                            && local.journey_id.is_none()
+                            && inc.journey_id.is_some());
+                    if adopt_incoming {
+                        let mut next = inc.clone();
+                        if same_journey {
+                            next.last_posted_progress = max_progress;
+                        }
+                        if *local != next {
+                            *local = next;
+                            changed = true;
+                        }
+                    } else if same_journey && local.last_posted_progress != max_progress {
+                        local.last_posted_progress = max_progress;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if incoming.settings_updated_at > self.settings_updated_at
+            || (self.post_mode.is_none() && incoming.post_mode.is_some())
+            || (self.fetch_journeys_on_start.is_none()
+                && incoming.fetch_journeys_on_start.is_some())
+        {
+            if incoming.post_mode.is_some() && incoming.post_mode != self.post_mode {
+                self.post_mode = incoming.post_mode.clone();
+                changed = true;
+            }
+            if incoming.fetch_journeys_on_start.is_some()
+                && incoming.fetch_journeys_on_start != self.fetch_journeys_on_start
+            {
+                self.fetch_journeys_on_start = incoming.fetch_journeys_on_start;
+                changed = true;
+            }
+            if incoming.settings_updated_at > self.settings_updated_at {
+                self.settings_updated_at = incoming.settings_updated_at;
+            }
+        }
+        changed
     }
 }
 
@@ -1545,13 +2378,18 @@ pub fn display_danmei_code(canonical: &str) -> String {
     canonical.split('-').collect::<Vec<_>>().join(" · ")
 }
 
-/// Normalize and validate a user-entered 3-word danmei pairing code into canonical `w1-w2-w3`.
-pub fn parse_danmei_code(input: &str) -> Result<String, String> {
-    let words: Vec<String> = input
+/// Split user input into lowercase alphabetic tokens for danmei pairing codes.
+pub fn split_danmei_tokens(input: &str) -> Vec<String> {
+    input
         .split(|c: char| !c.is_ascii_alphabetic())
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase)
-        .collect();
+        .collect()
+}
+
+/// Normalize and validate a user-entered 3-word danmei pairing code into canonical `w1-w2-w3`.
+pub fn parse_danmei_code(input: &str) -> Result<String, String> {
+    let words = split_danmei_tokens(input);
     if words.len() != 3 {
         return Err("Enter all 3 words from the pairing code on desktop.".to_owned());
     }
@@ -1570,7 +2408,72 @@ pub fn parse_danmei_code(input: &str) -> Result<String, String> {
     Ok(words.join("-"))
 }
 
-fn closest_danmei_word(word: &str) -> Option<&'static str> {
+/// Suggest matching words for the trailing partial word in `input`.
+/// Returns empty once 3 complete valid words are already entered.
+pub fn danmei_suggestions(input: &str, limit: usize) -> Vec<&'static str> {
+    let trimmed = input.trim_start();
+    if trimmed.is_empty()
+        || trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("yedu://"))
+    {
+        return Vec::new();
+    }
+    let ends_with_sep = trimmed
+        .chars()
+        .last()
+        .is_some_and(|c| !c.is_ascii_alphabetic());
+    let tokens = split_danmei_tokens(trimmed);
+    if ends_with_sep || tokens.len() > 3 {
+        return Vec::new();
+    }
+    let Some(active) = tokens.last() else {
+        return Vec::new();
+    };
+    if tokens.len() == 3 && DANMEI_WORDS.contains(&active.as_str()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for &w in &DANMEI_WORDS {
+        if w == active.as_str() {
+            out.push(w);
+        }
+    }
+    for &w in &DANMEI_WORDS {
+        if w != active.as_str() && w.starts_with(active.as_str()) {
+            out.push(w);
+        }
+    }
+    out.truncate(limit);
+    out
+}
+
+/// Replace the active trailing partial word with `chosen` and append a space if more words remain.
+pub fn apply_danmei_suggestion(input: &str, chosen: &str) -> String {
+    let mut tokens = split_danmei_tokens(input);
+    if tokens.is_empty() {
+        return format!("{chosen} ");
+    }
+    let ends_with_sep = input
+        .chars()
+        .last()
+        .is_some_and(|c| !c.is_ascii_alphabetic());
+    if ends_with_sep {
+        if tokens.len() < 3 {
+            tokens.push(chosen.to_owned());
+        }
+    } else if let Some(last) = tokens.last_mut() {
+        *last = chosen.to_owned();
+    }
+    let joined = tokens.join(" ");
+    if tokens.len() < 3 {
+        format!("{joined} ")
+    } else {
+        joined
+    }
+}
+
+pub fn closest_danmei_word(word: &str) -> Option<&'static str> {
     let mut best: Option<(&'static str, usize)> = None;
     for &candidate in &DANMEI_WORDS {
         let dist = levenshtein(word, candidate);
@@ -1579,6 +2482,114 @@ fn closest_danmei_word(word: &str) -> Option<&'static str> {
         }
     }
     best.map(|(w, _)| w)
+}
+
+/// Returns true for RFC 1918 private (`10/8`, `172.16/12`, `192.168/16`) and
+/// RFC 3927 link-local (`169.254/16`) canonical IPv4 dotted-quad addresses.
+pub fn is_private_ipv4(address: &str) -> bool {
+    let mut parts = address.split('.');
+    let mut nums = [0u8; 4];
+    for slot in &mut nums {
+        let Some(part) = parts.next() else {
+            return false;
+        };
+        let Ok(n) = part.parse::<u8>() else {
+            return false;
+        };
+        if n.to_string() != part {
+            return false;
+        }
+        *slot = n;
+    }
+    if parts.next().is_some() {
+        return false;
+    }
+    nums[0] == 10
+        || (nums[0] == 172 && (16..=31).contains(&nums[1]))
+        || (nums[0] == 192 && nums[1] == 168)
+        || (nums[0] == 169 && nums[1] == 254)
+}
+
+/// Parsed `yedu://pair?...` QR pairing URI.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairingUri {
+    pub host: String,
+    pub port: u16,
+    pub cert_hex: String,
+    pub token: String,
+    pub expires: u64,
+}
+
+/// Validate and parse a `yedu://pair?v=1&host=...&port=...&cert=...&token=...&expires=...` URI.
+pub fn parse_pairing_uri(text: &str, now_unix_secs: u64) -> Result<PairingUri, &'static str> {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("yedu://pair") else {
+        return Err("This is not a Yedu pairing code.");
+    };
+    if rest.contains('#') {
+        return Err("This is not a Yedu pairing code.");
+    }
+    let Some(query) = rest.strip_prefix('?') else {
+        return Err(if rest.is_empty() {
+            "The pairing code is incomplete."
+        } else {
+            "This is not a Yedu pairing code."
+        });
+    };
+    let mut params: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        // Duplicate parameter keys are rejected by storing None.
+        params
+            .entry(k)
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(v));
+    }
+    let param = |key: &str| -> Result<&str, &'static str> {
+        params
+            .get(key)
+            .and_then(|v| *v)
+            .ok_or("The pairing code is incomplete.")
+    };
+    let version = param("v")?
+        .parse::<u32>()
+        .map_err(|_| "The desktop uses a different sync version.")?;
+    if version != PROTOCOL_VERSION {
+        return Err("The desktop uses a different sync version.");
+    }
+    let host = param("host")?;
+    if !is_private_ipv4(host) {
+        return Err("Pairing requires a local IPv4 address.");
+    }
+    let port = param("port")?
+        .parse::<u16>()
+        .ok()
+        .filter(|&p| p >= 1)
+        .ok_or("The pairing port is invalid.")?;
+    let cert_hex = param("cert")?;
+    if !is_book_id(cert_hex) {
+        return Err("The desktop certificate fingerprint is invalid.");
+    }
+    let token = param("token")?;
+    if !is_book_id(token) {
+        return Err("The pairing token is invalid.");
+    }
+    let expires = param("expires")?
+        .parse::<u64>()
+        .map_err(|_| "The expiry time is missing.")?;
+    if expires <= now_unix_secs {
+        return Err("Pairing code expired. Show a new code on desktop.");
+    }
+    Ok(PairingUri {
+        host: host.to_owned(),
+        port,
+        cert_hex: cert_hex.to_owned(),
+        token: token.to_owned(),
+        expires,
+    })
 }
 
 fn levenshtein(a: &str, b: &str) -> usize {
@@ -1660,6 +2671,64 @@ pub struct Receipt {
     #[serde(default)]
     pub audio_files: u32,
     pub errors: Vec<String>,
+}
+
+/// Validate a transfer receipt against the agreed choices, settings, and session count,
+/// rejecting out-of-scope or duplicate IDs.
+pub fn validate_receipt(
+    receipt: &Receipt,
+    agreed: &[Choice],
+    agreed_settings: SettingsChoice,
+    agreed_sessions: usize,
+) -> Result<(), &'static str> {
+    fn unique_subset(reported: &[String], allowed: &BTreeSet<&str>) -> bool {
+        if reported.len() > allowed.len() {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        reported
+            .iter()
+            .all(|id| allowed.contains(id.as_str()) && seen.insert(id.as_str()))
+    }
+    let files: BTreeSet<&str> = agreed
+        .iter()
+        .filter(|pick| pick.file)
+        .map(|pick| pick.id.as_str())
+        .collect();
+    let places: BTreeSet<&str> = agreed
+        .iter()
+        .filter(|pick| pick.place)
+        .map(|pick| pick.id.as_str())
+        .collect();
+    let options: BTreeSet<&str> = agreed
+        .iter()
+        .filter(|pick| pick.options)
+        .map(|pick| pick.id.as_str())
+        .collect();
+    let shelf: BTreeSet<&str> = agreed
+        .iter()
+        .filter(|pick| pick.shelf)
+        .map(|pick| pick.id.as_str())
+        .collect();
+    let saved_items: BTreeSet<&str> = agreed
+        .iter()
+        .filter(|pick| pick.saved_items)
+        .map(|pick| pick.id.as_str())
+        .collect();
+    let agreed_audio_files: usize = agreed.iter().map(|pick| pick.audio_files.len()).sum();
+    if !unique_subset(&receipt.stored, &files)
+        || !unique_subset(&receipt.places, &places)
+        || !unique_subset(&receipt.options, &options)
+        || !unique_subset(&receipt.shelf, &shelf)
+        || !unique_subset(&receipt.saved_items, &saved_items)
+        || (receipt.sessions as usize) > agreed_sessions
+        || (receipt.audio_files as usize) > agreed_audio_files
+        || !receipt.settings.within(agreed_settings)
+        || receipt.errors.len() > MAX_BOOKS
+    {
+        return Err("The peer reported data outside the confirmed transfer.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2196,5 +3265,144 @@ mod tests {
         let typo = parse_danmei_code("jade louts shizun").unwrap_err();
         assert!(typo.contains("lotus"), "expected suggestion, got: {typo}");
         assert!(parse_danmei_code("jade lotus").is_err());
+    }
+
+    #[test]
+    fn shared_saved_items_custom_columns_and_lastingtales_merges() {
+        let book = id('a');
+        let item = SavedItem {
+            id: "s1".into(),
+            spine: 0,
+            start: 10,
+            end: 20,
+            passage: Some("渡口".into()),
+            note: String::new(),
+            updated_at: 1000,
+        };
+        let mut saved = vec![item.clone()];
+        let edited = SavedItem {
+            note: "ferry".into(),
+            updated_at: 2000,
+            ..item
+        };
+        assert!(merge_saved_items(&mut saved, &[edited], None));
+        assert_eq!(saved[0].note, "ferry");
+        let del = BTreeMap::from([("s1".to_owned(), 3000)]);
+        assert!(merge_saved_items(&mut saved, &[], Some(&del)));
+        assert!(saved.is_empty());
+
+        let mut cols = CustomColumnsSync {
+            columns: vec![CustomColumnDefSync {
+                id: "c1".into(),
+                name: "Rating".into(),
+                kind: "rating".into(),
+                created_at: 100,
+            }],
+            values: BTreeMap::from([(book.clone(), BTreeMap::from([("c1".into(), "4".into())]))]),
+            updated: BTreeMap::from([(book.clone(), BTreeMap::from([("c1".into(), 1000)]))]),
+            deleted_columns: BTreeMap::new(),
+        };
+        let inc_cols = CustomColumnsSync {
+            columns: vec![CustomColumnDefSync {
+                id: "other-id".into(),
+                name: "rating".into(),
+                kind: "rating".into(),
+                created_at: 150,
+            }],
+            values: BTreeMap::from([(
+                book.clone(),
+                BTreeMap::from([("other-id".into(), "5".into())]),
+            )]),
+            updated: BTreeMap::from([(book.clone(), BTreeMap::from([("other-id".into(), 2000)]))]),
+            deleted_columns: BTreeMap::new(),
+        };
+        assert!(cols.merge(&inc_cols));
+        assert_eq!(cols.columns.len(), 1);
+        assert_eq!(cols.values[&book]["c1"], "5");
+
+        let mut lt = LastingTalesSync::default();
+        let inc_lt = LastingTalesSync {
+            links: BTreeMap::from([(
+                book.clone(),
+                LastingTalesLinkSync {
+                    media_id: "m1".into(),
+                    journey_id: Some("j1".into()),
+                    title: "T".into(),
+                    media_type: "web_novel".into(),
+                    last_posted_progress: Some(12),
+                    updated_at: 1000,
+                    ..Default::default()
+                },
+            )]),
+            post_mode: Some("on_book_close".into()),
+            settings_updated_at: 500,
+            ..Default::default()
+        };
+        assert!(lt.merge(&inc_lt));
+        assert_eq!(lt.links[&book].last_posted_progress, Some(12));
+        assert_eq!(lt.post_mode.as_deref(), Some("on_book_close"));
+    }
+
+    #[test]
+    fn pairing_uri_suggestions_receipt_and_vocab_merge() {
+        assert_eq!(
+            danmei_suggestions("shi", 5),
+            vec!["shizun", "shidi", "shifu", "ship"]
+        );
+        assert_eq!(
+            danmei_suggestions("jade lotus shizun", 5),
+            Vec::<&str>::new()
+        );
+        assert_eq!(apply_danmei_suggestion("jade lot", "lotus"), "jade lotus ");
+        assert_eq!(
+            apply_danmei_suggestion("jade lotus shi", "shizun"),
+            "jade lotus shizun"
+        );
+
+        assert!(is_private_ipv4("192.168.1.42"));
+        assert!(is_private_ipv4("10.0.0.1"));
+        assert!(is_private_ipv4("172.16.0.5"));
+        assert!(!is_private_ipv4("8.8.8.8"));
+        assert!(!is_private_ipv4("192.168.01.1"));
+
+        let cert = id('a');
+        let token = id('b');
+        let uri = format!(
+            "yedu://pair?v=1&host=192.168.1.9&port=41836&cert={cert}&token={token}&expires=2000"
+        );
+        let parsed = parse_pairing_uri(&uri, 1000).unwrap();
+        assert_eq!(parsed.host, "192.168.1.9");
+        assert_eq!(parsed.port, 41836);
+        assert!(parse_pairing_uri(&uri, 2000).is_err());
+
+        let agreed = vec![Choice {
+            id: id('c'),
+            file: true,
+            place: true,
+            options: false,
+            shelf: false,
+            saved_items: false,
+            audio_files: Vec::new(),
+        }];
+        let dup_receipt = Receipt {
+            stored: vec![id('c'), id('c')],
+            ..Default::default()
+        };
+        assert!(validate_receipt(&dup_receipt, &agreed, SettingsChoice::default(), 0).is_err());
+
+        let mut v1 = VocabularyConfig {
+            marked_zh: vec!["渡口".into(), "星河".into()],
+            names_zh: vec!["魏无羡".into()],
+            ..Default::default()
+        };
+        let v2 = VocabularyConfig {
+            unknown_zh: vec!["星河".into()],
+            names_zh: vec!["蓝忘机".into()],
+            ..Default::default()
+        };
+        assert!(v1.merge(&v2));
+        assert_eq!(v1.marked_zh, vec!["渡口"]);
+        assert_eq!(v1.unknown_zh, vec!["星河"]);
+        assert_eq!(v1.names_zh, vec!["魏无羡", "蓝忘机"]);
     }
 }

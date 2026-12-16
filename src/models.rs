@@ -4,60 +4,48 @@
 //! and verified by SHA-256, then cached in `models` in [`cache_dir`]
 //! (`%LOCALAPPDATA%\hanstat\models`; override: `HANSTAT_MODEL_DIR`).
 
+use hanstat_reading_core::models as core_models;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-pub struct ModelFile {
-    pub name: &'static str,
-    pub url: &'static str,
-    pub sha256: &'static str,
-    pub size: u64,
-    /// What to keep of the download.
-    pub unpack: Unpack,
-}
+pub use hanstat_reading_core::models::{
+    FONT_DOWNLOADS, FontDownloadSpec, KIWI_WEIGHTS, Member, ModelFile, Unpack,
+};
 
-/// One file taken out of a downloaded archive.
-pub struct Member {
-    /// Path inside the archive (`/`-separated).
-    pub path: &'static str,
-    /// File name it is saved as in the model folder.
-    pub name: &'static str,
-    /// Expected size; 0 when not known in advance (the archive was verified
-    /// by its SHA-256, and members are written under a temporary name).
-    pub size: u64,
-}
+/// Desktop wrapper over [`hanstat_reading_core::models::Model`] with local cache
+/// & download methods (`dir`, `is_cached`, `ensure`, `delete`).
+#[derive(Clone, Copy, Debug)]
+pub struct Model(pub core_models::Model);
 
-pub enum Unpack {
-    /// Keep the download as is, named [`ModelFile::name`].
-    Keep,
-    /// Extract these members of a ZIP archive, then delete the archive.
-    Zip(&'static [Member]),
-    /// Extract these members of a gzip-compressed tar archive, then delete the archive.
-    TarGz(&'static [Member]),
-}
-
-impl ModelFile {
-    /// Everything this file provides is in `dir` with the expected size.
-    fn is_present(&self, dir: &Path) -> bool {
-        let ok = |name: &str, size: u64| {
-            std::fs::metadata(dir.join(name)).is_ok_and(|m| size == 0 || m.len() == size)
-        };
-        match self.unpack {
-            Unpack::Keep => ok(self.name, self.size),
-            Unpack::Zip(ms) | Unpack::TarGz(ms) => ms.iter().all(|m| ok(m.name, m.size)),
-        }
+impl std::ops::Deref for Model {
+    type Target = core_models::Model;
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
-pub struct Model {
-    pub id: &'static str,
-    pub title: &'static str,
-    pub description: &'static str,
-    pub licence: &'static str,
-    pub homepage: &'static str,
-    pub files: &'static [ModelFile],
-}
+pub const LTP: Model = Model(core_models::LTP);
+pub const SUDACHI: Model = Model(core_models::SUDACHI);
+pub const LXGW_WENKAI_SCREEN: Model = Model(core_models::LXGW_WENKAI_SCREEN.model);
+pub const LXGW_WENKAI_TC: Model = Model(core_models::LXGW_WENKAI_TC.model);
+pub const LXGW_NEO_ZHISONG: Model = Model(core_models::LXGW_NEO_ZHISONG.model);
+pub const LXGW_NEO_XIHEI: Model = Model(core_models::LXGW_NEO_XIHEI.model);
+pub const JF_OPENHUNINN: Model = Model(core_models::JF_OPENHUNINN.model);
+pub const NANUM_MYEONGJO: Model = Model(core_models::NANUM_MYEONGJO.model);
+pub const GOWUN_BATANG: Model = Model(core_models::GOWUN_BATANG.model);
+pub const NOTO_SERIF_KR: Model = Model(core_models::NOTO_SERIF_KR.model);
+pub const HAHMLET: Model = Model(core_models::HAHMLET.model);
+pub const RIDI_BATANG: Model = Model(core_models::RIDI_BATANG.model);
+pub const PRETENDARD: Model = Model(core_models::PRETENDARD.model);
+pub const GOWUN_DODUM: Model = Model(core_models::GOWUN_DODUM.model);
+pub const NOTO_SANS_KR: Model = Model(core_models::NOTO_SANS_KR.model);
+pub const KLEE_ONE: Model = Model(core_models::KLEE_ONE.model);
+pub const SHIPPORI_MINCHO: Model = Model(core_models::SHIPPORI_MINCHO.model);
+pub const BIZ_UDMINCHO: Model = Model(core_models::BIZ_UDMINCHO.model);
+pub const ZEN_OLD_MINCHO: Model = Model(core_models::ZEN_OLD_MINCHO.model);
+pub const NOTO_SERIF_JP: Model = Model(core_models::NOTO_SERIF_JP.model);
+pub const ZEN_MARU_GOTHIC: Model = Model(core_models::ZEN_MARU_GOTHIC.model);
 
 macro_rules! kiwi_url {
     ($name:literal) => {
@@ -67,32 +55,6 @@ macro_rules! kiwi_url {
         )
     };
 }
-
-macro_rules! kiwi_weights {
-    ($($name:literal = $size:literal),+ $(,)?) => {
-        ModelFile {
-            name: "kiwi_model_v0.24.1_base.tgz",
-            url: kiwi_url!("kiwi_model_v0.24.1_base.tgz"),
-            sha256: "50d163e1af817444ef21f7ec5ea07ef69fb347282d57a6b49260f2039d4dc346",
-            size: 87_967_233,
-            unpack: Unpack::TarGz(&[$(Member {
-                path: concat!("models/cong/base/", $name), name: $name, size: $size,
-            }),+]),
-        }
-    };
-}
-
-const KIWI_WEIGHTS: ModelFile = kiwi_weights! {
-    "sj.morph" = 8_462_892,
-    "default.dict" = 3_090_954,
-    "dialect.dict" = 644,
-    "multi.dict" = 12_064_440,
-    "typo.dict" = 395,
-    "combiningRule.txt" = 3611,
-    "cong.mdl" = 75_854_705,
-    "extract.mdl" = 17_370,
-    "nounchr.mdl" = 9_734_234,
-};
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 const KIWI_RUNTIME: Option<ModelFile> = Some(ModelFile {
@@ -141,30 +103,15 @@ const KIWI_RUNTIME: Option<ModelFile> = Some(ModelFile {
 const KIWI_RUNTIME: Option<ModelFile> = None;
 
 pub const KIWI: Option<Model> = match KIWI_RUNTIME {
-    Some(runtime) => Some(Model {
+    Some(runtime) => Some(Model(core_models::Model {
         id: "kiwi-cong-0.24.1",
         title: "Kiwi CoNg 0.24.1",
         description: "Korean word segmentation for analysis and read-aloud.",
         licence: "Apache-2.0",
         homepage: "https://github.com/bab2min/Kiwi/releases/tag/v0.24.1",
         files: &[runtime, KIWI_WEIGHTS],
-    }),
+    })),
     None => None,
-};
-
-pub const LTP: Model = Model {
-    id: "ltp-legacy",
-    title: "LTP legacy CWS model (HIT-SCIR)",
-    description: "The default Chinese word segmenter for text analysis.",
-    licence: "LTP licence: free for universities, research institutes and individual researchers; commercial use requires a paid licence from HIT-SCIR.",
-    homepage: "https://huggingface.co/LTP/legacy",
-    files: &[ModelFile {
-        name: "cws_model.bin",
-        url: "https://huggingface.co/LTP/legacy/resolve/aca6c995c6ca7ab2e4cba4af34964bcc37742fe9/cws_model.bin",
-        sha256: "28fc2db628b27d4f69162d697d2294671784c7a61e0b4ce414e31060cfd20592",
-        size: 31_977_765,
-        unpack: Unpack::Keep,
-    }],
 };
 
 macro_rules! llama_url {
@@ -321,19 +268,19 @@ mod llama_bin {
 pub const LLAMA_SERVER: Option<&str> = llama_bin::SERVER;
 
 /// llama.cpp's server for writing-style ratings and reader translations.
-pub const LLAMA_CPP: Model = Model {
+pub const LLAMA_CPP: Model = Model(core_models::Model {
     id: "llama.cpp-b12464",
     title: "llama.cpp b12464 server (ggml-org)",
     description: "Runs the local AI models for writing-style analysis and reader translation.",
     licence: "MIT (LLVM OpenMP on Windows: Apache-2.0 with LLVM exception)",
     homepage: "https://github.com/ggml-org/llama.cpp",
     files: llama_bin::FILES,
-};
+});
 
 /// The language model that rates writing style: Qwen3.5-4B, 4-bit (Q4_K_M)
 /// GGUF as converted by Unsloth (Qwen publishes no GGUF of it), pinned to a
 /// commit of that repository.
-pub const STYLE_LLM: Model = Model {
+pub const STYLE_LLM: Model = Model(core_models::Model {
     id: "qwen3.5-4b-q4km",
     title: "Qwen3.5-4B, Q4_K_M (Alibaba Qwen; GGUF by Unsloth)",
     description: "Rates writing style and reviews Chinese word segmentation locally.",
@@ -346,10 +293,10 @@ pub const STYLE_LLM: Model = Model {
         size: 2_740_937_888,
         unpack: Unpack::Keep,
     }],
-};
+});
 
 /// Tencent's official 4-bit GGUF for reader translations.
-pub const TRANSLATION_LLM: Model = Model {
+pub const TRANSLATION_LLM: Model = Model(core_models::Model {
     id: "hy-mt3-1.8b-q4km",
     title: "Hy-MT3-1.8B, Q4_K_M (Tencent)",
     description: "Translates text locally in the reader.",
@@ -362,7 +309,7 @@ pub const TRANSLATION_LLM: Model = Model {
         size: 1_348_432_160,
         unpack: Unpack::Keep,
     }],
-};
+});
 
 macro_rules! qwentts_url {
     ($f:literal) => {
@@ -481,184 +428,14 @@ mod qwentts_bin {
 /// platforms without a build of it.
 pub const QWEN_TTS_SERVER: Option<&str> = qwentts_bin::SERVER;
 
-macro_rules! nanum_url {
-    ($f:literal) => {
-        concat!(
-            "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/nanummyeongjo/",
-            $f
-        )
-    };
-}
-
-/// Nanum Myeongjo, the reader's default font for Korean books: from
-/// google/fonts at commit f12cf9d (version 2.032), downloaded when the
-/// first Korean book is opened. The reader's font scan looks in its folder.
-pub const NANUM_MYEONGJO: Model = Model {
-    id: "nanum-myeongjo-2.032",
-    title: "Nanum Myeongjo 2.032 (Sandoll Communication, NHN)",
-    description: "The default serif font for Korean books in the reader.",
-    licence: "OFL-1.1",
-    homepage: "https://github.com/google/fonts/tree/main/ofl/nanummyeongjo",
-    files: &[
-        ModelFile {
-            name: "NanumMyeongjo-Regular.ttf",
-            url: nanum_url!("NanumMyeongjo-Regular.ttf"),
-            sha256: "7ed9e8653a8ed04285d51dc343ffea6eb3d9c73afc27383ea8929ee4ffd03205",
-            size: 3_058_408,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "NanumMyeongjo-Bold.ttf",
-            url: nanum_url!("NanumMyeongjo-Bold.ttf"),
-            sha256: "bc9ed8e60d93fe6db054b8fb988481b625f2eef8cb2317ad0e9834681b8fe3f3",
-            size: 3_074_720,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "NanumMyeongjo-ExtraBold.ttf",
-            url: nanum_url!("NanumMyeongjo-ExtraBold.ttf"),
-            sha256: "60c0077fce069ba90ae97c0a3679f6eb3712e0ca637bdd0c15b72d335ec46db7",
-            size: 3_180_888,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "OFL.txt",
-            url: nanum_url!("OFL.txt"),
-            sha256: "8eb1c1019fe7fe6d0b6e7d7bbbba1d9cbdd969d8c5f26455708f6cfb8a77284c",
-            size: 4_497,
-            unpack: Unpack::Keep,
-        },
-    ],
-};
-
-pub const GOWUN_BATANG: Model = Model {
-    id: "gowun-batang-2.000",
-    title: "Gowun Batang 2.000",
-    description: "An optional serif font for Korean books in the reader.",
-    licence: "OFL-1.1",
-    homepage: "https://github.com/google/fonts/tree/main/ofl/gowunbatang",
-    files: &[
-        ModelFile {
-            name: "GowunBatang-Regular.ttf",
-            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/GowunBatang-Regular.ttf",
-            sha256: "466c593e7147412e748af4856d5ad14709b5a860bdf62b9c2546f2c5874e9849",
-            size: 8_433_296,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "GowunBatang-Bold.ttf",
-            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/GowunBatang-Bold.ttf",
-            sha256: "dbfcaa646e5831e7478524924f02906f550285a5050699b4e38c9950b3ec4b94",
-            size: 8_178_712,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "OFL.txt",
-            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/OFL.txt",
-            sha256: "49a57cc769fa9affd6eefb9070a61e3d3f6b757c97cafb15848bc6d1c81acc78",
-            size: 4_397,
-            unpack: Unpack::Keep,
-        },
-    ],
-};
-
-pub const NOTO_SERIF_KR: Model = Model {
-    id: "noto-serif-kr-2.003",
-    title: "Noto Serif KR 2.003",
-    description: "An optional serif font for Korean books in the reader.",
-    licence: "OFL-1.1",
-    homepage: "https://github.com/google/fonts/tree/main/ofl/notoserifkr",
-    files: &[
-        ModelFile {
-            name: "NotoSerifKR.ttf",
-            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notoserifkr/NotoSerifKR%5Bwght%5D.ttf",
-            sha256: "11f8d5de6f1b79195efba3828aaa2ec95c1178f5ae976fb23c8d53250a9938f3",
-            size: 23_795_420,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "OFL.txt",
-            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notoserifkr/OFL.txt",
-            sha256: "5e0da210fb04058a8c0087985d2d456b931c2579811a49655721d3cf0c36b6d6",
-            size: 4_350,
-            unpack: Unpack::Keep,
-        },
-    ],
-};
-
-pub const HAHMLET: Model = Model {
-    id: "hahmlet-1.002",
-    title: "Hahmlet 1.002",
-    description: "An optional serif font for Korean books in the reader.",
-    licence: "OFL-1.1",
-    homepage: "https://github.com/google/fonts/tree/main/ofl/hahmlet",
-    files: &[
-        ModelFile {
-            name: "Hahmlet.ttf",
-            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/hahmlet/Hahmlet%5Bwght%5D.ttf",
-            sha256: "892bffe530255770a7435226154a02f519055ff6bedf64254f37f21d15a59279",
-            size: 3_559_144,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "OFL.txt",
-            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/hahmlet/OFL.txt",
-            sha256: "ddadb10d28a303e3ef3b1f7ec55d3027903b9ec566d2f87d3ee03f3c87c91711",
-            size: 4_477,
-            unpack: Unpack::Keep,
-        },
-    ],
-};
-
-/// RIDI publishes the license for this exact download on the font's home page.
-/// The OTF credits RIDI and Sandoll but has no embedded license string.
-pub const RIDI_BATANG: Model = Model {
-    id: "ridi-batang-1.0.1",
-    title: "RIDIBatang 1.0.1 (RIDI & Sandoll)",
-    description: "An optional serif font for Korean books in the reader.",
-    licence: "OFL-1.1",
-    homepage: "https://ridicorp.com/ridibatang/",
-    files: &[ModelFile {
-        name: "RIDIBatang.otf",
-        url: "https://ridicorp.com/wp-content/themes/ridicorp/css/font/RIDIBatang.otf",
-        sha256: "f13a49c0815d254ac15e392953a0b056613dec08ceb378e54eeed14c4fda9a54",
-        size: 1_453_448,
-        unpack: Unpack::Keep,
-    }],
-};
-
-pub const PRETENDARD: Model = Model {
-    id: "pretendard-1.3.9",
-    title: "Pretendard 1.3.9",
-    description: "An optional sans-serif font for Korean books in the reader.",
-    licence: "OFL-1.1",
-    homepage: "https://github.com/orioncactus/pretendard/tree/v1.3.9",
-    files: &[
-        ModelFile {
-            name: "PretendardVariable.ttf",
-            url: "https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard/dist/public/variable/PretendardVariable.ttf",
-            sha256: "3090ccde0442bb347aa7685d9ba8b17436a60682df6e8f92a9a670de14056e22",
-            size: 6_739_336,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "OFL.txt",
-            url: "https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/LICENSE",
-            sha256: "d31ddd9f2bed32fd7e302a205cf2380ba0de6529152d239ef99cfb6f261bfc04",
-            size: 4_418,
-            unpack: Unpack::Keep,
-        },
-    ],
-};
-
-pub const QWEN_TTS: Model = Model {
+pub const QWEN_TTS: Model = Model(core_models::Model {
     id: "qwentts.cpp-2edb35f",
     title: "qwentts.cpp 2edb35f tts-server (ServeurpersoCom)",
     description: "Runs the local read-aloud voices in the reader.",
     licence: "MIT",
     homepage: "https://github.com/ServeurpersoCom/qwentts.cpp",
     files: qwentts_bin::FILES,
-};
+});
 
 const QWEN_TTS_CODEC_FILE: ModelFile = ModelFile {
     name: "qwen-tokenizer-12hz-Q8_0.gguf",
@@ -673,7 +450,7 @@ const QWEN_TTS_CODEC_FILE: ModelFile = ModelFile {
 /// converted by qwentts.cpp's author, pinned to a commit. Q8_0 over BF16:
 /// on an RTX 5070 (Vulkan) it ran twice as fast (6.5× vs 3.3× real time)
 /// in 3.7 instead of 6.6 GB, with no difference the user preferred.
-pub const QWEN_TTS_MODEL: Model = Model {
+pub const QWEN_TTS_MODEL: Model = Model(core_models::Model {
     id: "qwen3-tts-1.7b-customvoice-q8_0",
     title: "Qwen3-TTS 12Hz 1.7B CustomVoice, Q8_0 (Alibaba Qwen; GGUF by Serveurperso)",
     description: "Reads books aloud locally with nine named speakers and style instructions.",
@@ -689,18 +466,18 @@ pub const QWEN_TTS_MODEL: Model = Model {
         },
         QWEN_TTS_CODEC_FILE,
     ],
-};
+});
 
 /// The same tokenizer and cache path, for voices that don't need CustomVoice.
-pub const QWEN_TTS_CODEC: Model = Model {
+pub const QWEN_TTS_CODEC: Model = Model(core_models::Model {
     title: "Qwen3-TTS 12Hz audio tokenizer, Q8_0 (Alibaba Qwen; GGUF by Serveurperso)",
     description: "The shared audio tokenizer used by the local read-aloud voices.",
     files: &[QWEN_TTS_CODEC_FILE],
-    ..QWEN_TTS_MODEL
-};
+    ..QWEN_TTS_MODEL.0
+});
 
 /// VoiceDesign makes a sample once; Base uses that reference to read books.
-pub const QWEN_TTS_DESIGN: Model = Model {
+pub const QWEN_TTS_DESIGN: Model = Model(core_models::Model {
     id: "qwen3-tts-1.7b-design-base-q8_0",
     title: "Qwen3-TTS 12Hz 1.7B VoiceDesign and Base, Q8_0 (Alibaba Qwen; GGUF by Serveurperso)",
     description: "Creates a local read-aloud voice from a description and uses it for books.",
@@ -722,42 +499,7 @@ pub const QWEN_TTS_DESIGN: Model = Model {
             unpack: Unpack::Keep,
         },
     ],
-};
-
-/// SudachiDict core 20261015 (Works Applications, Apache-2.0; includes UniDic
-/// and part of NEologd), the system dictionary of Japanese analysis
-/// (`hanstat_analysis::japanese`). From the dictionary's GitHub release,
-/// checked against the SHA-256 GitHub reports for the asset.
-pub const SUDACHI: Model = Model {
-    id: "sudachidict-core-20261015",
-    title: "SudachiDict core 20261015",
-    description: "Japanese word analysis (Sudachi's dictionary).",
-    licence: "Apache-2.0",
-    homepage: "https://github.com/WorksApplications/SudachiDict/releases/tag/v20261015",
-    files: &[ModelFile {
-        name: "sudachi-dictionary-20261015-core.zip",
-        url: "https://github.com/WorksApplications/SudachiDict/releases/download/v20261015/sudachi-dictionary-20261015-core.zip",
-        sha256: "5cf5cb7f1ea943a988e2fb5d285a9a8b3538861faefa7a2604c2cd18c387f503",
-        size: 76_937_904,
-        unpack: Unpack::Zip(&[
-            Member {
-                path: "sudachi-dictionary-20261015/system_core.dic",
-                name: "system_core.dic",
-                size: 202_236_003,
-            },
-            Member {
-                path: "sudachi-dictionary-20261015/LICENSE-2.0.txt",
-                name: "LICENSE-2.0.txt",
-                size: 11_358,
-            },
-            Member {
-                path: "sudachi-dictionary-20261015/LEGAL",
-                name: "LEGAL",
-                size: 6_037,
-            },
-        ]),
-    }],
-};
+});
 
 /// Every downloadable model supported on this platform, in display order.
 /// Some entries are runtimes or fonts rather than model weights; they share
@@ -772,12 +514,25 @@ pub fn all() -> Vec<&'static Model> {
         &LLAMA_CPP,
         &STYLE_LLM,
         &TRANSLATION_LLM,
+        &LXGW_WENKAI_SCREEN,
+        &LXGW_WENKAI_TC,
+        &LXGW_NEO_ZHISONG,
+        &LXGW_NEO_XIHEI,
+        &JF_OPENHUNINN,
+        &KLEE_ONE,
+        &SHIPPORI_MINCHO,
+        &BIZ_UDMINCHO,
+        &ZEN_OLD_MINCHO,
+        &NOTO_SERIF_JP,
+        &ZEN_MARU_GOTHIC,
         &NANUM_MYEONGJO,
         &GOWUN_BATANG,
         &NOTO_SERIF_KR,
         &HAHMLET,
         &RIDI_BATANG,
         &PRETENDARD,
+        &GOWUN_DODUM,
+        &NOTO_SANS_KR,
         &QWEN_TTS,
         &QWEN_TTS_MODEL,
         &QWEN_TTS_CODEC,
@@ -857,17 +612,12 @@ impl Model {
     }
 
     pub fn total_size(&self) -> u64 {
-        self.files.iter().map(|f| f.size).sum()
+        self.total_bytes()
     }
 
     /// True if every file is present with the expected size (hash checked on download).
     pub fn is_cached(&self) -> bool {
         self.is_present_at(&self.dir())
-    }
-
-    /// Check the installed files in a caller-chosen directory.
-    pub fn is_present_at(&self, dir: &Path) -> bool {
-        self.files.iter().all(|f| f.is_present(dir))
     }
 
     /// Delete this model's cache directory. It is downloaded again on next use.
@@ -954,56 +704,12 @@ impl Model {
     }
 }
 
-/// Write one archive member to `dir/m.name` (via a temporary name), checking its size.
-fn save_member(mut r: impl Read, dir: &Path, m: &Member) -> Result<(), String> {
-    let dest = dir.join(m.name);
-    let tmp = dest.with_extension(format!("{}.part", std::process::id()));
-    let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    let n = std::io::copy(&mut r, &mut out).map_err(|e| e.to_string())?;
-    drop(out);
-    if m.size != 0 && n != m.size {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{}: expected {} bytes, got {n}", m.path, m.size));
-    }
-    std::fs::rename(&tmp, &dest).or_else(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        // Another process unpacked the same file first.
-        if std::fs::metadata(&dest).is_ok_and(|x| m.size == 0 || x.len() == m.size) {
-            Ok(())
-        } else {
-            Err(e.to_string())
-        }
-    })
-}
-
 fn unpack_zip(archive: &Path, dir: &Path, members: &[Member]) -> Result<(), String> {
-    let f = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-    let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
-    for m in members {
-        let entry = z.by_name(m.path).map_err(|e| format!("{}: {e}", m.path))?;
-        save_member(entry, dir, m)?;
-    }
-    Ok(())
+    core_models::unpack_zip_members(archive, dir, members)
 }
 
 fn unpack_tar_gz(archive: &Path, dir: &Path, members: &[Member]) -> Result<(), String> {
-    let f = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(f)));
-    let mut found = vec![false; members.len()];
-    for entry in tar.entries().map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let path = entry.path().map_err(|e| e.to_string())?;
-        let path = path.to_string_lossy().replace('\\', "/");
-        let path = path.trim_start_matches("./");
-        if let Some(i) = members.iter().position(|m| m.path == path) {
-            save_member(entry, dir, &members[i])?;
-            found[i] = true;
-        }
-    }
-    match members.iter().zip(&found).find(|(_, f)| !**f) {
-        Some((m, _)) => Err(format!("{} is missing from the archive", m.path)),
-        None => Ok(()),
-    }
+    core_models::unpack_tar_gz_members(archive, dir, members)
 }
 
 static DOWNLOAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1063,7 +769,7 @@ mod tests {
     use super::*;
 
     fn test_model() -> Model {
-        Model {
+        Model(core_models::Model {
             id: "test-model",
             title: "Test model",
             description: "Used to test model deletion.",
@@ -1076,7 +782,7 @@ mod tests {
                 size: 4,
                 unpack: Unpack::Keep,
             }],
-        }
+        })
     }
 
     #[test]

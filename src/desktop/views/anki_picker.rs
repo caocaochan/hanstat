@@ -44,13 +44,13 @@ impl Choice {
     }
 
     pub fn field(self, app: &YeduApp, th: &YeduTheme, cx: &Context<YeduApp>) -> Div {
-        let ko = app.anki_card_korean;
-        let selected = self.selected(app.dict_engine.config.anki.profile(ko));
+        let lang = app.anki_card_lang;
+        let selected = self.selected(app.dict_engine.config.anki.profile(lang));
         let (label, placeholder) = match self {
             Self::Deck => ("Destination deck", "Choose a deck…"),
             Self::Model => ("Note type", "Choose a note type…"),
         };
-        let value = match (self, &app.anki_pending_model[ko as usize]) {
+        let value = match (self, &app.anki_pending_model[lang]) {
             (Self::Model, Some(name)) => format!("Loading {name}…"),
             _ if selected.is_empty() => placeholder.to_owned(),
             _ => selected.to_owned(),
@@ -150,7 +150,7 @@ impl AnkiPicker {
         };
         picker.refresh(
             &app.anki_schema,
-            app.dict_engine.config.anki.profile(app.anki_card_korean),
+            app.dict_engine.config.anki.profile(app.anki_card_lang),
             cx,
         );
         app.anki_picker = Some(picker);
@@ -205,7 +205,7 @@ impl AnkiPicker {
                 app.dict_engine
                     .config
                     .anki
-                    .profile_mut(app.anki_card_korean)
+                    .profile_mut(app.anki_card_lang)
                     .deck = value;
                 app.dict_engine.save_config();
                 app.invalidate_popup_anki_cache();
@@ -306,7 +306,7 @@ impl AnkiPicker {
                     let items = picker.kind.items(&app.anki_schema);
                     let current = picker
                         .kind
-                        .selected(app.dict_engine.config.anki.profile(app.anki_card_korean));
+                        .selected(app.dict_engine.config.anki.profile(app.anki_card_lang));
                     range
                         .map(|row| {
                             let name = &items[picker.matches[row]];

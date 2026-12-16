@@ -15,7 +15,7 @@ import kotlinx.coroutines.sync.withLock
 private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextStyleLook =
     if (scale == 1f && !bold && !italic && opacity == 1f && letterSpacing == 0f &&
         color == null && background == null && !underline && !strike &&
-        emphasis.isEmpty() && emphasisColor == null && !emphasisUnder &&
+        emphasis.isEmpty() && emphasisColor == null && !emphasisUnder && !emphasisLeft &&
         valign == 0.toUByte() && family == 0.toUByte() && !combine
     ) {
         TextStyleLook.Plain
@@ -33,6 +33,7 @@ private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextS
             emphasis = emphasis,
             emphasisColor = emphasisColor?.toInt(),
             emphasisUnder = emphasisUnder,
+            emphasisLeft = emphasisLeft,
             valign = valign.toInt(),
             family = family.toInt(),
             combine = combine,
@@ -71,6 +72,7 @@ internal data class TextStyleLook(
     val emphasis: String = "",
     val emphasisColor: Int? = null,
     val emphasisUnder: Boolean = false,
+    val emphasisLeft: Boolean = false,
     /** CSS `vertical-align`: 0 baseline, 1 super, 2 sub. */
     val valign: Int = 0,
     /** CSS `font-family` slot: 0 default, 1 serif, 2 sans, 3 kai. */

@@ -1,36 +1,18 @@
-//! JJWXC's VIP obfuscation: some characters of a chapter are Private Use
-//! Area code points that the chapter's own `jjwxcfont_<id>` draws as the real
-//! character. Every such font so far carries the same 200 glyphs, permuted
-//! onto random PUA code points, with byte-identical `glyf` outlines; so a
-//! glyph's outline hash names its character (`glyf_map.json`, shared with
-//! the Android app). Glyphs never seen before are matched by drawing them
-//! and comparing with a system CJK font's characters. Port of the Android
-//! app's `JjwxcFontDecoder.kt`.
+//! JJWXC's VIP obfuscation font decoder on desktop: delegates TTF `glyf`
+//! hashing, bundled `glyf_map.json` lookup, GB2312 level-1 set, and `"JJFP"`
+//! cache I/O to [`hanstat_reading_core::catalogues::jjwxc`], keeping desktop's
+//! `ureq` download and `ab_glyph` system-font rasterizer here.
 
 use ab_glyph::{Font, FontRef, PxScale};
-use sha2::{Digest, Sha256};
+use hanstat_reading_core::catalogues::jjwxc as core;
+pub use hanstat_reading_core::catalogues::jjwxc::{
+    EXACT_GLYF_MAP as EXACT, Fingerprint, GRID, GRID_LEN, RENDER, decode_text, dot, gb2312_level1,
+    glyf_hashes, read_ref_cache, write_ref_cache,
+};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, OnceLock};
-
-const RENDER: usize = 48;
-const GRID: usize = 16;
-const GRID_LEN: usize = GRID * GRID;
-const CACHE_MAGIC: u32 = 0x4A4A_4650; // "JJFP"
-const FONT_LIMIT: u64 = 4 * 1024 * 1024;
-
-type Fingerprint = [f32; GRID_LEN];
-
-static EXACT: LazyLock<HashMap<String, char>> = LazyLock::new(|| {
-    let map: HashMap<String, String> = serde_json::from_str(include_str!(
-        "../../android/app/src/main/assets/jjwxc/glyf_map.json"
-    ))
-    .expect("bundled JJWXC glyph map is valid JSON");
-    map.into_iter()
-        .filter_map(|(k, v)| Some((k, v.chars().next()?)))
-        .collect()
-});
+use std::sync::{Mutex, OnceLock};
 
 pub struct Decoder {
     http: ureq::Agent,
@@ -49,17 +31,12 @@ impl Decoder {
         }
     }
 
-    /// `raw` with its PUA characters replaced and the zero-width marks
-    /// JJWXC puts after them dropped.
+    /// `raw` with its PUA characters replaced and the zero-width marks dropped.
     pub fn decode_text(raw: &str, map: &HashMap<char, char>) -> String {
-        raw.chars()
-            .filter(|c| !matches!(c, '\u{200C}' | '\u{200B}' | '\u{FEFF}'))
-            .map(|c| *map.get(&c).unwrap_or(&c))
-            .collect()
+        core::decode_text(raw, map)
     }
 
-    /// PUA → real character for the font `name`, covering `needed` as far as
-    /// it can.
+    /// PUA → real character for the font `name`, covering `needed` as far as it can.
     pub fn decode_font(
         &self,
         name: &str,
@@ -72,21 +49,7 @@ impl Decoder {
             return Ok(m.clone());
         }
         let ttf = self.download(name, user_agent)?;
-        let hashes = glyf_hashes(&ttf)?;
-        let mut out = HashMap::new();
-        let mut missing = Vec::new();
-        for (cp, hash) in &hashes {
-            let Some(ch) = char::from_u32(*cp).filter(|c| super::client::is_pua(*c)) else {
-                continue;
-            };
-            match EXACT.get(hash) {
-                Some(&real) => {
-                    out.insert(ch, real);
-                }
-                None if needed.contains(&ch) => missing.push(ch),
-                None => {}
-            }
-        }
+        let (mut out, missing) = core::decode_exact_from_ttf(&ttf, needed)?;
         if !missing.is_empty() {
             eprintln!(
                 "JJWXC: {} glyph(s) of {name} not in the map; matching by shape",
@@ -117,15 +80,12 @@ impl Decoder {
         let mut bytes = Vec::new();
         r.body_mut()
             .as_reader()
-            .take(FONT_LIMIT)
+            .take(core::FONT_LIMIT)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         Ok(bytes)
     }
 
-    /// Draw each glyph and take the system font's character it looks most
-    /// like: the 3,755 common characters first, then the rest of the CJK
-    /// block for glyphs none of them resembles well.
     fn match_by_shape(&self, ttf: &[u8], targets: &[char]) -> HashMap<char, char> {
         let Ok(font) = FontRef::try_from_slice(ttf) else {
             return HashMap::new();
@@ -194,38 +154,46 @@ impl Decoder {
 /// The system CJK font the shapes are compared with, and its face index.
 fn reference_font() -> Option<(Vec<u8>, u32)> {
     #[cfg(windows)]
-    let (path, index) = (
-        std::env::var_os("WINDIR")
+    {
+        let path = std::env::var_os("WINDIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join(r"Fonts\msyh.ttc"),
-        0,
-    );
-    #[cfg(not(windows))]
-    let (path, index) = (PathBuf::from("/System/Library/Fonts/STHeiti Light.ttc"), 1);
-    Some((std::fs::read(path).ok()?, index))
-}
-
-/// The 3,755 level-1 characters of GB 2312 (rows 16–55).
-fn gb2312_level1() -> Vec<char> {
-    let mut bytes = Vec::with_capacity(7510);
-    for hi in 0xB0..=0xD7_u8 {
-        let max_lo = if hi == 0xD7 { 0xF9 } else { 0xFE };
-        for lo in 0xA1..=max_lo {
-            bytes.push(hi);
-            bytes.push(lo);
-        }
+            .join(r"Fonts\msyh.ttc");
+        Some((std::fs::read(path).ok()?, 0))
     }
-    let (text, _, _) = encoding_rs::GB18030.decode(&bytes);
-    let mut seen = HashSet::new();
-    text.chars()
-        .filter(|c| ('\u{4E00}'..='\u{9FFF}').contains(c) && seen.insert(*c))
-        .collect()
+    #[cfg(target_os = "macos")]
+    {
+        return Some((
+            std::fs::read("/System/Library/Fonts/STHeiti Light.ttc").ok()?,
+            1,
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        const CANDIDATES: &[(&str, u32)] = &[
+            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
+            ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2),
+            (
+                "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                2,
+            ),
+            ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
+            ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+            ("/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc", 0),
+            (
+                "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+                0,
+            ),
+        ];
+        for &(path, index) in CANDIDATES {
+            if let Ok(bytes) = std::fs::read(path) {
+                return Some((bytes, index));
+            }
+        }
+        None
+    }
 }
 
-/// A character drawn at 36 px, cropped to its ink and resampled into a
-/// 16×16 grid, normalised for cosine similarity (as the Android canvas
-/// matcher does).
 fn fingerprint(font: &FontRef, ch: char) -> Option<Fingerprint> {
     let id = font.glyph_id(ch);
     if id.0 == 0 {
@@ -300,184 +268,10 @@ fn fingerprint(font: &FontRef, ch: char) -> Option<Fingerprint> {
     Some(v)
 }
 
-fn dot(a: &Fingerprint, b: &Fingerprint) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-fn read_ref_cache(path: &std::path::Path) -> Option<Vec<(char, Fingerprint)>> {
-    let bytes = std::fs::read(path).ok()?;
-    let u32_at = |i: usize| Some(u32::from_be_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
-    if u32_at(0)? != CACHE_MAGIC {
-        return None;
-    }
-    let count = u32_at(4)? as usize;
-    let mut out = Vec::with_capacity(count);
-    let mut at = 8;
-    for _ in 0..count {
-        let ch =
-            char::from_u32(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?) as u32)?;
-        let q = bytes.get(at + 2..at + 2 + GRID_LEN)?;
-        at += 2 + GRID_LEN;
-        let mut v = [0f32; GRID_LEN];
-        let mut norm = 0f32;
-        for (o, b) in v.iter_mut().zip(q) {
-            *o = *b as f32 / 255.0;
-            norm += *o * *o;
-        }
-        if norm > 1e-6 {
-            let inv = 1.0 / norm.sqrt();
-            v.iter_mut().for_each(|x| *x *= inv);
-            out.push((ch, v));
-        }
-    }
-    Some(out)
-}
-
-fn write_ref_cache(path: &std::path::Path, items: &[(char, Fingerprint)]) -> std::io::Result<()> {
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let mut out = Vec::with_capacity(8 + items.len() * (2 + GRID_LEN));
-    out.extend_from_slice(&CACHE_MAGIC.to_be_bytes());
-    out.extend_from_slice(&(items.len() as u32).to_be_bytes());
-    for (ch, v) in items {
-        out.extend_from_slice(&(*ch as u32 as u16).to_be_bytes());
-        let peak = v.iter().copied().fold(1e-6f32, f32::max);
-        out.extend(
-            v.iter()
-                .map(|x| ((x / peak) * 255.0).clamp(0.0, 255.0) as u8),
-        );
-    }
-    let tmp = path.with_extension("bin.tmp");
-    std::fs::File::create(&tmp)?.write_all(&out)?;
-    std::fs::rename(tmp, path)
-}
-
-/// Code point → first 16 hex digits of the SHA-256 of its raw `glyf` slice,
-/// for every code point the (format 4) Unicode cmap maps.
-pub fn glyf_hashes(data: &[u8]) -> Result<HashMap<u32, String>, String> {
-    let u16_at = |i: usize| -> Result<u16, String> {
-        data.get(i..i + 2)
-            .map(|b| u16::from_be_bytes([b[0], b[1]]))
-            .ok_or_else(|| "truncated font".to_owned())
-    };
-    let u32_at = |i: usize| -> Result<u32, String> {
-        data.get(i..i + 4)
-            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-            .ok_or_else(|| "truncated font".to_owned())
-    };
-    let num_tables = u16_at(4)? as usize;
-    let mut tables: HashMap<&[u8], usize> = HashMap::new();
-    for i in 0..num_tables {
-        let entry = 12 + i * 16;
-        let tag = data.get(entry..entry + 4).ok_or("truncated font")?;
-        tables.insert(tag, u32_at(entry + 8)? as usize);
-    }
-    let table = |t: &str| {
-        tables
-            .get(t.as_bytes())
-            .copied()
-            .ok_or_else(|| format!("missing {t} table"))
-    };
-    let (head, maxp, loca, glyf, cmap) = (
-        table("head")?,
-        table("maxp")?,
-        table("loca")?,
-        table("glyf")?,
-        table("cmap")?,
-    );
-    let long_loca = u16_at(head + 50)? != 0;
-    let num_glyphs = u16_at(maxp + 4)? as usize;
-    let mut offsets = Vec::with_capacity(num_glyphs + 1);
-    for g in 0..=num_glyphs {
-        offsets.push(if long_loca {
-            u32_at(loca + g * 4)? as usize
-        } else {
-            u16_at(loca + g * 2)? as usize * 2
-        });
-    }
-    let subtables = u16_at(cmap + 2)? as usize;
-    let mut sub = None;
-    for i in 0..subtables {
-        let rec = cmap + 4 + i * 8;
-        let (platform, encoding) = (u16_at(rec)?, u16_at(rec + 2)?);
-        if platform == 3 && (encoding == 1 || encoding == 10) {
-            sub = Some(cmap + u32_at(rec + 4)? as usize);
-            if encoding == 1 {
-                break;
-            }
-        }
-    }
-    let sub = sub.ok_or("no Unicode cmap subtable")?;
-    let format = u16_at(sub)?;
-    if format != 4 {
-        return Err(format!("unsupported cmap format {format}"));
-    }
-    let seg_count = u16_at(sub + 6)? as usize / 2;
-    let end_base = sub + 14;
-    let start_base = end_base + seg_count * 2 + 2;
-    let delta_base = start_base + seg_count * 2;
-    let range_base = delta_base + seg_count * 2;
-    let mut out = HashMap::new();
-    for s in 0..seg_count {
-        let start = u16_at(start_base + s * 2)? as u32;
-        let end = u16_at(end_base + s * 2)? as u32;
-        if start == 0xFFFF {
-            break;
-        }
-        let delta = u16_at(delta_base + s * 2)? as i16 as i32;
-        let range_offset = u16_at(range_base + s * 2)? as usize;
-        for cp in start..=end {
-            let gid = if range_offset == 0 {
-                ((cp as i32 + delta) & 0xFFFF) as usize
-            } else {
-                let addr = range_base + s * 2 + range_offset + (cp - start) as usize * 2;
-                match u16_at(addr)? {
-                    0 => 0,
-                    raw => ((raw as i32 + delta) & 0xFFFF) as usize,
-                }
-            };
-            if gid == 0 || gid >= num_glyphs {
-                continue;
-            }
-            let (a, b) = (offsets[gid], offsets[gid + 1]);
-            if b > a && glyf + b <= data.len() {
-                let digest = Sha256::digest(&data[glyf + a..glyf + b]);
-                let hex: String = digest[..8].iter().map(|x| format!("{x:02x}")).collect();
-                out.insert(cp, hex);
-            }
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_bundled_map_has_the_glyph_pool() {
-        assert_eq!(EXACT.len(), 200);
-        assert_eq!(EXACT.get("02449098fe90197c"), Some(&'心'));
-    }
-
-    #[test]
-    fn zero_width_marks_go() {
-        let map = HashMap::from([('\u{EF64}', '面')]);
-        assert_eq!(
-            Decoder::decode_text("里\u{EF64}\u{200C}的人", &map),
-            "里面的人"
-        );
-    }
-
-    #[test]
-    fn level1_characters() {
-        let c = gb2312_level1();
-        assert_eq!(c.len(), 3755);
-        assert_eq!(c[0], '啊');
-    }
-
-    /// The shape matcher finds the reference font's own characters.
     #[test]
     fn shapes_match_themselves() {
         let Some((bytes, index)) = reference_font() else {
@@ -497,21 +291,5 @@ mod tests {
             assert_eq!(best.0, *c);
             assert!(dot(v, &best.1) > 0.999);
         }
-    }
-
-    /// A real JJWXC font: every glyph is in the map.
-    #[test]
-    #[ignore = "downloads a JJWXC font"]
-    fn live_font_is_fully_mapped() {
-        let http = ureq::Agent::new_with_defaults();
-        let d = Decoder::new(http, std::env::temp_dir());
-        let ttf = d.download("jjwxcfont_9f9zd", "Mozilla/5.0").unwrap();
-        let hashes = glyf_hashes(&ttf).unwrap();
-        let pua: Vec<_> = hashes
-            .keys()
-            .filter(|cp| (0xE000..=0xF8FF).contains(*cp))
-            .collect();
-        assert_eq!(pua.len(), 200);
-        assert!(hashes.values().filter(|h| EXACT.contains_key(*h)).count() >= 200);
     }
 }

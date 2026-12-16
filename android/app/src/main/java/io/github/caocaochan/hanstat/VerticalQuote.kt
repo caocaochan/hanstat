@@ -11,12 +11,11 @@ import androidx.core.graphics.withRotation
 import androidx.core.graphics.withTranslation
 import java.util.Locale
 
-private val VerticalForms = mapOf(
-    "，" to "︐", "、" to "︑", "。" to "︒", "：" to "︓", "；" to "︔",
-    "！" to "︕", "？" to "︖", "…" to "︙", "（" to "︵", "）" to "︶",
-    "《" to "︽", "》" to "︾", "〈" to "︿", "〉" to "﹀", "「" to "﹁",
-    "」" to "﹂", "『" to "﹃", "』" to "﹄", "【" to "︻", "】" to "︼",
-)
+private fun verticalFormFor(text: String): String? {
+    if (text.isEmpty() || text.codePointCount(0, text.length) != 1) return null
+    val mapped = NativeTypeset.verticalPunctForm(text.codePointAt(0), includeStops = true)
+    return if (mapped != 0) String(Character.toChars(mapped)) else null
+}
 
 private data class VerticalRun(val text: String, val sideways: Boolean, val canBreakAfter: Boolean)
 
@@ -35,7 +34,7 @@ internal class VerticalQuote(text: String, language: BookLanguage) {
                 val breakAfter = breaks.isBoundary(end)
                 val previous = lastOrNull()
                 if (sideways && previous?.sideways == true && !previous.canBreakAfter &&
-                    previous.text !in VerticalForms && value !in VerticalForms
+                    verticalFormFor(previous.text) == null && verticalFormFor(value) == null
                 ) {
                     this[lastIndex] = VerticalRun(previous.text + value, true, breakAfter)
                 } else {
@@ -55,7 +54,7 @@ internal class VerticalQuote(text: String, language: BookLanguage) {
         val columns = mutableListOf<List<Cell>>()
         lines.forEach { runs ->
             val cells = runs.map { run ->
-                val form = VerticalForms[run.text]?.takeIf(paint::hasGlyph)
+                val form = verticalFormFor(run.text)?.takeIf(paint::hasGlyph)
                 if (form != null) Cell(form, false, cell)
                 else Cell(run.text, run.sideways, if (run.sideways) paint.measureText(run.text) else cell)
             }

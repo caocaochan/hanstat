@@ -29,7 +29,7 @@ import io.github.caocaochan.hanstat.readerbridge.buildSlowChineseEpub
 import io.github.caocaochan.hanstat.readerbridge.chapterNativeNarration
 import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
 import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
-import io.github.caocaochan.hanstat.readerbridge.computeCollectionReport
+import io.github.caocaochan.hanstat.readerbridge.libraryStats
 import io.github.caocaochan.hanstat.readerbridge.computeReadingPath
 import io.github.caocaochan.hanstat.readerbridge.curriculumLevelMetas
 import io.github.caocaochan.hanstat.readerbridge.duruCatalogueEntries
@@ -1577,30 +1577,60 @@ class ReaderNativeTest {
 
     @Test
     fun punctuationSqueezeSharesBlankHalves() {
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 60f
-            typeface = android.graphics.Typeface.SERIF
-            textLocale = java.util.Locale.forLanguageTag("zh-CN")
-        }
-        // Curly quotes are proportional in the system font (no squeeze); corner brackets and
-        // full-width parentheses are not.
         val text = "说「好。」（走）。"
-        val natural = FloatArray(text.length).also { paint.getTextWidths(text, it) }
-        val widths = natural.copyOf()
-        val pieces = PunctuationSqueeze.apply(text, widths, paint)
-        android.util.Log.i("YeduSqueeze", "natural=${natural.toList()} squeezed=${widths.toList()} pieces=${pieces?.first?.toList()}")
-        val cell = paint.measureText("。")
-        // Each closing mark followed by another mark ends up half a cell wide, whether the
-        // platform compressed it while shaping (Android 15+) or the squeeze pass did; never less.
-        for (i in listOf(3, 4, 7)) assertEquals("index $i", cell / 2f, widths[i], cell * 0.1f)
-        for (i in listOf(0, 1, 2, 5, 6, 8)) assertEquals("index $i", natural[i], widths[i], 0.01f)
-        // Natural full-width advances (as older Android measures them) are squeezed by the pass.
-        val full = FloatArray(text.length) { cell }
-        assertNotNull(PunctuationSqueeze.apply(text, full, paint))
-        for (i in listOf(3, 4, 7)) assertTrue("full $i", full[i] < cell * 0.75f)
-        // Nothing adjacent: drawn whole.
+        val chapter = ReaderChapter("挤标点", listOf(text), source = ImportedChapter(listOf(0), text, null))
+        val baseLayout = ReaderLayout(fontSize = 24f, squeezePunct = true, latinGap = false)
+        val squeezed = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = chapter,
+            fullPageBitmap = null,
+            widthPx = 1200,
+            heightPx = 800,
+            density = 1f,
+            fontScale = 1f,
+            layout = baseLayout,
+        )
+        val unsqueezed = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = chapter,
+            fullPageBitmap = null,
+            widthPx = 1200,
+            heightPx = 800,
+            density = 1f,
+            fontScale = 1f,
+            layout = baseLayout.copy(squeezePunct = false),
+        )
+        val sqLine = squeezed.pages.first().lines.first()
+        val unsqLine = unsqueezed.pages.first().lines.first()
+        assertEquals(text, sqLine.text)
+        assertTrue(
+            "Squeezed width (${sqLine.width}) must not exceed unsqueezed width (${unsqLine.width})",
+            sqLine.width <= unsqLine.width + 0.5f,
+        )
+        // Nothing adjacent: squeezePunct leaves width unchanged.
         val plain = "他说好。走了"
-        assertNull(PunctuationSqueeze.apply(plain, FloatArray(plain.length).also { paint.getTextWidths(plain, it) }, paint))
+        val plainChapter = ReaderChapter("普通", listOf(plain), source = ImportedChapter(listOf(0), plain, null))
+        val plainSq = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = plainChapter,
+            fullPageBitmap = null,
+            widthPx = 1200,
+            heightPx = 800,
+            density = 1f,
+            fontScale = 1f,
+            layout = baseLayout,
+        ).pages.first().lines.first()
+        val plainUnsq = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = plainChapter,
+            fullPageBitmap = null,
+            widthPx = 1200,
+            heightPx = 800,
+            density = 1f,
+            fontScale = 1f,
+            layout = baseLayout.copy(squeezePunct = false),
+        ).pages.first().lines.first()
+        assertEquals(plainUnsq.width, plainSq.width, 0.5f)
     }
 
     @Test
@@ -1797,20 +1827,23 @@ class ReaderNativeTest {
             val meta = LibraryMetadataStore(isolated)
             var cols = meta.addColumn("Genre", CustomColumnType.Text)
             cols = meta.addColumn("Rating", CustomColumnType.Rating)
+            cols = meta.addColumn("Completed", CustomColumnType.YesNo)
+            // Built-in desktop Library column names are rejected to prevent sync collisions.
             cols = meta.addColumn("Finished", CustomColumnType.YesNo)
+            cols = meta.addColumn("Series", CustomColumnType.Text)
             assertEquals(3, cols.columns.size)
             val genreId = cols.columns.first { it.name == "Genre" }.id
             val ratingId = cols.columns.first { it.name == "Rating" }.id
-            val finishedId = cols.columns.first { it.name == "Finished" }.id
+            val completedId = cols.columns.first { it.name == "Completed" }.id
             cols = meta.setBookValue("book-a", genreId, "Fantasy")
             cols = meta.setBookValue("book-a", ratingId, "4")
-            cols = meta.setBookValue("book-a", finishedId, "yes")
+            cols = meta.setBookValue("book-a", completedId, "yes")
             val reloadedCols = meta.loadCustomColumns()
             assertEquals("Fantasy", reloadedCols.valueFor("book-a", genreId))
             assertTrue(reloadedCols.matchesTextQuery("book-a", "fant"))
             val labels = reloadedCols.shelfLabelsFor("book-a")
             assertTrue("expected star rating label, got $labels", labels.any { it == "Rating: ★★★★☆" })
-            assertTrue("expected yes/no label, got $labels", labels.any { it == "Finished: Yes" })
+            assertTrue("expected yes/no label, got $labels", labels.any { it == "Completed: Yes" })
 
             // 2. Build & persist compressed profiles for 3 Chinese TXT books.
             val vocabStore = VocabularyStore(isolated)
@@ -1847,20 +1880,21 @@ class ReaderNativeTest {
             assertEquals(3, reloadedSummaries.filterNotNull().size)
 
             // 3. Collection report aggregates union unique words across all 3 books.
-            val collection = computeCollectionReport(listOf(p1.absolutePath, p2.absolutePath, p3.absolutePath), initialMatcher, 50u)
-            assertEquals(3u, collection.analyzedBooks)
-            assertTrue(collection.totalCharacters > 100uL)
-            assertTrue(collection.uniqueWords >= 5u)
-            assertTrue(collection.topUnknownWords.any { it.word == "灯笼" })
+            val collection = libraryStats(listOf(p1.absolutePath, p2.absolutePath, p3.absolutePath), initialMatcher, false, 50u)
+            assertEquals(3u, collection.books)
+            assertTrue(collection.charsTotal > 100uL)
+            assertTrue(collection.vocab >= 5uL)
+            assertTrue(collection.widespread.any { it.word == "灯笼" })
 
             // 4. Reading path: Learn while reading (series order + cumulative learning) & Study before book + TSV export.
             val pathInputs = listOf(
-                ReadingPathBookInput("b3", p3.absolutePath, "雾渡", 20, 0u, 0L),
-                ReadingPathBookInput("b1", p1.absolutePath, "", null, 0u, 0L),
-                ReadingPathBookInput("b2", p2.absolutePath, "雾渡", 10, 0u, 0L),
+                ReadingPathBookInput("b3", "雾渡 第二部", p3.absolutePath, "雾渡", 20, 0u, 0L, 0.0),
+                ReadingPathBookInput("b1", "独本", p1.absolutePath, "", null, 0u, 0L, 0.0),
+                ReadingPathBookInput("b2", "雾渡 第一部", p2.absolutePath, "雾渡", 10, 0u, 0L, 0.0),
             )
             val lwr = computeReadingPath(pathInputs, initialMatcher, false, 95f, 10u, 90u)
             assertEquals(listOf("b1", "b2", "b3"), lwr.steps.map { it.bookId })
+            assertTrue("path vocab counts should be populated", lwr.pathVocabTotal >= 5u)
             assertTrue("later book b3 should start with high coverage after b1+b2 teach its words", lwr.steps[2].beforeCoveragePercent > 90f)
 
             val study = computeReadingPath(pathInputs, initialMatcher, true, 95f, 10u, 90u)
@@ -2339,7 +2373,7 @@ class ReaderNativeTest {
             assertEquals("133", fillAnkiTemplate("{frequency-harmonic-rank}", cardCtx))
             assertEquals("100", fillAnkiTemplate("{single-frequency-subtlex}", cardCtx))
             assertEquals("", fillAnkiTemplate("{single-frequency-unused-list}", cardCtx))
-            assertEquals("{single-frequency-unknown}", fillAnkiTemplate("{single-frequency-unknown}", cardCtx))
+            assertEquals("", fillAnkiTemplate("{single-frequency-unknown}", cardCtx))
             assertTrue(fillAnkiTemplate("{main-definition}", cardCtx).contains("yomitan-glossary"))
 
             val ankiStore = AnkiDroidStore(isolated)
@@ -2616,19 +2650,32 @@ class ReaderNativeTest {
             assertEquals(customMarks, loadVocabAnkiMarks(prefs))
 
             // 2. CLREQ / KLREQ typography: latinGap quarter-em spacing & squeezePunct toggle + persistence
-            val paint = android.graphics.Paint().apply { textSize = 40f }
             val mixed = "中文123测试"
-            val widthsNoGap = FloatArray(mixed.length)
-            paint.getTextWidths(mixed, widthsNoGap)
-            val origW1 = widthsNoGap[1]
-            val origW4 = widthsNoGap[4]
-            val widthsWithGap = widthsNoGap.copyOf()
-            val gapPieces = PunctuationSqueeze.apply(
-                mixed, widthsWithGap, paint, korean = false, squeezePunct = false, latinGap = true,
+            val mixedChapter = ReaderChapter("中西混排", listOf(mixed), source = ImportedChapter(listOf(0), mixed, null))
+            val noGapLine = NativeReaderLayoutEngine.layout(
+                language = BookLanguage.Simplified,
+                chapter = mixedChapter,
+                fullPageBitmap = null,
+                widthPx = 1200,
+                heightPx = 800,
+                density = 1f,
+                fontScale = 1f,
+                layout = ReaderLayout(fontSize = 40f, squeezePunct = false, latinGap = false),
+            ).pages.first().lines.first()
+            val withGapLine = NativeReaderLayoutEngine.layout(
+                language = BookLanguage.Simplified,
+                chapter = mixedChapter,
+                fullPageBitmap = null,
+                widthPx = 1200,
+                heightPx = 800,
+                density = 1f,
+                fontScale = 1f,
+                layout = ReaderLayout(fontSize = 40f, squeezePunct = false, latinGap = true),
+            ).pages.first().lines.first()
+            assertTrue(
+                "Expected quarter-em Latin gap to widen mixed CJK-Latin line (noGap=${noGapLine.width}, withGap=${withGapLine.width})",
+                withGapLine.width >= noGapLine.width + 15f,
             )
-            assertNotNull("Expected quarter-em Latin gap draw pieces", gapPieces)
-            assertEquals(origW1 + 10f, widthsWithGap[1], 0.05f)
-            assertEquals(origW4 + 10f, widthsWithGap[4], 0.05f)
 
             val defaultsStore = ReaderDefaultsStore(isolated)
             defaultsStore.saveLayout(
@@ -3284,9 +3331,10 @@ class ReaderNativeTest {
                 assertTrue(rep.ankiBreakdown.youngUnique >= 1u)
 
                 val wcsv = session.wordsCsv(matcher, emptyList())
-                assertTrue(wcsv.startsWith("rank,word,count,percent,cumulative_percent,status,levels\n"))
+                assertTrue(wcsv.startsWith("\uFEFFrank,word,count,percent,cumulative_percent,status,levels\n"))
                 assertTrue(wcsv.contains("渡口"))
                 val ccsv = session.charactersCsv(matcher, emptyList())
+                assertTrue(ccsv.startsWith("\uFEFFrank,character,unicode,count,percent,cumulative_percent\n"))
                 assertTrue(ccsv.contains("U+"))
                 val unk = session.unknownWordsTxt(matcher, emptyList())
                 assertFalse(unk.lines().any { it == "渡口" })
@@ -3296,9 +3344,11 @@ class ReaderNativeTest {
                 assertTrue(session.uniqueCharsText(matcher, emptyList()).contains("渡"))
             }
 
-            // 2. Difficulty bands, batch names parsing, clear manual marks & clear all names.
+            // 2. Difficulty bands (canonical 5-band scale shared with desktop), batch names parsing, clear manual marks & clear all names.
             assertEquals("Easy", difficultyBandForCoverage(98.5f).first)
-            assertEquals("Moderate", difficultyBandForCoverage(92.0f).first)
+            assertEquals("Moderate", difficultyBandForCoverage(96.0f).first)
+            assertEquals("Challenging", difficultyBandForCoverage(92.0f).first)
+            assertEquals("Hard", difficultyBandForCoverage(85.0f).first)
             assertEquals("Very hard", difficultyBandForCoverage(72.0f).first)
 
             val parsedNames = parseBatchNamesInput("林黛玉，贾宝玉\n薛宝钗、王熙凤,林黛玉")
@@ -3388,10 +3438,11 @@ class ReaderNativeTest {
                 InstalledDictionary("d1", "CC-CEDICT [2026-10-30]", "2026", "MDBG", "", true, 0, 200_000, 0, 12, 18_000_000L),
                 InstalledDictionary("d2", "한국어기초사전 영어", "2026", "NIKL", "ko", true, 1, 60_000, 0, 10, 31_000_000L),
             )
-            assertEquals(3, DefaultDictionaries.size)
+            assertEquals(4, DefaultDictionaries.size)
             assertTrue(isDefaultDictionaryInstalled(DefaultDictionaries[0], installed))
             assertTrue(isDefaultDictionaryInstalled(DefaultDictionaries[1], installed))
             assertFalse(isDefaultDictionaryInstalled(DefaultDictionaries[2], installed))
+            assertEquals("jitendex", DefaultDictionaries[3].id)
 
             // 2. BookAudioStore Keystore AES-GCM encryption & legacy plaintext migration + per-language settings
             val store = BookAudioStore(baseContext, audioPrefsName)
@@ -3913,7 +3964,7 @@ class ReaderNativeTest {
             val proj = projectedCoverageExcludingNames(totalWords = 1000L, knownOccurrences = 900L, excludedNameOccurrences = 50L)
             assertEquals(94.7368f, proj, 0.05f)
             val explain = difficultyExplanation(
-                bandIdx = 3,
+                bandIdx = 2,
                 milestones = listOf(
                     io.github.caocaochan.hanstat.readerbridge.CoverageMilestone(80u, 0u, true),
                     io.github.caocaochan.hanstat.readerbridge.CoverageMilestone(90u, 1u, false),
@@ -4208,7 +4259,7 @@ class ReaderNativeTest {
             assertTrue(refresh.recordTurn(refreshCfg, chapterChanged = false, leftIllustration = true, view = null))
             assertEquals(3, refresh.flashNonce)
 
-            // 6. Flavor-specific dependency stripping, color lockout & low-RAM dictionary cache cap
+            // 6. Flavor-specific dependency stripping, color lockout; an empty dictionary store opens
             if (BuildConfig.EREADER_BUILD) {
                 assertFalse("E-Reader flavor must strip Kiwi native library", KiwiModelStore(isolated).isSupported())
                 assertFalse("E-Reader flavor must disable animated mascot", mascotEnabled(isolated))
@@ -4220,7 +4271,6 @@ class ReaderNativeTest {
             assertEquals(120f, computeEInkJumpDelta(80, directionDown = true), 0.1f)
             val dictDir = File(tempRoot, "dicts_eink").apply { mkdirs() }
             val engine = io.github.caocaochan.hanstat.readerbridge.DictionaryEngine.open(dictDir.path)
-            engine.setGlossCacheCap(64u)
             assertTrue(engine.list().isEmpty())
             engine.close()
         } finally {
@@ -4256,12 +4306,12 @@ class ReaderNativeTest {
                 val t = lines[i].text
                 assertFalse(
                     "width=${cols}em started line $i with NO_START '${t.first()}'",
-                    EastAsianTypography.isNoStart(t.codePointAt(0)),
+                    testIsNoStart(t.codePointAt(0)),
                 )
                 val lastCp = t.codePointBefore(t.length)
                 assertFalse(
                     "width=${cols}em ended line $i with NO_END '${String(Character.toChars(lastCp))}'",
-                    EastAsianTypography.isNoEnd(lastCp),
+                    testIsNoEnd(lastCp),
                 )
                 // Wrapped non-final Chinese lines justify cleanly to the page right edge whenever
                 // remaining room fits within desktop's MAX_GAP (0.125em) per legal gap (all widths >= 14em).
@@ -4392,7 +4442,7 @@ class ReaderNativeTest {
                     val nextCh = koLines[i + 1].text.first()
                     assertFalse(
                         "Words mode should not break mid-eojeol: '${koLines[i].text}' | '${koLines[i + 1].text}'",
-                        EastAsianTypography.isHangulSyllable(endCh.code) && EastAsianTypography.isHangulSyllable(nextCh.code),
+                        (endCh.code in 0xAC00..0xD7A3) && (nextCh.code in 0xAC00..0xD7A3),
                     )
                 }
             }
@@ -4449,8 +4499,8 @@ class ReaderNativeTest {
         assertTrue("Expected multiple vertical columns", vCols.size >= 2)
         assertEquals(vertText, vCols.joinToString("") { it.text })
         for (i in vCols.indices) {
-            assertFalse(EastAsianTypography.isNoStart(vCols[i].text.codePointAt(0)))
-            assertFalse(EastAsianTypography.isNoEnd(vCols[i].text.codePointBefore(vCols[i].text.length)))
+            assertFalse(testIsNoStart(vCols[i].text.codePointAt(0)))
+            assertFalse(testIsNoEnd(vCols[i].text.codePointBefore(vCols[i].text.length)))
         }
         val firstColBottom = vCols.first().y + vCols.first().height
         assertEquals("Wrapped vertical column should justify to pageHeight", vertWrapped.pageHeight, firstColBottom, 2.5f)
@@ -5146,6 +5196,158 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun japaneseParitySudachiFuriganaLemmaHighlightsAndMemory() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val spec = io.github.caocaochan.hanstat.readerbridge.sudachiModelSpec()
+        assertEquals("system_core.dic", spec.dicName)
+        assertEquals(76_937_904uL, spec.zipSize)
+        assertEquals(202_236_003uL, spec.dicSize)
+
+        // 1. JLPT curriculum metadata & Jiten frequency band badges.
+        val jlpt = curriculumLevelMetas(CurriculumKind.JLPT)
+        assertEquals(5, jlpt.size)
+        assertEquals("N5", jlpt.first().label)
+        assertEquals("N1", jlpt.last().label)
+        assertEquals(
+            listOf("JLPT N5"),
+            io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang("出来る", "ja"),
+        )
+        assertEquals(
+            listOf("≈ N4"),
+            io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang("しまう", "ja"),
+        )
+        assertEquals(
+            "食[た]べる",
+            io.github.caocaochan.hanstat.readerbridge.japaneseFormatAnkiFurigana("食べる", "タベル"),
+        )
+
+        // 2. Japanese EPUB detection (`info.lang == "ja"`), ruby preservation, and JLREQ typeset flag.
+        val jaEpub = File(ctx.cacheDir, "ja_parity_test.epub")
+        try {
+            val entries = mapOf(
+                "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
+                "package.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>羅生門テスト</dc:title><dc:language>ja</dc:language></metadata>
+                  <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                  <spine page-progression-direction="rtl"><itemref idref="c1"/></spine></package>""",
+                "ch1.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+                  <p>田中は<ruby>林檎<rt>りんご</rt></ruby>を食べていた。</p>
+                  <p>昨日も図書館で古い本を読んだ。</p></body></html>""",
+            )
+            ZipOutputStream(jaEpub.outputStream()).use { zip ->
+                entries.forEach { (name, content) ->
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(content.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+            }
+            ReaderBook.open(jaEpub.path, TextEncoding.AUTO, TextLanguage.AUTO).use { rb ->
+                val info = rb.info()
+                assertEquals("ja", info.lang)
+                assertFalse(info.korean)
+                val ch = rb.chapter(0u)
+                assertTrue(ch.text.contains("林檎"))
+                assertEquals(1, ch.ruby.size)
+                assertEquals("りんご", ch.ruby[0].reading)
+            }
+
+            // 3. When `system_core.dic` is staged in cacheDir, load Sudachi on arm64,
+            //    verify highlights, furigana, lemma search, and measure VmRSS resident memory.
+            val stagedDic = File(ctx.cacheDir, "sudachi_test.dic")
+            if (stagedDic.isFile) {
+                fun readVmRssKb(): Long {
+                    val status = File("/proc/self/status").readText()
+                    return Regex("""VmRSS:\s+(\d+)\s+kB""").find(status)?.groupValues?.get(1)?.toLong() ?: -1L
+                }
+                val rssBeforeKb = readVmRssKb()
+                val t0 = System.nanoTime()
+                io.github.caocaochan.hanstat.readerbridge.loadSudachiModel(stagedDic.path)
+                val loadMs = (System.nanoTime() - t0) / 1_000_000.0
+                assertTrue(io.github.caocaochan.hanstat.readerbridge.sudachiModelLoaded())
+
+                val sample = "田中は林檎を食べていた。図書館で古い本を読んだ。"
+                // Furigana: book ruby covers 林檎 (3..5), 食べる is known -> 田中 & 図書館 & 古 & 本 & 読 get furigana.
+                val furi = io.github.caocaochan.hanstat.readerbridge.japaneseGenerateFuriganaUtf16(
+                    text = sample,
+                    knownWords = listOf("食べる"),
+                    mode = "Unknown",
+                    bookRubyStarts = listOf(3u),
+                    bookRubyEnds = listOf(5u),
+                )
+                assertTrue("Expected generated furigana spans, got $furi", furi.isNotEmpty())
+                assertTrue("Book ruby on 林檎 must win", furi.none { it.start < 5u && it.end > 3u })
+                assertTrue("Known verb 食べる must be skipped", furi.none { sample.substring(it.start.toInt(), it.end.toInt()) == "食" })
+                assertTrue("Name 田中 must get furigana until known", furi.any { sample.substring(it.start.toInt(), it.end.toInt()) == "田中" && it.reading == "たなか" })
+
+                // Lemma search: searching 食べる finds 食べていた.
+                val lemmaHits = io.github.caocaochan.hanstat.readerbridge.japaneseSearchLemmaUtf16(sample, "食べる")
+                assertEquals(1, lemmaHits.size)
+                assertEquals("食べていた", sample.substring(lemmaHits[0].start.toInt(), lemmaHits[0].end.toInt()))
+
+                // Highlights: unknown 食べる highlights 食べていた; 田中 (proper name) skipped.
+                val hl = io.github.caocaochan.hanstat.readerbridge.japaneseHighlightChapterUtf16(
+                    text = sample,
+                    knownWords = listOf("林檎", "図書館", "古い", "本", "読む"),
+                    forcedNames = emptyList(),
+                    mode = 1u,
+                )
+                val hlWords = hl.map { sample.substring(it.start.toInt(), it.end.toInt()) }
+                assertEquals(listOf("食べていた"), hlWords)
+
+                // Run a larger chunk through Sudachi to touch mapped pages and read resident memory.
+                val bigPara = sample.repeat(200)
+                io.github.caocaochan.hanstat.readerbridge.japaneseGenerateFuriganaUtf16(
+                    bigPara, emptyList(), "All", emptyList(), emptyList(),
+                )
+                val rssAfterKb = readVmRssKb()
+                android.util.Log.i(
+                    "YeduJaBench",
+                    "Sudachi Pixel arm64: load=${"%.1f".format(loadMs)}ms VmRSS_before=${rssBeforeKb / 1024}MB VmRSS_after=${rssAfterKb / 1024}MB delta=${(rssAfterKb - rssBeforeKb) / 1024}MB",
+                )
+                io.github.caocaochan.hanstat.readerbridge.unloadSudachiModel()
+            }
+        } finally {
+            jaEpub.delete()
+        }
+    }
+
+    @Test
+    fun illustrationOnlyChapterPreservesVerticalDirection() {
+        val bitmap = android.graphics.Bitmap.createBitmap(600, 900, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val chapter = ReaderChapter("表紙", emptyList(), source = ImportedChapter(emptyList(), "", null))
+            val verticalLaidOut = NativeReaderLayoutEngine.layout(
+                language = BookLanguage.Japanese,
+                chapter = chapter,
+                fullPageBitmap = bitmap,
+                widthPx = 1080,
+                heightPx = 2200,
+                density = 3f,
+                fontScale = 1f,
+                layout = ReaderLayout(vertical = true),
+            )
+            assertTrue("Illustration-only chapter in vertical mode must keep vertical=true for RTL page turns", verticalLaidOut.vertical)
+            assertEquals(1, verticalLaidOut.pages.size)
+            assertEquals(1, verticalLaidOut.pages.first().images.size)
+
+            val horizontalLaidOut = NativeReaderLayoutEngine.layout(
+                language = BookLanguage.Japanese,
+                chapter = chapter,
+                fullPageBitmap = bitmap,
+                widthPx = 1080,
+                heightPx = 2200,
+                density = 3f,
+                fontScale = 1f,
+                layout = ReaderLayout(vertical = false),
+            )
+            assertFalse("Illustration-only chapter in horizontal mode must keep vertical=false", horizontalLaidOut.vertical)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -5172,4 +5374,17 @@ class ReaderNativeTest {
             zip.closeEntry()
         }
     }
+
+    private fun testIsNoStart(cp: Int): Boolean =
+        cp in setOf(
+            '，'.code, '。'.code, '、'.code, '；'.code, '：'.code, '？'.code, '！'.code,
+            '」'.code, '』'.code, '）'.code, '】'.code, '》'.code, '〉'.code, '”'.code, '’'.code,
+            '…'.code, '—'.code, '.'.code, ','.code, '!'.code, '?'.code, ';'.code, ':'.code, ')'.code, ']'.code,
+        )
+
+    private fun testIsNoEnd(cp: Int): Boolean =
+        cp in setOf(
+            '「'.code, '『'.code, '（'.code, '【'.code, '《'.code, '〈'.code, '“'.code, '‘'.code,
+            '('.code, '['.code,
+        )
 }

@@ -11,112 +11,11 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const MAX_PROGRESS: u32 = 100_000;
-pub const MAX_COMMENT_CHARS: usize = 5_000;
-pub const MAX_REVIEW_CHARS: usize = 10_000;
-pub const MAX_FINISH_BODY_BYTES: usize = 64 * 1024;
-pub const MAX_TITLE_CHARS: usize = 300;
-pub const MAX_AUTHOR_CHARS: usize = 200;
-pub const MAX_COUNT_VALUE: u32 = i32::MAX as u32;
-pub const MAX_MULTIPART_BYTES: usize = 300_000;
-
-/// Supported written language codes for `POST /api/v1/suggestions`.
-pub const SUGGESTION_LANGUAGES: &[(&str, &str)] = &[
-    ("zh-Hans", "Simplified Chinese (zh-Hans)"),
-    ("zh-Hant", "Traditional Chinese (zh-Hant)"),
-    ("ko", "Korean (ko)"),
-    ("en", "English (en)"),
-];
-
-/// Supported region codes for `POST /api/v1/suggestions`.
-pub const SUGGESTION_REGIONS: &[(&str, &str)] = &[
-    ("", "Not specified"),
-    ("CN", "China (CN)"),
-    ("TW", "Taiwan (TW)"),
-    ("HK", "Hong Kong (HK)"),
-    ("KR", "South Korea (KR)"),
-    ("US", "United States (US)"),
-    ("GB", "United Kingdom (GB)"),
-];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MediaType {
-    Book,
-    WebNovel,
-}
-
-impl MediaType {
-    pub fn as_api_str(self) -> &'static str {
-        match self {
-            Self::Book => "book",
-            Self::WebNovel => "web_novel",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Book => "Book",
-            Self::WebNovel => "Web novel",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JourneyStatus {
-    InProgress,
-    Paused,
-}
-
-impl JourneyStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::InProgress => "In progress",
-            Self::Paused => "Paused",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchResult {
-    pub media_id: String,
-    pub title: String,
-    pub media_type: MediaType,
-    pub author: Option<String>,
-    pub character_count: Option<u32>,
-    pub main_chapter_count: Option<u32>,
-    pub extra_chapter_count: Option<u32>,
-    pub cover: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchResponse {
-    pub results: Vec<SearchResult>,
-    pub page: u32,
-    pub total_results: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Journey {
-    pub journey_id: String,
-    pub media_id: String,
-    pub title: String,
-    pub media_type: MediaType,
-    pub status: JourneyStatus,
-    pub started_on: String,
-    pub progress: Option<u32>,
-    pub total: Option<u32>,
-    #[serde(default)]
-    pub character_count: Option<u32>,
-    #[serde(default)]
-    pub main_chapter_count: Option<u32>,
-    #[serde(default)]
-    pub extra_chapter_count: Option<u32>,
-}
+pub use hanstat_reading_core::lastingtales::{
+    Journey, JourneyStatus, MAX_AUTHOR_CHARS, MAX_COMMENT_CHARS, MAX_COUNT_VALUE,
+    MAX_FINISH_BODY_BYTES, MAX_MULTIPART_BYTES, MAX_PROGRESS, MAX_REVIEW_CHARS, MAX_TITLE_CHARS,
+    MediaType, SUGGESTION_LANGUAGES, SUGGESTION_REGIONS, SearchResponse, SearchResult,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

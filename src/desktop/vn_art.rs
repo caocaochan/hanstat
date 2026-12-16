@@ -1,8 +1,8 @@
 //! Local, bounded artwork for the VN stage. Keep only the selected scene at full size.
 use crate::{app::YeduApp, quote_export::rgba_to_render_image};
 use gpui::{Context, RenderImage};
+use hanstat_reading_core::vn as core_vn;
 use image::{DynamicImage, ImageDecoder, ImageReader};
-use sha2::{Digest, Sha256};
 use std::{io::Cursor, path::Path, sync::Arc};
 
 pub const SCENES: &[(&str, &str, &[u8])] = &[
@@ -65,8 +65,7 @@ fn folder() -> std::path::PathBuf {
 }
 
 fn valid_import(id: &str) -> bool {
-    id.strip_prefix("local-")
-        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    core_vn::is_valid_local_scene_id(id)
 }
 
 type ArtResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -75,7 +74,7 @@ fn decode(bytes: &[u8]) -> ArtResult<DynamicImage> {
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut decoder = reader.into_decoder()?;
     let (w, h) = decoder.dimensions();
-    if w == 0 || h == 0 || w > 16384 || h > 16384 || u64::from(w) * u64::from(h) > 48_000_000 {
+    if !core_vn::valid_image_dimensions(w, h) {
         return Err("Image exceeds 48 MP or 16384 pixels per side".into());
     }
     let orientation = decoder.orientation()?;
@@ -94,23 +93,20 @@ fn load(id: &str) -> Option<DynamicImage> {
 }
 
 fn import(path: &Path) -> ArtResult<String> {
-    if path.metadata()?.len() > 48 * 1024 * 1024 {
+    if path.metadata()?.len() > core_vn::VN_MAX_IMPORT_BYTES {
         return Err("Image exceeds 48 MiB".into());
     }
     let bytes = std::fs::read(path)?;
-    let digest = Sha256::digest(&bytes);
-    let id = format!(
-        "local-{:032x}",
-        u128::from_be_bytes(digest[..16].try_into()?)
-    );
+    let id = core_vn::local_scene_id_from_bytes(&bytes);
     let source = decode(&bytes)?;
-    let resized = if source.width().max(source.height()) > 2560 {
-        source.thumbnail(2560, 2560)
+    let max_side = core_vn::VN_MAX_STORED_SIDE;
+    let resized = if source.width().max(source.height()) > max_side {
+        source.thumbnail(max_side, max_side)
     } else {
         source
     };
     let mut jpg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 94)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, core_vn::VN_JPEG_QUALITY)
         .encode_image(&resized.to_rgb8())?;
     std::fs::create_dir_all(folder())?;
     std::fs::write(folder().join(format!("{id}.jpg")), jpg)?;

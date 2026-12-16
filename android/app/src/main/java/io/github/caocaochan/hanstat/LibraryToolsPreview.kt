@@ -57,7 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
-import io.github.caocaochan.hanstat.readerbridge.CollectionReport
+import io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathResult
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -106,6 +106,8 @@ internal fun ShelfToolsPreview(
     onRenameCustomColumn: ((String, String) -> Unit)? = null,
     onMoveCustomColumn: ((String, Int) -> Unit)? = null,
     onDeleteCustomColumn: (String) -> Unit,
+    lastDeletedColumnName: String? = null,
+    onUndoDeleteCustomColumn: (() -> Unit)? = null,
     showSampleBooks: Boolean,
     hasImportedBooks: Boolean,
     onShowSampleBooks: (Boolean) -> Unit,
@@ -192,6 +194,25 @@ internal fun ShelfToolsPreview(
         }
         HorizontalDivider()
         SectionHeading("Custom columns")
+        if (lastDeletedColumnName != null && onUndoDeleteCustomColumn != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.surface)
+                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Deleted “$lastDeletedColumnName”",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.text,
+                )
+                TextButton(onClick = onUndoDeleteCustomColumn) { Text("Undo") }
+            }
+        }
         if (customColumns.columns.isEmpty()) {
             Text("Add your own fields (Text, Number, Yes/No, Rating, or Date) to track notes, authors, or genres per book.", color = p.muted)
         } else {
@@ -325,39 +346,67 @@ internal fun CollectionPreview(
     val hasKoreanImported = remember(offlineLibrary.books) {
         offlineLibrary.books.any { it.language == BookLanguage.Korean }
     }
+    val hasJapaneseImported = remember(offlineLibrary.books) {
+        offlineLibrary.books.any { it.language == BookLanguage.Japanese }
+    }
     val hasChineseImported = remember(offlineLibrary.books) {
-        offlineLibrary.books.any { it.language != BookLanguage.Korean }
+        offlineLibrary.books.any { it.language == BookLanguage.Simplified || it.language == BookLanguage.Traditional }
     }
     var group by rememberSaveable {
-        mutableStateOf(if (!hasChineseImported && hasKoreanImported) "Korean" else "Chinese")
+        mutableStateOf(
+            when {
+                hasChineseImported -> "Chinese"
+                hasKoreanImported -> "Korean"
+                hasJapaneseImported -> "Japanese"
+                else -> "Chinese"
+            },
+        )
     }
     val isKorean = group == "Korean"
-    val importedInLang = remember(offlineLibrary.books, isKorean) {
-        offlineLibrary.books.filter { (it.language == BookLanguage.Korean) == isKorean }
+    val isJapanese = group == "Japanese"
+    val importedInLang = remember(offlineLibrary.books, group) {
+        offlineLibrary.books.filter {
+            when (group) {
+                "Korean" -> it.language == BookLanguage.Korean
+                "Japanese" -> it.language == BookLanguage.Japanese
+                else -> it.language == BookLanguage.Simplified || it.language == BookLanguage.Traditional
+            }
+        }
     }
-    val selected = remember(books, isKorean, importedInLang) {
+    val selected = remember(books, group, importedInLang) {
+        val matchesLang: (LibraryBook) -> Boolean = {
+            when (group) {
+                "Korean" -> it.language == BookLanguage.Korean
+                "Japanese" -> it.language == BookLanguage.Japanese
+                else -> it.language == BookLanguage.Simplified || it.language == BookLanguage.Traditional
+            }
+        }
         if (importedInLang.isNotEmpty()) {
-            books.filter { it.imported != null && (it.language == BookLanguage.Korean) == isKorean }
+            books.filter { it.imported != null && matchesLang(it) }
         } else {
-            books.filter { (it.language == BookLanguage.Korean) == isKorean }
+            books.filter(matchesLang)
         }
     }
     val reading = remember(selected) { selected.filter { it.imported?.read != true && it.progress in 1..99 } }
     val vocabVersion = offlineLibrary.vocabVersion
-    val report by produceState<CollectionReport?>(null, importedInLang, isKorean, vocabVersion) {
-        value = if (importedInLang.isEmpty()) null else offlineLibrary.computeCollection(isKorean)
-    }
-    // Computed after the collection report, which analyses any book not yet analysed.
-    val stats by produceState<io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport?>(null, report, vocabVersion) {
-        value = if (report == null || report!!.analyzedBooks == 0u) null else offlineLibrary.computeLibraryStats(isKorean)
+    // Analyses any book not yet analysed, then counts (shared with the desktop's Library › Stats).
+    val report by produceState<LibraryStatsReport?>(null, importedInLang, isKorean, isJapanese, vocabVersion) {
+        value = if (importedInLang.isEmpty() || isJapanese) null else offlineLibrary.computeCollection(isKorean)
     }
     val analyzing = offlineLibrary.analysisProgress
     var showTopUnknown by rememberSaveable(group) { mutableStateOf(false) }
     var showAllLengths by rememberSaveable(group) { mutableStateOf(false) }
     val dayStartHour = offlineLibrary.trackerSettings.dayStartHour
-    val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, isKorean, dayStartHour) {
+    val japaneseBookIds = remember(books) { books.filter { it.language == BookLanguage.Japanese }.mapTo(HashSet()) { it.id } }
+    val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, group, japaneseBookIds, dayStartHour) {
         offlineLibrary.vocabulary.readBooks
-            .filter { it.korean == isKorean }
+            .filter {
+                when (group) {
+                    "Japanese" -> it.bookId in japaneseBookIds
+                    "Korean" -> it.korean && it.bookId !in japaneseBookIds
+                    else -> !it.korean && it.bookId !in japaneseBookIds
+                }
+            }
             .map { b ->
                 if (b.finished == null && b.markedAt > 0L) b.copy(finished = localReadingDayEpoch(dayStartHour, b.markedAt)) else b
             }
@@ -371,7 +420,7 @@ internal fun CollectionPreview(
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AnalysisChoices("Reading language", listOf("Chinese", "Korean"), group) { group = it }
+                AnalysisChoices("Reading language", listOf("Chinese", "Korean", "Japanese"), group) { group = it }
                 if (analyzing != null) {
                     Text(analyzing, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -382,34 +431,47 @@ internal fun CollectionPreview(
                     Metric(selected.count { it.imported?.read == true || it.progress >= 100 }.toString(), "Finished", Modifier.weight(1f))
                 }
                 if (importedInLang.isNotEmpty()) {
-                    val current = report
-                    if (current == null) {
+                    val s = report
+                    if (s == null) {
                         Text("Computing collection statistics…", color = p.muted)
-                    } else if (current.analyzedBooks > 0u) {
+                    } else if (s.books > 0u) {
+                        val chars = if (isKorean) "Syllables" else "Characters"
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Metric(formatCompactCount(current.totalCharacters.toLong()), "Characters", Modifier.weight(1f))
-                            Metric(formatCount(current.uniqueCharacters.toInt()), "Unique chars", Modifier.weight(1f))
+                            Metric(formatCompactCount(s.charsTotal.toLong()), chars, Modifier.weight(1f))
+                            Metric(formatCount(s.charsUnique.toInt()), "Unique ${chars.lowercase()}", Modifier.weight(1f))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Metric(formatCompactCount(current.totalWords.toLong()), "Total words", Modifier.weight(1f))
-                            Metric(formatCount(current.uniqueWords.toInt()), "Unique words", Modifier.weight(1f))
+                            Metric(formatCompactCount(s.running.toLong()), "Total words", Modifier.weight(1f))
+                            Metric(formatCount(s.vocab.toInt()), "Unique words", Modifier.weight(1f))
                         }
-                        val pct = current.coveragePercent.roundToInt()
+                        val uniquePct = if (s.vocab > 0uL) s.knownWords.toDouble() * 100.0 / s.vocab.toDouble() else 0.0
                         Text(
-                            "$pct% collection coverage (${formatCount(current.knownUniqueWords.toInt())} of ${formatCount(current.uniqueWords.toInt())} unique words known)",
+                            "${"%.1f".format(s.knownRunning)}% of running words known (${formatCount(s.knownWords.toInt())} of ${formatCount(s.vocab.toInt())} unique words, ${"%.1f".format(uniquePct)}%)",
                             style = MaterialTheme.typography.titleSmall,
                         )
-                        ProgressLine((current.coveragePercent / 100f).coerceIn(0f, 1f), p.teal, Modifier.fillMaxWidth())
-                        stats?.let { s ->
-                            CoverageNeeds("Words", s.coverAt)
-                            if (!isKorean && s.charsUnique > 0uL) CoverageNeeds("Characters", s.charsCoverAt)
-                            if (s.books > 1u) WordSpreadChart(s.spread)
+                        ProgressLine((s.knownRunning / 100.0).toFloat().coerceIn(0f, 1f), p.teal, Modifier.fillMaxWidth())
+                        if (s.charsUnique > 0uL) {
+                            Metric(
+                                "%.1f%%".format(s.charsKnown.toDouble() * 100.0 / s.charsUnique.toDouble()),
+                                "${chars} known (${formatCount(s.charsKnown.toInt())} of ${formatCount(s.charsUnique.toInt())})",
+                            )
                         }
-                        if ((stats?.widespread ?: current.topUnknownWords).isNotEmpty()) {
+                        if (s.books > 1u) {
+                            val oneBook = s.spread.firstOrNull { it.label == "1" }?.words ?: 0uL
+                            Text(
+                                "${formatCount(oneBook.toInt())} words in only 1 book · ${formatCount(s.inEveryBook.toInt())} in every book",
+                                color = p.muted, style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        CoverageNeeds("Words", s.coverAt)
+                        if (s.charsUnique > 0uL) CoverageNeeds(chars, s.charsCoverAt)
+                        if (s.curve.size > 1) LibraryCoverageCurve(s.curve, s.vocab, s.coverAt)
+                        if (s.books > 1u) WordSpreadChart(s.spread)
+                        if (s.widespread.isNotEmpty()) {
                             TextButton(onClick = { showTopUnknown = !showTopUnknown }) {
                                 Text(
                                     if (showTopUnknown) "Hide unknown words in the most books"
-                                    else "Unknown words in the most books (${formatCount(current.unknownUniqueWords.toInt())} unknown)",
+                                    else "Unknown words in the most books (${formatCount(s.unknownWords.toInt())} unknown)",
                                 )
                             }
                         }
@@ -419,33 +481,13 @@ internal fun CollectionPreview(
                 CollectionImageExport(group, selected, report, offlineLibrary.shelfSummaries)
             }
         }
-        val wide = stats?.widespread
+        val wide = report?.widespread
         if (showTopUnknown && wide != null) {
             items(wide, key = { "wide/${it.word}" }) { row ->
-                val detail = "${formatCount(row.books.toInt())} book${if (row.books == 1u) "" else "s"} · ${formatCount(row.count.toInt())}×"
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(p.mantle)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(row.word, style = MaterialTheme.typography.titleMedium)
-                        Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = { offlineLibrary.setWordKnown(row.word, isKorean, true) }) {
-                        Text("Mark known")
-                    }
-                }
-            }
-        } else if (showTopUnknown && report != null) {
-            items(report!!.topUnknownWords.take(40), key = { "unk/${it.word}" }) { row ->
                 val detail = buildList {
+                    add("${formatCount(row.books.toInt())} book${if (row.books == 1u) "" else "s"}")
                     add("${formatCount(row.count.toInt())}×")
-                    addAll(row.badges.take(2))
+                    addAll(row.levels.take(2))
                 }.joinToString(" · ")
                 Row(
                     Modifier
@@ -575,6 +617,52 @@ private fun CoverageNeeds(what: String, coverAt: List<ULong>) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             listOf(80, 90, 95, 98).forEachIndexed { i, pct ->
                 Metric(formatCount(coverAt[i].toInt()), "$pct%", Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/**
+ * Desktop "Library coverage curve": the share of the running words that the n most frequent
+ * words make up, n from 1 to every word, with the 95% and 98% points marked.
+ */
+@Composable
+private fun LibraryCoverageCurve(
+    curve: List<io.github.caocaochan.hanstat.readerbridge.CoveragePoint>,
+    vocab: ULong,
+    coverAt: List<ULong>,
+) {
+    val p = LocalYedu.current
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val axis = androidx.compose.ui.text.TextStyle(fontSize = 10.sp, color = p.muted)
+    val total = vocab.toDouble().coerceAtLeast(1.0)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Library coverage curve", style = MaterialTheme.typography.titleSmall)
+        Text("Share of the running words that the most frequent words make up", color = p.muted, style = MaterialTheme.typography.bodySmall)
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(180.dp)) {
+            val left = 30.dp.toPx()
+            val bottom = size.height - 16.dp.toPx()
+            fun x(words: Double) = (left + words / total * (size.width - left)).toFloat()
+            fun y(pct: Double) = (bottom - pct / 100.0 * bottom).toFloat()
+            listOf(0.0, 50.0, 100.0).forEach { v ->
+                drawLine(p.muted.copy(alpha = 0.25f), androidx.compose.ui.geometry.Offset(left, y(v)), androidx.compose.ui.geometry.Offset(size.width, y(v)), 1f)
+                val m = measurer.measure("${v.toInt()}%", axis)
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset(0f, (y(v) - m.size.height / 2f).coerceIn(0f, size.height - m.size.height)))
+            }
+            listOf(0.0, total / 2, total).forEach { w ->
+                val m = measurer.measure(formatCount(w.roundToInt()), axis)
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset((x(w) - m.size.width / 2f).coerceIn(left, size.width - m.size.width), bottom + 2.dp.toPx()))
+            }
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(x(0.0), y(0.0))
+                curve.forEach { lineTo(x(it.words.toDouble()), y(it.percent)) }
+            }
+            drawPath(path, p.mauve, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+            listOf(2 to 95.0, 3 to 98.0).forEach { (i, pct) ->
+                val w = coverAt.getOrNull(i)?.toDouble() ?: return@forEach
+                drawCircle(p.mauve, 4.dp.toPx(), androidx.compose.ui.geometry.Offset(x(w), y(pct)))
+                val m = measurer.measure("${pct.toInt()}%: ${formatCount(w.roundToInt())}", axis)
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset((x(w) - m.size.width - 6.dp.toPx()).coerceAtLeast(left), y(pct) + 4.dp.toPx()))
             }
         }
     }
@@ -842,8 +930,8 @@ internal fun ReadingPathPreview(
                             offlineLibrary.updateReadingPathPlan { it.copy(optimizeTotal = chosen.startsWith("Total")) }
                         }
                         AnalysisCheckRow(
-                            "Keep series in volume order",
-                            "Unlock Volume 2 only after Volume 1",
+                            "Keep series together",
+                            "Read each series' volumes consecutively (series always stay in volume order)",
                             plan.keepSeries,
                         ) { keep -> offlineLibrary.updateReadingPathPlan { it.copy(keepSeries = keep) } }
                         if (studyFirst) {
@@ -852,27 +940,27 @@ internal fun ReadingPathPreview(
                                 "Words met ${plan.minMeetings}×+ in a book carry into later books",
                                 plan.incidentalLearning,
                             ) { inc -> offlineLibrary.updateReadingPathPlan { it.copy(incidentalLearning = inc) } }
-                            var laDraft by remember(plan.lookahead) { mutableFloatStateOf(plan.lookahead * 100f) }
+                            var laDraft by remember(plan.lookahead) { mutableFloatStateOf(plan.lookahead) }
                             NumericSliderHeader(
                                 label = "Future-book lookahead",
-                                displayValue = "${laDraft.roundToInt()}%",
-                                initialInput = "${laDraft.roundToInt()}",
-                                rangeHint = "0–100%",
+                                displayValue = String.format(java.util.Locale.US, "%.1f×", laDraft),
+                                initialInput = String.format(java.util.Locale.US, "%.1f", laDraft),
+                                rangeHint = "0.0–5.0× (default 2.0×)",
                                 min = 0f,
-                                max = 100f,
-                                step = 5f,
-                                allowDecimal = false,
+                                max = 5f,
+                                step = 0.5f,
+                                allowDecimal = true,
                                 small = true,
                                 onCommit = { v ->
-                                    laDraft = v
-                                    offlineLibrary.updateReadingPathPlan { it.copy(lookahead = (v / 100f).coerceIn(0f, 1f)) }
+                                    laDraft = v.coerceIn(0f, 5f)
+                                    offlineLibrary.updateReadingPathPlan { it.copy(lookahead = laDraft) }
                                 },
                             )
                             Slider(
-                                state = rememberSyncedSliderState(laDraft.coerceIn(0f, 100f), 0f..100f),
-                                onValueChange = { laDraft = (kotlin.math.round(it / 5f) * 5f).coerceIn(0f, 100f) },
+                                state = rememberSyncedSliderState(laDraft.coerceIn(0f, 5f), 0f..5f),
+                                onValueChange = { laDraft = (kotlin.math.round(it * 4f) / 4f).coerceIn(0f, 5f) },
                                 onValueChangeFinished = {
-                                    offlineLibrary.updateReadingPathPlan { it.copy(lookahead = (laDraft / 100f).coerceIn(0f, 1f)) }
+                                    offlineLibrary.updateReadingPathPlan { it.copy(lookahead = laDraft.coerceIn(0f, 5f)) }
                                 },
                             )
                         }
@@ -896,14 +984,25 @@ internal fun ReadingPathPreview(
             } else {
                 val orderedIds = path.steps.map { it.bookId }
                 item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Metric(path.steps.size.toString(), "Unread books", Modifier.weight(1f))
-                        if (studyFirst) {
-                            Metric(formatCount(path.totalWordsToStudy.toInt()), "Words to study", Modifier.weight(1f), p.accentText)
-                            Metric(targetLabel, "Goal", Modifier.weight(1f), p.tealText)
-                        } else {
-                            Metric("${path.minStepCoverage.roundToInt()}%", "Lowest start", Modifier.weight(1f), p.accentText)
-                            Metric("+${formatCount(path.totalWordsTaught.toInt())}", "Words taught", Modifier.weight(1f), p.tealText)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (path.pathVocabTotal > 0u) {
+                            val bookWord = if (path.steps.size == 1) "book" else "books"
+                            Text(
+                                "${path.steps.size} $bookWord · you know ${formatCount(path.pathVocabKnown.toInt())} of ${formatCount(path.pathVocabTotal.toInt())} distinct words on this path",
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (studyFirst) {
+                                Metric(formatCount(path.totalWordsToStudy.toInt()), "Words to study", Modifier.weight(1f), p.accentText)
+                                Metric(formatCount(path.peakWordsToStudy.toInt()), "Largest step", Modifier.weight(1f))
+                                Metric(targetLabel, "Goal", Modifier.weight(1f), p.tealText)
+                            } else {
+                                Metric(String.format(java.util.Locale.US, "%.1f%%", path.minStepCoverage), "Hardest start", Modifier.weight(1f), p.accentText)
+                                Metric("+${formatCount(path.totalWordsTaught.toInt())}", "Words learned", Modifier.weight(1f), p.tealText)
+                                Metric(formatCompactCount(path.totalLookups.toLong()), "Lookups", Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -911,10 +1010,17 @@ internal fun ReadingPathPreview(
                     val book = booksById[step.bookId] ?: return@itemsIndexed
                     val prefix = if (step.startedProgress > 0u) "Reading ${step.startedProgress}%" else "#${index + 1}"
                     val detail = if (studyFirst) {
+                        val nowPct = step.nowCoveragePercent.roundToInt()
                         val b = step.beforeCoveragePercent.roundToInt()
                         val a = step.afterCoveragePercent.roundToInt()
+                        val covText = if (step.gainedWords > 0u && b != nowPct) {
+                            "Now $nowPct% → Reached $b% → $a%"
+                        } else {
+                            "$b% → $a%"
+                        }
                         listOfNotNull(
-                            "$prefix · $b% → $a% · Study ${formatCount(step.wordsToStudy.toInt())} words",
+                            "$prefix · $covText · Study ${formatCount(step.wordsToStudy.toInt())} words",
+                            if (step.gainedWords > 0u) "+${formatCount(step.gainedWords.toInt())} from path" else null,
                             if (step.wordsTaught > 0u) "+${formatCount(step.wordsTaught.toInt())} learned" else null,
                             series[book.id],
                         ).joinToString(" · ")
@@ -922,7 +1028,8 @@ internal fun ReadingPathPreview(
                         val b = step.beforeCoveragePercent.roundToInt()
                         val a = step.afterCoveragePercent.roundToInt()
                         listOfNotNull(
-                            "$prefix · Start $b% · Overall $a% · +${formatCount(step.wordsTaught.toInt())} learned",
+                            "$prefix · Start $b% · Whole book $a% · +${formatCount(step.wordsTaught.toInt())} learned",
+                            if (step.lookups > 0u) "${formatCompactCount(step.lookups.toLong())} lookups" else null,
                             series[book.id],
                         ).joinToString(" · ")
                     }

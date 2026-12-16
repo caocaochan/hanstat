@@ -61,7 +61,13 @@ import kotlinx.coroutines.withContext
 
 private const val SearchBatch = 60
 
-internal data class ReaderSearchHit(val position: ReaderPosition, val length: Int, val excerpt: String)
+internal data class ReaderSearchHit(
+    val position: ReaderPosition,
+    val length: Int,
+    val excerpt: String,
+    val excerptMatchStart: Int = -1,
+    val excerptMatchEnd: Int = -1,
+)
 private data class SearchResults(
     val bookId: String,
     val term: String,
@@ -326,7 +332,13 @@ internal fun ReaderFind(
                         delay(160)
                         native.find(term, requested + 1).map { found ->
                             val start = found.utf16Start.toInt()
-                            ReaderSearchHit(ReaderPosition(found.spine.toInt(), start), found.utf16End.toInt() - start, found.excerpt)
+                            ReaderSearchHit(
+                                position = ReaderPosition(found.spine.toInt(), start),
+                                length = found.utf16End.toInt() - start,
+                                excerpt = found.excerpt,
+                                excerptMatchStart = found.excerptMatchStart.toInt(),
+                                excerptMatchEnd = found.excerptMatchEnd.toInt(),
+                            )
                         }
                     }
                     SearchResults(book.id, term, requested, hits)
@@ -408,8 +420,8 @@ internal fun ReaderFind(
                     visibleHits,
                     key = { idx, hit -> "${hit.position.chapter}/${hit.position.offset}/$idx" },
                 ) { idx, hit ->
-                    val highlighted = remember(hit.excerpt, term, p.accentText, p.accent) {
-                        highlightExcerpt(hit.excerpt, term, p)
+                    val highlighted = remember(hit.excerpt, hit.excerptMatchStart, hit.excerptMatchEnd, term, p.accentText, p.accent) {
+                        highlightExcerpt(hit, term, p)
                     }
                     val shape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 8.dp else 12.dp)
                     Column(
@@ -452,30 +464,34 @@ internal fun ReaderFind(
     }
 }
 
-private fun highlightExcerpt(excerpt: String, term: String, p: YeduPalette): AnnotatedString {
+private fun highlightExcerpt(hit: ReaderSearchHit, term: String, p: YeduPalette): AnnotatedString {
+    val excerpt = hit.excerpt
+    val style = if (BuildConfig.EREADER_BUILD) {
+        SpanStyle(
+            color = p.text,
+            fontWeight = FontWeight.Bold,
+            textDecoration = TextDecoration.Underline,
+        )
+    } else {
+        SpanStyle(
+            color = p.accentText,
+            fontWeight = FontWeight.SemiBold,
+            background = p.accent.copy(alpha = 0.16f),
+        )
+    }
+    if (hit.excerptMatchStart in 0 until hit.excerptMatchEnd && hit.excerptMatchEnd <= excerpt.length) {
+        return buildAnnotatedString {
+            append(excerpt)
+            addStyle(style, hit.excerptMatchStart, hit.excerptMatchEnd)
+        }
+    }
     if (term.isEmpty()) return AnnotatedString(excerpt)
     return buildAnnotatedString {
         append(excerpt)
         var start = excerpt.indexOf(term, ignoreCase = true)
         while (start >= 0) {
             val end = (start + term.length).coerceAtMost(excerpt.length)
-            addStyle(
-                if (BuildConfig.EREADER_BUILD) {
-                    SpanStyle(
-                        color = p.text,
-                        fontWeight = FontWeight.Bold,
-                        textDecoration = TextDecoration.Underline,
-                    )
-                } else {
-                    SpanStyle(
-                        color = p.accentText,
-                        fontWeight = FontWeight.SemiBold,
-                        background = p.accent.copy(alpha = 0.16f),
-                    )
-                },
-                start,
-                end,
-            )
+            addStyle(style, start, end)
             start = excerpt.indexOf(term, startIndex = end, ignoreCase = true)
         }
     }

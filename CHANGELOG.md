@@ -1,5 +1,37 @@
 # Changelog
 
+## [2026.12.16.00] - 2026-12-16
+
+### Added
+
+- **Japanese reading and analysis.** Drop Japanese `.epub` or `.txt` books (including Aozora Bunko ruby texts in Shift_JIS, EUC-JP, or UTF-8) into your Library on desktop and Android. 夜读 downloads SudachiDict core on demand (under **Settings → Storage & models** on Android) for morphological analysis, lemma-based vocabulary coverage, JLPT N5–N1 and school kanji grade breakdowns, Jiten Novel frequency ranks (with approximate `≈ N5–N1` bands for words outside the JLPT lists), and recommended character-name detection.
+- **Japanese reader typography, vertical layout, and word features.** Japanese books open in vertical layout by default with JLREQ kinsoku, OpenType `vert` punctuation compression, tate-chu-yoko, quarter-turned sideways Latin in vertical text, emphasis dots (傍点), and book ruby placed without shifting lines. Generated furigana (`Unknown only`, `All kanji`, or `Off` under **Aa** and **Settings → Reader**) shows readings above or beside unknown kanji words and names without changing line height, while book ruby always wins. Unknown-word highlighting and **Ctrl+F** / reader search match inflected forms by lemma (searching `食べる` finds `食べた` and `食べていた`).
+- **Japanese pop-up dictionary, pitch accent, and kanji entries.** Opening a Japanese book installs Jitendex once by default when no Japanese dictionary is installed. Lookups combine a full Japanese deinflector with Sudachi context hints (including mid-word inflection points), display pitch-accent contours and downstep patterns (`平板`, `頭高`, `中高`, `尾高`) with optional pattern colouring when a pitch dictionary is installed, show kanji-bank entries (on/kun readings, meanings, strokes, grade, JLPT, and frequency), and fall back to bundled Jiten Novel frequency badges when no Japanese frequency dictionary is installed. Both desktop and Android support pitch accent and kanji dictionary sections, with toggles in **Settings → Dictionaries** on Android.
+- **Japanese Anki, Read Aloud, translation, and writing-style rating.** **Settings → Anki** on desktop and Android adds a **日本語** / **Japanese** tab with `{furigana}` / `{furigana-plain}` (`漢字[かんじ]`, auto-mapped to `ExpressionFurigana` / `furigana`) and `{pitch}` / `{pitch-accent}` / `{pitch-accent-positions}` / `{pitch-accent-categories}` markers. Read Aloud supports Japanese Azure voices (`ja-JP-NanamiNeural` default), Android `Locale.JAPANESE`, and local Qwen3-TTS (`ono_anna`). Offline sentence translation detects Japanese and translates to English. Local writing-style rating adds a Japanese prose rubric alongside Lee–Hasebe readability metrics.
+- **Japanese mascots.** Added seven Japanese reading companions (Samurai, Onmyoji, Kabuto, Miko, Kitsune, Sakura, and Hinako) with Japanese male and female voice lines on desktop and Android.
+- **Desktop MP3 audiobook export.** Export books or chapters with generated Read Aloud or native audio as `.mp3` audiobooks with `.srt`/`.vtt` subtitles from the Book view (**MP3 Audiobook**) or the Reader's Read aloud bar (**MP3…**).
+- **Desktop downloadable reader fonts.** Download curated Chinese, Korean, and Japanese fonts (including LXGW WenKai, Gowun Batang/Dodum, Klee One, Shippori Mincho, and Noto Serif/Sans CJK) directly from **Aa → Downloadable fonts**.
+- **Desktop library & reading path upgrades.** Filter the Library by **All**, **Unread**, or **Read** (with sort column, direction, and read filter saved across restarts), export a shareable PNG summary card of your library collection (**Export PNG…**), and tune the Reading Path **Lookahead** multiplier.
+- **Desktop Korean reader typography settings.** Added **Korean line breaks** (auto word-aware breaking) and **Korean paragraph indent** options under **Settings → Reader**.
+- **Desktop catalogue & sync tools.** Browse EPUB/TXT files in your Dropbox App Folder to manually download or upload individual books, sign in to JJWXC natively (including phone/email new-device verification codes, with WebView fallback), download DuChinese chapter audio directly from the catalogue, and estimate difficulty for Duru books before downloading.
+- **Desktop resizable dictionary popup.** Drag the edge of the reader's dictionary popup to adjust its width.
+- **Android Library, Reading Path, and Library Stats parity.** Sort and filter the Android Library by custom columns (with an **Undo** option after deleting a column), use fuzzy/accent-aware search across titles, series, and custom columns, and view desktop-parity **Library Stats** (vocabulary coverage curve, unique words/characters, word spread, and Japanese language tab) and **Reading Path** planning (**Keep series together**, **Lookahead** multiplier, study counts, and before/after coverage steps).
+
+### Changed
+
+- **Unified `reading-core` engine for desktop and Android.** Consolidated almost all non-UI application logic from separate desktop Rust and Android Kotlin implementations into the shared `hanstat-reading-core` (and `hanstat-dict` / `hanstat-analysis`) Rust core — cutting tens of thousands of lines of duplicate code so desktop and Android stay in lockstep across:
+  - **Reader & typography:** East Asian vertical/horizontal typesetting (`typeset`), OpenType font scanning and script classification, reader themes and EPUB dark-mode colour flipping, Visual Novel slide slicing, word highlighting, and quote export.
+  - **Dictionaries & languages:** Yomitan dictionary import, lookup, pitch-accent/kanji handling, and glossary styling (`hanstat-dict`), Japanese and Korean deinflection, Pinyin syllable splitting, Simplified/Traditional conversion, and accent/lemma-aware search.
+  - **Library & learning:** Vocabulary knowledge and known-word aggregation, library statistics and coverage curves, reading-path planning, series grouping, custom columns, reading stats, and Anki card template rendering.
+  - **Audio, sync, catalogues & extras:** Chapter audio/SMIL alignment and TTS sentence splitting, downloadable model/font manifests, LAN PAKE pairing and sync protocol, Dropbox sync conflict resolution and tombstones, DuChinese / Slow Chinese / JJWXC / Duru catalogues, LastingTales, mascots, and update version checking.
+- **One-time Library re-analysis.** Because the analysis and coverage code was updated and consolidated for Japanese and shared desktop/Android parity, your Library will automatically re-analyse once after updating.
+
+### Fixed
+
+- **Default dictionary auto-install on desktop.** Restored automatic one-time installation of default dictionaries (CC-CEDICT for Chinese, KRDICT and Korean pronunciations for Korean, and Jitendex for Japanese) when opening a book with no word dictionary for that language.
+- **Japanese popup lookup & Aozora fixes.** Words are now tracked, counted, and marked known under their lemma key while keeping the surface text for Anki clozes; fixed `ていく`/`てく` deinflection overmatching `ていた`; fixed Aozora ruby on gaiji without code points, heading indents (`字下げ`), and line breaks inside horizontal group ruby.
+- **Android DuChinese session storage & rate limiting.** Encrypted stored DuChinese cookies with Android Keystore AES-GCM and improved handling of DuChinese rate limits.
+
 ## [2026.12.14.01] - 2026-12-14
 
 ### Added

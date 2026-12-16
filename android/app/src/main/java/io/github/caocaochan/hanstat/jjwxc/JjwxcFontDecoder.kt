@@ -6,21 +6,20 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import io.github.caocaochan.hanstat.readerbridge.jjwxcDecodeFontExact
+import io.github.caocaochan.hanstat.readerbridge.jjwxcDecodeText
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.charset.Charset
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
-import org.json.JSONObject
 
 internal data class FontDecodeResult(
     val fontName: String,
@@ -32,7 +31,6 @@ internal data class FontDecodeResult(
 )
 
 internal class JjwxcFontDecoder(private val context: Context) {
-    private val exactHashToChar: Map<String, Char> by lazy { loadExactHashMap() }
     private val fontCache = ConcurrentHashMap<String, Map<Char, Char>>()
     private val refLock = Any()
     @Volatile
@@ -40,12 +38,13 @@ internal class JjwxcFontDecoder(private val context: Context) {
 
     fun decodeText(raw: String, map: Map<Char, Char>): String {
         if (raw.isEmpty()) return raw
-        val sb = StringBuilder(raw.length)
-        for (ch in raw) {
-            if (ch == '\u200C' || ch == '\u200B' || ch == '\uFEFF') continue
-            sb.append(map[ch] ?: ch)
+        val keys = ArrayList<UInt>(map.size)
+        val values = ArrayList<UInt>(map.size)
+        for ((k, v) in map) {
+            keys.add(k.code.toUInt())
+            values.add(v.code.toUInt())
         }
-        return sb.toString()
+        return jjwxcDecodeText(raw, keys, values)
     }
 
     fun decodeFont(fontName: String, neededPua: Set<Char>, userAgent: String): FontDecodeResult {
@@ -61,22 +60,16 @@ internal class JjwxcFontDecoder(private val context: Context) {
         }
 
         val ttfBytes = downloadTtf(fontName, userAgent)
-        val cpToHash = parseTtfGlyfHashes(ttfBytes)
-        val result = HashMap<Char, Char>(cpToHash.size)
-        val missingPua = ArrayList<Char>()
+        val exact = jjwxcDecodeFontExact(ttfBytes, neededPua.map { it.code.toUInt() })
+        val result = HashMap<Char, Char>(exact.mappedKeys.size)
         var exactMatches = 0
-
-        for ((cp, hash) in cpToHash) {
-            if (cp !in 0xE000..0xF8FF) continue
-            val ch = cp.toChar()
-            val mapped = exactHashToChar[hash]
-            if (mapped != null) {
-                result[ch] = mapped
-                if (ch in neededPua) exactMatches++
-            } else if (ch in neededPua) {
-                missingPua.add(ch)
-            }
+        for (i in exact.mappedKeys.indices) {
+            val ch = exact.mappedKeys[i].toInt().toChar()
+            val mapped = exact.mappedValues[i].toInt().toChar()
+            result[ch] = mapped
+            if (ch in neededPua) exactMatches++
         }
+        val missingPua = exact.missingPua.map { it.toInt().toChar() }
 
         var fallbackMatches = 0
         var unmapped = 0
@@ -93,7 +86,6 @@ internal class JjwxcFontDecoder(private val context: Context) {
             }
         }
 
-        // Also count any needed PUA absent from cmap entirely
         for (ch in neededPua) {
             if (ch !in result && ch !in missingPua) unmapped++
         }
@@ -101,19 +93,6 @@ internal class JjwxcFontDecoder(private val context: Context) {
         fontCache[fontName] = result
         val ms = (System.nanoTime() - t0) / 1_000_000L
         return FontDecodeResult(fontName, result, exactMatches, fallbackMatches, unmapped, ms)
-    }
-
-    private fun loadExactHashMap(): Map<String, Char> {
-        val text = context.assets.open("jjwxc/glyf_map.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-        val json = JSONObject(text)
-        val out = HashMap<String, Char>(json.length())
-        val keys = json.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val value = json.optString(key)
-            if (value.isNotEmpty()) out[key] = value[0]
-        }
-        return out
     }
 
     private fun downloadTtf(fontName: String, userAgent: String): ByteArray {
@@ -132,97 +111,6 @@ internal class JjwxcFontDecoder(private val context: Context) {
         } finally {
             conn.disconnect()
         }
-    }
-
-    /**
-     * Parses a TrueType binary directly (head, maxp, loca, glyf, cmap format 4) and
-     * returns codePoint -> 16-hex-char SHA-256 of the raw glyf slice.
-     */
-    private fun parseTtfGlyfHashes(data: ByteArray): Map<Int, String> {
-        val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
-        val numTables = buf.getShort(4).toInt() and 0xFFFF
-        val tables = HashMap<String, Pair<Int, Int>>(numTables)
-        for (i in 0 until numTables) {
-            val entry = 12 + i * 16
-            val tag = String(data, entry, 4, Charsets.US_ASCII)
-            val offset = buf.getInt(entry + 8)
-            val length = buf.getInt(entry + 12)
-            tables[tag] = offset to length
-        }
-        val headOff = tables["head"]?.first ?: error("Missing head table")
-        val maxpOff = tables["maxp"]?.first ?: error("Missing maxp table")
-        val locaOff = tables["loca"]?.first ?: error("Missing loca table")
-        val glyfOff = tables["glyf"]?.first ?: error("Missing glyf table")
-        val cmapOff = tables["cmap"]?.first ?: error("Missing cmap table")
-
-        val indexToLocFormat = buf.getShort(headOff + 50).toInt()
-        val numGlyphs = buf.getShort(maxpOff + 4).toInt() and 0xFFFF
-        val glyphOffsets = IntArray(numGlyphs + 1)
-        for (g in 0..numGlyphs) {
-            glyphOffsets[g] = if (indexToLocFormat == 0) {
-                (buf.getShort(locaOff + g * 2).toInt() and 0xFFFF) * 2
-            } else {
-                buf.getInt(locaOff + g * 4)
-            }
-        }
-
-        val numSubtables = buf.getShort(cmapOff + 2).toInt() and 0xFFFF
-        var subOff = -1
-        for (i in 0 until numSubtables) {
-            val rec = cmapOff + 4 + i * 8
-            val platformId = buf.getShort(rec).toInt() and 0xFFFF
-            val encodingId = buf.getShort(rec + 2).toInt() and 0xFFFF
-            val relOff = buf.getInt(rec + 4)
-            if (platformId == 3 && (encodingId == 1 || encodingId == 10)) {
-                subOff = cmapOff + relOff
-                if (encodingId == 1) break
-            }
-        }
-        if (subOff < 0) error("No Unicode cmap subtable")
-        val format = buf.getShort(subOff).toInt() and 0xFFFF
-        if (format != 4) error("Unsupported cmap format $format")
-
-        val segCount = (buf.getShort(subOff + 6).toInt() and 0xFFFF) / 2
-        val endBase = subOff + 14
-        val startBase = endBase + segCount * 2 + 2
-        val deltaBase = startBase + segCount * 2
-        val rangeOffBase = deltaBase + segCount * 2
-
-        val sha = MessageDigest.getInstance("SHA-256")
-        val out = HashMap<Int, String>(256)
-        for (s in 0 until segCount) {
-            val startCode = buf.getShort(startBase + s * 2).toInt() and 0xFFFF
-            val endCode = buf.getShort(endBase + s * 2).toInt() and 0xFFFF
-            if (startCode == 0xFFFF) break
-            val idDelta = buf.getShort(deltaBase + s * 2).toInt()
-            val idRangeOffset = buf.getShort(rangeOffBase + s * 2).toInt() and 0xFFFF
-            for (cp in startCode..endCode) {
-                val gid = if (idRangeOffset == 0) {
-                    (cp + idDelta) and 0xFFFF
-                } else {
-                    val addr = rangeOffBase + s * 2 + idRangeOffset + (cp - startCode) * 2
-                    val rawGid = buf.getShort(addr).toInt() and 0xFFFF
-                    if (rawGid == 0) 0 else (rawGid + idDelta) and 0xFFFF
-                }
-                if (gid in 1 until numGlyphs) {
-                    val start = glyphOffsets[gid]
-                    val end = glyphOffsets[gid + 1]
-                    if (end > start && glyfOff + end <= data.size) {
-                        sha.reset()
-                        sha.update(data, glyfOff + start, end - start)
-                        val digest = sha.digest()
-                        out[cp] = buildString(16) {
-                            for (b in 0 until 8) {
-                                val v = digest[b].toInt() and 0xFF
-                                append("0123456789abcdef"[v ushr 4])
-                                append("0123456789abcdef"[v and 0x0F])
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return out
     }
 
     private fun decodeViaNativeCanvas(ttfBytes: ByteArray, targets: List<Char>): Map<Char, Char> {

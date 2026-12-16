@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.VocabSnapshotInput
 import io.github.caocaochan.hanstat.readerbridge.foldChineseT2s
+import io.github.caocaochan.hanstat.readerbridge.syncMergeReadBooksJson
 import java.io.File
 import java.util.UUID
 import org.json.JSONArray
@@ -40,6 +41,7 @@ internal data class VocabularyState(
     val hsk2Levels: Set<Int> = emptySet(),
     val tocflLevels: Set<Int> = emptySet(),
     val koreanLevels: Set<Int> = emptySet(),
+    val jlptLevels: Set<Int> = emptySet(),
     val markedKnownZh: List<String> = emptyList(),
     val markedUnknownZh: List<String> = emptyList(),
     val namesZh: List<String> = emptyList(),
@@ -61,6 +63,7 @@ internal data class VocabularyState(
         CurriculumKind.HSK2 -> hsk2Levels
         CurriculumKind.TOCFL -> tocflLevels
         CurriculumKind.KOREAN -> koreanLevels
+        CurriculumKind.JLPT -> jlptLevels
     }
 
     fun learnedWords(korean: Boolean): List<String> = buildList {
@@ -191,6 +194,7 @@ internal class VocabularyStore(context: Context) {
             CurriculumKind.HSK2 -> cur.copy(hsk2Levels = cur.hsk2Levels.applyToggle())
             CurriculumKind.TOCFL -> cur.copy(tocflLevels = cur.tocflLevels.applyToggle())
             CurriculumKind.KOREAN -> cur.copy(koreanLevels = cur.koreanLevels.applyToggle())
+            CurriculumKind.JLPT -> cur.copy(jlptLevels = cur.jlptLevels.applyToggle())
         }
         save(updated)
         updated
@@ -204,6 +208,7 @@ internal class VocabularyStore(context: Context) {
             CurriculumKind.HSK2 -> cur.copy(hsk2Levels = levels)
             CurriculumKind.TOCFL -> cur.copy(tocflLevels = levels)
             CurriculumKind.KOREAN -> cur.copy(koreanLevels = levels)
+            CurriculumKind.JLPT -> cur.copy(jlptLevels = levels)
         }
         save(updated)
         updated
@@ -391,29 +396,53 @@ internal class VocabularyStore(context: Context) {
         across: (List<ReadBookRecord>, Boolean, VocabularyState) -> List<String>,
     ): VocabularyState? = synchronized(lock) {
         val cur = load()
-        val books = cur.readBooks.toMutableList()
-        var changed = false
-        for (b in incoming) {
-            val i = books.indexOfFirst { it.bookId == b.bookId }
-            if (i < 0) {
-                books += b; changed = true; continue
+        fun toWire(list: List<ReadBookRecord>) = JSONArray(
+            list.map {
+                LanReadBook(
+                    id = it.bookId,
+                    korean = it.korean,
+                    title = it.title,
+                    read = it.markedAt,
+                    percent = it.percent,
+                    minCount = it.minCount,
+                    words = it.words,
+                    noWords = it.noWords,
+                    started = it.started,
+                    finished = it.finished,
+                    han = it.han,
+                ).json()
+            },
+        ).toString()
+        val res = syncMergeReadBooksJson(toWire(cur.readBooks), toWire(incoming))
+        val books = if (res.changed) {
+            val arr = JSONArray(res.json)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                val wArr = o.optJSONArray("words")
+                val words = if (wArr != null) List(wArr.length()) { j -> wArr.optString(j) } else emptyList()
+                ReadBookRecord(
+                    bookId = o.getString("id"),
+                    title = o.optString("title", ""),
+                    korean = o.optBoolean("korean", false),
+                    minCount = o.optInt("min_count", 0),
+                    percent = o.optInt("percent", 0),
+                    words = words,
+                    markedAt = o.optLong("read", 0L),
+                    started = if (o.isNull("started") || !o.has("started")) null else o.getLong("started"),
+                    finished = if (o.isNull("finished") || !o.has("finished")) null else o.getLong("finished"),
+                    han = o.optLong("han", 0L),
+                    noWords = o.optBoolean("no_words", false),
+                )
             }
-            val l = books[i]
-            val takeIncoming = b.markedAt > l.markedAt
-            var next = if (takeIncoming) b else l
-            val other = if (takeIncoming) l else b
-            if (next.started == null && next.finished == null) next = next.copy(started = other.started, finished = other.finished)
-            if (next.han == 0L) next = next.copy(han = other.han)
-            if (next != l) {
-                books[i] = next; changed = true
-            }
+        } else {
+            cur.readBooks
         }
         fun union(a: List<String>, b: Collection<String>) = (a + b).map(String::trim).filter(String::isNotEmpty).distinct()
         val tbZh = union(cur.takenBackZh, takenBackZh)
         val tbKo = union(cur.takenBackKo, takenBackKo)
-        if (!changed && tbZh == cur.takenBackZh && tbKo == cur.takenBackKo) return null
+        if (!res.changed && tbZh == cur.takenBackZh && tbKo == cur.takenBackKo) return null
         var updated = cur.copy(readBooks = books, takenBackZh = tbZh, takenBackKo = tbKo)
-        if (changed) {
+        if (res.changed) {
             updated = updated.copy(
                 acrossZh = across(books.filter { !it.korean }, false, updated).distinct(),
                 acrossKo = across(books.filter { it.korean }, true, updated).distinct(),
@@ -483,6 +512,7 @@ internal class VocabularyStore(context: Context) {
         put("hsk2", JSONArray(state.hsk2Levels.sorted()))
         put("tocfl", JSONArray(state.tocflLevels.sorted()))
         put("koreanLevels", JSONArray(state.koreanLevels.sorted()))
+        put("jlptLevels", JSONArray(state.jlptLevels.sorted()))
         put("markedKnownZh", JSONArray(state.markedKnownZh))
         put("markedUnknownZh", JSONArray(state.markedUnknownZh))
         put("namesZh", JSONArray(state.namesZh))
@@ -615,6 +645,7 @@ internal class VocabularyStore(context: Context) {
             hsk2Levels = intSet("hsk2"),
             tocflLevels = intSet("tocfl"),
             koreanLevels = intSet("koreanLevels"),
+            jlptLevels = intSet("jlptLevels"),
             markedKnownZh = stringList("markedKnownZh"),
             markedUnknownZh = stringList("markedUnknownZh"),
             namesZh = stringList("namesZh"),
