@@ -41,6 +41,14 @@ pub struct GlossSpan {
     pub link: Option<String>,
 }
 
+#[uniffi::remote(Enum)]
+pub enum GlossLineKind {
+    Plain,
+    Example,
+    Note,
+    Footer,
+}
+
 #[uniffi::remote(Record)]
 pub struct GlossLine {
     pub spans: Vec<GlossSpan>,
@@ -49,4 +57,5 @@ pub struct GlossLine {
     pub folds: Vec<u32>,
     pub summary: u32,
     pub open: bool,
+    pub kind: GlossLineKind,
 }

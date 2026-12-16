@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -450,7 +449,9 @@ private fun YeduApp(
     LaunchedEffect(immersive) { onFullscreen(immersive) }
     BackHandler(enabled = detail != null, onBack = back)
     val drawingInsets = if (detail == DetailScreen.Reader && (tapToToggle || fullscreen)) {
-        WindowInsets.displayCutout
+        // ReaderScreen applies displayCutout directly to the viewport and control bars so the
+        // fullscreen tracking button can sit above the text in the empty top-right cutout band.
+        WindowInsets(0, 0, 0, 0)
     } else {
         WindowInsets.safeDrawing
     }

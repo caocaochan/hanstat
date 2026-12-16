@@ -12,6 +12,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,14 +20,17 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.verticalScroll
@@ -72,8 +76,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -1678,6 +1684,11 @@ internal fun ReaderScreen(
                         panel = ReaderPanel.Selection
                     }
                 }
+                Box(
+                    Modifier.fillMaxSize().then(
+                        if (overlayControls) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier,
+                    ),
+                ) {
                 if (layout.visualNovel) {
                     VisualNovelViewport(
                         language = book.language,
@@ -1853,6 +1864,7 @@ internal fun ReaderScreen(
                     }
                 )
                 }
+                }
                 SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
                     if (liveAudioActive) {
@@ -1910,14 +1922,38 @@ internal fun ReaderScreen(
         }
 
         if (fullscreen) {
-            // The tracking switch stays reachable while the reading controls are hidden.
+            // The tracking switch stays reachable while the reading controls are hidden, tucked up
+            // into the empty top-right band above the viewport so it never overlaps the book text.
+            val density = LocalDensity.current
+            val cutoutTopPx = WindowInsets.displayCutout.getTop(density)
+            val view = LocalView.current
+            val rightCutoutBlocked = remember(cutoutTopPx, view.width) {
+                if (cutoutTopPx <= 0 || view.width <= 0) false
+                else {
+                    val slotW = with(density) { 48.dp.roundToPx() }
+                    val slotLeft = (view.width - slotW).coerceAtLeast(0)
+                    val rects = view.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()
+                    rects.any { r -> r.top < cutoutTopPx && r.right > slotLeft && r.left < view.width }
+                }
+            }
+            val cutoutTopDp = with(density) { cutoutTopPx.toDp() }
+            val topPad = if (rightCutoutBlocked) cutoutTopDp else 0.dp
+            val buttonHeight = if (!rightCutoutBlocked && cutoutTopPx > 0) {
+                cutoutTopDp.coerceIn(32.dp, 48.dp)
+            } else {
+                32.dp
+            }
             Box(
                 Modifier.align(Alignment.TopEnd)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
-                    .padding(end = 3.dp)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                    .padding(top = topPad, end = 6.dp)
                     .graphicsLayer { alpha = slide.value },
             ) {
-                TrackingToggle(tracking = !timerPaused, onClick = toggleTracking)
+                FloatingTrackingToggle(
+                    tracking = !timerPaused,
+                    height = buttonHeight,
+                    onClick = toggleTracking,
+                )
             }
         }
         ReaderLookupOverlay(
@@ -2003,7 +2039,9 @@ internal fun ReaderScreen(
         MascotGoalCheerOverlay(
             visible = mascotCheerVisible,
             onDismiss = { mascotCheerVisible = false },
-            modifier = Modifier.align(Alignment.BottomEnd),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.End)),
         )
     }
 
@@ -2633,6 +2671,36 @@ private fun TrackingToggle(tracking: Boolean, onClick: () -> Unit) {
     }
 }
 
+/**
+ * Compact floating tracking toggle shown in fullscreen mode above the reader viewport
+ * (no circle backdrop behind the icon, sized to fit cleanly inside the top cutout/margin band).
+ */
+@Composable
+private fun FloatingTrackingToggle(
+    tracking: Boolean,
+    height: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(width = 44.dp, height = height)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = if (BuildConfig.EREADER_BUILD) null else ripple(bounded = false, radius = 20.dp),
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = if (tracking) "Pause reading tracking" else "Start reading tracking"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Symbol(if (tracking) Glyph.Pause else Glyph.Play, p.text, size = 18)
+    }
+}
+
 @Composable
 private fun SlidingReaderControls(
     slide: State<Float>,
@@ -2645,7 +2713,9 @@ private fun SlidingReaderControls(
         val verticalInset = if (towardTop) WindowInsetsSides.Top else WindowInsetsSides.Bottom
         val bg = if (BuildConfig.EREADER_BUILD) LocalYedu.current.base else LocalYedu.current.base.copy(alpha = 0.96f)
         Modifier.background(bg).windowInsetsPadding(
-            WindowInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Horizontal + verticalInset),
+            WindowInsets.systemBarsIgnoringVisibility
+                .union(WindowInsets.displayCutout)
+                .only(WindowInsetsSides.Horizontal + verticalInset),
         )
     } else {
         Modifier.background(LocalYedu.current.base)

@@ -19,7 +19,7 @@ use crate::fonts::{
     ReaderFontSlot, active_body_slot, active_reader_font, active_reader_weight,
     chosen_slot_font_name, default_font_for_slot, weight_name,
 };
-use crate::gloss::{GlossPill, GlossSpan, GlossTone};
+use crate::gloss::{GlossLineKind, GlossPill, GlossSpan, GlossTone};
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::motion;
 use crate::reader_state::{
@@ -12221,10 +12221,10 @@ fn render_popup_row(
             div()
                 .w_full()
                 .min_w_0()
-                .pb(px(6.0))
+                .pb(px(4.0))
                 .when(gi > 0, |d| {
-                    d.mt(px(8.0))
-                        .pt(px(12.0))
+                    d.mt(px(6.0))
+                        .pt(px(10.0))
                         .border_t_1()
                         .border_color(rth.border())
                 })
@@ -12285,7 +12285,7 @@ fn render_popup_row(
                 .w_full()
                 .min_w_0()
                 .when(show_name, |d| {
-                    d.pt(px(if ei == 0 { 2.0 } else { 6.0 })).pb(px(4.0))
+                    d.pt(px(if ei == 0 { 1.0 } else { 5.0 })).pb(px(3.0))
                 })
                 .child(
                     div()
@@ -12336,19 +12336,90 @@ fn render_popup_row(
             open_now,
             fold_key,
         } => {
-            let Some(line) = lookup
-                .groups
-                .get(*gi)
-                .and_then(|g| g.entries.get(*ei))
-                .and_then(|e| e.lines.get(*li))
-            else {
+            let Some(entry) = lookup.groups.get(*gi).and_then(|g| g.entries.get(*ei)) else {
                 return div().into_any_element();
             };
+            let Some(line) = entry.lines.get(*li) else {
+                return div().into_any_element();
+            };
+            let prev_kind = li
+                .checked_sub(1)
+                .and_then(|pi| entry.lines.get(pi))
+                .map(|l| l.kind);
             let gi = *gi;
             let ei = *ei;
             let li = *li;
             let is_summary = *is_summary;
             let open_now = *open_now;
+
+            let indent = if line.depth > 1 {
+                (line.depth - 1) as f32 * 14.0
+            } else {
+                0.0
+            };
+
+            // Lines composed solely of tag pills (e.g. Jitendex `[exp] [adjective]` or
+            // `[1-dan] [transitive]`) render as compact rounded mini-chips.
+            let is_pill_row = !is_summary
+                && line.kind == GlossLineKind::Plain
+                && line.marker.is_empty()
+                && !line.spans.is_empty()
+                && line.spans.iter().any(|s| s.pill != GlossPill::None)
+                && line.spans.iter().all(|s| {
+                    (s.pill != GlossPill::None && s.link.is_none()) || s.text.trim().is_empty()
+                });
+
+            if is_pill_row {
+                let chip_fs = (pctx.pop_fs * 0.78).round().max(10.0);
+                let chip_lh = (chip_fs * 1.25).round();
+                let mut chips = div()
+                    .id(("pop-gl", id_base + gi * 4096 + ei * 256 + li))
+                    .w_full()
+                    .min_w_0()
+                    .pl(px(indent))
+                    .when(li > 0, |d| d.pt(px(4.0)))
+                    .pb(px(3.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .font_family(pctx.popup_font.clone());
+                let spans = &line.spans;
+                let mut si = 0usize;
+                while si < spans.len() {
+                    let first = &spans[si];
+                    if first.pill == GlossPill::None {
+                        si += 1;
+                        continue;
+                    }
+                    let mut sj = si;
+                    let mut label = String::new();
+                    while sj < spans.len()
+                        && spans[sj].pill == first.pill
+                        && spans[sj].pill_id == first.pill_id
+                    {
+                        label.push_str(spans[sj].text.trim());
+                        sj += 1;
+                    }
+                    if !label.is_empty() {
+                        let (bg, fg) = gloss_pill_colors(first, rth, app_th);
+                        chips = chips.child(
+                            div()
+                                .px(px(5.5))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(bg)
+                                .text_color(fg)
+                                .text_size(px(chip_fs))
+                                .line_height(px(chip_lh))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(label),
+                        );
+                    }
+                    si = sj;
+                }
+                return chips.into_any_element();
+            }
 
             let mut buf = String::new();
             let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -12404,7 +12475,7 @@ fn render_popup_row(
                     sj += 1;
                 }
                 if !spaced {
-                    buf.push('\u{2009}');
+                    buf.push(' ');
                 }
                 let pill_start = buf.len();
                 buf.push('\u{2009}');
@@ -12428,7 +12499,7 @@ fn render_popup_row(
                         .next()
                         .is_some_and(|c| !c.is_whitespace())
                 {
-                    buf.push('\u{2009}');
+                    buf.push(' ');
                     spaced = true;
                 }
                 si = sj;
@@ -12438,11 +12509,58 @@ fn render_popup_row(
                 return div().into_any_element();
             }
 
-            let indent = if line.depth > 1 {
-                (line.depth - 1) as f32 * 14.0
-            } else {
-                0.0
+            let all_small = !spans.is_empty()
+                && spans
+                    .iter()
+                    .filter(|s| !s.text.trim().is_empty())
+                    .all(|s| s.small);
+            let (row_fs, row_lh) = match line.kind {
+                GlossLineKind::Footer => (
+                    (pctx.pop_fs * 0.78).round().max(10.0),
+                    (pctx.pop_fs * 1.15).round().max(13.0),
+                ),
+                GlossLineKind::Note => (
+                    (pctx.pop_fs * 0.88).round().max(10.5),
+                    (pctx.body_lh * 0.90).round().max(14.0),
+                ),
+                GlossLineKind::Example if all_small => (
+                    (pctx.pop_fs * 0.85).round().max(10.5),
+                    (pctx.body_lh * 0.88).round().max(14.0),
+                ),
+                GlossLineKind::Example => (
+                    (pctx.pop_fs * 0.94).round().max(11.0),
+                    (pctx.body_lh * 0.94).round().max(15.0),
+                ),
+                GlossLineKind::Plain if all_small => (
+                    (pctx.pop_fs * 0.86).round().max(10.5),
+                    (pctx.body_lh * 0.88).round().max(14.0),
+                ),
+                GlossLineKind::Plain => (pctx.pop_fs, pctx.body_lh),
             };
+            let is_callout = matches!(line.kind, GlossLineKind::Example | GlossLineKind::Note);
+            let top_pad = match line.kind {
+                GlossLineKind::Footer => 3.0,
+                GlossLineKind::Example if prev_kind != Some(GlossLineKind::Example) => 2.5,
+                GlossLineKind::Note if prev_kind != Some(GlossLineKind::Note) => 2.5,
+                GlossLineKind::Plain
+                    if !line.marker.is_empty()
+                        && line.marker != "•"
+                        && matches!(
+                            prev_kind,
+                            Some(GlossLineKind::Example | GlossLineKind::Note)
+                        ) =>
+                {
+                    3.0
+                }
+                _ => 0.0,
+            };
+            let bot_pad = match line.kind {
+                GlossLineKind::Footer => 1.0,
+                GlossLineKind::Example => 1.5,
+                GlossLineKind::Note => 2.0,
+                GlossLineKind::Plain => 2.5,
+            };
+
             let track_hover = !is_summary && level < 2;
             let nested_text = if track_hover {
                 buf.clone()
@@ -12465,14 +12583,19 @@ fn render_popup_row(
                 .w_full()
                 .min_w_0()
                 .pl(px(indent))
-                .pb(px(4.0))
+                .when(top_pad > 0.0, |d| d.pt(px(top_pad)))
+                .pb(px(bot_pad))
                 .flex()
                 .items_start()
                 .gap(px(4.0))
                 .font_family(pctx.popup_font.clone())
-                .text_size(px(pctx.pop_fs))
-                .line_height(px(pctx.body_lh))
-                .text_color(rth.text());
+                .text_size(px(row_fs))
+                .line_height(px(row_lh))
+                .text_color(if line.kind == GlossLineKind::Footer {
+                    rth.muted()
+                } else {
+                    rth.text()
+                });
 
             if line.depth > 0 {
                 let marker_col = if line.marker == "•" {
@@ -12494,7 +12617,25 @@ fn render_popup_row(
                 );
             }
 
-            row_div = row_div.child(div().flex_1().min_w_0().child(text_el));
+            let content_el = if is_callout {
+                let bar_col = match line.kind {
+                    GlossLineKind::Example => {
+                        with_alpha(app_th.teal, if rth.dark { 0.50 } else { 0.42 })
+                    }
+                    _ => with_alpha(rth.accent(), if rth.dark { 0.42 } else { 0.34 }),
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(7.0))
+                    .border_l_2()
+                    .border_color(bar_col)
+                    .child(text_el)
+            } else {
+                div().flex_1().min_w_0().child(text_el)
+            };
+
+            row_div = row_div.child(content_el);
 
             if let Some(fk) = fold_key.clone() {
                 let app_c = pctx.app_ent.clone();
@@ -12768,7 +12909,7 @@ fn render_lookup_popup(
         .clamp(10.0, 26.0);
     let head_fs = (pop_fs * 1.55).round();
     let read_fs = (pop_fs * 1.02).round();
-    let body_lh = (pop_fs * 1.48).round();
+    let body_lh = (pop_fs * 1.38).round();
 
     let ch = if level == 0 {
         open.chapters.get(lookup.chapter_idx)

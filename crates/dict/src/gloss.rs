@@ -62,6 +62,20 @@ pub struct GlossSpan {
     pub link: Option<String>,
 }
 
+/// Visual role of a glossary line: plain definitions, indented example/note
+/// callouts, or quiet attribution footers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlossLineKind {
+    #[default]
+    Plain,
+    /// Example sentence / usage callout.
+    Example,
+    /// Cross-reference, usage note, etymology, or info callout.
+    Note,
+    /// Quiet attribution / source footer (e.g. `JMdict | Tatoeba`).
+    Footer,
+}
+
 /// One drawn line.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GlossLine {
@@ -77,6 +91,8 @@ pub struct GlossLine {
     pub summary: u32,
     /// The fold starts open (`details open`).
     pub open: bool,
+    /// Semantic line role for callout/footer styling on desktop and Android.
+    pub kind: GlossLineKind,
 }
 
 const MAX_LINES: usize = 400;
@@ -105,6 +121,7 @@ enum Paint {
 #[derive(Clone, Debug, Default)]
 struct Decl {
     display: Option<Display>,
+    flex_or_grid: bool,
     color: Option<Paint>,
     background: Option<Paint>,
     bold: Option<bool>,
@@ -112,6 +129,10 @@ struct Decl {
     small: Option<bool>,
     muted: bool,
     list_none: Option<bool>,
+    list_marker: Option<String>,
+    margin_left: bool,
+    margin_right: bool,
+    gap: bool,
     content: Option<String>,
 }
 
@@ -124,6 +145,8 @@ enum Pseudo {
 
 #[derive(Debug)]
 struct Rule {
+    /// Optional HTML tag prefix (`span[data-sc-...]`, `div[data-sc-...]`).
+    tag: Option<String>,
     /// `data-sc-…` attribute names and values, all of which must match.
     conds: Vec<(String, String)>,
     decl: Decl,
@@ -170,17 +193,18 @@ impl Sheet {
                 continue;
             }
             for sel in split_selectors(selector) {
-                if let Some((conds, pseudo)) = compound(&sel) {
+                if let Some(parsed) = compound(&sel) {
                     let idx = rules.len();
-                    let (k0, v0) = &conds[0];
-                    by_attr[pseudo as usize]
+                    let (k0, v0) = &parsed.conds[0];
+                    by_attr[parsed.pseudo as usize]
                         .entry(k0.clone())
                         .or_default()
                         .entry(v0.clone())
                         .or_default()
                         .push(idx);
                     rules.push(Rule {
-                        conds,
+                        tag: parsed.tag,
+                        conds: parsed.conds,
                         decl: decl.clone(),
                     });
                 }
@@ -191,6 +215,7 @@ impl Sheet {
 
     fn for_each_matching<'a>(
         &'a self,
+        tag: &str,
         attrs: &[(Cow<'_, str>, &str)],
         pseudo: Pseudo,
         mut f: impl FnMut(&'a Decl),
@@ -207,6 +232,9 @@ impl Sheet {
             if let Some(indices) = index.get(ak.as_ref()).and_then(|m| m.get(*av)) {
                 for &idx in indices {
                     let r = &self.rules[idx];
+                    if r.tag.as_deref().is_some_and(|t| t != tag) {
+                        continue;
+                    }
                     if r.conds.len() == 1
                         || r.conds[1..]
                             .iter()
@@ -223,6 +251,9 @@ impl Sheet {
             if let Some(indices) = index.get(ak.as_ref()).and_then(|m| m.get(*av)) {
                 for &idx in indices {
                     let r = &self.rules[idx];
+                    if r.tag.as_deref().is_some_and(|t| t != tag) {
+                        continue;
+                    }
                     if r.conds.len() == 1
                         || r.conds[1..]
                             .iter()
@@ -345,9 +376,16 @@ fn split_selectors(sel: &str) -> Vec<String> {
     out
 }
 
-/// `[data-sc-a="x"][data-sc-b="y"]::before` → conditions and pseudo. Any
-/// other selector (tags, combinators, other pseudo-classes) → `None`.
-fn compound(sel: &str) -> Option<(Vec<(String, String)>, Pseudo)> {
+struct ParsedSelector {
+    tag: Option<String>,
+    conds: Vec<(String, String)>,
+    pseudo: Pseudo,
+}
+
+/// `span[data-sc-a="x"][data-sc-b="y"]::before` or `[data-sc-a="x"]` →
+/// optional tag, attribute conditions, and pseudo. Any combinators or
+/// unsupported pseudo-classes → `None`.
+fn compound(sel: &str) -> Option<ParsedSelector> {
     let mut rest = sel.trim();
     let mut pseudo = Pseudo::None;
     for (suffix, p) in [
@@ -362,6 +400,16 @@ fn compound(sel: &str) -> Option<(Vec<(String, String)>, Pseudo)> {
             break;
         }
     }
+    let b = rest.find('[')?;
+    let prefix = &rest[..b];
+    let tag = if prefix.is_empty() {
+        None
+    } else if prefix.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        rest = &rest[b..];
+        Some(prefix.to_ascii_lowercase())
+    } else {
+        return None;
+    };
     let mut conds = Vec::new();
     while !rest.is_empty() {
         let inner = rest.strip_prefix('[')?;
@@ -372,7 +420,7 @@ fn compound(sel: &str) -> Option<(Vec<(String, String)>, Pseudo)> {
         conds.push((name.to_string(), value.to_string()));
         rest = &inner[close + 1..];
     }
-    (!conds.is_empty()).then_some((conds, pseudo))
+    (!conds.is_empty()).then_some(ParsedSelector { tag, conds, pseudo })
 }
 
 fn resolve<'a>(value: &'a str, vars: &'a HashMap<String, String>, depth: u8) -> Option<&'a str> {
@@ -404,14 +452,40 @@ fn paint(value: &str, vars: &HashMap<String, String>) -> Option<Paint> {
     parse_color(&v).map(Paint::Argb)
 }
 
+fn nonzero_length(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() || matches!(s, "0" | "auto" | "none" | "initial" | "inherit") {
+        return false;
+    }
+    let num: String = s
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
+        .collect();
+    num.parse::<f64>().is_ok_and(|f| f > 0.0)
+}
+
+fn quoted_string(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        let inner = &t[1..t.len() - 1];
+        if !inner.is_empty() {
+            return Some(inner.to_string());
+        }
+    }
+    None
+}
+
 /// One declaration onto `d`; whether it was understood.
 fn apply(d: &mut Decl, name: &str, value: &str, vars: &HashMap<String, String>) -> bool {
-    let Some(v) = resolve(value, vars, 0) else {
+    let Some(raw) = resolve(value, vars, 0) else {
         return false;
     };
-    let v = v.to_ascii_lowercase();
+    let v = raw.to_ascii_lowercase();
     match name {
         "display" => {
+            d.flex_or_grid = matches!(v.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid");
             d.display = Some(match v.as_str() {
                 "none" => Display::None,
                 "inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents" => {
@@ -435,14 +509,58 @@ fn apply(d: &mut Decl, name: &str, value: &str, vars: &HashMap<String, String>) 
         "vertical-align" if v == "super" || v == "sub" => d.small = Some(true),
         "opacity" => d.muted = v.parse::<f32>().is_ok_and(|o| o < 0.85),
         "list-style" | "list-style-type" => {
-            d.list_none = Some(v.split_whitespace().any(|t| t == "none"))
+            if let Some(m) = quoted_string(raw) {
+                d.list_marker = Some(m);
+                d.list_none = Some(false);
+            } else {
+                d.list_none = Some(v.split_whitespace().any(|t| t == "none"));
+            }
+        }
+        "margin-left" | "margin-inline-start" => {
+            d.margin_left = nonzero_length(&v);
+        }
+        "margin-right" | "margin-inline-end" => {
+            d.margin_right = nonzero_length(&v);
+        }
+        "margin-inline" => {
+            let parts: Vec<&str> = v.split_whitespace().collect();
+            if let Some(&first) = parts.first() {
+                d.margin_left = nonzero_length(first);
+                d.margin_right = nonzero_length(parts.get(1).copied().unwrap_or(first));
+            }
+        }
+        "margin" => {
+            let parts: Vec<&str> = v.split_whitespace().collect();
+            match parts.as_slice() {
+                [a] => {
+                    let nz = nonzero_length(a);
+                    d.margin_left = nz;
+                    d.margin_right = nz;
+                }
+                [_, x] | [_, x, _] => {
+                    let nz = nonzero_length(x);
+                    d.margin_left = nz;
+                    d.margin_right = nz;
+                }
+                [_, r, _, l] => {
+                    d.margin_right = nonzero_length(r);
+                    d.margin_left = nonzero_length(l);
+                }
+                _ => return false,
+            }
+        }
+        "gap" | "column-gap" => {
+            let parts: Vec<&str> = v.split_whitespace().collect();
+            let col = parts
+                .get(1)
+                .or_else(|| parts.first())
+                .copied()
+                .unwrap_or("");
+            d.gap = nonzero_length(col);
         }
         "content" => {
-            let t = v.trim();
-            if t.len() >= 2 && (t.starts_with('"') || t.starts_with('\'')) {
-                // The original case, not the lowered one.
-                let raw = resolve(value, vars, 0).unwrap_or("").trim();
-                d.content = Some(raw[1..raw.len() - 1].to_string());
+            if let Some(inner) = quoted_string(raw) {
+                d.content = Some(inner);
             } else {
                 return false;
             }
@@ -453,15 +571,17 @@ fn apply(d: &mut Decl, name: &str, value: &str, vars: &HashMap<String, String>) 
 }
 
 // ---------------------------------------------------------------------------
-// The desktop's theme overrides (`src/reader/render.rs`): the Chinese
-// dictionaries' hard-coded dark chips and text colours become theme colours.
+// Theme overrides: hard-coded dictionary chips and text colours become theme
+// colours, and semantic containers get clean callout/footer roles.
 
 #[derive(Clone, Copy, Default)]
 struct Role {
     pill: Option<GlossPill>,
     tone: Option<GlossTone>,
+    bold: Option<bool>,
     muted: bool,
     small: bool,
+    kind: Option<GlossLineKind>,
 }
 
 fn role(key: &str, value: &str) -> Role {
@@ -471,6 +591,10 @@ fn role(key: &str, value: &str) -> Role {
     };
     let tone = |t| Role {
         tone: Some(t),
+        ..Role::default()
+    };
+    let kind = |k| Role {
+        kind: Some(k),
         ..Role::default()
     };
     // Roles named the same way by several dictionary families.
@@ -487,7 +611,12 @@ fn role(key: &str, value: &str) -> Role {
         ("guifan", "x-gram" | "x-g" | "x-m") | ("hanyu7", "ps") | ("moedict", "pos-label") => {
             pill(GlossPill::PartOfSpeech)
         }
-        ("guifan", "dd") | ("hanyu7", "ex") | ("moedict", "definition-entry-example-content") => {
+        ("guifan", "dd") => Role {
+            tone: Some(GlossTone::Example),
+            kind: Some(GlossLineKind::Example),
+            ..Role::default()
+        },
+        ("hanyu7", "ex") | ("moedict", "definition-entry-example-content") => {
             tone(GlossTone::Example)
         }
         ("moedict", "definition-entry-example-label") => pill(GlossPill::ExampleLabel),
@@ -517,6 +646,65 @@ fn role(key: &str, value: &str) -> Role {
         ("cccedict", "headword") => Role {
             muted: true,
             small: true,
+            ..Role::default()
+        },
+        ("cccedict", "classifier-label") => pill(GlossPill::Meta),
+        // Jitendex / JMdict structured-content tags and sections.
+        ("content", "part-of-speech-info" | "forms-label") => pill(GlossPill::PartOfSpeech),
+        ("content", "misc-info") => pill(GlossPill::Meta),
+        ("content", "field-info") => Role {
+            pill: Some(GlossPill::Simplified),
+            small: true,
+            ..Role::default()
+        },
+        ("content", "dialect-info") => pill(GlossPill::ExampleLabel),
+        ("content", "lang-source-wasei") => Role {
+            pill: Some(GlossPill::Variant),
+            small: true,
+            ..Role::default()
+        },
+        ("content", "reference-label") => Role {
+            muted: true,
+            small: true,
+            ..Role::default()
+        },
+        ("content", "example-sentence") => kind(GlossLineKind::Example),
+        ("content", "example-sentence-b") => Role {
+            muted: true,
+            small: true,
+            ..Role::default()
+        },
+        ("content", "example-keyword") => Role {
+            tone: Some(GlossTone::Link),
+            bold: Some(true),
+            ..Role::default()
+        },
+        ("content", "xref" | "antonym" | "sense-note" | "info-gloss" | "lang-source") => {
+            kind(GlossLineKind::Note)
+        }
+        ("content", "xref-glossary" | "antonym-glossary" | "attribution-footnote") => Role {
+            muted: true,
+            small: true,
+            ..Role::default()
+        },
+        ("content", "attribution") => Role {
+            muted: true,
+            small: true,
+            kind: Some(GlossLineKind::Footer),
+            ..Role::default()
+        },
+        ("class", "extra-label") => Role {
+            muted: true,
+            small: true,
+            ..Role::default()
+        },
+        ("class", "x-lb") => pill(GlossPill::Meta),
+        ("class", "ex-phrases" | "ex-list") => kind(GlossLineKind::Example),
+        ("class", "note" | "unbox") => kind(GlossLineKind::Note),
+        ("cbdb", "source") => Role {
+            muted: true,
+            small: true,
+            kind: Some(GlossLineKind::Footer),
             ..Role::default()
         },
         _ => Role::default(),
@@ -558,8 +746,22 @@ struct Walker<'s> {
     marker: Option<String>,
     summary: u32,
     open: bool,
+    kind: GlossLineKind,
+    in_forms: bool,
+    in_antonym: bool,
     text_len: usize,
     current_link: Option<String>,
+}
+
+struct StyleResult {
+    look: Look,
+    display: Option<Display>,
+    list_none: Option<bool>,
+    list_marker: Option<String>,
+    margin_left: bool,
+    margin_right: bool,
+    flex_gap: bool,
+    kind: Option<GlossLineKind>,
 }
 
 impl Walker<'_> {
@@ -622,6 +824,7 @@ impl Walker<'_> {
             folds: self.folds.clone(),
             summary: std::mem::take(&mut self.summary),
             open: std::mem::take(&mut self.open),
+            kind: self.kind,
         };
         // Some dictionaries repeat a line (a form and its variant).
         if self.out.last() != Some(&line) {
@@ -641,22 +844,47 @@ impl Walker<'_> {
         }
     }
 
+    fn cur_ends_with_space(&self) -> bool {
+        self.cur
+            .last()
+            .and_then(|s| s.text.chars().last())
+            .is_some_and(char::is_whitespace)
+    }
+
+    fn space_if_needed(&mut self) {
+        if !self.cur.is_empty() && !self.cur_ends_with_space() {
+            self.text(" ", Look::default());
+        }
+    }
+
     /// The element's look and display: inherited, then the stylesheet,
-    /// then its own `style`, then the desktop's theme roles.
+    /// then its own `style`, then theme roles.
     fn style(
         &mut self,
         o: &Map<String, Value>,
         tag: &str,
         attrs: &[(Cow<'_, str>, &str)],
         mut look: Look,
-    ) -> (Look, Option<Display>, Option<bool>) {
+    ) -> StyleResult {
         let mut display = None;
         let mut list_none = None;
+        let mut list_marker = None;
+        let mut margin_left = false;
+        let mut margin_right = false;
+        let mut flex_or_grid = false;
+        let mut gap = false;
         if let Some(sheet) = self.sheet {
             let next_pill = &mut self.next_pill;
-            sheet.for_each_matching(attrs, Pseudo::None, |d| {
+            sheet.for_each_matching(tag, attrs, Pseudo::None, |d| {
                 display = d.display.or(display);
+                flex_or_grid |= d.flex_or_grid;
                 list_none = d.list_none.or(list_none);
+                if d.list_marker.is_some() {
+                    list_marker = d.list_marker.clone();
+                }
+                margin_left |= d.margin_left;
+                margin_right |= d.margin_right;
+                gap |= d.gap;
                 look = paint_look_with_pill(next_pill, look, d, tag, display);
             });
         }
@@ -676,7 +904,14 @@ impl Walker<'_> {
                 };
             }
             display = d.display.or(display);
+            flex_or_grid |= d.flex_or_grid;
             list_none = d.list_none.or(list_none);
+            if d.list_marker.is_some() {
+                list_marker = d.list_marker.clone();
+            }
+            margin_left |= d.margin_left;
+            margin_right |= d.margin_right;
+            gap |= d.gap;
             look = paint_look_with_pill(&mut self.next_pill, look, &d, tag, display);
         }
         if tag == "a"
@@ -689,6 +924,7 @@ impl Walker<'_> {
             look.color = None;
             look.muted = false;
         }
+        let mut kind = None;
         for (k, v) in attrs {
             let r = role(k.as_ref(), v);
             if let Some(p) = r.pill {
@@ -710,21 +946,41 @@ impl Walker<'_> {
                 look.color = None;
                 look.muted = false;
             }
+            if let Some(b) = r.bold {
+                look.bold = b;
+            }
             if r.muted {
                 look.muted = true;
                 look.color = None;
                 look.tone = GlossTone::Plain;
             }
             look.small |= r.small;
+            if let Some(rk) = r.kind {
+                kind = Some(rk);
+            }
         }
-        (look, display, list_none)
+        if self.in_antonym && has_attr(attrs, "content", "reference-label") {
+            look.tone = GlossTone::Red;
+            look.muted = false;
+            look.small = true;
+        }
+        StyleResult {
+            look,
+            display,
+            list_none,
+            list_marker,
+            margin_left,
+            margin_right,
+            flex_gap: flex_or_grid && gap,
+            kind,
+        }
     }
 
-    fn pseudo(&mut self, attrs: &[(Cow<'_, str>, &str)], which: Pseudo, mut look: Look) {
+    fn pseudo(&mut self, tag: &str, attrs: &[(Cow<'_, str>, &str)], which: Pseudo, mut look: Look) {
         let Some(sheet) = self.sheet else { return };
         let mut content: Option<&str> = None;
         let next_pill = &mut self.next_pill;
-        sheet.for_each_matching(attrs, which, |d| {
+        sheet.for_each_matching(tag, attrs, which, |d| {
             look = paint_look_with_pill(next_pill, look, d, "span", None);
             if let Some(c) = d.content.as_deref() {
                 content = Some(c);
@@ -733,6 +989,76 @@ impl Walker<'_> {
         if let Some(c) = content.filter(|c| !c.is_empty()) {
             self.text(c, look);
         }
+    }
+
+    fn emit_inline_list(&mut self, items: &[&Map<String, Value>], sep: &str, look: Look) {
+        let sep_look = Look {
+            muted: true,
+            ..look
+        };
+        for (i, li) in items.iter().enumerate() {
+            if i > 0 {
+                self.text(sep, sep_look);
+            }
+            if let Some(c) = li.get("content") {
+                self.node(c, look);
+            }
+        }
+    }
+
+    fn emit_cedict_list<'a>(&mut self, items: &[&'a Map<String, Value>], look: Look) {
+        // Group consecutive short simple items (no ';', no classifier) onto one '; '-separated line,
+        // while keeping longer / multi-sense / CL: items on separate lines.
+        let mut groups: Vec<Vec<&'a Map<String, Value>>> = Vec::new();
+        let mut run: Vec<&'a Map<String, Value>> = Vec::new();
+        let mut run_chars = 0usize;
+        for &li in items {
+            let content = li.get("content");
+            let compactable = content.is_some_and(|c| {
+                is_inline_only(c)
+                    && !is_classifier_li(li)
+                    && !value_contains_char(c, ';')
+                    && value_text_len(c) <= 55
+            });
+            if compactable {
+                let len = content.map_or(0, value_text_len);
+                if !run.is_empty() && run_chars + len + 2 > 160 {
+                    groups.push(std::mem::take(&mut run));
+                    run_chars = 0;
+                }
+                run.push(li);
+                run_chars += len + 2;
+            } else {
+                if !run.is_empty() {
+                    groups.push(std::mem::take(&mut run));
+                    run_chars = 0;
+                }
+                groups.push(vec![li]);
+            }
+        }
+        if !run.is_empty() {
+            groups.push(run);
+        }
+
+        if groups.len() == 1 {
+            self.flush();
+            self.emit_inline_list(&groups[0], "; ", look);
+            self.flush();
+            return;
+        }
+        self.flush();
+        self.lists.push(ListLevel {
+            ordered: false,
+            plain: false,
+            next: 1,
+        });
+        for group in groups {
+            self.marker = Some("•".to_string());
+            self.emit_inline_list(&group, "; ", look);
+            self.flush();
+            self.marker = None;
+        }
+        self.lists.pop();
     }
 
     fn element(&mut self, o: &Map<String, Value>, look: Look) {
@@ -762,11 +1088,12 @@ impl Walker<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        let (look, display, list_none) = self.style(o, tag, &attrs, look);
-        if display == Some(Display::None) {
+        let st = self.style(o, tag, &attrs, look);
+        if st.display == Some(Display::None) {
             return;
         }
-        let block = match display {
+        let look = st.look;
+        let block = match st.display {
             Some(d) => d == Display::Block,
             None => matches!(
                 tag,
@@ -795,94 +1122,400 @@ impl Walker<'_> {
         } else {
             None
         };
-        match tag {
-            "ul" | "ol" => {
+        let saved_kind = st.kind.map(|k| std::mem::replace(&mut self.kind, k));
+        let is_forms = has_attr(&attrs, "content", "forms");
+        let saved_forms = is_forms.then(|| std::mem::replace(&mut self.in_forms, true));
+        let is_antonym = has_attr(&attrs, "content", "antonym");
+        let saved_antonym = is_antonym.then(|| std::mem::replace(&mut self.in_antonym, true));
+
+        // Jitendex: `ul[data-sc-content="sense-groups"]` is a structural wrapper
+        // around POS + senses; keeping it flat avoids a redundant bullet & indent.
+        if tag == "ul" && has_attr(&attrs, "content", "sense-groups") {
+            self.flush();
+            self.inner(tag, content, &attrs, look, false);
+            self.flush();
+        } else if tag == "ul" && has_attr(&attrs, "content", "glossary") {
+            if let Some(items) = inline_li_items(content) {
+                if !self.cur.is_empty() {
+                    self.flush();
+                }
+                self.emit_inline_list(&items, "; ", look);
+                self.flush();
+            } else {
                 self.flush();
                 self.lists.push(ListLevel {
-                    ordered: tag == "ol",
-                    plain: list_none.unwrap_or(false),
+                    ordered: false,
+                    plain: st.list_none.unwrap_or(false),
                     next: 1,
                 });
-                self.inner(content, &attrs, look);
+                self.inner(tag, content, &attrs, look, false);
                 self.flush();
                 self.lists.pop();
             }
-            "li" => {
+        } else if tag == "ul" && self.in_forms {
+            if let Some(items) = inline_li_items(content) {
+                self.space_if_needed();
+                self.emit_inline_list(&items, " · ", look);
                 self.flush();
-                let marker = match self.lists.last_mut() {
-                    _ if list_none == Some(true) => String::new(),
-                    Some(l) if l.plain => String::new(),
-                    Some(l) if l.ordered => {
-                        l.next += 1;
-                        format!("{}.", l.next - 1)
-                    }
-                    Some(_) => "•".to_string(),
-                    None => String::new(),
-                };
-                self.marker = Some(marker);
-                self.inner(content, &attrs, look);
+            } else {
                 self.flush();
-                self.marker = None;
+                self.lists.push(ListLevel {
+                    ordered: false,
+                    plain: st.list_none.unwrap_or(false),
+                    next: 1,
+                });
+                self.inner(tag, content, &attrs, look, false);
+                self.flush();
+                self.lists.pop();
             }
-            "details" => {
-                self.flush();
-                self.next_fold += 1;
-                let id = self.next_fold;
-                let open = o.get("open").and_then(Value::as_bool).unwrap_or(false);
-                let items: Vec<&Value> = match content {
-                    Some(Value::Array(a)) => a.iter().collect(),
-                    Some(v) => vec![v],
-                    None => Vec::new(),
-                };
-                for it in items {
-                    if it.get("tag").and_then(Value::as_str) == Some("summary") {
-                        self.summary = id;
-                        self.open = open;
-                        self.node(it, look);
-                        self.flush();
-                        // An empty summary gives no line to tap.
-                        if self.summary == id {
-                            self.summary = 0;
-                            self.open = false;
-                        }
+        } else if tag == "ul"
+            && st.list_none != Some(true)
+            && self.folds.is_empty()
+            && has_attr(&attrs, "cccedict", "definition")
+            && let Some(items) = all_li_items(content)
+        {
+            self.emit_cedict_list(&items, look);
+        } else if tag == "div"
+            && (has_attr(&attrs, "content", "xref") || has_attr(&attrs, "content", "antonym"))
+            && self.try_emit_compact_xref(content, look)
+        {
+            // Handled inline as `See also <link> — <muted gloss>`.
+        } else if tag == "div"
+            && has_attr(&attrs, "class", "extra-box")
+            && self.try_emit_compact_labeled_box(content, look)
+        {
+            // Handled inline as `Note: <content>` / `Language of Origin: <content>`.
+        } else {
+            match tag {
+                "ul" | "ol" => {
+                    self.flush();
+                    self.lists.push(ListLevel {
+                        ordered: tag == "ol",
+                        plain: st.list_none.unwrap_or(false),
+                        next: 1,
+                    });
+                    self.inner(tag, content, &attrs, look, false);
+                    self.flush();
+                    self.lists.pop();
+                }
+                "li" => {
+                    self.flush();
+                    let marker = if let Some(custom) = st.list_marker {
+                        custom
                     } else {
-                        self.folds.push(id);
-                        self.node(it, look);
-                        self.flush();
-                        self.folds.pop();
+                        match self.lists.last_mut() {
+                            _ if st.list_none == Some(true) => String::new(),
+                            Some(l) if l.plain => String::new(),
+                            Some(l) if l.ordered => {
+                                l.next += 1;
+                                format!("{}.", l.next - 1)
+                            }
+                            Some(_) => "•".to_string(),
+                            None => String::new(),
+                        }
+                    };
+                    let prev_marker = if self.marker.as_deref().is_some_and(|m| !m.is_empty())
+                        && (marker.is_empty() || marker == "•")
+                    {
+                        self.marker.clone()
+                    } else {
+                        self.marker = (!marker.is_empty()).then_some(marker);
+                        None
+                    };
+                    self.inner(tag, content, &attrs, look, false);
+                    self.flush();
+                    if prev_marker.is_none() {
+                        self.marker = None;
+                    }
+                }
+                "details" => {
+                    self.flush();
+                    self.next_fold += 1;
+                    let id = self.next_fold;
+                    let open = o.get("open").and_then(Value::as_bool).unwrap_or(false);
+                    let items: Vec<&Value> = match content {
+                        Some(Value::Array(a)) => a.iter().collect(),
+                        Some(v) => vec![v],
+                        None => Vec::new(),
+                    };
+                    for it in items {
+                        if it.get("tag").and_then(Value::as_str) == Some("summary") {
+                            self.summary = id;
+                            self.open = open;
+                            self.node(it, look);
+                            self.flush();
+                            // An empty summary gives no line to tap.
+                            if self.summary == id {
+                                self.summary = 0;
+                                self.open = false;
+                            }
+                        } else {
+                            self.folds.push(id);
+                            self.node(it, look);
+                            self.flush();
+                            self.folds.pop();
+                        }
+                    }
+                }
+                "td" | "th" => {
+                    self.space_if_needed();
+                    self.inner(tag, content, &attrs, look, false);
+                }
+                _ if block => {
+                    self.flush();
+                    self.inner(tag, content, &attrs, look, st.flex_gap);
+                    self.flush();
+                }
+                _ => {
+                    let is_pill = look.pill != GlossPill::None;
+                    if !is_pill && st.margin_left {
+                        self.space_if_needed();
+                    }
+                    let out_before = self.out.len();
+                    let cur_before = self.cur.len();
+                    let text_before = self.text_len;
+                    self.inner(tag, content, &attrs, look, st.flex_gap);
+                    let emitted_inline = self.out.len() == out_before
+                        && (self.cur.len() > cur_before || self.text_len > text_before);
+                    if !is_pill && st.margin_right && emitted_inline {
+                        self.space_if_needed();
                     }
                 }
             }
-            "td" | "th" => {
-                if !self.cur.is_empty() {
-                    self.text(" ", Look::default());
-                }
-                self.inner(content, &attrs, look);
-            }
-            _ if block => {
-                self.flush();
-                self.inner(content, &attrs, look);
-                self.flush();
-            }
-            _ => self.inner(content, &attrs, look),
+        }
+        if let Some(prev) = saved_antonym {
+            self.in_antonym = prev;
+        }
+        if let Some(prev) = saved_forms {
+            self.in_forms = prev;
+        }
+        if let Some(prev) = saved_kind {
+            self.kind = prev;
         }
         if let Some(prev) = saved_link {
             self.current_link = prev;
         }
     }
 
+    /// Compact Jitendex `xref` / `antonym` box: `See also <link> — <muted gloss>` on one line.
+    fn try_emit_compact_xref(&mut self, content: Option<&Value>, look: Look) -> bool {
+        let Some(Value::Array(items)) = content else {
+            return false;
+        };
+        if items.len() != 2 {
+            return false;
+        }
+        let (Some(first), Some(second)) = (items[0].as_object(), items[1].as_object()) else {
+            return false;
+        };
+        let first_ok = elem_data_is(first, "content", "xref-content")
+            || elem_data_is(first, "content", "antonym-content");
+        let second_ok = elem_data_is(second, "content", "xref-glossary")
+            || elem_data_is(second, "content", "antonym-glossary");
+        if !first_ok || !second_ok {
+            return false;
+        }
+        let (Some(c1), Some(c2)) = (first.get("content"), second.get("content")) else {
+            return false;
+        };
+        if !is_inline_only(c1) || !is_inline_only(c2) {
+            return false;
+        }
+        self.flush();
+        self.node(c1, look);
+        let gloss_look = Look {
+            muted: true,
+            small: true,
+            ..look
+        };
+        if value_text_len(c2) > 0 {
+            self.text(" — ", gloss_look);
+            self.node(c2, gloss_look);
+        }
+        self.flush();
+        true
+    }
+
+    /// Compact Jitendex labeled extra-box (`Note`, `Language of Origin`, etc.) onto one line:
+    /// `<muted italic label>: <content>`.
+    fn try_emit_compact_labeled_box(&mut self, content: Option<&Value>, look: Look) -> bool {
+        let Some(Value::Array(items)) = content else {
+            return false;
+        };
+        if items.len() != 2 {
+            return false;
+        }
+        let (Some(first), Some(second)) = (items[0].as_object(), items[1].as_object()) else {
+            return false;
+        };
+        if !elem_data_is(first, "class", "extra-label")
+            || !elem_data_is(second, "class", "extra-content")
+        {
+            return false;
+        }
+        let (Some(c1), Some(c2)) = (first.get("content"), second.get("content")) else {
+            return false;
+        };
+        if !is_inline_only(c1) || !is_inline_only(c2) {
+            return false;
+        }
+        self.flush();
+        let label_look = Look {
+            muted: true,
+            italic: true,
+            small: true,
+            ..look
+        };
+        self.node(c1, label_look);
+        self.text(": ", label_look);
+        self.node(c2, look);
+        self.flush();
+        true
+    }
+
     /// `::before`, the content, `::after`.
-    fn inner(&mut self, content: Option<&Value>, attrs: &[(Cow<'_, str>, &str)], look: Look) {
+    fn inner(
+        &mut self,
+        tag: &str,
+        content: Option<&Value>,
+        attrs: &[(Cow<'_, str>, &str)],
+        look: Look,
+        flex_gap: bool,
+    ) {
         if !attrs.is_empty() {
-            self.pseudo(attrs, Pseudo::Before, look);
+            self.pseudo(tag, attrs, Pseudo::Before, look);
         }
         if let Some(c) = content {
-            self.node(c, look);
+            if flex_gap && let Value::Array(children) = c {
+                for child in children {
+                    let out_before = self.out.len();
+                    let text_before = self.text_len;
+                    if !self.cur.is_empty() {
+                        self.space_if_needed();
+                    }
+                    self.node(child, look);
+                    // If child emitted nothing, avoid leaving a dangling space between empty children.
+                    if self.out.len() == out_before
+                        && self.text_len == text_before
+                        && self.cur.last().is_some_and(|s| s.text == " ")
+                    {
+                        self.cur.pop();
+                    }
+                }
+            } else {
+                self.node(c, look);
+            }
         }
         if !attrs.is_empty() {
-            self.pseudo(attrs, Pseudo::After, look);
+            self.pseudo(tag, attrs, Pseudo::After, look);
         }
     }
+}
+
+fn has_attr(attrs: &[(Cow<'_, str>, &str)], key: &str, value: &str) -> bool {
+    attrs.iter().any(|(k, v)| k.as_ref() == key && *v == value)
+}
+
+fn elem_data_is(o: &Map<String, Value>, key: &str, value: &str) -> bool {
+    o.get("data")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get(key))
+        .and_then(Value::as_str)
+        == Some(value)
+}
+
+fn is_inline_only(v: &Value) -> bool {
+    match v {
+        Value::String(_) => true,
+        Value::Array(a) => a.iter().all(is_inline_only),
+        Value::Object(o) => {
+            if matches!(
+                o.get("type").and_then(Value::as_str),
+                Some("text" | "image")
+            ) {
+                return true;
+            }
+            matches!(
+                o.get("tag").and_then(Value::as_str),
+                Some("span" | "a" | "ruby" | "rt" | "rp" | "img")
+            ) && o.get("content").is_none_or(is_inline_only)
+        }
+        _ => false,
+    }
+}
+
+fn value_text_len(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.chars().count(),
+        Value::Array(a) => a.iter().map(value_text_len).sum(),
+        Value::Object(o) => {
+            if matches!(
+                o.get("tag").and_then(Value::as_str),
+                Some("rt" | "rp" | "img")
+            ) {
+                return 0;
+            }
+            if let Some(t) = o.get("text").and_then(Value::as_str) {
+                return t.chars().count();
+            }
+            o.get("content").map_or(0, value_text_len)
+        }
+        _ => 0,
+    }
+}
+
+fn value_contains_char(v: &Value, ch: char) -> bool {
+    match v {
+        Value::String(s) => s.contains(ch),
+        Value::Array(a) => a.iter().any(|x| value_contains_char(x, ch)),
+        Value::Object(o) => {
+            if matches!(
+                o.get("tag").and_then(Value::as_str),
+                Some("rt" | "rp" | "img")
+            ) {
+                return false;
+            }
+            if let Some(t) = o.get("text").and_then(Value::as_str) {
+                return t.contains(ch);
+            }
+            o.get("content").is_some_and(|c| value_contains_char(c, ch))
+        }
+        _ => false,
+    }
+}
+
+fn is_classifier_li(li: &Map<String, Value>) -> bool {
+    let first = match li.get("content") {
+        Some(Value::Array(a)) => a.first(),
+        c => c,
+    };
+    first
+        .and_then(Value::as_object)
+        .is_some_and(|o| elem_data_is(o, "cccedict", "classifier"))
+}
+
+fn all_li_items(content: Option<&Value>) -> Option<Vec<&Map<String, Value>>> {
+    let raw: Vec<&Value> = match content? {
+        Value::Array(a) => a.iter().collect(),
+        v => vec![v],
+    };
+    if raw.is_empty() {
+        return None;
+    }
+    raw.into_iter()
+        .map(|it| {
+            let li = it.as_object()?;
+            (li.get("tag").and_then(Value::as_str) == Some("li")).then_some(li)
+        })
+        .collect()
+}
+
+fn inline_li_items(content: Option<&Value>) -> Option<Vec<&Map<String, Value>>> {
+    let items = all_li_items(content)?;
+    items
+        .iter()
+        .all(|li| li.get("content").is_some_and(is_inline_only))
+        .then_some(items)
 }
 
 fn paint_look_with_pill(
@@ -1679,6 +2312,151 @@ div > [data-sc-x="own"] { display: none; }
             ["", ""]
         );
         assert_eq!(lines.len(), 2, "the image-only fold is gone");
+    }
+
+    #[test]
+    fn jitendex_tags_margins_compact_glossary_and_xref() {
+        let css = r#"
+span[data-sc-class="tag"] { font-size: 0.8em; font-weight: bold; margin-right: 0.5em; }
+span[data-sc-content="part-of-speech-info"] { background-color: #565656; color: white; }
+span[data-sc-content="misc-info"] { background-color: brown; color: white; }
+span[data-sc-content="lang-source-wasei"] { background-color: orange; color: black; margin-left: 0.5em; }
+span[data-sc-content="reference-label"] { font-size: 0.8em; margin-right: 0.5rem; }
+span[data-sc-content="attribution-footnote"] { color: #777; font-size: 0.8em; margin-left: 0.25rem; }
+div[data-sc-content="attribution"] { font-size: 0.7em; text-align: right; }
+"#;
+        let sheet = Sheet::parse(css);
+        let j = r#"[{"type":"structured-content","content":[
+            {"tag":"div","data":{"content":"sense-group"},"content":[
+                {"tag":"span","data":{"class":"tag","content":"part-of-speech-info"},"content":"exp"},
+                {"tag":"span","data":{"class":"tag","content":"part-of-speech-info"},"content":"adjective"},
+                {"tag":"div","data":{"content":"sense"},"content":[
+                    {"tag":"ul","data":{"content":"glossary"},"content":[
+                        {"tag":"li","content":"insane"},
+                        {"tag":"li","content":"crazy"},
+                        {"tag":"li","content":"nuts"},
+                        {"tag":"li","content":"out of one's mind"}
+                    ]},
+                    {"tag":"div","data":{"content":"extra-info"},"content":[
+                        {"tag":"div","content":{"tag":"div","data":{"class":"extra-box","content":"example-sentence"},"content":[
+                            {"tag":"div","data":{"content":"example-sentence-a"},"content":{"tag":"span","content":["あの老人は",{"tag":"span","data":{"content":"example-keyword"},"content":"頭がおかしい"},"にちがいない。"]}},
+                            {"tag":"div","data":{"content":"example-sentence-b"},"content":[{"tag":"span","content":"That old man must be off his rock."},{"tag":"span","data":{"content":"attribution-footnote"},"content":"[1]"}]}
+                        ]}},
+                        {"tag":"div","content":{"tag":"div","data":{"class":"extra-box","content":"xref"},"content":[
+                            {"tag":"div","data":{"content":"xref-content"},"content":[
+                                {"tag":"span","data":{"content":"reference-label"},"content":"See also"},
+                                {"tag":"a","href":"?query=%E9%A0%AD%E3%81%AE%E3%81%8A%E3%81%8B%E3%81%97%E3%81%84","content":"頭のおかしい"}
+                            ]},
+                            {"tag":"div","data":{"content":"xref-glossary"},"content":"insane; crazy; nuts; out of one's mind"}
+                        ]}}
+                    ]}
+                ]}
+            ]},
+            {"tag":"div","data":{"content":"attribution"},"content":["JMdict | Tatoeba"]}
+        ]}]"#;
+        let lines = gloss_lines(j.as_bytes(), Some(&sheet));
+        let texts: Vec<String> = lines.iter().map(text).collect();
+        assert_eq!(
+            texts,
+            [
+                "expadjective",
+                "insane; crazy; nuts; out of one's mind",
+                "あの老人は頭がおかしいにちがいない。",
+                "That old man must be off his rock. [1]",
+                "See also 頭のおかしい — insane; crazy; nuts; out of one's mind",
+                "JMdict | Tatoeba",
+            ]
+        );
+        // Distinct pill_ids so renderers draw two separate pills (`exp` and `adjective`).
+        assert_eq!(lines[0].spans.len(), 2);
+        assert_eq!(lines[0].spans[0].pill, GlossPill::PartOfSpeech);
+        assert_eq!(lines[0].spans[1].pill, GlossPill::PartOfSpeech);
+        assert_ne!(lines[0].spans[0].pill_id, lines[0].spans[1].pill_id);
+        assert!(lines[0].spans[0].small && lines[0].spans[1].small);
+        // Compact glossary sits flush at depth 0 with muted "; " separators.
+        assert_eq!((lines[1].depth, lines[1].marker.as_str()), (0, ""));
+        assert!(lines[1].spans[1].muted && lines[1].spans[1].text == "; ");
+        // Example lines are tagged as Example with bold keyword and muted small translation.
+        assert_eq!(lines[2].kind, GlossLineKind::Example);
+        assert!(lines[2].spans[1].bold && lines[2].spans[1].tone == GlossTone::Link);
+        assert_eq!(lines[3].kind, GlossLineKind::Example);
+        assert!(lines[3].spans[0].muted && lines[3].spans[0].small);
+        // Cross-reference is compact on one Note line with a space after "See also".
+        assert_eq!(lines[4].kind, GlossLineKind::Note);
+        assert_eq!(lines[4].spans[1].text, " ");
+        assert_eq!(lines[4].spans[2].link.as_deref(), Some("頭のおかしい"));
+        // Attribution is a small muted Footer.
+        assert_eq!(lines[5].kind, GlossLineKind::Footer);
+        assert!(lines[5].spans[0].muted && lines[5].spans[0].small);
+    }
+
+    #[test]
+    fn jitendex_multi_sense_preserves_circled_numbers_and_compact_notes_and_forms() {
+        let j = r#"[{"type":"structured-content","content":[
+            {"tag":"ul","data":{"content":"sense-groups"},"content":[
+                {"tag":"li","data":{"content":"sense-group"},"content":[
+                    {"tag":"span","data":{"class":"tag","content":"part-of-speech-info"},"content":"1-dan"},
+                    {"tag":"ol","content":[
+                        {"tag":"li","style":{"listStyleType":"\"①\""},"data":{"content":"sense"},"content":[
+                            {"tag":"ul","data":{"content":"glossary"},"content":[{"tag":"li","content":"to see"},{"tag":"li","content":"to look"}]},
+                            {"tag":"div","data":{"class":"extra-box","content":"sense-note"},"content":[
+                                {"tag":"div","data":{"class":"extra-label"},"content":"Note"},
+                                {"tag":"div","data":{"class":"extra-content"},"content":"after -te form"}
+                            ]}
+                        ]},
+                        {"tag":"li","style":{"listStyleType":"\"②\""},"data":{"content":"sense"},"content":[
+                            {"tag":"ul","data":{"content":"glossary"},"content":[{"tag":"li","content":"to check"}]}
+                        ]}
+                    ]}
+                ]},
+                {"tag":"li","data":{"content":"forms"},"content":[
+                    {"tag":"span","data":{"class":"tag","content":"forms-label"},"content":"forms"},
+                    {"tag":"ul","content":[{"tag":"li","content":"見る"},{"tag":"li","content":"観る"}]}
+                ]}
+            ]}
+        ]}]"#;
+        let lines = gloss_lines(j.as_bytes(), None);
+        let summary: Vec<(u32, &str, String)> = lines
+            .iter()
+            .map(|l| (l.depth, l.marker.as_str(), text(l)))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (0, "", "1-dan".to_string()),
+                (1, "①", "to see; to look".to_string()),
+                (1, "", "Note: after -te form".to_string()),
+                (1, "②", "to check".to_string()),
+                (0, "", "forms 見る · 観る".to_string()),
+            ]
+        );
+        assert_eq!(lines[2].kind, GlossLineKind::Note);
+    }
+
+    #[test]
+    fn cccedict_compacts_short_glosses_and_flex_gap_separates_inline_fields() {
+        let cedict = r#"[{"type":"structured-content","content":{"tag":"ul","data":{"cccedict":"definition"},"content":[
+            {"tag":"li","content":["idea"]},
+            {"tag":"li","content":["opinion"]},
+            {"tag":"li","content":["meaning"]},
+            {"tag":"li","content":[{"tag":"span","data":{"cccedict":"classifier"},"content":{"tag":"span","data":{"cccedict":"classifier-label"},"content":"CL:"}},{"tag":"a","href":"?query=%E4%B8%AA","content":"个"}]}
+        ]}}]"#;
+        let lines = gloss_lines(cedict.as_bytes(), None);
+        let texts: Vec<String> = lines.iter().map(text).collect();
+        assert_eq!(texts, ["idea; opinion; meaning", "CL:个"]);
+        assert_eq!(lines[1].spans[0].pill, GlossPill::Meta);
+
+        let cbdb_css = r#"
+div[data-sc-cbdb="detail"] { display: grid; gap: .35em; }
+span[data-sc-cbdb="label"] { font-size: .84em; }
+"#;
+        let sheet = Sheet::parse(cbdb_css);
+        let cbdb = r#"[{"type":"structured-content","content":{"tag":"div","data":{"cbdb":"detail"},"content":[
+            {"tag":"span","data":{"cbdb":"label"},"content":"Native place"},
+            {"tag":"span","data":{"cbdb":"value"},"content":"任城"}
+        ]}}]"#;
+        let cbdb_lines = gloss_lines(cbdb.as_bytes(), Some(&sheet));
+        assert_eq!(text(&cbdb_lines[0]), "Native place 任城");
     }
 }
 

@@ -374,7 +374,7 @@ internal fun ReaderLookupSheet(
                 } else {
                     PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp)
                 },
-                verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 3.dp),
+                verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 2.5.dp),
             ) {
                 item(key = "header", contentType = "header") {
                     if (nestedStack.isNotEmpty()) {
@@ -501,14 +501,14 @@ internal fun ReaderLookupSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = labelColor,
                                         modifier = Modifier.fillMaxWidth()
-                                            .padding(top = 4.dp, bottom = 2.dp)
+                                            .padding(top = 3.dp, bottom = 1.dp)
                                             .clip(barShape)
                                             .let { m ->
                                                 if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, barShape)
                                                 else m.background(palette.surface.copy(alpha = 0.55f))
                                             }
                                             .clickable(onClick = toggle)
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
                             }
@@ -538,7 +538,8 @@ internal fun ReaderLookupSheet(
                                             }
                                             chunks.forEach { chunk ->
                                                 when (chunk) {
-                                                    is GlossChunk.Batch -> GlossBatchBlock(chunk.depth, chunk.lines, onLinkTap = openNested)
+                                                    is GlossChunk.PillRow -> GlossPillRow(chunk.depth, chunk.line, chunk.topSpace)
+                                                    is GlossChunk.Batch -> GlossBatchBlock(chunk.depth, chunk.kind, chunk.lines, onLinkTap = openNested)
                                                     is GlossChunk.Summary -> {
                                                         val id = "$foldKey/${chunk.line.summary}"
                                                         val open = openFolds[id] ?: chunk.line.open
@@ -580,7 +581,8 @@ internal fun ReaderLookupSheet(
                                     }
                                     items(chunks.size, key = { cIdx -> "gloss-$foldKey-$cIdx" }, contentType = { "gloss" }) { cIdx ->
                                         when (val chunk = chunks[cIdx]) {
-                                            is GlossChunk.Batch -> GlossBatchBlock(chunk.depth, chunk.lines, onLinkTap = openNested)
+                                            is GlossChunk.PillRow -> GlossPillRow(chunk.depth, chunk.line, chunk.topSpace)
+                                            is GlossChunk.Batch -> GlossBatchBlock(chunk.depth, chunk.kind, chunk.lines, onLinkTap = openNested)
                                             is GlossChunk.Summary -> {
                                                 val id = "$foldKey/${chunk.line.summary}"
                                                 val open = openFolds[id] ?: chunk.line.open

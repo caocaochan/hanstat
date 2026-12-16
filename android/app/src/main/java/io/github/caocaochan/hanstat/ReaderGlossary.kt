@@ -1,11 +1,18 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -41,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
+import io.github.caocaochan.hanstat.readerbridge.GlossLineKind
 import io.github.caocaochan.hanstat.readerbridge.GlossPill
 import io.github.caocaochan.hanstat.readerbridge.GlossSpan
 import io.github.caocaochan.hanstat.readerbridge.GlossTone
@@ -72,12 +81,21 @@ internal fun visibleGlossLines(lines: List<GlossLine>, isOpen: (UInt, Boolean) -
 
 internal sealed interface GlossChunk {
     data class Summary(val line: GlossLine) : GlossChunk
-    data class Batch(val depth: Int, val lines: List<GlossLine>) : GlossChunk
+    data class PillRow(val depth: Int, val line: GlossLine, val topSpace: Boolean) : GlossChunk
+    data class Batch(val depth: Int, val kind: GlossLineKind, val lines: List<GlossLine>) : GlossChunk
 }
 
+private fun isPurePillLine(line: GlossLine): Boolean =
+    line.summary == 0u &&
+        line.kind == GlossLineKind.PLAIN &&
+        line.marker.isEmpty() &&
+        line.spans.isNotEmpty() &&
+        line.spans.any { it.pill != GlossPill.NONE } &&
+        line.spans.all { (it.pill != GlossPill.NONE && it.link == null) || it.text.isBlank() }
+
 /**
- * Batches consecutive non-summary glossary lines of the same list depth (capped by both line count
- * and character count so mega-entries like 汉语大词典 never shape 1,500+ offscreen chars on frame 1).
+ * Batches consecutive non-summary glossary lines of the same list depth and line kind (capped by
+ * both line count and character count so mega-entries never shape 1,500+ offscreen chars on frame 1).
  */
 internal fun chunkGlossLines(lines: List<GlossLine>, maxBatch: Int = 6, maxChars: Int = 260): List<GlossChunk> {
     if (lines.isEmpty()) return emptyList()
@@ -90,17 +108,30 @@ internal fun chunkGlossLines(lines: List<GlossLine>, maxBatch: Int = 6, maxChars
             i++
             continue
         }
+        if (isPurePillLine(line)) {
+            out.add(GlossChunk.PillRow(line.depth.toInt(), line, topSpace = i > 0))
+            i++
+            continue
+        }
         val depth = line.depth.toInt()
+        val kind = line.kind
         val start = i
         var chars = glossLineCharCount(line)
         i++
-        while (i < lines.size && i - start < maxBatch && lines[i].summary == 0u && lines[i].depth.toInt() == depth) {
+        while (
+            i < lines.size &&
+            i - start < maxBatch &&
+            lines[i].summary == 0u &&
+            !isPurePillLine(lines[i]) &&
+            lines[i].depth.toInt() == depth &&
+            lines[i].kind == kind
+        ) {
             val nextChars = glossLineCharCount(lines[i])
             if (chars + nextChars > maxChars) break
             chars += nextChars
             i++
         }
-        out.add(GlossChunk.Batch(depth, lines.subList(start, i)))
+        out.add(GlossChunk.Batch(depth, kind, lines.subList(start, i)))
     }
     return out
 }
@@ -115,6 +146,7 @@ private fun glossLineCharCount(line: GlossLine): Int {
 private data class GlossBatchCacheKey(
     val lines: List<GlossLine>,
     val depth: Int,
+    val kind: GlossLineKind,
     val palette: YeduPalette,
 )
 
@@ -127,25 +159,124 @@ internal fun cachedDefaultGlossChunks(lines: List<GlossLine>): List<GlossChunk> 
     return chunkGlossLines(shown).also { defaultChunksCache.put(lines, it) }
 }
 
-/** Renders a batched group of same-depth glossary lines in a single PillText composable. */
+/** Renders a row of standalone tag pills (e.g. Jitendex `[exp] [adjective]`) as compact rounded chips. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GlossPillRow(
+    depth: Int,
+    line: GlossLine,
+    topSpace: Boolean,
+) {
+    val palette = LocalYedu.current
+    val indent = (if (depth > 1) (depth - 1) * 14 else 0).dp
+    val shape = RoundedCornerShape(5.dp)
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent, top = if (topSpace) 4.dp else 0.dp, bottom = 1.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        val spans = line.spans
+        var i = 0
+        while (i < spans.size) {
+            val first = spans[i]
+            if (first.pill == GlossPill.NONE) {
+                i++
+                continue
+            }
+            var j = i
+            val label = buildString {
+                while (j < spans.size && spans[j].pill == first.pill && spans[j].pillId == first.pillId) {
+                    append(spans[j].text.trim())
+                    j++
+                }
+            }
+            if (label.isNotEmpty()) {
+                val bg = pillBackground(first, palette)
+                val fg = when {
+                    BuildConfig.EREADER_BUILD -> palette.text
+                    first.pill == GlossPill.OWN -> first.color?.let { Color(it.toInt()) } ?: palette.text
+                    else -> pillInk(first.pill, palette)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(shape)
+                        .let { m ->
+                            if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
+                            else m.background(bg, shape)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 14.sp,
+                        ),
+                        color = fg,
+                    )
+                }
+            }
+            i = j
+        }
+    }
+}
+
+/** Renders a batched group of same-depth, same-kind glossary lines in a single PillText composable. */
 @Composable
 internal fun GlossBatchBlock(
     depth: Int,
+    kind: GlossLineKind,
     lines: List<GlossLine>,
     onLinkTap: ((String) -> Unit)? = null,
 ) {
     val palette = LocalYedu.current
-    val indent = (if (depth > 1) (depth - 1) * 16 else 0).dp
-    val built = remember(lines, depth, palette) {
-        val key = GlossBatchCacheKey(lines, depth, palette)
-        glossBatchCache.get(key) ?: glossBatchText(lines, depth, palette).also { glossBatchCache.put(key, it) }
+    val isCallout = kind == GlossLineKind.EXAMPLE || kind == GlossLineKind.NOTE
+    val allMarkerless = isCallout && depth > 0 && lines.all { it.marker.isEmpty() }
+    val effectiveDepth = if (allMarkerless) 0 else depth
+    val indent = ((if (depth > 1) (depth - 1) * 14 else 0) + (if (allMarkerless) 18 else 0)).dp
+    val built = remember(lines, effectiveDepth, kind, palette) {
+        val key = GlossBatchCacheKey(lines, effectiveDepth, kind, palette)
+        glossBatchCache.get(key) ?: glossBatchText(lines, effectiveDepth, palette).also { glossBatchCache.put(key, it) }
+    }
+    val textStyle = when (kind) {
+        GlossLineKind.FOOTER -> MaterialTheme.typography.labelSmall.copy(lineHeight = 15.sp)
+        GlossLineKind.NOTE -> MaterialTheme.typography.bodySmall.copy(lineHeight = 17.5.sp)
+        GlossLineKind.EXAMPLE -> MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 18.5.sp)
+        GlossLineKind.PLAIN -> MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.5.sp)
+    }
+    val baseColor = if (kind == GlossLineKind.FOOTER) palette.muted else Color.Unspecified
+    var modifier: Modifier = Modifier.fillMaxWidth().padding(
+        start = indent,
+        top = when (kind) {
+            GlossLineKind.FOOTER -> 2.dp
+            GlossLineKind.EXAMPLE, GlossLineKind.NOTE -> 1.5.dp
+            GlossLineKind.PLAIN -> 0.dp
+        },
+        bottom = if (isCallout) 1.dp else 0.dp,
+    )
+    if (isCallout) {
+        val barColor = when {
+            BuildConfig.EREADER_BUILD -> palette.border
+            kind == GlossLineKind.EXAMPLE -> palette.teal.copy(alpha = if (palette.dark) 0.50f else 0.42f)
+            else -> palette.accent.copy(alpha = if (palette.dark) 0.42f else 0.34f)
+        }
+        modifier = modifier
+            .drawBehind {
+                val barW = 2.dp.toPx()
+                drawRect(barColor, Offset.Zero, Size(barW, size.height))
+            }
+            .padding(start = 8.dp)
     }
     PillText(
         text = built.text,
         pills = built.pills,
         links = built.links,
         onLinkTap = onLinkTap,
-        modifier = Modifier.fillMaxWidth().padding(start = indent),
+        modifier = modifier,
+        style = textStyle,
+        color = baseColor,
     )
 }
 
@@ -164,10 +295,16 @@ private fun glossBatchText(lines: List<GlossLine>, depth: Int, p: YeduPalette): 
             if (idx > 0) append('\n')
             if (depth > 0) {
                 if (line.marker.isNotEmpty()) {
-                    val markerColor = if (line.marker == "•") p.muted else p.accentText
-                    withStyle(SpanStyle(color = markerColor)) {
+                    val isBullet = line.marker == "•"
+                    val markerColor = if (isBullet) p.muted else p.accentText
+                    withStyle(
+                        SpanStyle(
+                            color = markerColor,
+                            fontWeight = if (isBullet) null else FontWeight.SemiBold,
+                        ),
+                    ) {
                         append(line.marker)
-                        append("  ")
+                        append(' ')
                     }
                 } else {
                     append("    ")
@@ -265,7 +402,7 @@ private fun AnnotatedString.Builder.appendGlossLineSpans(
         // A run of spans in one pill, padded inside and kept apart from a pill before it.
         var j = i
         while (j < spans.size && spans[j].pill == first.pill && spans[j].pillId == first.pillId) j++
-        if (!spaced) append('\u2009')
+        if (!spaced) append(' ')
         val start = length
         append('\u2009')
         for (k in i until j) {
@@ -280,7 +417,7 @@ private fun AnnotatedString.Builder.appendGlossLineSpans(
         pills += Pill(start, length, pillBackground(first, p))
         spaced = false
         if (j < spans.size && spans[j].pill == GlossPill.NONE && spans[j].text.firstOrNull()?.isWhitespace() == false) {
-            append('\u2009')
+            append(' ')
             spaced = true
         }
         i = j

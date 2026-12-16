@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.16.02] - 2026-12-16
+
+### Changed
+
+- **Cleaner, more compact dictionary popup entries across desktop and Android.** Short glossary bullet lists (such as Jitendex senses and CC-CEDICT short gloss runs) now pack cleanly onto semicolon-separated lines, standalone tag rows render as compact rounded mini-chips, `forms` lists appear inline (`forms 見る · 観る · 視る`), Jitendex cross-reference glossaries and `Note` / `Language of Origin` boxes fold onto single lines, example sentences and notes get subtle left accent bars, and attribution footers (`JMdict | Tatoeba`) render small and muted.
+
+### Fixed
+
+- **Tag-prefixed dictionary CSS selectors & missing inline spacing.** Fixed the shared glossary stylesheet engine dropping tag-prefixed attribute rules (such as Jitendex `span[data-sc-content="part-of-speech-info"]` and CBDB `span[data-sc-cbdb="..."]`) and ignoring inline horizontal margins and flex/grid gaps — fixing concatenated tags like `expadjective`, missing spaces in cross-references like `See also頭のおかしい` and footnote markers, and lost circled sense numbers (`①`, `②`, `③`) in multi-sense entries.
+- **Android fullscreen stat-tracking toggle overlap.** Moved the reader's `displayCutout` inset from the outer screen container onto the reader viewport and control bars so the floating `⏸`/`▶` tracking button tucks up into the empty top-right cutout/status-bar band above the text when controls are hidden.
+
 ## [2026.12.16.01] - 2026-12-16
 
 ### Added
