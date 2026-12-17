@@ -269,16 +269,18 @@ impl TtsConfig {
 
     pub fn load_for_slot(slot: VoiceLangSlot) -> Self {
         let val = Self::read_tts_json();
-        let slot_val = val.as_ref().and_then(|v| v.get(slot.key()));
+        Self::load_for_slot_from_value(val.as_ref(), slot)
+    }
+
+    fn load_for_slot_from_value(val: Option<&Value>, slot: VoiceLangSlot) -> Self {
+        let slot_val = val.and_then(|v| v.get(slot.key()));
         let region = val
-            .as_ref()
             .and_then(|v| v.get("region").and_then(Value::as_str))
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("eastus")
             .trim()
             .to_owned();
         let voice_zh = val
-            .as_ref()
             .and_then(|v| {
                 v.get("simplified")
                     .and_then(|s| s.get("voice"))
@@ -289,27 +291,26 @@ impl TtsConfig {
             .unwrap_or("zh-CN-XiaoxiaoNeural")
             .to_owned();
         let voice_trad = val
-            .as_ref()
             .and_then(|v| {
                 v.get("traditional")
                     .and_then(|s| s.get("voice"))
+                    .or_else(|| v.get("voice_trad"))
                     .and_then(Value::as_str)
             })
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("zh-TW-HsiaoChenNeural")
             .to_owned();
         let voice_ko = val
-            .as_ref()
             .and_then(|v| {
                 v.get("korean")
                     .and_then(|s| s.get("voice"))
+                    .or_else(|| v.get("voice_ko"))
                     .and_then(Value::as_str)
             })
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("ko-KR-SunHiNeural")
             .to_owned();
         let voice_ja = val
-            .as_ref()
             .and_then(|v| {
                 v.get("japanese")
                     .and_then(|s| s.get("voice"))
@@ -320,22 +321,24 @@ impl TtsConfig {
             .to_owned();
         let playback_speed = slot_val
             .and_then(|s| s.get("playback"))
-            .or_else(|| val.as_ref().and_then(|v| v.get("playback")))
+            .or_else(|| val.and_then(|v| v.get("playback")))
             .and_then(Value::as_f64)
             .map(|f| (f as f32).clamp(0.5, 2.0))
             .unwrap_or(1.0);
         let azure_rate = slot_val
             .and_then(|s| s.get("rate"))
+            .or_else(|| val.and_then(|v| v.get("rate")))
             .and_then(Value::as_i64)
             .map(|r| (r as i32).clamp(-30, 50))
             .unwrap_or(0);
         let pause_for_popup = slot_val
             .and_then(|s| s.get("pause_for_popup"))
-            .or_else(|| val.as_ref().and_then(|v| v.get("pause_for_popup")))
+            .or_else(|| val.and_then(|v| v.get("pause_for_popup")))
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let prefer_duchinese_audio = slot_val
             .and_then(|s| s.get("prefer_duchinese_audio"))
+            .or_else(|| val.and_then(|v| v.get("prefer_duchinese_audio")))
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let has_azure_key = AZURE_SLOT.load().ok().flatten().is_some();
@@ -344,7 +347,7 @@ impl TtsConfig {
             && hanstat::models::QWEN_TTS_CODEC.is_cached();
         let saved_source = slot_val
             .and_then(|s| s.get("source"))
-            .or_else(|| val.as_ref().and_then(|v| v.get("source")))
+            .or_else(|| val.and_then(|v| v.get("source")))
             .and_then(Value::as_str)
             .map(|s| s.to_ascii_lowercase());
         let source = match saved_source.as_deref() {
@@ -355,7 +358,7 @@ impl TtsConfig {
         };
         let local_obj = slot_val
             .and_then(|s| s.get("local"))
-            .or_else(|| val.as_ref().and_then(|v| v.get("local")));
+            .or_else(|| val.and_then(|v| v.get("local")));
         let local_speaker = local_obj
             .and_then(|l| l.get("speaker"))
             .and_then(Value::as_str)
@@ -3571,5 +3574,41 @@ mod tests {
             find_native_sentence_sample_range(&cues, &paras, 1, None, "第二句前半，第二句后半。"),
             Some((500, 1400))
         );
+    }
+
+    #[test]
+    fn tts_config_reads_legacy_flat_voices_rate_and_duchinese_pref() {
+        let legacy: Value = serde_json::json!({
+            "region": "westus2",
+            "voice": "zh-CN-YunxiNeural",
+            "voice_trad": "zh-TW-YunJheNeural",
+            "voice_ko": "ko-KR-InJoonNeural",
+            "rate": 15,
+            "prefer_duchinese_audio": false
+        });
+        let cfg = TtsConfig::load_for_slot_from_value(Some(&legacy), VoiceLangSlot::Korean);
+        assert_eq!(cfg.region, "westus2");
+        assert_eq!(cfg.voice_zh, "zh-CN-YunxiNeural");
+        assert_eq!(cfg.voice_trad, "zh-TW-YunJheNeural");
+        assert_eq!(cfg.voice_ko, "ko-KR-InJoonNeural");
+        assert_eq!(cfg.azure_rate, 15);
+        assert!(!cfg.prefer_duchinese_audio);
+
+        // Per-language sub-objects still take precedence over legacy flat keys.
+        let nested: Value = serde_json::json!({
+            "region": "eastasia",
+            "voice_ko": "ko-KR-InJoonNeural",
+            "rate": 15,
+            "prefer_duchinese_audio": false,
+            "korean": {
+                "voice": "ko-KR-YuJinNeural",
+                "rate": -10,
+                "prefer_duchinese_audio": true
+            }
+        });
+        let cfg_ko = TtsConfig::load_for_slot_from_value(Some(&nested), VoiceLangSlot::Korean);
+        assert_eq!(cfg_ko.voice_ko, "ko-KR-YuJinNeural");
+        assert_eq!(cfg_ko.azure_rate, -10);
+        assert!(cfg_ko.prefer_duchinese_audio);
     }
 }

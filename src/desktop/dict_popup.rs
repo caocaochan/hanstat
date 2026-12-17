@@ -177,6 +177,9 @@ pub struct AnkiCardSettings {
     pub chinese: AnkiCardProfile,
     pub korean: AnkiCardProfile,
     pub japanese: AnkiCardProfile,
+    /// Legacy pre-2026.12.09.01 Korean deck field before Korean had its own profile.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub korean_deck: String,
 }
 
 impl Default for AnkiCardSettings {
@@ -188,11 +191,31 @@ impl Default for AnkiCardSettings {
             chinese: AnkiCardProfile::default(),
             korean: AnkiCardProfile::default(),
             japanese: AnkiCardProfile::default(),
+            korean_deck: String::new(),
         }
     }
 }
 
 impl AnkiCardSettings {
+    /// Migrate legacy `korean_deck` (from before Korean had a separate profile)
+    /// into `self.korean` without disturbing an already-configured Korean profile.
+    pub fn migrate_legacy(&mut self) {
+        if self.korean_deck.is_empty() {
+            return;
+        }
+        let deck = std::mem::take(&mut self.korean_deck);
+        if self.korean == AnkiCardProfile::default() {
+            self.korean = AnkiCardProfile {
+                deck: if deck == self.chinese.deck {
+                    String::new()
+                } else {
+                    deck
+                },
+                ..self.chinese.clone()
+            };
+        }
+    }
+
     pub fn profile(&self, lang: hanstat_reading_core::lang::Lang) -> &AnkiCardProfile {
         use hanstat_reading_core::lang::Lang;
         match lang {
@@ -326,14 +349,121 @@ impl PopupConfig {
         hanstat::models::app_dir().join("popup_dictionary.json")
     }
 
+    fn legacy_reader_path() -> std::path::PathBuf {
+        hanstat::models::app_dir().join("reader.json")
+    }
+
     pub fn load() -> Self {
-        let p = Self::path();
-        if let Ok(bytes) = hanstat::saver::read(&p)
-            && let Ok(cfg) = serde_json::from_slice::<Self>(&bytes)
+        Self::load_from(&Self::path(), &Self::legacy_reader_path())
+    }
+
+    fn load_from(path: &Path, legacy_reader_path: &Path) -> Self {
+        if let Ok(bytes) = hanstat::saver::read(path)
+            && let Some(cfg) = Self::parse_tolerant(&bytes)
+        {
+            return cfg;
+        }
+        if !path.is_file()
+            && let Ok(bytes) = hanstat::saver::read(legacy_reader_path)
+            && let Some(cfg) = Self::parse_legacy_reader(&bytes)
         {
             return cfg;
         }
         Self::default()
+    }
+
+    /// Deserialize `popup_dictionary.json`, falling back per field (including
+    /// nested `anki` and per-language Anki profiles) when one field fails to
+    /// parse so all other dictionary and Anki settings survive.
+    fn parse_tolerant(bytes: &[u8]) -> Option<Self> {
+        if let Ok(mut cfg) = serde_json::from_slice::<Self>(bytes) {
+            cfg.anki.migrate_legacy();
+            return Some(cfg);
+        }
+        let Value::Object(map) = serde_json::from_slice::<Value>(bytes).ok()? else {
+            return None;
+        };
+        let cleaned = Self::prune_invalid_fields(map, &[]);
+        let mut cfg = serde_json::from_value::<Self>(Value::Object(cleaned)).ok()?;
+        cfg.anki.migrate_legacy();
+        Some(cfg)
+    }
+
+    /// Extract only popup-dictionary and Anki keys from a legacy `reader.json`
+    /// (for users upgrading from builds before `popup_dictionary.json` existed),
+    /// without pulling unrelated reader settings into `extra`.
+    fn parse_legacy_reader(bytes: &[u8]) -> Option<Self> {
+        const POPUP_KEYS: &[&str] = &[
+            "lookup_key",
+            "dismiss_on_lookup_key",
+            "scan_delay_ms",
+            "auto_hide",
+            "hide_delay_ms",
+            "freq_sort",
+            "show_freq",
+            "harmonic_freq",
+            "tone_colors",
+            "tone_colors_word",
+            "custom_tone_colors",
+            "pitch_line",
+            "pitch_colors",
+            "pitch_colors_word",
+            "custom_pitch_colors",
+            "show_lookups",
+            "show_counts",
+            "show_levels",
+            "check_updates",
+            "auto_install",
+            "popup_size",
+            "font_size",
+            "popup_theme",
+            "anki",
+        ];
+        let Value::Object(map) = serde_json::from_slice::<Value>(bytes).ok()? else {
+            return None;
+        };
+        let mut subset = Map::new();
+        for &key in POPUP_KEYS {
+            if let Some(v) = map.get(key) {
+                subset.insert(key.to_owned(), v.clone());
+            }
+        }
+        if subset.is_empty() {
+            return None;
+        }
+        let raw = serde_json::to_vec(&Value::Object(subset)).ok()?;
+        Self::parse_tolerant(&raw)
+    }
+
+    fn probe_field_at_path(path: &[String], key: &str, val: Value) -> bool {
+        let mut cur = Map::new();
+        cur.insert(key.to_owned(), val);
+        let mut wrapped = Value::Object(cur);
+        for parent in path.iter().rev() {
+            let mut outer = Map::new();
+            outer.insert(parent.clone(), wrapped);
+            wrapped = Value::Object(outer);
+        }
+        serde_json::from_value::<Self>(wrapped).is_ok()
+    }
+
+    fn prune_invalid_fields(map: Map<String, Value>, path: &[String]) -> Map<String, Value> {
+        let mut cleaned = Map::with_capacity(map.len());
+        for (k, v) in map {
+            if Self::probe_field_at_path(path, &k, v.clone()) {
+                cleaned.insert(k, v);
+            } else if path.len() < 2
+                && let Value::Object(sub) = v
+            {
+                let mut next_path = path.to_vec();
+                next_path.push(k.clone());
+                let sub_clean = Self::prune_invalid_fields(sub, &next_path);
+                if !sub_clean.is_empty() {
+                    cleaned.insert(k, Value::Object(sub_clean));
+                }
+            }
+        }
+        cleaned
     }
 
     pub fn save(&self) {
@@ -3146,5 +3276,77 @@ mod lookup_key_close_tests {
         assert_eq!(back.korean.duplicate_scope, DuplicateScope::Deck);
         assert!(!back.korean.allow_duplicates);
         assert_eq!(back.japanese.duplicate_scope, DuplicateScope::Collection);
+    }
+
+    #[test]
+    fn popup_config_tolerant_parse_preserves_valid_fields_and_anki_profiles() {
+        let mixed = br#"{
+            "lookup_key": "UnknownFutureKey",
+            "scan_delay_ms": 400,
+            "tone_colors_word": true,
+            "popup_theme": "nord",
+            "anki": {
+                "enabled": true,
+                "deck": "Chinese::Mining",
+                "model": "Lapis",
+                "fields": [["Expression", "{expression}"]],
+                "duplicate_scope": "future_scope",
+                "korean": {
+                    "deck": "Korean::Mining",
+                    "model": "KoCard",
+                    "duplicate_scope": "bad_scope",
+                    "allow_duplicates": true
+                }
+            }
+        }"#;
+        let cfg = PopupConfig::parse_tolerant(mixed).expect("valid fields must survive");
+        assert_eq!(cfg.lookup_key, LookupModifier::Shift);
+        assert_eq!(cfg.scan_delay_ms, 400);
+        assert!(cfg.tone_colors_word);
+        assert_eq!(cfg.popup_theme, "nord");
+        assert_eq!(cfg.anki.chinese.deck, "Chinese::Mining");
+        assert_eq!(cfg.anki.chinese.model, "Lapis");
+        assert_eq!(cfg.anki.chinese.duplicate_scope, DuplicateScope::Deck);
+        assert_eq!(cfg.anki.korean.deck, "Korean::Mining");
+        assert_eq!(cfg.anki.korean.model, "KoCard");
+        assert!(cfg.anki.korean.allow_duplicates);
+        assert_eq!(cfg.anki.korean.duplicate_scope, DuplicateScope::Deck);
+    }
+
+    #[test]
+    fn popup_config_migrates_legacy_reader_json_and_korean_deck() {
+        let dir = tempfile::tempdir().unwrap();
+        let popup_path = dir.path().join("popup_dictionary.json");
+        let reader_path = dir.path().join("reader.json");
+        std::fs::write(
+            &reader_path,
+            br#"{
+                "serif": "Source Han Serif SC",
+                "size": 24.0,
+                "positions": { "abc": 1 },
+                "lookup_key": "Alt",
+                "show_counts": false,
+                "anki": {
+                    "enabled": true,
+                    "deck": "ZH",
+                    "model": "Lapis",
+                    "fields": [["Expression", "{expression}"]],
+                    "korean_deck": "KO"
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let cfg = PopupConfig::load_from(&popup_path, &reader_path);
+        assert_eq!(cfg.lookup_key, LookupModifier::Alt);
+        assert!(!cfg.show_counts);
+        assert_eq!(cfg.anki.chinese.deck, "ZH");
+        assert_eq!(cfg.anki.korean.deck, "KO");
+        assert_eq!(cfg.anki.korean.model, "Lapis");
+        assert_eq!(cfg.anki.korean.fields, cfg.anki.chinese.fields);
+        assert!(cfg.anki.korean_deck.is_empty());
+        // Unrelated reader.json keys must not leak into popup_dictionary.json's `extra`.
+        assert!(!cfg.extra.contains_key("serif"));
+        assert!(!cfg.extra.contains_key("positions"));
     }
 }

@@ -1265,8 +1265,43 @@ impl ReaderPrefs {
         let p = Self::path();
         hanstat::saver::read(&p)
             .ok()
-            .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
+            .and_then(|b| Self::parse_tolerant(&b))
             .unwrap_or_default()
+    }
+
+    /// Deserialize `reader.json`, falling back per field when a single field
+    /// (e.g. an unrecognized legacy or future enum variant) fails to parse so
+    /// all other saved reader settings are still preserved.
+    fn parse_tolerant(bytes: &[u8]) -> Option<Self> {
+        if let Ok(prefs) = serde_json::from_slice::<Self>(bytes) {
+            return Some(prefs);
+        }
+        let Value::Object(map) = serde_json::from_slice::<Value>(bytes).ok()? else {
+            return None;
+        };
+        let mut cleaned = Map::with_capacity(map.len());
+        for (k, v) in map {
+            let mut single = Map::new();
+            single.insert(k.clone(), v.clone());
+            if serde_json::from_value::<Self>(Value::Object(single)).is_ok() {
+                cleaned.insert(k, v);
+            } else if let Value::Object(sub) = v {
+                let mut sub_clean = Map::new();
+                for (sk, sv) in sub {
+                    let mut sub_probe = Map::new();
+                    sub_probe.insert(sk.clone(), sv.clone());
+                    let mut outer = Map::new();
+                    outer.insert(k.clone(), Value::Object(sub_probe));
+                    if serde_json::from_value::<Self>(Value::Object(outer)).is_ok() {
+                        sub_clean.insert(sk, sv);
+                    }
+                }
+                if !sub_clean.is_empty() {
+                    cleaned.insert(k, Value::Object(sub_clean));
+                }
+            }
+        }
+        serde_json::from_value::<Self>(Value::Object(cleaned)).ok()
     }
 
     pub fn save(&self) {
@@ -2129,5 +2164,82 @@ mod tests {
         ch.paragraphs[0] = "汉字的句子。".into();
         let zh = paginate_chapter(&ch, Lang::Zh, 640.0, 560.0, 20.0, 1.75, None);
         assert_eq!(zh.len(), 1);
+    }
+
+    #[test]
+    fn reader_prefs_loads_legacy_pre_gpui_ko_breaks_and_indent() {
+        use hanstat_reading_core::typeset::{KoBreaks, KoIndent};
+        let legacy = br#"{
+            "serif": "Source Han Serif SC",
+            "size": 24.0,
+            "line_spacing": 1.9,
+            "margins": 1.2,
+            "spread": false,
+            "vertical": true,
+            "theme": "solarized-light",
+            "ko_breaks": "Words",
+            "ko_indent": "EveryParagraph",
+            "bottom_bar": {
+                "page_number": false,
+                "book_percent": true
+            },
+            "vn": {
+                "style": "MoonGate",
+                "typewriter": false
+            },
+            "view_mode": "Scroll",
+            "marks": { "mode": "Unknown" },
+            "tts": { "region": "eastus" }
+        }"#;
+        let prefs = ReaderPrefs::parse_tolerant(legacy).expect("legacy reader.json must parse");
+        assert_eq!(prefs.serif.as_deref(), Some("Source Han Serif SC"));
+        assert_eq!(prefs.size, 24.0);
+        assert_eq!(prefs.line_spacing, 1.9);
+        assert_eq!(prefs.margins, 1.2);
+        assert!(!prefs.spread);
+        assert!(prefs.vertical);
+        assert_eq!(prefs.theme, "solarized-light");
+        assert_eq!(prefs.ko_breaks, KoBreaks::Words);
+        assert_eq!(prefs.ko_indent, KoIndent::EveryParagraph);
+        assert!(!prefs.bottom_bar.page_number);
+        assert!(prefs.bottom_bar.book_percent);
+        assert_eq!(prefs.vn.style, crate::vn::VnStyle::MoonGate);
+        assert!(!prefs.vn.typewriter);
+        assert_eq!(
+            prefs.extra.get("view_mode").and_then(Value::as_str),
+            Some("Scroll")
+        );
+        assert!(prefs.extra.contains_key("tts"));
+    }
+
+    #[test]
+    fn reader_prefs_tolerant_parse_preserves_valid_fields_when_one_field_is_invalid() {
+        use hanstat_reading_core::typeset::{KoBreaks, KoIndent};
+        let mixed = br#"{
+            "serif": "Noto Serif SC",
+            "size": 26.0,
+            "theme": "nord",
+            "ko_breaks": "UnknownFutureVariant",
+            "ko_indent": "AfterHeading",
+            "vn": {
+                "style": "UnknownFutureStyle",
+                "typewriter": false,
+                "auto_seconds": 8
+            },
+            "view_mode": "VisualNovel"
+        }"#;
+        let prefs = ReaderPrefs::parse_tolerant(mixed).expect("valid fields must survive");
+        assert_eq!(prefs.serif.as_deref(), Some("Noto Serif SC"));
+        assert_eq!(prefs.size, 26.0);
+        assert_eq!(prefs.theme, "nord");
+        assert_eq!(prefs.ko_breaks, KoBreaks::Auto);
+        assert_eq!(prefs.ko_indent, KoIndent::AfterHeading);
+        assert_eq!(prefs.vn.style, crate::vn::VnStyle::default());
+        assert!(!prefs.vn.typewriter);
+        assert_eq!(prefs.vn.auto_seconds, 8);
+        assert_eq!(
+            prefs.extra.get("view_mode").and_then(Value::as_str),
+            Some("VisualNovel")
+        );
     }
 }

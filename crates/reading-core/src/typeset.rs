@@ -133,11 +133,14 @@ pub type PunctClass = Option<PunctRoom>;
 #[serde(rename_all = "lowercase")]
 pub enum KoBreaks {
     /// Between words only.
+    #[serde(alias = "Words")]
     Words,
     /// Between words, inside a word when that sets much better.
     #[default]
+    #[serde(alias = "Auto")]
     Auto,
     /// Between any two syllables.
+    #[serde(alias = "Syllables")]
     Syllables,
 }
 
@@ -165,10 +168,13 @@ impl KoBreaks {
 pub enum KoIndent {
     /// No automatic first-line indent.
     #[default]
+    #[serde(alias = "None")]
     None,
     /// Indent 1 em on paragraphs following another paragraph (not after a heading).
+    #[serde(alias = "AfterHeading")]
     AfterHeading,
     /// Indent 1 em on every body paragraph.
+    #[serde(alias = "EveryParagraph")]
     EveryParagraph,
 }
 
@@ -2495,5 +2501,34 @@ mod tests {
             (0, 2, 3)
         );
         assert_eq!(out.fits.len(), cs.len());
+    }
+
+    #[test]
+    fn ko_breaks_and_indent_accept_legacy_pascal_case_and_canonical_names() {
+        for (raw, expected) in [
+            ("\"auto\"", KoBreaks::Auto),
+            ("\"Auto\"", KoBreaks::Auto),
+            ("\"syllables\"", KoBreaks::Syllables),
+            ("\"Syllables\"", KoBreaks::Syllables),
+            ("\"words\"", KoBreaks::Words),
+            ("\"Words\"", KoBreaks::Words),
+        ] {
+            assert_eq!(serde_json::from_str::<KoBreaks>(raw).unwrap(), expected);
+        }
+        for (raw, expected) in [
+            ("\"none\"", KoIndent::None),
+            ("\"None\"", KoIndent::None),
+            ("\"after_heading\"", KoIndent::AfterHeading),
+            ("\"AfterHeading\"", KoIndent::AfterHeading),
+            ("\"every_paragraph\"", KoIndent::EveryParagraph),
+            ("\"EveryParagraph\"", KoIndent::EveryParagraph),
+        ] {
+            assert_eq!(serde_json::from_str::<KoIndent>(raw).unwrap(), expected);
+        }
+        assert_eq!(serde_json::to_string(&KoBreaks::Auto).unwrap(), "\"auto\"");
+        assert_eq!(
+            serde_json::to_string(&KoIndent::EveryParagraph).unwrap(),
+            "\"every_paragraph\""
+        );
     }
 }

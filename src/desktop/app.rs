@@ -1368,21 +1368,8 @@ impl YeduApp {
             (goal.minutes > 0 || goal.chars > 0) && mins_ok && chars_ok
         });
         let custom_themes = crate::theme::load_custom_themes();
-        let reader_theme_id = if crate::theme::READER_THEMES
-            .iter()
-            .any(|t| t.id == reader_prefs.theme)
-        {
-            reader_prefs.theme.clone()
-        } else if let Some(ct) = custom_themes.iter().find(|t| {
-            t.id == reader_prefs.theme
-                || t.id.strip_prefix("custom-") == Some(reader_prefs.theme.as_str())
-        }) {
-            ct.id.clone()
-        } else if dark_mode {
-            "catppuccin-mocha".to_owned()
-        } else {
-            "catppuccin-latte".to_owned()
-        };
+        let reader_theme_id =
+            resolve_saved_reader_theme_id(&reader_prefs.theme, &custom_themes, dark_mode);
         let reader_layout = match reader_prefs.extra.get("view_mode").and_then(|v| v.as_str()) {
             Some("Scroll" | "scroll") => ReaderLayoutMode::ContinuousScroll,
             Some("VisualNovel" | "visual_novel") => ReaderLayoutMode::VisualNovel,
@@ -1392,16 +1379,7 @@ impl YeduApp {
         };
         let reader_font_size = reader_prefs.size.clamp(12.0, 40.0);
         let reader_line_height = reader_prefs.line_spacing.clamp(1.2, 2.6);
-        let reader_word_highlights = match reader_prefs
-            .extra
-            .get("marks")
-            .and_then(|m| m.get("mode"))
-            .and_then(|v| v.as_str())
-        {
-            Some("Unknown" | "unknown") => WordHighlightMode::UnknownOnly,
-            Some("Anki" | "anki") => WordHighlightMode::ByAnkiStatus,
-            _ => WordHighlightMode::Off,
-        };
+        let reader_word_highlights = resolve_saved_word_highlights(&reader_prefs.extra);
         let bottom_bar = reader_prefs.bottom_bar;
         let user_names: HashSet<String> = hanstat::load_user_dict().0.into_iter().collect();
 
@@ -4852,7 +4830,8 @@ impl YeduApp {
             && let Some(th) = &ps.theme
             && !th.id.is_empty()
         {
-            self.reader_theme_id = th.id.clone();
+            self.reader_theme_id = hanstat_reading_core::theme::reader_theme_by_id_opt(&th.id)
+                .map_or_else(|| th.id.clone(), |t| t.id.to_owned());
             prefs_dirty = true;
         }
         if prefs_dirty {
@@ -15146,6 +15125,44 @@ mod shortcut_spec_tests {
     }
 }
 
+/// Resolve a saved reader theme ID (including legacy `"oled-black"` → `"black"`
+/// and custom themes with or without the `"custom-"` prefix).
+fn resolve_saved_reader_theme_id(
+    saved: &str,
+    custom_themes: &[crate::theme::CustomThemeSpec],
+    dark_mode: bool,
+) -> String {
+    if let Some(t) = hanstat_reading_core::theme::reader_theme_by_id_opt(saved) {
+        t.id.to_owned()
+    } else if let Some(ct) = custom_themes
+        .iter()
+        .find(|t| t.id == saved || t.id.strip_prefix("custom-") == Some(saved))
+    {
+        ct.id.clone()
+    } else if dark_mode {
+        "catppuccin-mocha".to_owned()
+    } else {
+        "catppuccin-latte".to_owned()
+    }
+}
+
+/// Resolve saved word-highlight mode from `reader.json`, checking GPUI's `"marks"`
+/// first and falling back to pre-GPUI's `"words"` object.
+fn resolve_saved_word_highlights(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> WordHighlightMode {
+    let mode = extra
+        .get("marks")
+        .or_else(|| extra.get("words"))
+        .and_then(|m| m.get("mode"))
+        .and_then(|v| v.as_str());
+    match mode {
+        Some("Unknown" | "unknown") => WordHighlightMode::UnknownOnly,
+        Some("Anki" | "anki") => WordHighlightMode::ByAnkiStatus,
+        _ => WordHighlightMode::Off,
+    }
+}
+
 /// The read-status filter that builds before the GPUI app kept as the Read
 /// column's filter in the columns file: "not read" or "read" only.
 fn legacy_read_filter(columns: &hanstat::library_columns::Columns) -> ReadFilter {
@@ -15207,5 +15224,50 @@ mod library_view_state_tests {
         };
         cols.set_filter(HistCol::Read, read);
         assert_eq!(legacy_read_filter(&cols), ReadFilter::Read);
+    }
+
+    #[test]
+    fn saved_reader_theme_maps_legacy_oled_black_and_custom_themes() {
+        use super::resolve_saved_reader_theme_id;
+        use crate::theme::CustomThemeSpec;
+        let custom = vec![CustomThemeSpec {
+            id: "custom-ink".to_owned(),
+            name: "Ink".to_owned(),
+            ..CustomThemeSpec::default()
+        }];
+        assert_eq!(
+            resolve_saved_reader_theme_id("oled-black", &custom, false),
+            "black"
+        );
+        assert_eq!(
+            resolve_saved_reader_theme_id("solarized-light", &custom, true),
+            "solarized-light"
+        );
+        assert_eq!(
+            resolve_saved_reader_theme_id("ink", &custom, true),
+            "custom-ink"
+        );
+        assert_eq!(
+            resolve_saved_reader_theme_id("missing-theme", &custom, false),
+            "catppuccin-latte"
+        );
+    }
+
+    #[test]
+    fn saved_word_highlights_falls_back_to_legacy_words_key() {
+        use super::{WordHighlightMode, resolve_saved_word_highlights};
+        let legacy: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(r#"{"words":{"mode":"Anki"}}"#).unwrap();
+        assert_eq!(
+            resolve_saved_word_highlights(&legacy),
+            WordHighlightMode::ByAnkiStatus
+        );
+        let both: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(r#"{"words":{"mode":"Anki"},"marks":{"mode":"Unknown"}}"#)
+                .unwrap();
+        assert_eq!(
+            resolve_saved_word_highlights(&both),
+            WordHighlightMode::UnknownOnly
+        );
     }
 }

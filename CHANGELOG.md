@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.17.01] - 2026-12-17
+
+### Fixed
+
+- **Desktop reader settings reset after updating from older versions.** Accepted legacy PascalCase `ko_breaks` (`Auto`, `Syllables`, `Words`) and `ko_indent` (`None`, `AfterHeading`, `EveryParagraph`) values in `reader.json` written by pre-GPUI builds, and hardened `ReaderPrefs` and `PopupConfig` loading to fall back per field instead of discarding the entire settings file if a single field fails to parse.
+- **Preserved legacy desktop theme, highlight, popup, Anki, and Read Aloud settings on upgrade.** Mapped legacy `oled-black` reader theme IDs to `black`, kept pre-GPUI reader word-highlight settings (`words.mode`), restored one-time migration of popup/Anki settings from `reader.json` and legacy `korean_deck` profiles, and preserved legacy flat Read Aloud voice/rate/DuChinese preferences.
+
 ## [2026.12.17.00] - 2026-12-17
 
 ### Added
