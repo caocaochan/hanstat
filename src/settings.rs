@@ -558,7 +558,8 @@ impl Settings {
         self.default_segmenter = match kind {
             crate::segment::SegmenterKind::Auto
             | crate::segment::SegmenterKind::Kiwi
-            | crate::segment::SegmenterKind::Sudachi => "auto",
+            | crate::segment::SegmenterKind::Sudachi
+            | crate::segment::SegmenterKind::European => "auto",
             crate::segment::SegmenterKind::Ltp => "ltp",
             crate::segment::SegmenterKind::Jieba => "jieba",
         }

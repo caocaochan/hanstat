@@ -51,6 +51,9 @@ internal data class InstalledDictionary(
                 sourceLanguage.equals("ko", ignoreCase = true) -> "Korean"
                 sourceLanguage.startsWith("zh", ignoreCase = true) -> "Chinese"
                 sourceLanguage.equals("ja", ignoreCase = true) -> "Japanese"
+                sourceLanguage.equals("en", ignoreCase = true) -> "English"
+                sourceLanguage.equals("de", ignoreCase = true) -> "German"
+                sourceLanguage.equals("fr", ignoreCase = true) -> "French"
                 sourceLanguage.isNotBlank() -> sourceLanguage
                 else -> "Chinese"
             }
@@ -203,6 +206,10 @@ internal data class DictionaryLookupGroup(
     val pitch: List<Int> = emptyList(),
     /** Kanji dictionary entries for characters in [term]. */
     val kanji: List<DictionaryKanjiEntry> = emptyList(),
+    /** German/French grammatical gender: `"m"`, `"f"`, `"n"`, or `""`. */
+    val gender: String = "",
+    /** Additional UTF-16 `(start, end)` highlight spans in the source paragraph (e.g. German split verb). */
+    val extraSpansUtf16: List<Int> = emptyList(),
 )
 
 internal class YomitanDictionaryStore(
@@ -354,6 +361,23 @@ internal class YomitanDictionaryStore(
         return results
     }
 
+    /** Context-aware EN/DE/FR lookup at [utf16Offset] inside [paragraph] (separable verbs, compounds, MWEs). */
+    fun lookupLatinInContext(
+        paragraph: String,
+        utf16Offset: Int,
+        language: BookLanguage,
+    ): List<DictionaryLookupGroup> {
+        if (!language.isLatin || paragraph.isEmpty()) return emptyList()
+        val cacheKey = "${language.dictCode}@$utf16Offset:$paragraph"
+        synchronized(lookupCache) {
+            lookupCache.get(cacheKey)?.let { return it }
+        }
+        val raw = openEngine().lookupLatinInContext(paragraph, utf16Offset.coerceAtLeast(0).toUInt(), language.dictCode)
+        val results = raw.map { it.toModel() }
+        synchronized(lookupCache) { lookupCache.put(cacheKey, results) }
+        return results
+    }
+
     /** The styled lines of a sense the lookup left for later (about 0.1–0.5 ms). */
     fun glossLines(ref: GlossRef): List<GlossLine> {
         synchronized(linesCache) { linesCache.get(ref)?.let { return it } }
@@ -419,5 +443,7 @@ internal class YomitanDictionaryStore(
                 stats = k.stats,
             )
         },
+        gender = gender,
+        extraSpansUtf16 = extraSpansUtf16.map { it.toInt() },
     )
 }

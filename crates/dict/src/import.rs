@@ -394,10 +394,11 @@ fn term_bank(
     lang: Option<Lang>,
 ) -> Result<BankOut, String> {
     let japanese = lang == Some(Lang::Ja);
+    let latin = lang.is_some_and(Lang::is_latin);
     let rows: Vec<TermRow> = b.rows(name)?;
     let mut o = BankOut {
         terms: Vec::with_capacity(rows.len() * 48),
-        keys: Vec::with_capacity(rows.len()),
+        keys: Vec::with_capacity(if latin { rows.len() * 2 } else { rows.len() }),
         n_terms: rows.len() as u64,
         ..Default::default()
     };
@@ -420,9 +421,11 @@ fn term_bank(
             &r.reading
         };
         let at = o.terms.len() as u64;
-        // Rules only for Korean and Japanese deinflection: the others'
-        // records stay as they always were.
-        let rules: Cow<str> = if matches!(lang, Some(Lang::Ko | Lang::Ja)) {
+        // Rules for Korean, Japanese, and European (EN/DE/FR) deinflection.
+        let rules: Cow<str> = if matches!(
+            lang,
+            Some(Lang::Ko | Lang::Ja | Lang::En | Lang::De | Lang::Fr)
+        ) {
             serde_json::from_str(r.rules.get()).unwrap_or_default()
         } else {
             Cow::Borrowed("")
@@ -444,6 +447,18 @@ fn term_bank(
         if japanese && reading != &*r.expr {
             o.keys.push((xxh64::key(reading), at));
             o.max_len = o.max_len.max(reading.chars().count() as u32);
+        }
+        // European Latin dicts: also index apostrophe-normalized & case-folded keys
+        // pointing to the exact same TermRecord offset (zero glossary duplication).
+        if latin {
+            let norm = hanstat_reading_core::eu_morph::normalize_apostrophes(&r.expr);
+            if norm != *r.expr {
+                o.keys.push((xxh64::key(&norm), at));
+            }
+            let lower = norm.to_lowercase();
+            if lower != norm && lower != *r.expr {
+                o.keys.push((xxh64::key(&lower), at));
+            }
         }
     }
     Ok(o)

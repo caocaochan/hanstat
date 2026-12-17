@@ -469,6 +469,13 @@ pub fn search_chapters_for_lang(
                     byte_ranges.extend(lemma);
                     byte_ranges = merge_search_ranges(byte_ranges);
                 }
+            } else if lang.is_latin() {
+                let lemma =
+                    hanstat_reading_core::search::find_european_lemma_ranges(lang, para, query);
+                if !lemma.is_empty() {
+                    byte_ranges.extend(lemma);
+                    byte_ranges = merge_search_ranges(byte_ranges);
+                }
             }
             for br in byte_ranges {
                 let Ok(rs) = char_bytes.binary_search(&br.start) else {
@@ -827,7 +834,9 @@ pub fn compute_word_marks(
         user_names.iter().map(String::as_str),
         lang.is_zh() && knowledge.fold,
     );
-    let marks = if lang.is_ja() {
+    let marks = if lang.is_latin() {
+        reader_words::highlight_european(lang, rendered_text, knowledge, &names, should_show)
+    } else if lang.is_ja() {
         let Some(tokens) = hanstat::japanese::tokens_cached(rendered_text) else {
             return std::sync::Arc::clone(
                 EMPTY_MARKS.get_or_init(|| std::sync::Arc::new(Vec::new())),
@@ -1190,6 +1199,12 @@ pub struct ReaderPrefs {
     pub ja_serif: Option<String>,
     pub ja_sans: Option<String>,
     pub ja_kai: Option<String>,
+    pub latin_serif: Option<String>,
+    pub latin_sans: Option<String>,
+    /// Hyphenation mode for English/German/French books (`latinreq` §4.1).
+    pub latin_hyphenation: hanstat_reading_core::typeset::HyphenationMode,
+    /// Optical margin alignment / hanging punctuation for Latin books (CSS Text 4 §9.2.1).
+    pub latin_optical_margins: bool,
     pub sans_default: bool,
     /// Normal body weight, remembered independently per canonical font family name.
     pub body_weights: std::collections::BTreeMap<String, u16>,
@@ -1215,6 +1230,8 @@ pub struct ReaderPrefs {
     pub search_keep_open: bool,
     /// 简/繁 switch: Taiwan's official forms (臺, 祕, 瞭解) instead of the common ones (台, 秘, 了解).
     pub official_forms: bool,
+    /// Target language for inline Hy-MT3 reader translations (`Auto` = English for non-EN books, Off for EN).
+    pub translation_target: hanstat::llm::TranslationTarget,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -1230,6 +1247,10 @@ impl Default for ReaderPrefs {
             ja_serif: None,
             ja_sans: None,
             ja_kai: None,
+            latin_serif: None,
+            latin_sans: None,
+            latin_hyphenation: hanstat_reading_core::typeset::HyphenationMode::Auto,
+            latin_optical_margins: true,
             sans_default: false,
             body_weights: std::collections::BTreeMap::new(),
             size: 20.0,
@@ -1251,6 +1272,7 @@ impl Default for ReaderPrefs {
             theme: "catppuccin-mocha".to_owned(),
             search_keep_open: false,
             official_forms: false,
+            translation_target: hanstat::llm::TranslationTarget::Auto,
             extra: Map::new(),
         }
     }
@@ -1428,6 +1450,7 @@ fn split_paragraph_for_lines(
     max_lines: usize,
     content_w: f32,
     font_size: f32,
+    latin: bool,
 ) -> (String, String) {
     if max_lines == 0 {
         return (String::new(), text.to_owned());
@@ -1463,6 +1486,34 @@ fn split_paragraph_for_lines(
     if split_byte == text.len() {
         return (text.to_owned(), String::new());
     }
+    if latin {
+        // Snap Latin page break back to a clean word boundary and avoid ending a page on an
+        // explicit hyphen (`latinreq` §5.5 recto/verso hyphen avoidance).
+        let mut snap = split_byte;
+        while snap > 0 && !text.is_char_boundary(snap) {
+            snap -= 1;
+        }
+        let prefix = &text[..snap];
+        if let Some(ws) = prefix.rfind(|c: char| c.is_whitespace()) {
+            let mut end = ws;
+            // If the word before the space ends with a trailing hyphen (`auf-` / soft hyphen),
+            // pull back one more word so the page never turns mid-hyphenated word.
+            let trimmed = text[..end].trim_end();
+            if trimmed.ends_with(['-', '\u{2010}', '\u{00AD}'])
+                && let Some(prev_ws) = trimmed.rfind(|c: char| c.is_whitespace())
+                && prev_ws > 0
+            {
+                end = prev_ws;
+            }
+            if end > 0 {
+                let head = text[..end].trim_end().to_owned();
+                let tail = text[end..].trim_start().to_owned();
+                if !head.is_empty() {
+                    return (head, tail);
+                }
+            }
+        }
+    }
     if split_byte == 0 {
         // Take at least one character so pagination always makes progress.
         let first_end = text
@@ -1476,6 +1527,15 @@ fn split_paragraph_for_lines(
         text[..split_byte].to_owned(),
         text[split_byte..].trim_start_matches('\n').to_owned(),
     )
+}
+
+/// Resolve `ReaderPrefs::paragraph_spacing` (em multiplier, or `None` for the
+/// default automatic gap) into pixels. Used identically by pagination and
+/// rendering so page breaks match visual paragraph gaps.
+pub fn resolved_paragraph_gap(font_size: f32, paragraph_spacing: Option<f32>) -> f32 {
+    paragraph_spacing
+        .map(|m| (font_size * m).clamp(0.0, font_size * 2.5))
+        .unwrap_or_else(|| (font_size * 0.65).clamp(10.0, 20.0))
 }
 
 /// Paginate a chapter into pages sized cleanly to `(content_w, content_h)` so
@@ -1515,9 +1575,7 @@ pub fn paginate_chapter_with_ko_indent(
     ko_indent: hanstat_reading_core::typeset::KoIndent,
 ) -> Vec<PageSlice> {
     let line_h = (font_size * line_height_mult).max(16.0);
-    let para_gap = paragraph_spacing
-        .unwrap_or_else(|| (font_size * 0.65).clamp(10.0, 20.0))
-        .clamp(0.0, 64.0);
+    let para_gap = resolved_paragraph_gap(font_size, paragraph_spacing);
     let usable_h = content_h.max(line_h * 4.0);
     let usable_w = content_w.max(220.0);
 
@@ -1557,9 +1615,8 @@ pub fn paginate_chapter_with_ko_indent(
         cur_h += title_h + para_gap;
     }
 
-    // A Japanese book is set as the book says: its margins, indents and page
-    // breaks. Chinese and Korean keep the reader's own two-em indent.
-    let own_layout = lang.is_ja();
+    // Japanese and Latin books follow their own CSS margins, indents, and page breaks.
+    let own_layout = lang.is_ja() || lang.is_latin();
     for (bi, blk) in chapter.blocks.iter().enumerate() {
         if own_layout && !cur_items.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
             flush_page(
@@ -1677,10 +1734,16 @@ pub fn paginate_chapter_with_ko_indent(
                 let mut remaining = text.to_owned();
                 let mut cur_byte_offset = 0usize;
                 let mut indent = true;
-                let (first_em, usable_w) = if own_layout {
+                let (first_em, usable_w) = if lang.is_ja() {
                     let l = chapter.layout_of(*para_idx);
                     (
                         chapter.ja_indent_em(*para_idx),
+                        (usable_w - (l.start_em + l.end_em) * font_size).max(font_size * 4.0),
+                    )
+                } else if lang.is_latin() {
+                    let l = chapter.layout_of(*para_idx);
+                    (
+                        chapter.latin_indent_em(*para_idx),
                         (usable_w - (l.start_em + l.end_em) * font_size).max(font_size * 4.0),
                     )
                 } else if lang.is_ko() {
@@ -1710,7 +1773,16 @@ pub fn paginate_chapter_with_ko_indent(
                     }
 
                     let avail_h = usable_h - cur_h;
-                    let avail_lines = (avail_h / line_h).floor() as usize;
+                    let mut avail_lines = (avail_h / line_h).floor() as usize;
+                    // `latinreq` §5.1–§5.2 widow control: avoid leaving a 1-line widow on the next page
+                    // when pulling 1 line back still leaves ≥ 2 lines (no orphan) on this page.
+                    if lang.is_latin()
+                        && avail_lines >= 3
+                        && lines_needed >= 4
+                        && lines_needed.saturating_sub(avail_lines) == 1
+                    {
+                        avail_lines -= 1;
+                    }
                     if avail_lines >= 2 {
                         let (head, tail) = split_paragraph_for_lines(
                             &remaining,
@@ -1718,6 +1790,7 @@ pub fn paginate_chapter_with_ko_indent(
                             avail_lines,
                             usable_w,
                             font_size,
+                            lang.is_latin(),
                         );
                         if !head.is_empty() {
                             if !*uncounted {
@@ -1762,6 +1835,7 @@ pub fn paginate_chapter_with_ko_indent(
                             full_lines,
                             usable_w,
                             font_size,
+                            lang.is_latin(),
                         );
                         if !*uncounted {
                             cur_chars += count_counted_chars(&head, lang);
@@ -2240,6 +2314,141 @@ mod tests {
         assert_eq!(
             prefs.extra.get("view_mode").and_then(Value::as_str),
             Some("VisualNovel")
+        );
+    }
+
+    #[test]
+    fn latin_pagination_avoids_single_line_widow() {
+        use crate::store::{ChapterBlock, ParaLayout};
+        let long_para = "It is a truth universally acknowledged, that a single man in possession \
+            of a good fortune, must be in want of a wife. However little known the feelings \
+            or views of such a man may be on his first entering a neighbourhood, this truth \
+            is so well fixed in the minds of the surrounding families, that he is considered \
+            the rightful property of some one or other of their daughters.";
+        let ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "Chapter I".into(),
+            page_header: None,
+            paragraphs: vec![long_para.into(), "Second body paragraph.".into()],
+            layout: vec![ParaLayout::default(), ParaLayout::default()],
+            page_breaks: Vec::new(),
+            has_indents: false,
+            blocks: vec![
+                ChapterBlock::Heading {
+                    text: "Chapter I".into(),
+                    uncounted: false,
+                    start_em: 0.0,
+                },
+                ChapterBlock::Paragraph {
+                    para_idx: 0,
+                    uncounted: false,
+                    spoiler: false,
+                },
+                ChapterBlock::Paragraph {
+                    para_idx: 1,
+                    uncounted: false,
+                    spoiler: false,
+                },
+            ],
+            char_count: 0,
+            loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
+            original: None,
+        };
+        // First body paragraph after heading gets 0 indent; second body paragraph gets 1.25 em.
+        assert_eq!(ch.latin_indent_em(0), 0.0);
+        assert_eq!(ch.latin_indent_em(1), 1.25);
+
+        // Search heights to hit splits of paragraph 0 across pages and verify page 2
+        // does not start with a tiny single-line widow fragment when 2+ lines could move.
+        let mut saw_split = false;
+        for h in [140.0, 160.0, 180.0, 200.0, 220.0, 240.0, 260.0] {
+            let pages = paginate_chapter(&ch, Lang::En, 460.0, h, 18.0, 1.5, None);
+            if pages.len() >= 2
+                && let Some(PageItem::Paragraph {
+                    para_idx: 0,
+                    byte_offset,
+                    text,
+                    ..
+                }) = pages[1].items.first()
+                && *byte_offset > 0
+            {
+                saw_split = true;
+                let est_lines = estimate_wrapped_lines(text, 0.0, 460.0, 18.0);
+                assert!(
+                    est_lines >= 2,
+                    "height {h}: single-line widow on page 2 ({est_lines} line): {text:?}"
+                );
+            }
+        }
+        assert!(
+            saw_split,
+            "expected at least one height to split paragraph 0"
+        );
+    }
+
+    #[test]
+    fn latin_page_split_keeps_word_boundaries_and_avoids_trailing_hyphen() {
+        let text = "Alpha beta gamma well-known delta epsilon zeta eta theta iota.";
+        let (first, rest) = split_paragraph_for_lines(text, 0.0, 1, 260.0, 18.0, true);
+        assert!(!first.is_empty() && !rest.is_empty());
+        // Must split cleanly at a word boundary so joining with a space reconstructs `text`.
+        assert_eq!(
+            format!("{first} {rest}"),
+            text,
+            "sliced mid-word: {first:?} | {rest:?}"
+        );
+
+        // Explicit soft/hard hyphen at split boundary must pull back to the word before.
+        let hyphen_para = "One two three super-";
+        let (h_first, h_rest) =
+            split_paragraph_for_lines(&format!("{hyphen_para} word"), 0.0, 1, 180.0, 18.0, true);
+        assert!(
+            !h_first.trim_end().ends_with('-'),
+            "page ended on a hyphen: {h_first:?} | {h_rest:?}"
+        );
+    }
+
+    #[test]
+    fn resolved_paragraph_gap_uses_em_units_and_affects_pagination() {
+        assert!((resolved_paragraph_gap(20.0, None) - 13.0).abs() < 1e-4);
+        assert!((resolved_paragraph_gap(20.0, Some(0.0)) - 0.0).abs() < 1e-4);
+        assert!((resolved_paragraph_gap(20.0, Some(1.5)) - 30.0).abs() < 1e-4);
+        assert!((resolved_paragraph_gap(20.0, Some(5.0)) - 50.0).abs() < 1e-4);
+
+        let paragraphs: Vec<String> = (0..12).map(|i| format!("第{i}段短文本。")).collect();
+        let blocks = (0..paragraphs.len())
+            .map(|para_idx| ChapterBlock::Paragraph {
+                para_idx,
+                uncounted: false,
+                spoiler: false,
+            })
+            .collect();
+        let ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "Test".into(),
+            page_header: None,
+            paragraphs,
+            blocks,
+            layout: Vec::new(),
+            page_breaks: Vec::new(),
+            has_indents: false,
+            char_count: 84,
+            loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
+            original: None,
+        };
+        let tight = paginate_chapter(&ch, Lang::Zh, 480.0, 460.0, 20.0, 1.75, Some(0.0));
+        let loose = paginate_chapter(&ch, Lang::Zh, 480.0, 460.0, 20.0, 1.75, Some(2.0));
+        assert!(
+            loose.len() > tight.len(),
+            "2.0 em paragraph spacing should take more pages than 0.0 em ({} vs {})",
+            loose.len(),
+            tight.len()
         );
     }
 }

@@ -17,6 +17,7 @@ fn script_lang_from_i32(v: i32) -> ScriptLang {
         0 => ScriptLang::ZhHans,
         1 => ScriptLang::ZhHant,
         2 => ScriptLang::Ja,
+        4 => ScriptLang::Latin,
         _ => ScriptLang::Ko,
     }
 }
@@ -150,6 +151,7 @@ fn compose_flat(
                 _ => None,
             },
             japanese: flags & 8 != 0,
+            latin: None,
             squeeze_punct: flags & 1 != 0,
             latin_gap: flags & 2 != 0,
             justify: flags & 4 != 0,
@@ -165,6 +167,147 @@ fn compose_flat(
     flat.push(out.lines.len() as f32);
     for l in &out.lines {
         flat.extend([l.start as f32, l.end as f32, l.next as f32, l.x0, l.width]);
+    }
+    for f in &out.fits {
+        flat.extend([f.x, f.sq_l, f.sq_r, f.space, f.gap]);
+    }
+    flat
+}
+
+/// JNI: `NativeTypeset.composeLatin`: shared Knuth–Plass Latin paragraph composer
+/// (English, German, French) with `hypher` hyphenation, optical margin hanging,
+/// French narrow no-break punctuation spacing, and German inward guillemets.
+///
+/// - `lang_code`: `0` = English, `1` = German, `2` = French
+/// - `hyphen_mode`: `0` = Auto, `1` = Manual, `2` = Off
+/// - `flags`: bit 0 = justify, bit 1 = optical margins, bit 2 = fr-CA locale
+/// - `align`: `0` = Start, `1` = Center, `2` = End
+/// - Returns `[lineCount, (start, end, next, x0, width, hyphenated) per line, (x, sqL, sqR, space, gap) per cell]`.
+///
+/// # Safety
+/// Called by the JVM with a valid `JNIEnv` and arrays of the declared types.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_io_github_caocaochan_hanstat_NativeTypeset_composeLatin(
+    env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+    cps: jni_sys::jintArray,
+    widths: jni_sys::jfloatArray,
+    ems: jni_sys::jfloatArray,
+    width: jni_sys::jfloat,
+    indent: jni_sys::jfloat,
+    em: jni_sys::jfloat,
+    hyphen_w: jni_sys::jfloat,
+    lang_code: jni_sys::jint,
+    hyphen_mode: jni_sys::jint,
+    flags: jni_sys::jint,
+    align: jni_sys::jint,
+) -> jni_sys::jfloatArray {
+    // SAFETY: valid JNIEnv and primitive arrays from JVM.
+    unsafe {
+        let get_i = (**env).v1_1.GetIntArrayRegion;
+        let get_f = (**env).v1_1.GetFloatArrayRegion;
+        let cps: Vec<i32> = read_array(env, cps, get_i);
+        let widths: Vec<f32> = read_array(env, widths, get_f);
+        let ems: Vec<f32> = read_array(env, ems, get_f);
+        let out = compose_latin_flat(
+            &cps,
+            &widths,
+            &ems,
+            width,
+            indent,
+            em,
+            hyphen_w,
+            lang_code,
+            hyphen_mode,
+            flags,
+            align,
+        );
+        let array = ((**env).v1_1.NewFloatArray)(env, out.len() as jni_sys::jsize);
+        if !array.is_null() {
+            ((**env).v1_1.SetFloatArrayRegion)(
+                env,
+                array,
+                0,
+                out.len() as jni_sys::jsize,
+                out.as_ptr(),
+            );
+        }
+        array
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compose_latin_flat(
+    cps: &[i32],
+    widths: &[f32],
+    ems: &[f32],
+    width: f32,
+    indent: f32,
+    em: f32,
+    hyphen_w: f32,
+    lang_code: i32,
+    hyphen_mode: i32,
+    flags: i32,
+    align: i32,
+) -> Vec<f32> {
+    use hanstat_reading_core::lang::Lang;
+    use hanstat_reading_core::typeset::{HyphenationMode, LatinOpts};
+    let lang = match lang_code {
+        1 => Lang::De,
+        2 => Lang::Fr,
+        _ => Lang::En,
+    };
+    let hyphenate = match hyphen_mode {
+        1 => HyphenationMode::Manual,
+        2 => HyphenationMode::Off,
+        _ => HyphenationMode::Auto,
+    };
+    let cells: Vec<Cell> = (0..cps.len())
+        .map(|i| Cell {
+            ch: char::from_u32(cps[i] as u32).unwrap_or('\u{FFFD}'),
+            w: widths.get(i).copied().unwrap_or(0.0),
+            em: ems.get(i).copied().unwrap_or(em),
+            punct: None,
+        })
+        .collect();
+    let out = ts::compose(
+        &cells,
+        width,
+        indent,
+        em,
+        ts::Opts {
+            korean: None,
+            japanese: false,
+            latin: Some(LatinOpts {
+                lang,
+                hyphenate,
+                optical_margins: flags & 2 != 0,
+                fr_canadian: flags & 4 != 0,
+                hyphen_w,
+            }),
+            squeeze_punct: false,
+            latin_gap: false,
+            justify: flags & 1 != 0,
+            align: match align {
+                1 => Align::Center,
+                2 => Align::End,
+                _ => Align::Start,
+            },
+        },
+        &[],
+    );
+    let mut flat = Vec::with_capacity(1 + out.lines.len() * 6 + out.fits.len() * 5);
+    flat.push(out.lines.len() as f32);
+    for l in &out.lines {
+        flat.extend([
+            l.start as f32,
+            l.end as f32,
+            l.next as f32,
+            l.x0,
+            l.width,
+            if l.hyphenated { 1.0 } else { 0.0 },
+        ]);
     }
     for f in &out.fits {
         flat.extend([f.x, f.sq_l, f.sq_r, f.space, f.gap]);

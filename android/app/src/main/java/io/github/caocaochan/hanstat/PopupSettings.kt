@@ -78,6 +78,12 @@ internal data class PopupSettings(
     val showPitchAccent: Boolean = true,
     /** Show Kanji dictionary info section in the popup when kanji dictionaries are installed. */
     val showKanji: Boolean = true,
+    /** Colour German/French noun gender badges (`der`/`die`/`das`, `le`/`la`); off by default. */
+    val genderColors: Boolean = false,
+    /** Colour the German/French noun headword by grammatical gender; off by default. */
+    val genderColorsWord: Boolean = false,
+    /** Gender colour palette: 0 = Theme, 1 = Pastel, 2 = Bright. */
+    val genderPalette: Int = 0,
 ) {
     /** Resolve the effective palette for the dictionary popup. */
     fun resolvePalette(readerPalette: YeduPalette, appPalette: YeduPalette): YeduPalette {
@@ -91,6 +97,26 @@ internal data class PopupSettings(
         if (tone !in 1..4) return neutralColor
         val custom = customToneColors?.getOrNull(tone - 1)
         return if (custom != null) Color(custom or 0xFF000000.toInt()) else palette.toneColor(tone)
+    }
+
+    /** Optional colour for German/French noun gender (`"m"`, `"f"`, `"n"`). */
+    fun genderColor(gender: String, palette: YeduPalette): Color? = when (gender) {
+        "m" -> when (genderPalette) {
+            1 -> Color(0xFF89B4FA)
+            2 -> Color(0xFF2563EB)
+            else -> palette.accentText
+        }
+        "f" -> when (genderPalette) {
+            1 -> Color(0xFFF38BA8)
+            2 -> Color(0xFFDC2626)
+            else -> palette.red
+        }
+        "n" -> when (genderPalette) {
+            1 -> Color(0xFFA6E3A1)
+            2 -> Color(0xFF16A34A)
+            else -> palette.green
+        }
+        else -> null
     }
 
     /** Scale multiplier relative to default body text (14 sp) when custom popup font size is set. */
@@ -168,6 +194,9 @@ internal class PopupSettingsStore(context: Context) {
             collapsedDictIds = collapsed,
             showPitchAccent = prefs.getBoolean("show_pitch_accent", true),
             showKanji = prefs.getBoolean("show_kanji", true),
+            genderColors = prefs.getBoolean("gender_colors", false),
+            genderColorsWord = prefs.getBoolean("gender_colors_word", false),
+            genderPalette = prefs.getInt("gender_palette", 0).coerceIn(0, 2),
         )
     }
 
@@ -192,6 +221,9 @@ internal class PopupSettingsStore(context: Context) {
             putStringSet("collapsed_dicts", settings.collapsedDictIds)
             putBoolean("show_pitch_accent", settings.showPitchAccent)
             putBoolean("show_kanji", settings.showKanji)
+            putBoolean("gender_colors", settings.genderColors)
+            putBoolean("gender_colors_word", settings.genderColorsWord)
+            putInt("gender_palette", settings.genderPalette)
         }
     }
 }
@@ -296,6 +328,31 @@ internal fun PopupDictionarySettingsSection(
             "Each character of the headword in its syllable's tone colour",
             settings.toneColorsWord,
         ) { on -> onUpdate { it.copy(toneColorsWord = on) } }
+
+        AnalysisCheckRow(
+            "Colour noun gender badge (DE/FR)",
+            "Optional colours for der / die / das and le / la badges",
+            settings.genderColors,
+        ) { on -> onUpdate { it.copy(genderColors = on) } }
+
+        AnalysisCheckRow(
+            "Colour headword by gender (DE/FR)",
+            "Colour German and French noun headwords by grammatical gender",
+            settings.genderColorsWord,
+        ) { on -> onUpdate { it.copy(genderColorsWord = on) } }
+
+        if (settings.genderColors || settings.genderColorsWord) {
+            val paletteNames = listOf("Theme", "Pastel", "Bright")
+            YeduDropdown(
+                label = "Noun gender colour palette",
+                options = paletteNames,
+                selected = paletteNames.getOrElse(settings.genderPalette) { "Theme" },
+                onSelect = { chosen ->
+                    val idx = paletteNames.indexOf(chosen).coerceAtLeast(0)
+                    onUpdate { it.copy(genderPalette = idx) }
+                },
+            )
+        }
 
         // Tone colours 1–4 swatches + live preview + Reset to default
         Column(

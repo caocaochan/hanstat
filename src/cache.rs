@@ -439,6 +439,7 @@ mod tests {
             title: None,
             format: "TXT",
             lang: hanstat_reading_core::lang::Lang::Zh,
+            locale: None,
 
             sections: sections
                 .iter()

@@ -520,6 +520,7 @@ private fun YeduApp(
                     dictionaries = offlineLibrary.dictionaries,
                     cachedLookup = { offlineLibrary.cachedLookup(it, selectedBook.language) },
                     lookupWord = { offlineLibrary.lookupWord(it, selectedBook.language) },
+                    lookupLatinContext = { para, off -> offlineLibrary.lookupLatinContext(para, off, selectedBook.language) },
                     loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
                     loadNativeChapterAudio = offlineLibrary::loadNativeChapterAudio,
                     loadBookAudioProfiles = { imp -> offlineLibrary.scanBookAudioSummary(imp)?.profiles.orEmpty() },

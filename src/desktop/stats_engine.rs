@@ -122,6 +122,11 @@ pub struct BookOverviewPrecomputed {
     /// Japanese: running kanji by grade, `[school 1–6, other jōyō, jinmeiyō,
     /// other]` (KANJIDIC2).
     pub kanji_grades: Option<[u64; 4]>,
+    /// English/German/French: running words by CEFR frequency band,
+    /// `[beyond C2 / unranked, A1, A2, B1, B2, C1, C2]`.
+    pub cefr: Option<[u64; 7]>,
+    /// English/German/French: fast readability summary (Flesch–Kincaid / Amstad / Kandel–Moles + LIX).
+    pub readability: Option<hanstat_analysis::european::ReadabilityMetrics>,
 }
 
 impl BookOverviewPrecomputed {
@@ -214,6 +219,21 @@ impl BookOverviewPrecomputed {
             c
         });
 
+        let lang = report.segmenter.lang();
+        let cefr = hanstat_reading_core::vocab::Curriculum::for_european(lang).map(|curr| {
+            let mut counts = [0u64; 7];
+            for (w, n) in &report.word_freq {
+                let band = hanstat_reading_core::vocab::word_level(curr, w)
+                    .map_or(0, |l| usize::from(l).min(6));
+                counts[band] += *n as u64;
+            }
+            counts
+        });
+        let readability = lang
+            .is_latin()
+            .then(|| hanstat_analysis::european::book_readability(book))
+            .filter(|r| r.words > 0);
+
         Self {
             curve_pts,
             status_counts,
@@ -222,6 +242,8 @@ impl BookOverviewPrecomputed {
             jlpt,
             jlpt_approx,
             kanji_grades,
+            cefr,
+            readability,
         }
     }
 }
@@ -311,6 +333,9 @@ pub fn lang_inputs_digest(
         Lang::Zh => {}
         Lang::Ko => text(&mut h, &segment::model_identity(SegmenterKind::Kiwi)),
         Lang::Ja => text(&mut h, &segment::model_identity(SegmenterKind::Sudachi)),
+        Lang::En | Lang::De | Lang::Fr => {
+            text(&mut h, &segment::model_identity(SegmenterKind::European))
+        }
     }
     h.update([u8::from(fold)]);
     text(&mut h, if llm { hanstat::seg_llm::method() } else { "" });
@@ -362,12 +387,14 @@ pub fn load_combined_knowledge(
         let seg_words = user_words_for(lang, known_settings);
         let seg_kind = if lang.is_ko() {
             SegmenterKind::Kiwi
+        } else if lang.is_latin() {
+            SegmenterKind::European
         } else if segment::model_for(SegmenterKind::Ltp).is_some_and(|m| m.is_cached()) {
             SegmenterKind::Ltp
         } else {
             SegmenterKind::Jieba
         };
-        let seg = SegConfig::new(seg_kind, None, &seg_words);
+        let seg = SegConfig::for_lang(seg_kind, lang, &seg_words);
         if let Ok(ak) = col.knowledge(&anki_settings, &seg) {
             anki_words = ak.words.values().filter(|s| s.is_known()).count();
             knowledge = ak;
@@ -484,6 +511,7 @@ pub fn compute_library_stats_and_plan(
             Lang::Ko => hanstat::korean::is_syllable,
             Lang::Ja => hanstat::japanese::is_counted_char,
             Lang::Zh => hanstat::chars::is_han,
+            Lang::En | Lang::De | Lang::Fr => char::is_alphabetic,
         };
         let mut collector = libstats::Collector::new(lang, counted, fold);
         for (entry, prof) in &loaded_profiles {

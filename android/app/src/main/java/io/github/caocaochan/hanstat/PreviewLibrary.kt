@@ -7,15 +7,45 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     Simplified("Simplified Chinese", "zh-Hans"),
     Traditional("Traditional Chinese", "zh-Hant"),
     Korean("Korean", "ko"),
-    Japanese("Japanese", "ja");
+    Japanese("Japanese", "ja"),
+    English("English", "en"),
+    German("German", "de"),
+    French("French", "fr");
+
+    /** True for Latin-script European books (English, German, French). */
+    val isLatin: Boolean
+        get() = this == English || this == German || this == French
+
+    /** Speed unit label (`WPM` for word-counted European languages, `CPM` for CJK). */
+    val speedUnit: String
+        get() = if (isLatin) "WPM" else "CPM"
 
     /** The dictionary engine's language code for books in this language. */
     val dictCode: String
         get() = when (this) {
             Korean -> "ko"
             Japanese -> "ja"
+            English -> "en"
+            German -> "de"
+            French -> "fr"
             Simplified, Traditional -> "zh"
         }
+
+    companion object {
+        fun fromTag(tag: String?): BookLanguage = when (tag?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
+            "ko", "kor" -> Korean
+            "ja", "jpn" -> Japanese
+            "en", "eng" -> English
+            "de", "deu", "ger" -> German
+            "fr", "fra", "fre" -> French
+            "zh" -> if (tag.contains("hant", ignoreCase = true) || tag.contains("tw", ignoreCase = true) || tag.contains("hk", ignoreCase = true)) {
+                Traditional
+            } else {
+                Simplified
+            }
+            else -> Simplified
+        }
+    }
 }
 
 internal data class ReaderRuby(val base: String, val reading: String, val offset: Int? = null)

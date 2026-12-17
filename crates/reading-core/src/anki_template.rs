@@ -29,6 +29,22 @@ pub const ANKI_MARKERS: &[(&str, &str)] = &[
     ),
     ("{ipa}", "IPA pronunciation from pronunciation dictionaries"),
     (
+        "{gender}",
+        "German / French grammatical gender (m., f., n.)",
+    ),
+    (
+        "{article}",
+        "German / French definite article (der, die, das, le, la)",
+    ),
+    (
+        "{lemma}",
+        "The dictionary base form / lemma (same as {expression})",
+    ),
+    (
+        "{inflection-trace}",
+        "Deinflection or separable-verb trace (e.g. separable verb: ruft … an)",
+    ),
+    (
         "{pitch-accent-positions}",
         "Japanese: where the pitch falls, from pitch dictionaries (0 平板)",
     ),
@@ -236,6 +252,9 @@ pub struct AnkiSentenceCloze {
     pub suffix: String,
     /// UTF-8 byte range of `prefix + body + suffix` inside the source paragraph (when known).
     pub sentence_byte_range: Option<Range<usize>>,
+    /// Pre-formatted HTML sentence with multiple bolded spans (e.g. German separable verb
+    /// `Er <b>ruft</b> seine Mutter <b>an</b>.` or English phrasal verb `She <b>picked</b> it <b>up</b>.`).
+    pub multi_span_html: Option<String>,
 }
 
 impl AnkiSentenceCloze {
@@ -341,6 +360,7 @@ pub fn extract_surrounding_cloze(
             body: String::new(),
             suffix: String::new(),
             sentence_byte_range: None,
+            multi_span_html: None,
         };
     };
 
@@ -432,7 +452,64 @@ pub fn extract_surrounding_cloze(
         body: paragraph[body_start..body_end].to_owned(),
         suffix: paragraph[body_end..e_byte].to_owned(),
         sentence_byte_range: (s_byte < e_byte).then_some(s_byte..e_byte),
+        multi_span_html: None,
     }
+}
+
+/// Format `paragraph[sentence_range]` as Anki HTML bolding every span in `spans`
+/// that lies within `sentence_range` (used for split German separable verbs and
+/// English separable phrasal verbs).
+pub fn format_multi_span_sentence(
+    paragraph: &str,
+    sentence_range: Range<usize>,
+    spans: &[Range<usize>],
+) -> Option<String> {
+    let mut clipped: Vec<Range<usize>> = spans
+        .iter()
+        .filter_map(|r| {
+            let s = r.start.max(sentence_range.start);
+            let e = r.end.min(sentence_range.end);
+            (s < e && paragraph.is_char_boundary(s) && paragraph.is_char_boundary(e))
+                .then_some(s..e)
+        })
+        .collect();
+    clipped.sort_by_key(|r| r.start);
+    if clipped.len() < 2 {
+        return None;
+    }
+    let mut html = String::with_capacity(sentence_range.len() + clipped.len() * 8);
+    let mut cursor = sentence_range.start;
+    for r in clipped {
+        if r.start < cursor {
+            continue;
+        }
+        html.push_str(&escape_anki_html(&paragraph[cursor..r.start]));
+        html.push_str("<b>");
+        html.push_str(&escape_anki_html(&paragraph[r.start..r.end]));
+        html.push_str("</b>");
+        cursor = r.end;
+    }
+    html.push_str(&escape_anki_html(&paragraph[cursor..sentence_range.end]));
+    Some(html)
+}
+
+/// Language-aware surrounding sentence cloze extraction supporting CJK, Korean,
+/// English, German, French, and multi-span bolding for split verbs.
+pub fn extract_surrounding_cloze_for_lang(
+    paragraph: &str,
+    byte_start: Option<usize>,
+    word: &str,
+    lang: Lang,
+    extra_spans: &[Range<usize>],
+) -> AnkiSentenceCloze {
+    let western = lang.is_ko() || lang.is_latin();
+    let mut cloze = extract_surrounding_cloze(paragraph, byte_start, word, western);
+    if let Some(srange) = cloze.sentence_byte_range.clone()
+        && extra_spans.len() >= 2
+    {
+        cloze.multi_span_html = format_multi_span_sentence(paragraph, srange, extra_spans);
+    }
+    cloze
 }
 
 /// UTF-16 offset + Unicode scalar `match_chars` version of [`extract_surrounding_cloze`]
@@ -502,6 +579,12 @@ pub struct AnkiCardData {
     pub pron: Vec<String>,
     /// Japanese pitch accents (downstep positions).
     pub pitch: Vec<u8>,
+    /// German / French grammatical gender abbreviation (`m.`, `f.`, `n.`).
+    pub gender: String,
+    /// German / French definite article (`der`, `die`, `das`, `le`, `la`).
+    pub article: String,
+    /// Deinflection / separable-verb trace text (e.g. `separable verb: ruft … an`).
+    pub inflection_trace: String,
     pub unlisted: bool,
     pub lang: Lang,
     pub scripts_simp: Option<String>,
@@ -747,6 +830,10 @@ pub fn resolve_anki_marker(
             }
         }
         "ipa" | "pronunciation" => escape_anki_html(&data.pron.join(" · ")),
+        "gender" => escape_anki_html(&data.gender),
+        "article" => escape_anki_html(&data.article),
+        "lemma" => escape_anki_html(headword),
+        "inflection-trace" => escape_anki_html(&data.inflection_trace),
         "pitch-accent-positions" => data
             .pitch
             .iter()
@@ -803,7 +890,9 @@ pub fn resolve_anki_marker(
             }
         }
         "sentence" => {
-            if !data.cloze.body.is_empty() {
+            if let Some(html) = &data.cloze.multi_span_html {
+                html.clone()
+            } else if !data.cloze.body.is_empty() {
                 format!(
                     "{}<b>{}</b>{}",
                     escape_anki_html(&data.cloze.prefix),
@@ -967,6 +1056,38 @@ mod tests {
         assert_eq!(
             strip_anki_glossary_html(r#"<a href="?query=foo">bar</a><img src="x.png">!"#),
             "<span>bar</span>!"
+        );
+    }
+
+    #[test]
+    fn european_anki_markers_and_multi_span_separable_verb_cloze() {
+        let para = "Er ruft seine Mutter am Abend an. Danach schläft er.";
+        let ruft = para.find("ruft").unwrap()..para.find("ruft").unwrap() + 4;
+        let an = para.find(" an.").unwrap() + 1..para.find(" an.").unwrap() + 3;
+        let cloze = extract_surrounding_cloze_for_lang(
+            para,
+            Some(ruft.start),
+            "ruft",
+            Lang::De,
+            &[ruft, an],
+        );
+        let data = AnkiCardData {
+            headword: "anrufen".into(),
+            lang: Lang::De,
+            gender: "m.".into(),
+            article: "der".into(),
+            inflection_trace: "separable verb: ruft … an".into(),
+            cloze,
+            ..Default::default()
+        };
+        let audio = AnkiCardAudio::default();
+        assert_eq!(
+            expand_template_for_card(
+                "{article}|{gender}|{lemma}|{inflection-trace}|{sentence}",
+                &data,
+                &audio,
+            ),
+            "der|m.|anrufen|separable verb: ruft … an|Er <b>ruft</b> seine Mutter am Abend <b>an</b>."
         );
     }
 }

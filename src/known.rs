@@ -493,6 +493,17 @@ impl Settings {
                 .filter(|(level, _)| lw.levels.contains(level))
                 .map(|(_, key)| key)
                 .collect(),
+            Lang::En | Lang::De | Lang::Fr => {
+                if let Some(curr) = vocab::Curriculum::for_european(lang) {
+                    vocab::entries(curr)
+                        .iter()
+                        .filter(|(level, _)| lw.levels.contains(level))
+                        .map(|&(_, word)| word)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
             _ => Vec::new(),
         };
         let words: Vec<&str> = levels
@@ -1057,6 +1068,83 @@ pub fn read_list_for(lang: Lang, path: &Path) -> Result<WordList, String> {
         Lang::Zh => read_word_list(path),
         Lang::Ko => read_korean_list(path),
         Lang::Ja => read_japanese_list(path),
+        Lang::En | Lang::De | Lang::Fr => read_european_list(lang, path),
+    }
+}
+
+/// Read a plain-text or CSV vocabulary list for English, German, or French,
+/// stripping common leading learner-deck articles (`der`/`die`/`das`, `le`/`la`/`l'`,
+/// `to `) and preserving German noun capitalisation.
+pub fn read_european_list(lang: Lang, path: &Path) -> Result<WordList, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let (text, _, _, _) = crate::extract::txt::decode(&bytes, crate::extract::EncodingChoice::Auto);
+    let mut seen = std::collections::HashSet::new();
+    let mut words = Vec::new();
+    for line in text.lines() {
+        let raw = line
+            .trim_start_matches('\u{feff}')
+            .split(['\t', ','])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"');
+        if raw.is_empty() || raw.starts_with('#') {
+            continue;
+        }
+        let key = normalize_european_list_entry(lang, raw);
+        if !key.is_empty() && seen.insert(key.clone()) {
+            words.push(key);
+        }
+    }
+    Ok(WordList {
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path: path.to_owned(),
+        words,
+    })
+}
+
+/// Normalize an imported Anki or word-list entry for EN/DE/FR:
+/// - German: strips leading `der`/`die`/`das`/`ein`/`eine` and optional plural after `,`/`;`.
+/// - French: strips leading `le`/`la`/`les`/`un`/`une`/`l'`/`l’`.
+/// - English: strips leading `"to "` on verb entries.
+pub fn normalize_european_list_entry(lang: Lang, raw: &str) -> String {
+    let mut s = raw.trim().replace('\u{2019}', "'");
+    if let Some((head, _)) = s.split_once([';', '|']) {
+        s = head.trim().to_owned();
+    }
+    let lower = s.to_lowercase();
+    match lang {
+        Lang::De => {
+            for art in ["der ", "die ", "das ", "ein ", "eine "] {
+                if lower.starts_with(art) && s.len() > art.len() {
+                    s = s[art.len()..].trim().to_owned();
+                    break;
+                }
+            }
+            s
+        }
+        Lang::Fr => {
+            for art in [
+                "le ", "la ", "les ", "un ", "une ", "l'", "du ", "de la ", "des ",
+            ] {
+                if lower.starts_with(art) && s.len() > art.len() {
+                    s = s[art.len()..].trim().to_owned();
+                    break;
+                }
+            }
+            s.to_lowercase()
+        }
+        Lang::En => {
+            if lower.starts_with("to ") && s.len() > 3 {
+                s = s[3..].trim().to_owned();
+            }
+            s.to_lowercase()
+        }
+        _ => s,
     }
 }
 

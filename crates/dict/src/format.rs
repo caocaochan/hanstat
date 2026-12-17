@@ -122,16 +122,7 @@ impl Meta {
     /// The language its `sourceLanguage` names, if one of the reader's.
     pub fn declared_lang(&self) -> Option<Lang> {
         let l = self.source_language.as_deref()?;
-        let is = |code: &str| l == code || l.starts_with(&format!("{code}-"));
-        if is("ko") {
-            Some(Lang::Ko)
-        } else if is("ja") {
-            Some(Lang::Ja)
-        } else if is("zh") {
-            Some(Lang::Zh)
-        } else {
-            None
-        }
+        Lang::from_code(l)
     }
 
     /// Best-guess language combining `sourceLanguage` metadata with title heuristics
@@ -227,6 +218,9 @@ pub struct Manifest {
     /// once, with the first Japanese book: never again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ja_default_installed: bool,
+    /// Additional languages whose starter defaults were installed once (by BCP 47 tag).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub extra_defaults_installed: std::collections::BTreeSet<String>,
 }
 
 impl Manifest {
@@ -234,12 +228,12 @@ impl Manifest {
     /// they hadn't been: each language's defaults come once ever, so a
     /// deleted one stays deleted.
     pub fn take_default(&mut self, lang: Lang) -> bool {
-        let flag = match lang {
-            Lang::Zh => &mut self.default_installed,
-            Lang::Ko => &mut self.ko_default_installed,
-            Lang::Ja => &mut self.ja_default_installed,
-        };
-        !std::mem::replace(flag, true)
+        match lang {
+            Lang::Zh => !std::mem::replace(&mut self.default_installed, true),
+            Lang::Ko => !std::mem::replace(&mut self.ko_default_installed, true),
+            Lang::Ja => !std::mem::replace(&mut self.ja_default_installed, true),
+            other => self.extra_defaults_installed.insert(other.tag().to_owned()),
+        }
     }
 }
 

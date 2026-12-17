@@ -67,6 +67,86 @@ pub fn merge_ranges<T: Ord + Copy>(mut ranges: Vec<Range<T>>) -> Vec<Range<T>> {
     out
 }
 
+/// Find lemma-equivalent matches for a European single-word query inside `para` (E4):
+/// - English: `go` matches `went`, `gone`, `going`; `color` matches `colour`.
+/// - German: `anrufen` matches `anruft`, `angerufen`, `anzurufen`, AND split `ruft … an`!
+/// - French: `aller` matches `vais`, `alla`, `iront`, `allé`; `l’homme` matches `homme`.
+pub fn find_european_lemma_ranges(
+    lang: crate::lang::Lang,
+    para: &str,
+    query: &str,
+) -> Vec<Range<usize>> {
+    if !lang.is_latin() || para.is_empty() {
+        return Vec::new();
+    }
+    let q_trim = crate::eu_morph::normalize_apostrophes(query.trim());
+    if q_trim.is_empty() || q_trim.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let q_lower = q_trim.to_lowercase();
+    let mut targets: Vec<String> = vec![q_lower.clone()];
+    match lang {
+        crate::lang::Lang::En => {
+            for c in crate::en::deinflect(&q_lower) {
+                if !targets.contains(&c.text) {
+                    targets.push(c.text);
+                }
+            }
+            for v in crate::en::us_uk_variants(&q_lower) {
+                if !targets.contains(&v) {
+                    targets.push(v);
+                }
+            }
+        }
+        crate::lang::Lang::De => {
+            for c in crate::de::deinflect(&q_trim) {
+                let l = c.text.to_lowercase();
+                if !targets.contains(&l) {
+                    targets.push(l);
+                }
+            }
+        }
+        crate::lang::Lang::Fr => {
+            for c in crate::fr::deinflect(&q_lower) {
+                if !targets.contains(&c.text) {
+                    targets.push(c.text);
+                }
+            }
+        }
+        _ => return Vec::new(),
+    }
+
+    let mut out = Vec::new();
+    for span in crate::eu_morph::tokenize_latin_spans(para) {
+        let tok = &para[span.clone()];
+        let matched = match lang {
+            crate::lang::Lang::En => crate::en::deinflect(tok)
+                .iter()
+                .any(|c| targets.contains(&c.text)),
+            crate::lang::Lang::De => crate::de::deinflect(tok)
+                .iter()
+                .any(|c| targets.contains(&c.text.to_lowercase())),
+            crate::lang::Lang::Fr => crate::fr::deinflect(tok)
+                .iter()
+                .any(|c| targets.contains(&c.text)),
+            _ => false,
+        };
+        if matched {
+            out.push(span);
+        }
+    }
+
+    // German split separable verbs: searching `anrufen` highlights both `ruft` and `an`!
+    if lang == crate::lang::Lang::De {
+        for m in crate::de_split::find_separable_verbs(para, |w| targets.iter().any(|t| t == w)) {
+            out.push(m.verb_span);
+            out.push(m.particle_span);
+        }
+    }
+
+    merge_ranges(out)
+}
+
 /// A search excerpt with exact match offsets in both UTF-8 bytes and UTF-16 code units.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
@@ -230,5 +310,30 @@ mod tests {
         assert_eq!(snip.text, "…里找到了目标词后文");
         assert_eq!(&snip.text[snip.match_utf8], "目标词");
         assert_eq!(snip.match_utf16, 5..8);
+    }
+
+    #[test]
+    fn european_lemma_search_matches_inflections_and_split_german_verbs() {
+        use crate::lang::Lang;
+        let en_p = "She went home and is going back tomorrow.";
+        let en_hits: Vec<&str> = find_european_lemma_ranges(Lang::En, en_p, "go")
+            .into_iter()
+            .map(|r| &en_p[r])
+            .collect();
+        assert_eq!(en_hits, vec!["went", "going"]);
+
+        let de_p = "Er hat angerufen, und heute ruft er wieder an.";
+        let de_hits: Vec<&str> = find_european_lemma_ranges(Lang::De, de_p, "anrufen")
+            .into_iter()
+            .map(|r| &de_p[r])
+            .collect();
+        assert_eq!(de_hits, vec!["angerufen", "ruft", "an"]);
+
+        let fr_p = "Je vais à Paris et ils iront demain.";
+        let fr_hits: Vec<&str> = find_european_lemma_ranges(Lang::Fr, fr_p, "aller")
+            .into_iter()
+            .map(|r| &fr_p[r])
+            .collect();
+        assert_eq!(fr_hits, vec!["vais", "iront"]);
     }
 }

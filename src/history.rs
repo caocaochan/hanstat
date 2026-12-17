@@ -81,6 +81,9 @@ impl History {
                             Lang::Ja => {
                                 e.stats.segmenter == crate::segment::SegmenterKind::Sudachi.label()
                             }
+                            Lang::En | Lang::De | Lang::Fr => {
+                                e.stats.segmenter == crate::segment::SegmenterKind::European.label()
+                            }
                         };
                         if !current {
                             e.stats = Stats::uncounted(lang, &e.stats.format);
@@ -672,7 +675,10 @@ mod tests {
             h.rows(Lang::Ja)[0].stats,
             Stats::uncounted(Lang::Ja, "EPUB")
         );
-        assert_eq!(h.langs().collect::<Vec<_>>(), Lang::ALL);
+        assert_eq!(
+            h.langs().collect::<Vec<_>>(),
+            vec![Lang::Zh, Lang::Ko, Lang::Ja]
+        );
         h.remove("zh").unwrap();
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(saved["format"], FORMAT);

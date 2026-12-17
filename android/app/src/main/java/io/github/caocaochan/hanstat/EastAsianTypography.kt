@@ -41,6 +41,30 @@ internal object NativeTypeset {
         align: Int,
     ): FloatArray
 
+    /**
+     * Shared Knuth–Plass Latin paragraph composer (English, German, French) with `hypher`
+     * hyphenation, optical margin hanging, French narrow no-break punctuation spacing, and
+     * German inward guillemets.
+     *
+     * [langCode]: 0 = En, 1 = De, 2 = Fr. [hyphenMode]: 0 = Auto, 1 = Manual, 2 = Off.
+     * [flags]: bit 0 = justify, bit 1 = optical margins, bit 2 = fr-CA locale.
+     * Returns `[lineCount, (start, end, next, x0, width, hyphenated) per line, (x, sqL, sqR, space, gap) per cell]`.
+     */
+    @JvmStatic
+    external fun composeLatin(
+        cps: IntArray,
+        widths: FloatArray,
+        ems: FloatArray,
+        width: Float,
+        indent: Float,
+        em: Float,
+        hyphenW: Float,
+        langCode: Int,
+        hyphenMode: Int,
+        flags: Int,
+        align: Int,
+    ): FloatArray
+
     /** `start, end, kind` UTF-16 triples: kind 0 set across (tate-chu-yoko), 1 sideways. */
     @JvmStatic
     external fun verticalRuns(text: String): IntArray
@@ -107,6 +131,14 @@ internal object EastAsianTypography {
         BookLanguage.Traditional -> 1
         BookLanguage.Japanese -> 2
         BookLanguage.Korean -> 3
+        BookLanguage.English, BookLanguage.German, BookLanguage.French -> 4
+    }
+
+    fun latinLangCode(language: BookLanguage): Int = when (language) {
+        BookLanguage.English -> 0
+        BookLanguage.German -> 1
+        BookLanguage.French -> 2
+        else -> -1
     }
 
     /** Cached single-glyph ink probe per (typeface, fakeBold, locale, char). */
@@ -168,7 +200,13 @@ internal object EastAsianTypography {
     }
 
     /** The shared composer's answer for one paragraph: lines and per-cell fits. */
-    private class Composed(val lineCount: Int, val lines: IntArray, val fits: FloatArray)
+    private class Composed(
+        val lineCount: Int,
+        val lines: IntArray,
+        val fits: FloatArray,
+        val lineX0: FloatArray? = null,
+        val lineHyphenated: BooleanArray? = null,
+    )
 
     private fun compose(
         n: Int,
@@ -244,6 +282,8 @@ internal object EastAsianTypography {
         val squeezeStarts: IntArray?,
         val squeezeShift: FloatArray?,
         val pieceGaps: FloatArray? = null,
+        val x0: Float = 0f,
+        val hyphenated: Boolean = false,
     )
 
     private fun isBatchableJustifyChar(cp: Int): Boolean =
@@ -265,6 +305,10 @@ internal object EastAsianTypography {
         styleBoundaries: BooleanArray? = null,
         keep: List<IntRange>? = null,
         japanese: Boolean = false,
+        latinLang: Int = -1,
+        latinHyphenMode: Int = 0,
+        latinOpticalMargins: Boolean = true,
+        frCanadian: Boolean = false,
     ): List<ComposedLine> {
         val len = paragraph.length
         if (len == 0) return emptyList()
@@ -309,17 +353,56 @@ internal object EastAsianTypography {
         }
 
         // 2. Break, squeeze, space and justify (shared with the desktop).
-        val c = compose(
-            n, cps, ws, ems, punctL, punctR, keepCells(keep, n, uStart),
-            width = availWidth.coerceAtLeast(em * 2f),
-            indent = firstLineIndent,
-            em = em,
-            korean = koBreaks(korean, koBreaks),
-            squeezePunct = squeezePunct,
-            latinGap = latinGap,
-            justify = justify,
-            japanese = japanese,
-        )
+        val c = if (latinLang >= 0) {
+            val hyphenW = basePaint.measureText("-").coerceAtLeast(em * 0.25f)
+            val lFlags = (if (justify) 1 else 0) or
+                (if (latinOpticalMargins) 2 else 0) or
+                (if (frCanadian) 4 else 0)
+            val outArr = NativeTypeset.composeLatin(
+                cps.copyOf(n),
+                ws.copyOf(n),
+                ems.copyOf(n),
+                availWidth.coerceAtLeast(em * 2f),
+                firstLineIndent,
+                em,
+                hyphenW,
+                latinLang,
+                latinHyphenMode,
+                lFlags,
+                0,
+            )
+            val lineCount = outArr[0].toInt()
+            val lines = IntArray(lineCount * 3)
+            val x0s = FloatArray(lineCount)
+            val hyphs = BooleanArray(lineCount)
+            for (l in 0 until lineCount) {
+                val base = 1 + l * 6
+                lines[l * 3] = outArr[base].toInt()
+                lines[l * 3 + 1] = outArr[base + 1].toInt()
+                lines[l * 3 + 2] = outArr[base + 2].toInt()
+                x0s[l] = outArr[base + 3]
+                hyphs[l] = outArr[base + 5] > 0.5f
+            }
+            Composed(
+                lineCount = lineCount,
+                lines = lines,
+                fits = outArr.copyOfRange(1 + lineCount * 6, outArr.size),
+                lineX0 = x0s,
+                lineHyphenated = hyphs,
+            )
+        } else {
+            compose(
+                n, cps, ws, ems, punctL, punctR, keepCells(keep, n, uStart),
+                width = availWidth.coerceAtLeast(em * 2f),
+                indent = firstLineIndent,
+                em = em,
+                korean = koBreaks(korean, koBreaks),
+                squeezePunct = squeezePunct,
+                latinGap = latinGap,
+                justify = justify,
+                japanese = japanese,
+            )
+        }
 
         // 3. Offsets and draw pieces per line.
         val out = ArrayList<ComposedLine>(c.lineCount)
@@ -418,6 +501,8 @@ internal object EastAsianTypography {
                     squeezeStarts = startsArr,
                     squeezeShift = shiftsArr,
                     pieceGaps = gapsArr,
+                    x0 = c.lineX0?.getOrNull(lineNo) ?: 0f,
+                    hyphenated = c.lineHyphenated?.getOrNull(lineNo) ?: false,
                 ),
             )
         }

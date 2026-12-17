@@ -408,6 +408,7 @@ internal fun ReaderScreen(
     dictionaries: List<InstalledDictionary> = emptyList(),
     cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
     lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
+    lookupLatinContext: (suspend (String, Int) -> List<DictionaryLookupGroup>)? = null,
     bookWordAt: (suspend (String, Int) -> io.github.caocaochan.hanstat.readerbridge.BookWord?)? = null,
     loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
     loadNativeChapterAudio: suspend (ImportedBook, Int) -> NativeChapterAudio? = { _, _ -> null },
@@ -1657,6 +1658,22 @@ internal fun ReaderScreen(
                         if (cached != null) showLookup(cached)
                         // Dispatch immediately on Main.immediate instead of waiting two Choreographer VSyncs on AndroidUiDispatcher.
                         lookupState.pendingJob = lookupScope.launch(Dispatchers.Main.immediate) {
+                            if (book.language.isLatin && lookupLatinContext != null) {
+                                val raw = entry.source?.original
+                                val latinResults = if (raw != null && raw.isNotEmpty()) {
+                                    val off = tapped.offset.coerceIn(0, raw.length)
+                                    val prevNl = raw.lastIndexOf('\n', (off - 1).coerceAtLeast(0))
+                                    val sliceStart = maxOf(if (prevNl >= 0) prevNl + 1 else 0, off - 512)
+                                    val nextNl = raw.indexOf('\n', off)
+                                    val sliceEnd = minOf(if (nextNl >= 0) nextNl else raw.length, off + 512)
+                                    val localSlice = raw.substring(sliceStart, sliceEnd)
+                                    lookupLatinContext(localSlice, (off - sliceStart).coerceAtLeast(0))
+                                } else {
+                                    lookupWord(tapped.text)
+                                }
+                                showLookup(latinResults)
+                                return@launch
+                            }
                             val results = cached ?: lookupWord(tapped.text).also { showLookup(it) }
                             val raw = entry.source?.original ?: return@launch
                             val wordLookup = bookWordAt?.takeIf { hasDictionaries } ?: return@launch

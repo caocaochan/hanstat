@@ -1746,6 +1746,7 @@ mod tests {
         Book {
             title: Some("通往夏天的隧道，再见的出口".to_owned()),
             lang: Lang::Zh,
+            locale: None,
             format: "EPUB",
             notes: vec![],
             cover: None,

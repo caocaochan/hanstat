@@ -629,6 +629,62 @@ pub fn export_audiobook_mp3(
     })
 }
 
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn export_audiobook_chapters(
+    book: Arc<ReaderBook>,
+    title: String,
+    audio_dir: String,
+    preferred_profile_id: Option<String>,
+    fallback_azure_voice: Option<String>,
+    fallback_azure_rate: i32,
+    selected_spines: Vec<u32>,
+    format: String,
+    dest_audio_path: Option<String>,
+    dest_srt_path: Option<String>,
+    dest_vtt_path: Option<String>,
+) -> Result<AudiobookExportResult, ReaderError> {
+    let traditional = book.info().traditional;
+    let fallback: Vec<Speech> = fallback_azure_voice
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| vec![Speech::azure(v, fallback_azure_rate)])
+        .unwrap_or_default();
+    let spines_usize: Vec<usize> = selected_spines.into_iter().map(|s| s as usize).collect();
+    let parsed_fmt = match format.trim().to_ascii_lowercase().as_str() {
+        "mp3" => Some(core_audio::AudiobookFormat::Mp3),
+        "opus" => Some(core_audio::AudiobookFormat::Opus),
+        _ => None,
+    };
+    let options = core_audio::AudiobookExportOptions {
+        preferred_profile_id: preferred_profile_id.as_deref(),
+        fallback_profiles: &fallback,
+        selected_spines: (!spines_usize.is_empty()).then_some(spines_usize.as_slice()),
+        chapter_groups: None,
+        format: parsed_fmt,
+        tts_only: false,
+        native_only: false,
+    };
+    let res = core_audio::export_audiobook(
+        book.epub_ref(),
+        &title,
+        traditional,
+        Path::new(&audio_dir),
+        &BTreeMap::new(),
+        &options,
+        dest_audio_path.as_deref().map(Path::new),
+        dest_srt_path.as_deref().map(Path::new),
+        dest_vtt_path.as_deref().map(Path::new),
+    )
+    .map_err(open_err)?;
+    Ok(AudiobookExportResult {
+        chapters: res.chapters,
+        cues: res.cues,
+        duration_ms: res.duration_ms,
+        bytes: res.bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

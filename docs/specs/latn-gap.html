@@ -1,0 +1,1675 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="utf-8">
+<meta name="generator" content="ReSpec 37.4.1">
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<style>
+dfn{cursor:pointer}
+.dfn-panel{position:absolute;z-index:35;min-width:300px;max-width:500px;padding:.5em .75em;margin-top:.6em;font-family:"Helvetica Neue",sans-serif;font-size:small;background:#fff;background:var(--indextable-hover-bg,#fff);color:#000;color:var(--text,#000);box-shadow:0 1em 3em -.4em rgba(0,0,0,.3),0 0 1px 1px rgba(0,0,0,.05);box-shadow:0 1em 3em -.4em var(--tocsidebar-shadow,rgba(0,0,0,.3)),0 0 1px 1px var(--tocsidebar-shadow,rgba(0,0,0,.05));border-radius:2px}
+.dfn-panel:not(.docked)>.caret{position:absolute;top:-9px}
+.dfn-panel:not(.docked)>.caret::after,.dfn-panel:not(.docked)>.caret::before{content:"";position:absolute;border:10px solid transparent;border-top:0;border-bottom:10px solid #fff;border-bottom-color:var(--indextable-hover-bg,#fff);top:0}
+.dfn-panel:not(.docked)>.caret::before{border-bottom:9px solid #a2a9b1;border-bottom-color:var(--indextable-hover-bg,#a2a9b1)}
+.dfn-panel *{margin:0}
+.dfn-panel b{display:block;color:#000;color:var(--text,#000);margin-top:.25em}
+.dfn-panel ul a[href]{color:#333;color:var(--text,#333)}
+.dfn-panel>div{display:flex}
+.dfn-panel a.self-link{font-weight:700;margin-right:auto}
+.dfn-panel .marker{padding:.1em;margin-left:.5em;border-radius:.2em;text-align:center;white-space:nowrap;font-size:90%;color:#040b1c}
+.dfn-panel .marker.dfn-exported{background:#d1edfd;box-shadow:0 0 0 .125em #1ca5f940}
+.dfn-panel .marker.idl-block{background:#8ccbf2;box-shadow:0 0 0 .125em #0670b161}
+.dfn-panel .marker.cddl-block{background:#8ccbf2;box-shadow:0 0 0 .125em #0670b161}
+.dfn-panel a:not(:hover){text-decoration:none!important;border-bottom:none!important}
+.dfn-panel a[href]:hover{border-bottom-width:1px}
+.dfn-panel ul{padding:0}
+.dfn-panel li{margin-left:1em}
+.dfn-panel.docked{position:fixed;left:.5em;top:unset;bottom:2em;margin:0 auto;max-width:calc(100vw - .75em * 2 - .5em - .2em * 2);max-height:30vh;overflow:auto}
+</style>
+
+
+
+<title>Latin Script Gap Analysis</title>
+
+
+
+
+  
+
+<style>
+body { font-size: 15px; }
+h2 { margin-left: 0; margin-top: 8em; }
+h3 { margin-top: 3em; }
+h3 a { color: #006; }
+h3 a:link { color: #006; }
+h3 a:active { color: #006; }
+h3 a:visited { color: #006; }
+h4 { margin-left: 0; font-size:1.1rem !important; color: brown; }
+h5 { margin-top: 1rem !important; border-block-end:1px solid #ccc !important; width:100% !important; font-style:normal !important; }
+
+
+.status_prompt {
+    font-style: italic;
+    color: #aaa;
+    font-size: 90%;
+    margin-bottom: 4em;
+    }
+
+.issueLink { font-weight:bold; padding:.5rem 1rem; border-radius:.2rem; }
+
+.ok { border-left: 5em solid green; padding-left: 2em; }
+.ok:after { content: 'OK'; color: gray; font-weight: normal; font-size: 120%; }
+.okIssue { background-color: green; color:antiquewhite;  }
+.issueLink.okIssue:visited, .issueLink.basicIssue:link { color: antiquewhite; }
+
+.na { border-left: 5em solid green; padding-left: 2em; }
+.na:after { content: 'Not applicable'; color: gray; font-weight: normal; font-size: 120%; }
+.naIssue { background-color: green; color:antiquewhite; }
+.issueLink.naIssue:visited, .issueLink.basicIssue:link { color: antiquewhite; }
+
+.advanced { border-left: 5em solid #0f0; padding-left: 2em; }
+.advanced { border-left: 5em solid moccasin; padding-left: 2em; }
+.advanced:after { content: 'Needs work for advanced use.'; color: gray; font-weight: normal; font-size: 120%; }
+.advancedIssue { background-color: moccasin; color:chocolate; }
+.issueLink.advancedIssue:visited, .issueLink.basicIssue:link { color: chocolate; }
+
+.basic { border-left: 5em solid orange; padding-left: 2em; }
+.basic:after { content: 'Needs work for basic use.'; color: gray; font-weight: normal; font-size: 120%; }
+.basicIssue { background-color: orange; color:antiquewhite; }
+.issueLink.basicIssue:visited, .issueLink.basicIssue:link { color: antiquewhite; }
+
+.broken { border-left: 5em solid red; padding-left: 2em; }
+.broken:after { content: 'Basic issues prevent effective use of this language on the Web.'; color: gray; font-weight: normal; font-size: 120%; }
+.brokenIssue { background-color: red; color:antiquewhite; }
+.issueLink.brokenIssue:visited, .issueLink.basicIssue:link { color: antiquewhite; }
+
+
+.tbd { border-left: 5em solid #eee; padding-left: 2em; }
+.tbd:after { content: 'Needs research.'; color: gray; font-weight: normal; font-size: 120%; }
+
+.pass { background-color:greenyellow; padding: 0 4px; border-radius: 2px;  }
+.fail { padding: 0 4px; color: white; background-color: crimson; border-radius: 2px; }
+.partial { background-color: orange;  padding: 0 4px; color: white;  }
+
+.reviewme:after {
+	content: "Needs review";
+	margin-left: 2em;
+	background-color: crimson;
+	color: white;
+	font-size: 80%;
+	padding: .2em .4em;
+	border-radius: .2em;
+	}
+
+.subhead {
+	display: block;
+	font-weight: bold;
+	}
+
+.ghLink {
+	margin-block-start: 0;
+	float: right;
+	font-size: 90%;
+	}
+
+
+
+.languageData {
+	margin-block-start: -.2rem;
+	font-style: italic;
+  	color: #aaa;
+  	font-size: 90%;
+  	margin-bottom: 4em;
+	}
+.issueScore {
+	display: none;
+	color: #ddd;
+	}
+
+
+
+
+
+
+
+</style>
+
+<style id="respec-mainstyle">
+@keyframes pop{
+0%{transform:scale(1,1)}
+25%{transform:scale(1.25,1.25);opacity:.75}
+100%{transform:scale(1,1)}
+}
+a.internalDFN{color:inherit;border-bottom:1px solid #99c;text-decoration:none}
+a.externalDFN{color:inherit;border-bottom:1px dotted #ccc;text-decoration:none}
+a.bibref{text-decoration:none}
+.respec-offending-element:target{animation:pop .25s ease-in-out 0s 1}
+.respec-offending-element,a[href].respec-offending-element{text-decoration:red wavy underline}
+@supports not (text-decoration:red wavy underline){
+.respec-offending-element:not(pre){display:inline-block}
+.respec-offending-element{background:url(data:image/gif;base64,R0lGODdhBAADAPEAANv///8AAP///wAAACwAAAAABAADAEACBZQjmIAFADs=) bottom repeat-x}
+}
+#references :target{background:#eaf3ff;animation:pop .4s ease-in-out 0s 1}
+@media (prefers-color-scheme:dark){
+#references :target{background:color-mix(in srgb, #eaf3ff 15%, transparent)}
+}
+body:has(input[name=color-scheme][value=dark]:checked) #references :target{background:color-mix(in srgb, #eaf3ff 15%, transparent)}
+cite .bibref{font-style:italic}
+a[href].orcid{padding-left:4px;padding-right:4px}
+a[href].orcid>svg{margin-bottom:-2px}
+ol.tof,ul.tof{list-style:none outside none}
+.caption{margin-top:.5em;font-style:italic}
+#issue-summary>ul{column-count:2}
+#issue-summary li{list-style:none}
+details.respec-tests-details{margin-left:1em;display:inline-block;vertical-align:top}
+details.respec-tests-details>*{padding-right:2em}
+details.respec-tests-details[open]{z-index:999999;position:absolute;border:thin solid #cad3e2;border-radius:.3em;background-color:#fff;padding-bottom:.5em}
+details.respec-tests-details[open]>summary{border-bottom:thin solid #cad3e2;padding-left:1em;margin-bottom:1em;line-height:2em}
+details.respec-tests-details>ul{width:100%;margin-top:-.3em}
+details.respec-tests-details>li{padding-left:1em}
+.self-link:hover{opacity:1;text-decoration:none;background-color:transparent}
+aside.example .marker>a.self-link{color:inherit}
+.header-wrapper{display:flex;align-items:baseline}
+:is(h2,h3,h4,h5,h6):not(:where(#toc>h2,#abstract>h2,#sotd>h2,.head>h2)):has(+a.self-link){position:relative;left:-.5em}
+:is(h2,h3,h4,h5,h6):not(:where(#toch2))+a.self-link{color:inherit;order:-1;position:relative;left:-1.1em;font-size:1rem;opacity:.8;text-decoration:none}
+:is(h2,h3,h4,h5,h6)+a.self-link::before{content:"§"}
+:is(h2,h3)+a.self-link{top:-.2em}
+:is(h2,h3)+a.self-link::before{color:var(--heading-text)}
+@media (max-width:767px){
+dd{margin-left:0}
+}
+@media print{
+.removeOnSave{display:none}
+}
+body:has(input[name=color-scheme][value=light]:checked),head:not(:has(meta[name=color-scheme][content~=dark]))+body{color-scheme:light}
+body:has(input[name=color-scheme][value=dark]:checked){color-scheme:dark}
+</style>
+<meta name="color-scheme" content="light">
+<meta name="description" content="This document describes and prioritises gaps for the support of the Latin script on the Web and in eBooks. In particular, it is concerned with text layout. It checks that needed features are supported in W3C specifications, such as HTML and CSS and those relating to digital publications. It also checks whether the features have been implemented in browsers and ereaders.">
+<link rel="canonical" href="https://www.w3.org/TR/latn-gap/">
+<style>
+.hljs,body:has(input[name=color-scheme][value=light]:checked) .hljs,head:not(:has(meta[name=color-scheme][content~=dark]))+body .hljs{--base:#fafafa;--mono-1:#383a42;--mono-2:#686b77;--mono-3:#717277;--hue-1:#0b76c5;--hue-2:#336ae3;--hue-3:#a626a4;--hue-4:#42803c;--hue-5:#ca4706;--hue-5-2:#c91243;--hue-6:#986801;--hue-6-2:#9a6a01}
+@media (prefers-color-scheme:dark){
+.hljs{
+  --base: #282c34;
+  --mono-1: #abb2bf;
+  --mono-2: #818896;
+  --mono-3: #5c6370;
+  --hue-1: #56b6c2;
+  --hue-2: #61aeee;
+  --hue-3: #c678dd;
+  --hue-4: #98c379;
+  --hue-5: #e06c75;
+  --hue-5-2: #be5046;
+  --hue-6: #d19a66;
+  --hue-6-2: #e6c07b;
+}
+}
+body:has(input[name=color-scheme][value=dark]:checked) .hljs{
+  --base: #282c34;
+  --mono-1: #abb2bf;
+  --mono-2: #818896;
+  --mono-3: #5c6370;
+  --hue-1: #56b6c2;
+  --hue-2: #61aeee;
+  --hue-3: #c678dd;
+  --hue-4: #98c379;
+  --hue-5: #e06c75;
+  --hue-5-2: #be5046;
+  --hue-6: #d19a66;
+  --hue-6-2: #e6c07b;
+}
+.hljs{display:block;overflow-x:auto;padding:.5em;color:#383a42;color:var(--mono-1,#383a42);background:#fafafa;background:var(--base,#fafafa)}
+.hljs-comment,.hljs-quote{color:#717277;color:var(--mono-3,#717277);font-style:italic}
+.hljs-doctag,.hljs-formula,.hljs-keyword{color:#a626a4;color:var(--hue-3,#a626a4)}
+.hljs-deletion,.hljs-name,.hljs-section,.hljs-selector-tag,.hljs-subst{color:#ca4706;color:var(--hue-5,#ca4706);font-weight:700}
+.hljs-literal{color:#0b76c5;color:var(--hue-1,#0b76c5)}
+.hljs-addition,.hljs-attribute,.hljs-meta-string,.hljs-regexp,.hljs-string{color:#42803c;color:var(--hue-4,#42803c)}
+.hljs-built_in,.hljs-class .hljs-title{color:#9a6a01;color:var(--hue-6-2,#9a6a01)}
+.hljs-attr,.hljs-number,.hljs-selector-attr,.hljs-selector-class,.hljs-selector-pseudo,.hljs-template-variable,.hljs-type,.hljs-variable{color:#986801;color:var(--hue-6,#986801)}
+.hljs-bullet,.hljs-link,.hljs-meta,.hljs-selector-id,.hljs-symbol,.hljs-title{color:#336ae3;color:var(--hue-2,#336ae3)}
+.hljs-emphasis{font-style:italic}
+.hljs-strong{font-weight:700}
+.hljs-link{text-decoration:underline}
+</style>
+<style>
+var:hover{text-decoration:underline;cursor:pointer}
+var.respec-hl{color:var(--color,#000);background-color:var(--bg-color);box-shadow:0 0 0 2px var(--bg-color)}
+@media (prefers-color-scheme:dark){
+var.respec-hl{filter:saturate(.9) brightness(.9)}
+}
+var.respec-hl-c1{--bg-color:#f4d200}
+var.respec-hl-c2{--bg-color:#ff87a2}
+var.respec-hl-c3{--bg-color:#96e885}
+var.respec-hl-c4{--bg-color:#3eeed2}
+var.respec-hl-c5{--bg-color:#eacfb6}
+var.respec-hl-c6{--bg-color:#82ddff}
+var.respec-hl-c7{--bg-color:#ffbcf2}
+@media print{
+var.respec-hl{background:0 0;color:#000;box-shadow:unset}
+}
+</style>
+<style>
+var[data-type]{position:relative}
+var[data-type]::after,var[data-type]::before{position:absolute;left:50%;top:-6px;opacity:0;transition:opacity .4s;pointer-events:none}
+var[data-type]::before{content:"";transform:translateX(-50%);border-width:4px 6px 0 6px;border-style:solid;border-color:transparent;border-top-color:#222}
+var[data-type]::after{content:attr(data-type);transform:translateX(-50%) translateY(-100%);background:#222;text-align:center;font-family:"Dank Mono","Fira Code",monospace;font-style:normal;padding:6px;border-radius:3px;color:#daca88;text-indent:0;font-weight:400}
+var[data-type]:hover::after,var[data-type]:hover::before{opacity:1}
+</style>
+<script id="initialUserConfig" type="application/json">{
+  "specStatus": "DNOTE",
+  "noRecTrack": true,
+  "shortName": "latn-gap",
+  "copyrightStart": "2024",
+  "edDraftURI": "https://w3c.github.io/eurlreq/gap-analysis/latn-gap",
+  "editors": [
+    {
+      "name": "Richard Ishida",
+      "mailto": "ishida@w3.org",
+      "company": "W3C",
+      "w3cid": 3439,
+      "url": "mailto:ishida@w3.org"
+    }
+  ],
+  "github": "w3c/eurlreq",
+  "group": "i18n",
+  "preProcess": [
+    null,
+    null
+  ],
+  "postProcess": [
+    null
+  ],
+  "langs": [
+    "English",
+    "Spanish",
+    "Portuguese",
+    "German",
+    "Javanese",
+    "Malay",
+    "Vietnamese",
+    "French",
+    "Turkish",
+    "Italian",
+    "Polish",
+    "Hausa",
+    "Tagalog",
+    "Yoruba",
+    "Uzbek",
+    "Fula",
+    "Romanian",
+    "Oromo",
+    "Igbo",
+    "Azerbaijani",
+    "Cebuano",
+    "Dutch",
+    "Kurdish",
+    "Croatian",
+    "Malagasy",
+    "Hungarian",
+    "Catalan"
+  ],
+  "langTags": [
+    "en",
+    "es",
+    "pt",
+    "de",
+    "jv",
+    "ms",
+    "vi",
+    "fr",
+    "tr",
+    "it",
+    "pl",
+    "ha",
+    "tl",
+    "yo",
+    "uz",
+    "ff",
+    "ro",
+    "om",
+    "ig",
+    "az",
+    "ceb",
+    "nl",
+    "kmr",
+    "hr",
+    "mg",
+    "hu",
+    "ca"
+  ],
+  "gapDocPath": "https://www.w3.org/TR/latn-gap",
+  "publishDate": "2026-10-29",
+  "publishISODate": "2026-10-29T00:00:00.000Z",
+  "generatedSubtitle": "W3C Group Note Draft 29 October 2026"
+}</script>
+<link rel="stylesheet" href="https://www.w3.org/StyleSheets/TR/2021/W3C-DNOTE">
+<link rel="stylesheet" href="https://www.w3.org/StyleSheets/TR/2021/dark.css" disabled=""></head>
+
+<body class="h-entry informative"><div class="head">
+    <p class="logos"><a class="logo" href="https://www.w3.org/"><img crossorigin="" alt="W3C" height="48" src="https://www.w3.org/StyleSheets/TR/2021/logos/W3C" width="72">
+  </a></p>
+    <h1 id="title" class="title">Latin Script Gap Analysis</h1> 
+    <p id="w3c-state"><a href="https://www.w3.org/standards/types#DNOTE">W3C Group Note Draft</a> <time class="dt-published" datetime="2026-10-29">29 October 2026</time></p>
+    <details open="">
+      <summary>More details about this document</summary>
+      <dl>
+        <dt>This version:</dt><dd>
+                  <a class="u-url" href="https://www.w3.org/TR/2026/DNOTE-latn-gap-20261029/">https://www.w3.org/TR/2026/DNOTE-latn-gap-20261029/</a>
+                </dd>
+        <dt>Latest published version:</dt><dd>
+                  <a href="https://www.w3.org/TR/latn-gap/">https://www.w3.org/TR/latn-gap/</a>
+                </dd>
+        <dt>Latest editor's draft:</dt><dd><a href="https://w3c.github.io/eurlreq/gap-analysis/latn-gap">https://w3c.github.io/eurlreq/gap-analysis/latn-gap</a></dd>
+        <dt>History:</dt><dd>
+                        <a href="https://www.w3.org/standards/history/latn-gap/">https://www.w3.org/standards/history/latn-gap/</a>
+                      </dd><dd>
+                        <a href="https://github.com/w3c/eurlreq/commits/">Commit history</a>
+                      </dd>
+        
+        
+        
+        
+        
+        <dt>
+                  Editor:
+                </dt><dd class="editor p-author h-card vcard" data-editor-id="3439">
+    <a class="ed_mailto u-email email p-name" href="mailto:ishida@w3.org">Richard Ishida</a> (<span class="p-org org h-org">W3C</span>)
+  </dd>
+        
+        
+        <dt>Feedback:</dt><dd>
+        <a href="https://github.com/w3c/eurlreq/">GitHub w3c/eurlreq</a>
+        (<a href="https://github.com/w3c/eurlreq/pulls/">pull requests</a>,
+        <a href="https://github.com/w3c/eurlreq/issues/new/choose">new issue</a>,
+        <a href="https://github.com/w3c/eurlreq/issues/">open issues</a>)
+      </dd>
+        
+        
+      </dl>
+    </details>
+    
+    
+    <p class="copyright">
+    <a href="https://www.w3.org/policies/#copyright">Copyright</a>
+    ©
+    2024-2026
+    
+    <a href="https://www.w3.org/">World Wide Web Consortium</a>.
+    <abbr title="World Wide Web Consortium">W3C</abbr><sup>®</sup>
+    <a href="https://www.w3.org/policies/#Legal_Disclaimer">liability</a>,
+    <a href="https://www.w3.org/policies/#W3C_Trademarks">trademark</a> and
+    <a rel="license" href="https://www.w3.org/copyright/software-license-2023/" title="W3C Software and Document Notice and License">permissive document license</a> rules apply.
+  </p>
+    <hr title="Separator for header">
+  </div>
+<section id="abstract" class="introductory"><h2>Abstract</h2>
+<p>This document describes and prioritises gaps for the support of the Latin script on the Web and in eBooks. In particular, it is concerned with text layout. It checks that needed features are supported in <abbr title="World Wide Web Consortium">W3C</abbr> specifications, such as HTML and CSS and those relating to digital publications. It also checks whether the features have been implemented in browsers and ereaders.</p>
+</section>
+
+
+<div id="sotd" class="introductory"><h2>Status of This Document</h2><p><em>This section describes the status of this
+      document at the time of its publication. A list of current <abbr title="World Wide Web Consortium">W3C</abbr>
+      publications and the latest revision of this technical report can be found
+      in the
+      <a href="https://www.w3.org/TR/"><abbr title="World Wide Web Consortium">W3C</abbr> standards and drafts index</a>.</em></p>
+<p>This document describes and prioritises gaps for the support of the Latin script on the Web and in eBooks. In particular, it is concerned with text layout. It checks that needed features are supported in <abbr title="World Wide Web Consortium">W3C</abbr> specifications, in particular HTML and CSS and those relating to digital publications. It also checks whether the features have been implemented in browsers and ereaders.
+It is linked to from the <a href="https://www.w3.org/International/typography/gap-analysis/language-matrix.html">language matrix</a> that tracks Web support for many languages.</p>
+
+<p>The editor's draft of this document is being developed in the GitHub repository <a href="https://w3c.github.io/eurlreq/home">European Language Enablement (eurlreq)</a>, with contributors from the <abbr title="World Wide Web Consortium">W3C</abbr> <a href="https://www.w3.org/International/i18n-activity/i18n-ig/">Internationalization Interest Group</a>. It is published by the <a href="https://www.w3.org/International/i18n-activity/i18n-wg/">Internationalization Working Group</a>. The end target for this document is a Working Group Note.</p>
+<p>
+    This document was published by the <a href="https://www.w3.org/groups/wg/i18n-core">Internationalization Working Group</a> as
+    a Group Note Draft using the
+        <a href="https://www.w3.org/policies/process/20250818/#recs-and-notes">Note
+          track</a>. 
+  </p><p>Group Note Drafts are not endorsed by
+        <abbr title="World Wide Web Consortium">W3C</abbr> nor its Members. </p><p>
+    This is a draft document and may be updated, replaced, or obsoleted by other
+    documents at any time. It is inappropriate to cite this document as other
+    than a work in progress.
+    
+  </p><p data-deliverer="32113">
+    
+        The
+        <a href="https://www.w3.org/policies/patent-policy/"><abbr title="World Wide Web Consortium">W3C</abbr> Patent
+          Policy</a>
+        does not carry any licensing requirements or commitments on this
+        document.
+      
+    
+  </p><p>
+                          This document is governed by the
+                          <a id="w3c_process_revision" href="https://www.w3.org/policies/process/20250818/">18 August 2025 <abbr title="World Wide Web Consortium">W3C</abbr> Process Document</a>.
+                        </p></div><nav id="toc"><h2 class="introductory" id="table-of-contents">Table of Contents</h2><ol class="toc"><li class="tocline"><a class="tocxref" href="#abstract">Abstract</a></li><li class="tocline"><a class="tocxref" href="#contributors"><bdi class="secno">1. </bdi>Contributors</a></li><li class="tocline"><a class="tocxref" href="#h_introduction"><bdi class="secno">2. </bdi>About this document</a><ol class="toc"><li class="tocline"><a class="tocxref" href="#prioritization"><bdi class="secno">2.1 </bdi>Prioritization</a></li><li class="tocline"><a class="tocxref" href="#related"><bdi class="secno">2.2 </bdi>Related documents</a></li></ol></li><li class="tocline"><a class="tocxref" href="#direction"><bdi class="secno">3. </bdi>Text direction</a><ol class="toc"><li class="tocline"><a class="tocxref" href="#writing_mode"><bdi class="secno">3.1 </bdi>Writing mode</a></li><li class="tocline"><a class="tocxref" href="#bidi_text"><bdi class="secno">3.2 </bdi>Bidirectional text</a></li></ol></li><li class="tocline"><a class="tocxref" href="#h_shaping"><bdi class="secno">4. </bdi>Glyph shaping &amp; positioning</a><ol class="toc"><li class="tocline"><a class="tocxref" href="#fonts"><bdi class="secno">4.1 </bdi>Fonts &amp; font styles</a></li><li class="tocline"><a class="tocxref" href="#glyphs"><bdi class="secno">4.2 </bdi>Context-based shaping and positioning</a></li><li class="tocline"><a class="tocxref" href="#letterforms"><bdi class="secno">4.3 </bdi>Letterform slopes, weights, &amp; italics</a></li><li class="tocline"><a class="tocxref" href="#cursive"><bdi class="secno">4.4 </bdi>Cursive text</a></li><li class="tocline"><a class="tocxref" href="#transforms"><bdi class="secno">4.5 </bdi>Case &amp; other character transforms</a></li></ol></li><li class="tocline"><a class="tocxref" href="#h_units"><bdi class="secno">5. </bdi>Typographic units</a><ol class="toc"><li class="tocline"><a class="tocxref" href="#encoding"><bdi class="secno">5.1 </bdi>Characters &amp; encoding</a></li><li class="tocline"><a class="tocxref" href="#segmentation"><bdi class="secno">5.2 </bdi>Grapheme/word segmentation &amp; selection</a></li></ol></li><li class="tocline"><a class="tocxref" href="#h_inline"><bdi class="secno">6. </bdi>Punctuation &amp; inline features</a><ol class="toc"><li class="tocline"><a class="tocxref" href="#punctuation_etc"><bdi class="secno">6.1 </bdi>Phrase &amp; section boundaries</a></li><li class="tocline"><a class="tocxref" href="#quotations"><bdi class="secno">6.2 </bdi>Quotations &amp; citations</a></li><li class="tocline"><a class="tocxref" href="#emphasis"><bdi class="secno">6.3 </bdi>Emphasis &amp; highlighting</a></li><li class="tocline"><a class="tocxref" href="#abbrev"><bdi class="secno">6.4 </bdi>Abbreviation, ellipsis &amp; repetition</a></li><li class="tocline"><a class="tocxref" href="#inline_notes"><bdi class="secno">6.5 </bdi>Inline notes &amp; annotations</a></li><li class="tocline"><a class="tocxref" href="#text_decoration"><bdi class="secno">6.6 </bdi>Text decoration &amp; other inline features</a></li><li class="tocline"><a class="tocxref" href="#data_formats"><bdi class="secno">6.7 </bdi>Data formats &amp; numbers</a></li></ol></li><li class="tocline"><a class="tocxref" href="#h_lines_and_paragraphs"><bdi class="secno">7. </bdi>Line and paragraph layout</a><ol class="toc"><li class="tocline"><a class="tocxref" href="#line_breaking"><bdi class="secno">7.1 </bdi>Line breaking &amp; hyphenation</a></li><li class="tocline"><a class="tocxref" href="#justification"><bdi class="secno">7.2 </bdi>Text alignment &amp; justification</a></li><li class="tocline"><a class="tocxref" href="#spacing"><bdi class="secno">7.3 </bdi>Text spacing</a></li><li class="tocline"><a class="tocxref" href="#baselines"><bdi class="secno">7.4 </bdi>Baselines, line-height, etc</a></li><li class="tocline"><a class="tocxref" href="#lists"><bdi class="secno">7.5 </bdi>Lists, counters, etc.</a></li><li class="tocline"><a class="tocxref" href="#initials"><bdi class="secno">7.6 </bdi>Styling initials</a></li></ol></li><li class="tocline"><a class="tocxref" href="#h_pages"><bdi class="secno">8. </bdi>Page &amp; book layout</a><ol class="toc"><li class="tocline"><a class="tocxref" href="#page_layout"><bdi class="secno">8.1 </bdi>General page layout &amp; progression</a></li><li class="tocline"><a class="tocxref" href="#grids_tables"><bdi class="secno">8.2 </bdi>Grids &amp; tables</a></li><li class="tocline"><a class="tocxref" href="#footnotes_etc"><bdi class="secno">8.3 </bdi>Footnotes, endnotes, etc.</a></li><li class="tocline"><a class="tocxref" href="#headers_footers"><bdi class="secno">8.4 </bdi>Page headers, footers, etc.</a></li><li class="tocline"><a class="tocxref" href="#interaction"><bdi class="secno">8.5 </bdi>Forms &amp; user interaction</a></li></ol></li><li class="tocline"><a class="tocxref" href="#h_other"><bdi class="secno">9. </bdi>Other</a><ol class="toc"><li class="tocline"><a class="tocxref" href="#culturespecific"><bdi class="secno">9.1 </bdi>Culture-specific features</a></li><li class="tocline"><a class="tocxref" href="#other"><bdi class="secno">9.2 </bdi>What else?</a></li></ol></li></ol></nav>
+
+
+
+
+
+
+
+
+
+
+<section id="contributors"><div class="header-wrapper"><h2 id="x1-contributors"><bdi class="secno">1. </bdi>Contributors</h2><a class="self-link" href="#contributors" aria-label="Permalink for Section 1."></a></div>
+
+
+<p>The framework of this document was created by Richard Ishida. The text for most gap descriptions is automatically pulled from GitHub issues, and that text may have been written or contributed to by others.</p>
+
+
+
+<p data-lang="en">See also the <a href="https://github.com/w3c/eurlreq/graphs/contributors" target="_blank">GitHub contributors list</a> for the European Language Enablement project, and the <a href="https://github.com/w3c/eurlreq/issues?q=is%3Aissue+label%3As%3Alatn" target="_blank">discussions related to the Latin script</a>.</p>
+</section>
+
+
+
+
+
+
+<section id="h_introduction"><div class="header-wrapper"><h2 id="x2-about-this-document"><bdi class="secno">2. </bdi>About this document</h2><a class="self-link" href="#h_introduction" aria-label="Permalink for Section 2."></a></div>
+
+
+
+<p>The <abbr title="World Wide Web Consortium">W3C</abbr> needs to make sure that the  needs of scripts and languages around the world are built in to technologies such as HTML, CSS, SVG, etc. so that Web pages and eBooks can look and behave as people expect around the world.</p>
+
+<p>This page documents difficulties that people encounter when trying to use languages written in the Latin script on the Web.</p>
+
+<p>Having identified an issue, it investigates the current status with regards to web specifications and implementations by user agents (browsers, e-readers, etc.), and attempts to prioritise the severity of the issue for web users.</p>
+
+
+
+
+
+
+
+<section id="prioritization"><div class="header-wrapper"><h3 id="x2-1-prioritization"><bdi class="secno">2.1 </bdi>Prioritization</h3><a class="self-link" href="#prioritization" aria-label="Permalink for Section 2.1"></a></div>
+
+
+<p>This document not only describes gaps, it also attempts to prioritise them in terms of the impact on the local user. The prioritisation is indicated by colour.</p>
+
+<p>Key:</p>
+<ul style="list-style-type: none;">
+<li class="ok"></li>
+<li class="na"></li>
+<li class="advanced"></li>
+<li class="basic"></li>
+<li class="broken"></li>
+<li class="tbd"></li>
+</ul>
+
+<p>It is important to note that these colours do not indicate to what extent a particular feature is broken. They indicate the impact of a broken or missing feature on the content author or end user.</p>
+
+<p>A cell can be scored as OK if the feature in question is specified in an appropriate specification (including Candidate Recommendations), and is supported by at least two major browser engines. </p>
+
+<p>Advanced level support includes features that one might expect to include in ebooks or other advanced typographic formats. If a feature of a script or language is not supported on the Web, but is not generally regarded as necessary (usually archaic or obscure features), even if the feature is described here, the status may be marked as OK. The decision as to what priority level is assigned to a described gap is down to the experts doing the gap analysis. It may not always be straightforward to decide.</p>
+
+<p>If a given section in this document refers to more than one feature that is broken, each with different impacts on Web users, the priority for the section will be the lowest denominator.</p>
+</section>
+
+
+
+
+
+
+
+<section id="related"><div class="header-wrapper"><h3 id="x2-2-related-documents"><bdi class="secno">2.2 </bdi>Related documents</h3><a class="self-link" href="#related" aria-label="Permalink for Section 2.2"></a></div>
+
+
+<p>A summary of this report and others can be found as part of the <a href="https://www.w3.org/International/typography/gap-analysis/language-matrix.html" target="_blank" style="font-size: 120%;">Language Matrix</a>.</p>
+
+<p>Gap reports are brought to the attention of spec and browser implementers, and are tracked via the <a href="https://github.com/orgs/w3c/projects/95" style="font-size: 120%;" target="_blank">Gap Analysis Pipeline</a>. Find the <a href="https://github.com/orgs/w3c/projects/95/views/1?filterQuery=label%3A%22s%3Alatn%22" target="_blank">Latin script items</a>.</p>
+
+<p>For more information about the Latin script, including requirements, tests, GitHub discussions, type samples, and more, see <a style="font-size: 120%;" href="https://www.w3.org/TR/latn-lreq/" target="_blank">Latin Script Resources</a>.</p>
+</section>
+</section>
+
+
+
+
+
+
+
+
+
+
+
+
+<section id="direction"><div class="header-wrapper"><h2 id="x3-text-direction"><bdi class="secno">3. </bdi>Text direction</h2><a class="self-link" href="#direction" aria-label="Permalink for Section 3."></a></div>
+
+
+<p>See also General page layout &amp; progression for features such as column layout, page turning direction, etc. that are affected by text direction.</p>
+
+
+
+
+<section id="writing_mode" class="ok"><div class="header-wrapper"><h3 id="x3-1-writing-mode"><bdi class="secno">3.1 </bdi>Writing mode</h3><a class="self-link" href="#writing_mode" aria-label="Permalink for Section 3.1"></a></div>
+
+<p id="prompt-writing_mode" class="status_prompt promptStub">In what direction does text flow along a line and across a page? (If the basic direction is right-to-left see <a href="#bidi_text" data-matched-text="[[[#bidi_text]]]" class="sec-ref"><bdi class="secno">3.2 </bdi>Bidirectional text</a>.)  If the script uses vertically oriented text, what are the requirements? What about if you mix vertical text with scripts that are normally only horizontal? Do you need a switch to use different characters in vertical vs. horizontal text? Does the browser support short runs of horizontal text in vertical lines (tate-chu-yoko in Japanese) as expected? Is the orientation of characters and the directional ordering of characters supported as needed?</p>
+
+<div id="insert-writing_mode"><section id="issue11_writing_mode">
+<div class="header-wrapper"><h4 id="x11-css-writing-modes-sideways-values-not-implemented-fixed">#11 CSS Writing-modes sideways values not implemented — FIXED !</h4><a class="self-link" href="#issue11_writing_mode" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/11" class="issueLink okIssue">GitHub issue #11</a></p><p class="languageData">Languages: <span class="relevantLanguages">el fr de hu ka nl ca no ru uk uz bg sr az-cyrl</span> <span class="issueScore">3</span></p><p><i class="meta">This issue is applicable to most languages.</i></p><p>Text that is normally written horizontally may need to be written vertically for special effects (the spine of a book, table column headings, etc). Typographically, it is simply horizontal text that is rotated. </p><p>
+</p><div class="header-wrapper"><h5 id="the-gap"> The GAP</h5><a class="self-link" href="#issue11_writing_mode" aria-label="Permalink for this Section"></a></div>
+The CSS feature defined in <a href="https://www.w3.org/TR/css-writing-modes-4/">Writing Modes Level 4</a>, which is  in CR, provides a solution using <code translate="no">sideways-lr|sideways-rl</code> values of the <code translate="no">writing-mode</code> property.<p></p><p>There is no way to do this effectively until browsers support the new CSS properties.</p><p>writing-mode:vertical-lr/rl is not appropriate for achieving this, because of things such as wrong locations for line start and end, and incorrect direction of line wrapping, not to mention the implications for glyph rotation.</p><p>Only <span class="pass">Gecko</span> supports these values.  <span class="fail">Blink</span> and <span class="fail">WebKit</span> do not. </p><p></p><p>
+</p><div class="header-wrapper"><h5 id="priority"> Priority</h5><a class="self-link" href="#issue11_writing_mode" aria-label="Permalink for this Section"></a></div>
+Support is needed sooner rather than later, since people are writing tutorials or explainers that show how to do this using the currently supported writing-modes values. However, the currently supported values only work properly for CJK languages, and produce incorrect results for normally horizontal scripts unless used in the simplest way possible (for example, line breaking and text alignment break things).<p></p><p>The sideways values were moved from CSS Writing Modes 3 to level 4 because implementation support was there for the values needed for CJK.  However, CSS Writing Modes 4 went to CR almost immediately with the expectation that support for the sideways features would follow soon.</p><p></p><p></p><p></p><div class="header-wrapper"><h5 id="tests-results"> Tests &amp; results</h5><a class="self-link" href="#issue11_writing_mode" aria-label="Permalink for this Section"></a></div>
+<i>interactive test</i>, <a href="https://github.com/w3c/text_direction_tests/issues/8">sideways-rl is supported in browsers</a><p></p><p><i>interactive test</i>, <a href="https://github.com/w3c/text_direction_tests/issues/7">sideways-lr is supported in browsers</a></p><p></p><p>
+</p><div class="header-wrapper"><h5 id="action-taken"> Action taken</h5><a class="self-link" href="#issue11_writing_mode" aria-label="Permalink for this Section"></a></div>
+<a href="https://bugs.chromium.org/p/chromium/issues/detail?id=680331">Chromium</a> • <a href="https://bugs.webkit.org/show_bug.cgi?id=166941">WebKit</a><p></p><p></p><p></p><div class="header-wrapper"><h5 id="outcomes"> Outcomes</h5><a class="self-link" href="#issue11_writing_mode" aria-label="Permalink for this Section"></a></div>With the release of Safari 18.4 <span class="pass">all major desktop browsers</span> now support the sideways values of writing-mode.<p></p>
+</section>
+</div>
+</section>
+
+
+
+
+
+<section id="bidi_text" class="na"><div class="header-wrapper"><h3 id="x3-2-bidirectional-text"><bdi class="secno">3.2 </bdi>Bidirectional text</h3><a class="self-link" href="#bidi_text" aria-label="Permalink for Section 3.2"></a></div>
+
+<p id="prompt-bidi_text" class="status_prompt promptStub">If the general inline direction is right-to-left, are there any issues when handling that? Where the inline direction of text is mixed, is this bidirectional text adequately supported? What about numbers and expressions? Do the Unicode bidi controls and HTML markup provide the support needed? Is isolation of directional runs problematic?</p>
+
+<div id="insert-bidi_text"></div>
+
+</section>
+</section>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<section id="h_shaping"><div class="header-wrapper"><h2 id="x4-glyph-shaping-positioning"><bdi class="secno">4. </bdi>Glyph shaping &amp; positioning</h2><a class="self-link" href="#h_shaping" aria-label="Permalink for Section 4."></a></div>
+
+
+
+
+<section id="fonts" class="ok"><div class="header-wrapper"><h3 id="x4-1-fonts-font-styles"><bdi class="secno">4.1 </bdi>Fonts &amp; font styles</h3><a class="self-link" href="#fonts" aria-label="Permalink for Section 4.1"></a></div>
+
+<p id="prompt-fonts" class="status_prompt promptStub">How are fonts grouped into recognisable writing styles? How is each writing style used? Do the standard fallback fonts used in browsers (eg. serif, sans-serif, cursive, etc.) match expectations? Or are additional generic font styles needed? Are special font or OpenType features needed for this script that are not available?  What other general, font-related issues arise? The font styles described here refer to alternative types of writing style, such as naskh vs nastaliq; for oblique, italic, and weights see instead <a href="#letterforms" data-matched-text="[[[#letterforms]]]" class="sec-ref"><bdi class="secno">4.3 </bdi>Letterform slopes, weights, &amp; italics</a>.</p>
+
+
+<div id="insert-fonts"></div>
+</section>
+
+
+
+
+
+
+
+
+
+<section id="glyphs" class="ok"><div class="header-wrapper"><h3 id="x4-2-context-based-shaping-and-positioning"><bdi class="secno">4.2 </bdi>Context-based shaping and positioning</h3><a class="self-link" href="#glyphs" aria-label="Permalink for Section 4.2"></a></div>
+
+<p id="prompt-glyphs" class="status_prompt promptStub">If context-sensitive rendering support is needed to shape combinations of letters or position certain glyphs relative to others, is this adequately provided for? Does the script in question require additional user control features to support alterations to the position or shape of glyphs, for example adjusting the distance between the base text and diacritics, or changing the glyphs used in a systematic way? Do you need to be able to compose/decompose conjuncts or ligatures, or show characters that are otherwise hidden, etc? If text is cursive, see the separate section <a href="#cursive" data-matched-text="[[[#cursive]]]" class="sec-ref"><bdi class="secno">4.4 </bdi>Cursive text</a>.</p>
+
+
+<div id="insert-glyphs"></div>
+</section>
+
+
+
+
+
+
+
+
+
+<section id="letterforms" class="ok"><div class="header-wrapper"><h3 id="x4-3-letterform-slopes-weights-italics"><bdi class="secno">4.3 </bdi>Letterform slopes, weights, &amp; italics</h3><a class="self-link" href="#letterforms" aria-label="Permalink for Section 4.3"></a></div>
+
+<p id="prompt-letterforms" class="status_prompt promptStub">This covers ways of modifying the glyphs for a range of text, such as for italicisation, bolding, oblique, etc. Are italicisation, bolding, oblique, etc relevant? Do italic fonts lean in the right direction? Is synthesised italicisation or oblique problematic? Are there other problems relating to bolding or italicisation - perhaps relating to generalised assumptions of applicability? For alternative writing/font styles, see <a href="#fonts" data-matched-text="[[[#fonts]]]" class="sec-ref"><bdi class="secno">4.1 </bdi>Fonts &amp; font styles</a>.</p>
+
+
+<div id="insert-letterforms"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="cursive" class="na"><div class="header-wrapper"><h3 id="x4-4-cursive-text"><bdi class="secno">4.4 </bdi>Cursive text</h3><a class="self-link" href="#cursive" aria-label="Permalink for Section 4.4"></a></div>
+
+<p id="prompt-cursive" class="status_prompt promptStub">If this script is cursive (ie. letters are generally joined up, like in Arabic, N’Ko, Syriac, etc), are there problems or needed features related to the handling of cursive text? Do cursive links break if parts of a word are marked up or styled? Do Unicode joiner and non-joiner characters behave as expected?</p>
+
+
+<div id="insert-cursive"></div>
+</section>
+
+
+
+
+
+
+
+
+
+<section id="transforms" class="basic"><div class="header-wrapper"><h3 id="x4-5-case-other-character-transforms"><bdi class="secno">4.5 </bdi>Case &amp; other character transforms</h3><a class="self-link" href="#transforms" aria-label="Permalink for Section 4.5"></a></div>
+
+<p id="prompt-transforms" class="status_prompt promptStub">Does your script need special text transforms that are not supported? For example, do you need to to convert between half-width and full-width presentation forms? Does your script convert letters to uppercase, capitalised and lowercase alternatives according to your typographic needs? How about other transforms?</p>
+
+
+<div id="insert-transforms"><section id="issue32_transforms">
+<div class="header-wrapper"><h4 id="x32-catalan-geminated-l-is-not-capitalised-correctly-fixed">#32 Catalan geminated L is not capitalised correctly — FIXED !</h4><a class="self-link" href="#issue32_transforms" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/32" class="issueLink okIssue">GitHub issue #32</a></p><p class="languageData">Languages: <span class="relevantLanguages">ca</span> <span class="issueScore">3</span></p><p><i class="meta">This issue is applicable to Catalan.</i>
+
+The sequence &lt;l·l&gt; in Catalan orthography signals a geminated /l/ sound. The midpoint dot should not lead to capitalisation of the second l.  For example, a capitalisation of cancel·lar should produce Cancel·lar and not Cancel·Lar.
+
+More:
+</p><ul><li> <a href="https://en.wikipedia.org/wiki/Catalan_orthography#Punt_volat_%28middot%29">Wikipedia, Punt volat (middot)</a>
+</li>
+</ul>
+This punctuation mark is also used in a similar way for other languages, though between different letters.  <a href="https://github.com/w3c/csswg-drafts/issues/8987#issuecomment-1598820175">See examples.</a>
+
+
+
+<div class="header-wrapper"><h5 id="the-gap-0"> The GAP
+</h5><a class="self-link" href="#issue32_transforms" aria-label="Permalink for this Section"></a></div>
+<span class="pass">Blink</span> and <span class="pass">Webkit</span> both do the right thing here, but <span class="fail">Gecko</span> produces Cancel·Lar.
+
+More:
+<ul><li> <a href="https://github.com/w3c/csswg-drafts/issues/8987">Incorrect text-transform capitalize behavior for Catalan geminate Ls #8987</a>
+</li>
+</ul>
+
+
+
+<div class="header-wrapper"><h5 id="priority-0"> Priority
+</h5><a class="self-link" href="#issue32_transforms" aria-label="Permalink for this Section"></a></div>This is a significant problem for Catalan users wanting to apply text-transform:capitalize. However, that is not something users do particularly frequently. Therefore marking this as Advanced. 
+
+
+
+
+<div class="header-wrapper"><h5 id="tests-results-0"> Tests &amp; results
+</h5><a class="self-link" href="#issue32_transforms" aria-label="Permalink for this Section"></a></div>
+<i>Interactive test</i>, <a href="https://github.com/w3c/character_phrase_tests/issues/59"> text-transform:capitalize doesn't uppercase a word-medial long L in Catalan, whether written as 2 or 3 characters</a><br>
+
+<i>Interactive test</i>, <a href="https://w3c.github.io/i18n-tests/exploratory/text_transform/int-text-transform.html?&amp;text=agiuda%C2%B7nos%20in%C2%B7h%C3%A8rn%20des%C2%B7har%20%C3%B4trich%C2%B7ien%20g%C2%B7eografia%20ag%C2%B7rou%C3%A9e%20un%C2%B7e&amp;a=text-transform%3Acapitalize%20doesn't%20uppercase%20a%20word-medial%20letter%20following%20middle%20dot%20in%20words%20from%20various%20languages.%20&amp;i=Test%20passes%20if%20no%20word%20has%20word-medial%20uppercasing.&amp;fontSize=46&amp;width=600&amp;height=145&amp;textTransform=capitalize&amp;writingMode=horizontal-tb">text-transform:capitalize doesn't uppercase a word-medial letter following middle dot in words from various languages.</a>
+
+
+
+
+<div class="header-wrapper"><h5 id="action-taken-0"> Action taken
+</h5><a class="self-link" href="#issue32_transforms" aria-label="Permalink for this Section"></a></div>
+<a href="https://bugzilla.mozilla.org/show_bug.cgi?id=1839308">Gecko</a> • <a href="https://bugzilla.mozilla.org/show_bug.cgi?id=1839354">dup Gecko</a> 
+
+
+
+
+<div class="header-wrapper"><h5 id="outcomes-0"> Outcomes
+</h5><a class="self-link" href="#issue32_transforms" aria-label="Permalink for this Section"></a></div><strong>Gecko fixed this in version 116.</strong>
+<p></p>
+</section>
+<section id="issue2_transforms">
+<div class="header-wrapper"><h4 id="x2-ij-case-conversion">#2 IJ case conversion</h4><a class="self-link" href="#issue2_transforms" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/2" class="issueLink basicIssue">GitHub issue #2</a></p><p class="languageData">Languages: <span class="relevantLanguages">nl</span> <span class="issueScore">1</span></p><p><i class="meta">This issue is specific to Dutch.</i>
+
+Capitalisation should convert 'ij' at the start of a word to 'IJ', for example 'ijsland' should become 'IJsland'.
+
+<b class="subhead">Tests &amp; results:</b>
+<i>i18n test suite</i>, <a href="https://w3c.github.io/i18n-tests/results/text-transform#dutch_tailoring">Tailoring, Dutch</a>.
+
+When the text is labelled as Dutch, <span class="pass">Gecko</span> passes, but <span class="fail">Blink</span> and <span class="fail">Webkit</span> fail.
+
+
+
+<b class="subhead">Browser bug reports:</b>
+<a href="https://bugs.chromium.org/p/chromium/issues/detail?id=1172333&amp;q=dutch%20ij&amp;can=2">Blink</a> • <a href="https://bugs.webkit.org/show_bug.cgi?id=235644">Webkit</a>
+
+
+<b class="subhead">Priority:</b>
+This is a basic issue for Dutch.</p>
+</section>
+</div>
+</section>
+</section>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<section id="h_units"><div class="header-wrapper"><h2 id="x5-typographic-units"><bdi class="secno">5. </bdi>Typographic units</h2><a class="self-link" href="#h_units" aria-label="Permalink for Section 5."></a></div>
+
+
+
+<section id="encoding" class="ok"><div class="header-wrapper"><h3 id="x5-1-characters-encoding"><bdi class="secno">5.1 </bdi>Characters &amp; encoding</h3><a class="self-link" href="#encoding" aria-label="Permalink for Section 5.1"></a></div>
+
+<p id="prompt-encoding" class="status_prompt promptStub">Most languages are now supported by Unicode, but there are still occasional issues. In particular, there may be issues related to ordering of characters, or competing encodings (as in Myanmar), or standardisation of variation selectors or the encoding model (as in Mongolian). Are there any character repertoire issues preventing use of this script on the Web? Do variation selectors need attention? Are there any other encoding-related issues?</p>
+
+<div id="insert-encoding"></div>
+</section>
+
+
+
+
+
+
+
+
+
+<section id="segmentation" class="ok"><div class="header-wrapper"><h3 id="x5-2-grapheme-word-segmentation-selection"><bdi class="secno">5.2 </bdi>Grapheme/word segmentation &amp; selection</h3><a class="self-link" href="#segmentation" aria-label="Permalink for Section 5.2"></a></div>
+
+<p id="prompt-segmentation" class="status_prompt promptStub">This is about how text is divided into graphemes, words, sentences, etc., and behaviour associated with that. Are there special requirements for the following operations: forwards/backwards deletion, cursor movement &amp; selection, character counts, searching &amp; matching, text insertion, line-breaking, justification, case conversions, sorting? Are words separated by spaces, or other characters? Are there special requirements when double-clicking or triple-clicking on the text? Are words hyphenated?  (Some of the answers to these questions may be picked up in other sections, such as <a href="#line_breaking" data-matched-text="[[[#line_breaking]]]" class="sec-ref"><bdi class="secno">7.1 </bdi>Line breaking &amp; hyphenation</a>, or <a href="#initials" data-matched-text="[[[#initials]]]" class="sec-ref"><bdi class="secno">7.6 </bdi>Styling initials</a>.)</p>
+
+
+<div id="insert-segmentation"></div>
+</section>
+</section>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<section id="h_inline"><div class="header-wrapper"><h2 id="x6-punctuation-inline-features"><bdi class="secno">6. </bdi>Punctuation &amp; inline features</h2><a class="self-link" href="#h_inline" aria-label="Permalink for Section 6."></a></div>
+
+
+
+
+<section id="punctuation_etc" class="ok"><div class="header-wrapper"><h3 id="x6-1-phrase-section-boundaries"><bdi class="secno">6.1 </bdi>Phrase &amp; section boundaries</h3><a class="self-link" href="#punctuation_etc" aria-label="Permalink for Section 6.1"></a></div>
+
+<p id="prompt-punctuation_etc" class="status_prompt promptStub">What characters are used to indicate the boundaries of phrases, sentences, and sections? What about other punctuation, such as dashes, connectors, separators, etc? Are there specific problems related to punctuation or the interaction of the text with punctuation (for example, punctuation that is separated from preceding text but must not be wrapped alone to the next line)? Are there problems related to bracketing information or demarcating things such as proper nouns, etc? Some of these topics have their own sections; see also <a href="#quotations" data-matched-text="[[[#quotations]]]" class="sec-ref"><bdi class="secno">6.2 </bdi>Quotations &amp; citations</a>, and <a href="#abbrev" data-matched-text="[[[#abbrev]]]" class="sec-ref"><bdi class="secno">6.4 </bdi>Abbreviation, ellipsis &amp; repetition</a>.</p>
+
+
+<div id="insert-punctuation_etc"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="quotations" class="advanced"><div class="header-wrapper"><h3 id="x6-2-quotations-citations"><bdi class="secno">6.2 </bdi>Quotations &amp; citations</h3><a class="self-link" href="#quotations" aria-label="Permalink for Section 6.2"></a></div>
+
+<p id="prompt-quotations" class="status_prompt promptStub">This is a subtopic of phrase &amp; section boundaries that is worth handling separately. What characters are used to indicate quotations? Do quotations within quotations use different characters? What characters are used to indicate dialogue? Are the same mechanisms used to cite words, or for scare quotes, etc? What about citing book or article names? Are there any issues when dealing with quotations marks, especially when nested? Should block quotes be indented or handled specially? Do quotation marks take text direction into account appropriately?</p>
+
+
+<div id="insert-quotations"><section id="issue22_quotations">
+<div class="header-wrapper"><h4 id="x22-q-element-produces-incorrect-quotation-marks-when-language-changes">#22  q element produces incorrect quotation marks when language changes</h4><a class="self-link" href="#issue22_quotations" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/22" class="issueLink advancedIssue">GitHub issue #22</a></p><p class="languageData">Languages: <span class="relevantLanguages">el fr de hu ka nl ca no ru uk uz bg sr az-cyrl</span> <span class="issueScore">2</span></p><p><i class="meta">This issue is common across all languages that use the <code translate="no">q</code> element.</i></p><p>When an English page contains a quotation in another language, the quotation marks used around that quotation (and inside it for embedded quotes) should be the English ones – not those of the language of the quotation. The same applies for other languages.</p><p></p><p>
+</p><div class="header-wrapper"><h5 id="the-gap-1"> The GAP</h5><a class="self-link" href="#issue22_quotations" aria-label="Permalink for this Section"></a></div>
+Currently, if the language of the quotation is declared on the <code translate="no">q</code> tag in HTML and that tag has a <code translate="no">lang</code> attribute, browsers instead set the quotation marks based on the language of the quote.<p></p><p>Quotations work fine in a sentence that is all in the same language. For example, the markup for this Georgian text:</p><p><code translate="no">&lt;span lang="ka"&gt;ერთი &lt;q&gt;ორი &lt;q&gt;სამი&lt;/q&gt;&lt;/q&gt;&lt;/span&gt;</code></p><p>will result in:</p><p>ერთი „ორი «სამი»“</p><p>However, if the quote is in English and <code translate="no">lang="en"</code> is added to the first <code translate="no">q</code> tag, the result becomes:</p><p>ერთი  “two ‘three’”</p><p>whereas it should be:</p><p>ერთი „two «three»“</p><p>This is the case for <span class="fail">Gecko, <span class="fail">Blink, and <span class="fail">WebKit.</span></span></span></p><p></p><p>
+</p><div class="header-wrapper"><h5 id="tests-results-1"> Tests &amp; results</h5><a class="self-link" href="#issue22_quotations" aria-label="Permalink for this Section"></a></div>
+<i>Interactive test</i>, <a href="https://github.com/w3c/character_phrase_tests/issues/4">When an embedded quote is in a different language, the quotation marks should be those of the main body, even if the language of the quote is declared using a lang attribute</a>.<p></p><p><i>i18n test suite</i>, <a href="https://w3c.github.io/i18n-tests/results/the-q-element.html#ml_nesting">Multilingual nesting</a>.</p><p></p><p>
+</p><div class="header-wrapper"><h5 id="action-taken-1"> Action taken</h5><a class="self-link" href="#issue22_quotations" aria-label="Permalink for this Section"></a></div>
+This incorrect behaviour was initially dictated by the HTML specification. <a href="https://github.com/whatwg/html/issues/3636#issuecomment-384340053">issue 3636</a> was raised to change the spec. In the end the entire section was removed from the HTML spec, and HTML now relies on CSS for this behaviour.<p></p><p><a href="https://drafts.csswg.org/css-content/#quotes-property">css-content</a> says that <q>If a quotation is in a different language than the surrounding text, it is customary to quote the text with the quote marks of the language of the surrounding text, not the language of the quotation itself.</q>, however it is non-normative text.</p><p><a href="https://github.com/w3c/csswg-drafts/issues/5478">Issue 5478</a> Open, requests that this be made normative, and has been agreed by the CSS WG. </p><p>
+Browser bug reports:
+<a href="https://bugzilla.mozilla.org/show_bug.cgi?id=1751940">Gecko</a> • <a href="https://bugs.chromium.org/p/chromium/issues/detail?id=1290851">Blink</a> • <a href="https://bugs.webkit.org/show_bug.cgi?id=235591">Webkit</a></p><p></p><p>
+</p><div class="header-wrapper"><h5 id="outcomes-1"> Outcomes</h5><a class="self-link" href="#issue22_quotations" aria-label="Permalink for this Section"></a></div>tbd<p></p><p></p><p></p><p></p><div class="header-wrapper"><h5 id="priority-1"> Priority</h5><a class="self-link" href="#issue22_quotations" aria-label="Permalink for this Section"></a></div>Marking this as advanced because it's possible, though not always as convenient, to use Unicode characters instead of the <code translate="no">q</code> element.<p></p>
+</section>
+</div>
+</section>
+
+
+
+
+
+
+
+
+<section id="emphasis" class="tbd"><div class="header-wrapper"><h3 id="x6-3-emphasis-highlighting"><bdi class="secno">6.3 </bdi>Emphasis &amp; highlighting</h3><a class="self-link" href="#emphasis" aria-label="Permalink for Section 6.3"></a></div>
+
+<p id="prompt-emphasis" class="status_prompt promptStub">How are emphasis and highlighting achieved? If lines or marks are drawn alongside, over or through the text, do they need to be a special distance from the text itself? Is it important to skip characters when underlining, etc? How do things change for vertically set text?</p>
+
+
+<div id="insert-emphasis"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="abbrev" class="tbd"><div class="header-wrapper"><h3 id="x6-4-abbreviation-ellipsis-repetition"><bdi class="secno">6.4 </bdi>Abbreviation, ellipsis &amp; repetition</h3><a class="self-link" href="#abbrev" aria-label="Permalink for Section 6.4"></a></div>
+
+<p id="prompt-abbrev" class="status_prompt promptStub">What characters or other methods are used to indicate abbreviation, ellipsis &amp; repetition? Are there problems?</p>
+
+
+<div id="insert-abbrev"></div>
+</section>
+
+
+
+
+
+
+
+
+
+<section id="inline_notes" class="ok"><div class="header-wrapper"><h3 id="x6-5-inline-notes-annotations"><bdi class="secno">6.5 </bdi>Inline notes &amp; annotations</h3><a class="self-link" href="#inline_notes" aria-label="Permalink for Section 6.5"></a></div>
+
+<p id="prompt-inline_notes" class="status_prompt promptStub">What mechanisms, if any, are used to create *inline* notes and annotations?  Are the appropriate methods for inline annotations supported for this script? The ruby spec currently specifies an initial subset of requirements for fine-tuning the typography of phonetic and semantic annotations of East Asian text, including furigana, pinyin and zhuyin fuhao systems.  Is it adequate for what it sets out to do?  What other controls will be needed in the future? What about other types of inline annotation, such as warichu? This section deals with <em>inline</em> annotation approaches. For annotation methods where a marker in the text points out to another part of the document see <a href="#footnotes_etc" data-matched-text="[[[#footnotes_etc]]]" class="sec-ref"><bdi class="secno">8.3 </bdi>Footnotes, endnotes, etc.</a>.</p>
+
+
+<div id="insert-inline_notes"></div>
+</section>
+
+
+
+
+
+
+
+<section id="text_decoration" class="ok"><div class="header-wrapper"><h3 id="x6-6-text-decoration-other-inline-features"><bdi class="secno">6.6 </bdi>Text decoration &amp; other inline features</h3><a class="self-link" href="#text_decoration" aria-label="Permalink for Section 6.6"></a></div>
+
+<p id="prompt-text_decoration" class="status_prompt promptStub">This section is a catch-all for inline features that don't fit under the previous sections.  It can also be used to describe in one place a set of general requirements related to inline features when those features appear in more than one of the sections above. It covers characters or methods (eg. text decoration) that are used to convey information about a range of text. Are all needed forms of highlighting or marking of text available, such as wavy underlining, numeric overbars, etc.  If lines are drawn alongside, over or through the text, do they need to be a special distance from the text itself? Is it important to skip characters when underlining, etc? How do things change for vertically set text? Are there other punctuation marks that were not covered in preceding sections? Are lines correctly drawn relative to vertical text?</p>
+
+
+<div id="insert-text_decoration"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="data_formats" class="ok"><div class="header-wrapper"><h3 id="x6-7-data-formats-numbers"><bdi class="secno">6.7 </bdi>Data formats &amp; numbers</h3><a class="self-link" href="#data_formats" aria-label="Permalink for Section 6.7"></a></div>
+
+<p id="prompt-data_formats" class="status_prompt promptStub">Relevant here are formats related to number, currency, dates, personal names, addresses, and so forth. If the script has its own set of number digits, are there any issues in how they are used? Does the script or language use special format patterns that are problematic (eg. 12,34,000 in India)? What about date/time formats and selection - and are non-Gregorian calendars needed?  Do percent signs and other symbols associated with number work correctly, and do numbers need special decorations, (like in Ethiopic or Syriac)? How about the management of personal names, addresses, etc. in web pages: are there issues?</p>
+
+
+<div id="insert-data_formats"></div>
+</section>
+
+
+
+
+
+
+
+
+
+
+</section>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<section id="h_lines_and_paragraphs"><div class="header-wrapper"><h2 id="x7-line-and-paragraph-layout"><bdi class="secno">7. </bdi>Line and paragraph layout</h2><a class="self-link" href="#h_lines_and_paragraphs" aria-label="Permalink for Section 7."></a></div>
+
+
+
+<section id="line_breaking" class="basic"><div class="header-wrapper"><h3 id="x7-1-line-breaking-hyphenation"><bdi class="secno">7.1 </bdi>Line breaking &amp; hyphenation</h3><a class="self-link" href="#line_breaking" aria-label="Permalink for Section 7.1"></a></div>
+
+<p id="prompt-line_breaking" class="status_prompt promptStub">Does the browser capture the rules about the way text in your script wraps when it hits the end of a line? Does line-breaking wrap whole 'words' at a time, or characters, or something else (such as syllables in Tibetan and Javanese)?  What characters should not appear at the end or start of a line, and what should be done to prevent that? Is hyphenation used for your script, or something else? If hyphenation is used, does it work as expected? (Note, this is about line-end hyphenation when text is wrapped, rather than use of the hyphen and related characters as punctuation marks.)</p>
+
+
+<div id="insert-line_breaking"><section id="issue43_line_breaking">
+<div class="header-wrapper"><h4 id="x43-french-punctuation-spacing-and-line-breaking-when-ordinary-spaces-are-used">#43 French punctuation spacing and line breaking when ordinary spaces are used</h4><a class="self-link" href="#issue43_line_breaking" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/43" class="issueLink basicIssue">GitHub issue #43</a></p><p class="languageData">Languages: <span class="relevantLanguages">fr</span> <span class="issueScore">1</span></p><p><i class="meta">This issue is applicable to French.</i></p><p>French typography has rules for spacing around punctuation marks, like the colon (<code translate="no">:</code>), semicolon (<code translate="no">;</code>), exclamation mark (<code translate="no">!</code>), question mark (<code translate="no">?</code>), and French quotation marks (<code translate="no">« »</code>).</p><p>In traditional French typography, certain punctuation marks require a non-breaking space separating them from the adjacent text. Depending on the punctuation and typographic convention, this may be a narrow no-break space (U+202F) or a no-break space (U+00A0).</p><p>However, in everyday digital writing, authors frequently use an ordinary space (U+0020), because non-breaking spaces, particularly narrow no-break spaces, are difficult to enter using standard keyboards.</p><p></p><div class="header-wrapper"><h5 id="the-gap-2"> The GAP</h5><a class="self-link" href="#issue43_line_breaking" aria-label="Permalink for this Section"></a></div>
+Web content written in French frequently contains ordinary spaces (U+0020) in positions where French typographic conventions call for non-breaking spaces.<p></p><p>This can result in incorrect typographic spacing and, depending on the punctuation, line-breaking context, and implementation, undesirable line-wrapping behaviour.</p><p>Ordinary spaces are generally breakable, whereas U+00A0 and U+202F are non-breaking.</p><p>Unicode line-breaking rules already prohibit breaks before several punctuation marks, including exclamation and question marks, even when preceded by ordinary spaces.</p><p>But there is a lack of reliably supported processing that can produce typographically appropriate non-breaking punctuation spacing when the source text contains ordinary spaces.</p><p>Authors can insert the appropriate Unicode characters directly, but this requires knowledge of French typographic conventions and access to input methods that make these characters easy to enter.</p><p>Authors should have a reliable way to request French-specific punctuation spacing and line-breaking behaviour without manually replacing every ordinary space in the source text.</p><p><a href="https://www.w3.org/TR/css-text-4/#propdef-text-autospace">CSS Text</a> defines the <code translate="no">text-autospace</code> property.</p><p>In particular, <code translate="no">text-autospace: punctuation replace</code> is intended to allow automatic punctuation spacing and to replace ordinary spaces (U+0020) where appropriate.</p><p>However, interoperable browser support for this combination has not yet been established. The level of implementation support for French-specific punctuation spacing needs to be tested across browser engines.</p><p>Additional clarification may be needed regarding regional language conventions, particularly when deciding which spacing rules should apply to <code translate="no">fr-FR</code>, <code translate="no">fr-CA</code>, or more general <code translate="no">fr</code> content.</p><p></p><div class="header-wrapper"><h5 id="priority-2"> Priority:</h5><a class="self-link" href="#issue43_line_breaking" aria-label="Permalink for this Section"></a></div>
+This issue affects common French-language content on the web, including articles, user-generated content, online publishing, and eBooks.<p></p><p>Although authors can manually insert the correct Unicode spaces, requiring them to do so consistently creates an unnecessary burden for everyday content creation. Therefore this is classed as Basic.</p><p></p><div class="header-wrapper"><h5 id="tests"> Tests</h5><a class="self-link" href="#issue43_line_breaking" aria-label="Permalink for this Section"></a></div>
+Further testing should compare the handling of ordinary spaces (U+0020), no-break spaces (U+00A0), and narrow no-break spaces (U+202F) around French punctuation.<p></p><p>Results should distinguish actual line-breaking failures from incorrect spacing widths or unsupported CSS functionality.</p>
+</section>
+<section id="issue13_line_breaking">
+<div class="header-wrapper"><h4 id="x13-hungarian-hyphenation-details-poorly-supported">#13 Hungarian hyphenation details poorly supported</h4><a class="self-link" href="#issue13_line_breaking" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/13" class="issueLink advancedIssue">GitHub issue #13</a></p><p class="languageData">Languages: <span class="relevantLanguages">hu</span> <span class="issueScore">2</span></p><p>Hungarian needs hyphenation. Hyphenation has some more complex rules (handling compound words, digraphs, rules on repeated letters expressing emphasis-like longer sounds, etc.).  Hungarian does not use break opportunities when digraphs are duplicated. E.g., in "Összeg" the "ssz" is a shortened form for "szsz", i.e., a double "sz" digraph; when hyphenating, one could do a "Ösz-szeg" which Gecko doesn't do. That being said, it is a bit of an edge case and people often do what Gecko does.
+
+<strong>Tests &amp; results:</strong>
+Hungarian hyphenation is supported by <span class="pass">Gecko</span>, but not by <span class="fail">Blink</span> or <span class="fail">Webkit</span>.
+
+More systematic tests are needed to ascertain whether Gecko handles everything (such as the digraphs mentioned above).
+
+<strong>Priority:</strong>
+Marking this as advanced, since although it could be argued that hyphenation is actually a basic need.</p>
+</section>
+</div>
+</section>
+
+
+
+
+
+
+
+
+<section id="justification" class="advanced"><div class="header-wrapper"><h3 id="x7-2-text-alignment-justification"><bdi class="secno">7.2 </bdi>Text alignment &amp; justification</h3><a class="self-link" href="#justification" aria-label="Permalink for Section 7.2"></a></div>
+
+<p id="prompt-justification" class="status_prompt promptStub">When text in a paragraph needs to have flush lines down both sides, does it follow the rules for your script? Does the script need assistance to conform to a grid pattern? Does your script allow punctuation to hang outside the text box at the start or end of a line? Where adjustments are need to make a line flush, how is that done? Do you shrink/stretch space between words and/or letters? Are word baselines stretched, as in Arabic? What about paragraph indents, or the need for logical alignment keywords, such as start/end, rather than left/right? Does the script indent the first line of a paragraph?</p>
+
+
+<div id="insert-justification"><section id="issue4_justification">
+<div class="header-wrapper"><h4 id="x4-hanging-punctuation-not-supported">#4 Hanging punctuation not supported</h4><a class="self-link" href="#issue4_justification" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/4" class="issueLink advancedIssue">GitHub issue #4</a></p><p class="languageData">Languages: <span class="relevantLanguages">nl</span> <span class="issueScore">2</span></p><p>The (rarely used) hanging punctuation is not supported. Some newspapers allow letter spacing to help with justification, which is not supported either.</p>
+</section>
+</div>
+</section>
+
+
+
+
+
+
+
+
+
+
+<section id="spacing" class="basic"><div class="header-wrapper"><h3 id="x7-3-text-spacing"><bdi class="secno">7.3 </bdi>Text spacing</h3><a class="self-link" href="#spacing" aria-label="Permalink for Section 7.3"></a></div>
+
+<p id="prompt-spacing" class="status_prompt promptStub">This section is concerned with spacing that is adjusted around and between characters on a line in ways other than attempts to fit text to a given width (ie. justification). Some scripts create emphasis or other effects by spacing out the words, letters or syllables in a word. Are there requirements for this script/language that are unsupported? If spacing needs to be applied between letters and numbers, is that possible? What about space associated with punctuation, such as the gap before a colon in French? (For justification related spacing, see <a href="#justification" data-matched-text="[[[#justification]]]" class="sec-ref"><bdi class="secno">7.2 </bdi>Text alignment &amp; justification</a>.)</p>
+
+
+
+<div id="insert-spacing"><section id="issue43_spacing">
+<div class="header-wrapper"><h4 id="x43-french-punctuation-spacing-and-line-breaking-when-ordinary-spaces-are-used-0">#43 French punctuation spacing and line breaking when ordinary spaces are used</h4><a class="self-link" href="#issue43_spacing" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/43" class="issueLink basicIssue">GitHub issue #43</a></p><p class="languageData">Languages: <span class="relevantLanguages">fr</span> <span class="issueScore">1</span></p><p><i class="meta">This issue is applicable to French.</i></p><p>French typography has rules for spacing around punctuation marks, like the colon (<code translate="no">:</code>), semicolon (<code translate="no">;</code>), exclamation mark (<code translate="no">!</code>), question mark (<code translate="no">?</code>), and French quotation marks (<code translate="no">« »</code>).</p><p>In traditional French typography, certain punctuation marks require a non-breaking space separating them from the adjacent text. Depending on the punctuation and typographic convention, this may be a narrow no-break space (U+202F) or a no-break space (U+00A0).</p><p>However, in everyday digital writing, authors frequently use an ordinary space (U+0020), because non-breaking spaces, particularly narrow no-break spaces, are difficult to enter using standard keyboards.</p><p></p><div class="header-wrapper"><h5 id="the-gap-3"> The GAP</h5><a class="self-link" href="#issue43_spacing" aria-label="Permalink for this Section"></a></div>
+Web content written in French frequently contains ordinary spaces (U+0020) in positions where French typographic conventions call for non-breaking spaces.<p></p><p>This can result in incorrect typographic spacing and, depending on the punctuation, line-breaking context, and implementation, undesirable line-wrapping behaviour.</p><p>Ordinary spaces are generally breakable, whereas U+00A0 and U+202F are non-breaking.</p><p>Unicode line-breaking rules already prohibit breaks before several punctuation marks, including exclamation and question marks, even when preceded by ordinary spaces.</p><p>But there is a lack of reliably supported processing that can produce typographically appropriate non-breaking punctuation spacing when the source text contains ordinary spaces.</p><p>Authors can insert the appropriate Unicode characters directly, but this requires knowledge of French typographic conventions and access to input methods that make these characters easy to enter.</p><p>Authors should have a reliable way to request French-specific punctuation spacing and line-breaking behaviour without manually replacing every ordinary space in the source text.</p><p><a href="https://www.w3.org/TR/css-text-4/#propdef-text-autospace">CSS Text</a> defines the <code translate="no">text-autospace</code> property.</p><p>In particular, <code translate="no">text-autospace: punctuation replace</code> is intended to allow automatic punctuation spacing and to replace ordinary spaces (U+0020) where appropriate.</p><p>However, interoperable browser support for this combination has not yet been established. The level of implementation support for French-specific punctuation spacing needs to be tested across browser engines.</p><p>Additional clarification may be needed regarding regional language conventions, particularly when deciding which spacing rules should apply to <code translate="no">fr-FR</code>, <code translate="no">fr-CA</code>, or more general <code translate="no">fr</code> content.</p><p></p><div class="header-wrapper"><h5 id="priority-3"> Priority:</h5><a class="self-link" href="#issue43_spacing" aria-label="Permalink for this Section"></a></div>
+This issue affects common French-language content on the web, including articles, user-generated content, online publishing, and eBooks.<p></p><p>Although authors can manually insert the correct Unicode spaces, requiring them to do so consistently creates an unnecessary burden for everyday content creation. Therefore this is classed as Basic.</p><p></p><div class="header-wrapper"><h5 id="tests-0"> Tests</h5><a class="self-link" href="#issue43_spacing" aria-label="Permalink for this Section"></a></div>
+Further testing should compare the handling of ordinary spaces (U+0020), no-break spaces (U+00A0), and narrow no-break spaces (U+202F) around French punctuation.<p></p><p>Results should distinguish actual line-breaking failures from incorrect spacing widths or unsupported CSS functionality.</p>
+</section>
+<section id="issue23_spacing">
+<div class="header-wrapper"><h4 id="x23-browsers-apply-extraneous-spaces-when-letter-spacing">#23 Browsers apply extraneous spaces when letter-spacing </h4><a class="self-link" href="#issue23_spacing" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/23" class="issueLink advancedIssue">GitHub issue #23</a></p><p class="languageData">Languages: <span class="relevantLanguages">el fr de hu ka nl ca no ru uk uz bg sr az-cyrl</span> <span class="issueScore">2</span></p><p><i class="meta">This issue applies to all languages that use letter-spacing.</i></p><p>Various orthographies use letter-spacing to stretch words or phrases.  This may be for a purely visual effect, but may also carry semantics, for example in languages such as German and Hebrew it is a way of emphasizing text.</p><p>When letter-spacing is applied, authors expect the spaces to occur only within the text to which it is applied.</p><p></p><p></p><div class="header-wrapper"><h5 id="the-gap-4"> The GAP</h5><a class="self-link" href="#issue23_spacing" aria-label="Permalink for this Section"></a></div>
+Currently browsers that apply letter-spacing do so by adding a space after every letter in the text that is tracked.  This results in a superfluous space at the end of the range, which creates an inappropriate gap before the following text.  Letter spacing at the end of a line makes the line look misaligned in justified or right-justified text. It also has implications for text that has other styling, such as an outline or a coloured background, at the same time as being stretched.<p></p><p>Example in German:
+<img src="images/33d22b97-6de2-493f-8b85-f92e32d8cbc9.png" alt="87327736-5c89f780-c52c-11ea-8d22-7b994925d61a"></p><p><span class="fail">Gecko</span>, <span class="fail">Chrome</span>, and <span class="fail">Webkit</span> put the letter spacing after a letter even when it is at the end of a line, which makes the line look misaligned in justified or right-justified text.</p><p>For now, content authors have to work around the problem by also applying a negative margin to remove the trailing space.  This is problematic not only because it requires additional work on the part of the author every time letter-spacing is used, but it is quite likely that the author is unaware that they need to do this, or indeed how to do it. However, it doesn't trim the space at the line end.</p><p>
+</p><div class="header-wrapper"><h5 id="priority-4"> Priority</h5><a class="self-link" href="#issue23_spacing" aria-label="Permalink for this Section"></a></div>Given that a workaround is possible, though not really acceptable, this is prioritised as an advanced issue.<p></p><p></p><p></p><p></p><div class="header-wrapper"><h5 id="tests-results-2"> Tests &amp; results</h5><a class="self-link" href="#issue23_spacing" aria-label="Permalink for this Section"></a></div><i>Interactive test</i> <a href="https://github.com/w3c/line_paragraph_tests/issues/55">Letter-spaced text should create no space on the outside of the selection</a><p></p><p></p><p>
+</p><div class="header-wrapper"><h5 id="action-taken-2"> Action taken</h5><a class="self-link" href="#issue23_spacing" aria-label="Permalink for this Section"></a></div>
+CSS <a href="https://github.com/w3c/csswg-drafts/issues/1518">letter-spacing should not apply to the end edge of a line/span? #1518</a> 
+The <a href="https://drafts.csswg.org/css-text-3/#letter-spacing-property">css-text</a> specification requires letter-spacing to only insert space within the selection, not outside, so it is the browser implementations that need to be fixed. However, there is discussion around how to manage backward compatibility if browsers change their implementations.<p></p><p>CSS <a href="https://github.com/w3c/csswg-drafts/issues/10193">Reconsidering the CSS letter-spacing model #10193</a> 
+The CSS WG resolved in <a href="https://github.com/w3c/csswg-drafts/issues/10193#issuecomment-2163247458">Jun 2024</a> to try symmetrical letter-spacing but additionally trim at line edges to maintain expected edge alignment.  Firefox Nightly applies symmetrical spacing in the style of space-around, making the test result much better.</p><p>
+</p><div class="header-wrapper"><h5 id="outcomes-2"> Outcomes</h5><a class="self-link" href="#issue23_spacing" aria-label="Permalink for this Section"></a></div>The text of the CSS Text spec <a href="https://github.com/w3c/csswg-drafts/commit/1fa76c0ae9b5f76456504caf6f373dcce84a525b">was changed</a> to say that half of the extra space should be added either side of the typographic unit, but no space added before or after the spaced sequence. This is expected to remove the backward compatibility issues. Tests still need to be provided, and browsers need to implement the new approach.
+<p></p>
+</section>
+</div>
+</section>
+
+
+
+
+
+
+
+
+<section id="baselines" class="ok"><div class="header-wrapper"><h3 id="x7-4-baselines-line-height-etc"><bdi class="secno">7.4 </bdi>Baselines, line-height, etc</h3><a class="self-link" href="#baselines" aria-label="Permalink for Section 7.4"></a></div>
+
+<p id="prompt-baselines" class="status_prompt promptStub">Does the browser support requirements for baseline alignment between mixed scripts and in general? Are there issues related to line height or inter-line spacing, etc.? Are the requirements for baseline or line height in vertical text covered?</p>
+
+
+<div id="insert-baselines"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="lists" class="ok"><div class="header-wrapper"><h3 id="x7-5-lists-counters-etc"><bdi class="secno">7.5 </bdi>Lists, counters, etc.</h3><a class="self-link" href="#lists" aria-label="Permalink for Section 7.5"></a></div>
+
+<p id="prompt-lists" class="status_prompt promptStub">Are there list or other counter styles in use? If so, what is the format used and can that be achieved? Are the correct separators available for use after list counters? Are there other aspects related to counters and lists that need to be addressed? Are list counters handled correctly in vertical text?</p>
+
+
+<div id="insert-lists"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="initials" class="basic"><div class="header-wrapper"><h3 id="x7-6-styling-initials"><bdi class="secno">7.6 </bdi>Styling initials</h3><a class="self-link" href="#initials" aria-label="Permalink for Section 7.6"></a></div>
+
+<p id="prompt-initials" class="status_prompt promptStub">Does the browser or ereader correctly handle special styling of the initial letter of a line or paragraph, such as for drop caps or similar? How about  the size relationship between the large letter and the lines alongside? where does the large letter anchor relative to the lines alongside? is it normal to include initial quote marks in the large letter? is the large letter really a syllable? etc. Are all of these things working as expected?</p>
+
+
+<div id="insert-initials"><section id="issue21_initials">
+<div class="header-wrapper"><h4 id="x21-first-letter-doesn-t-capture-opening-quote-space-letter">#21 ::first-letter doesn't capture opening-quote+space+letter</h4><a class="self-link" href="#issue21_initials" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/21" class="issueLink advancedIssue">GitHub issue #21</a></p><p class="languageData">Languages: <span class="relevantLanguages">fr no</span> <span class="issueScore">2</span></p><p><i class="meta">This applies to all languages that add a space between initial punctuation and the text that follows.</i></p><p>When a paragraph begins with a quotation mark or other punctuation and there is a space between it and the first letter, both the punctuation and the space separator should be included in the ::first-letter pseudo element.  </p><p>Just below is an example in French. There is a tendency to prefer NNBSP (Narrow no-break space) because it is about the right width and prevents incorrect breaking.  This should, however, also work when a normal space or the Non-break Space is used.</p><p><img src="images/105709256-5c23dd80-5f0d-11eb-8e70-335531ee4e1d.png" alt="Screenshot 2021-01-25 at 13 00 35"></p><p>A similar requirement occurs in Norwegian, although a different punctuation mark is used to indicate the start of the quotation.</p><p><img src="images/105712982-7b713980-5f12-11eb-86d6-cd79c58cb27a.png" alt="Screenshot 2021-01-25 at 13 26 59"></p><p></p><p></p><div class="header-wrapper"><h5 id="the-gap-5"> The GAP</h5><a class="self-link" href="#issue21_initials" aria-label="Permalink for this Section"></a></div>
+With an initial «,
+<ul>
+<li><span class="partial">Gecko</span> highlights punctuation and first letter when the punctuation is followed by no space, by U+0020, and by NBSP. Nothing is highlighted when the gap is a NNBSP.</li>
+<li><span class="fail">Blink</span> highlights punctuation and first letter when there is no space. When U+0020 or NBSP intervene, nothing is highlighted. When NNBSP is used, only the punctuation is highlighted.</li>
+<li><span class="partial">Webkit</span> highlights punctuation and first letter when the punctuation is followed by no space, by U+0020, and by NBSP. Only the punctuation is highlighted when the gap is a NNBSP.
+</li></ul><p></p><p>With an initial ― (horizontal bar) or — (em space),
+</p><ul>
+<li><span class="partial">Gecko</span> highlights punctuation and first letter when the punctuation is followed by no space, by U+0020, and by NBSP. Nothing is highlighted when the gap is a NNBSP.</li>
+<li><span class="fail">Blink</span> highlights punctuation alone in all three cases.</li>
+<li><span class="partial">Webkit</span> highlights punctuation alone in all three cases.
+</li></ul><p></p><p></p><p>
+</p><div class="header-wrapper"><h5 id="priority-5"> Priority</h5><a class="self-link" href="#issue21_initials" aria-label="Permalink for this Section"></a></div>Marking this as advanced because initial-letter styling is not essential.  It is, however, common enough to need some attention.<p></p><p>
+</p><div class="header-wrapper"><h5 id="tests-1"> Tests</h5><a class="self-link" href="#issue21_initials" aria-label="Permalink for this Section"></a></div>
+<i>Interactive test</i> <a href="https://github.com/w3c/line_paragraph_tests/issues/54">Initial-letter selections capture punctuation and initial letter when separated by space</a><p></p><p></p><p></p><div class="header-wrapper"><h5 id="action-taken-3"> Action taken</h5><a class="self-link" href="#issue21_initials" aria-label="Permalink for this Section"></a></div>
+CSS issues:
+<ul><li> <a href="https://github.com/w3c/csswg-drafts/issues/5154">::first-letter should include space separators #5154</a> (Closed)</li>
+<li> <a href="https://github.com/w3c/csswg-drafts/issues/5830">Fine-tuning ::first-letter punctuation pattern matching #5830</a></li>
+<li> <a href="https://github.com/w3c/csswg-drafts/issues/2164">::first-letter should include whitespace #2164</a></li>
+<li> <a href="https://github.com/w3c/csswg-drafts/issues/9413">Allow intervening space and no-break space in ::first-letter, preceding the letter #9413</a></li>
+</ul>
+Bug reports:
+<a href="https://bugs.chromium.org/p/chromium/issues/detail?id=638267">Blink</a>  • <a href="https://bugs.webkit.org/show_bug.cgi?id=179815">Webkit</a>  • <a href="https://bugzilla.mozilla.org/show_bug.cgi?id=602459">Mozilla</a><p></p><p></p><p></p><div class="header-wrapper"><h5 id="outcomes-3"> Outcomes</h5><a class="self-link" href="#issue21_initials" aria-label="Permalink for this Section"></a></div>
+<a href="https://www.w3.org/TR/css-pseudo-4/#first-letter-pseudo">css-pseudo-4</a> text edited to include any intervening space separators.
+browser bugs tbd<p></p>
+</section>
+<section id="issue6_initials">
+<div class="header-wrapper"><h4 id="x6-dutch-ij-not-selected-as-a-single-grapheme-by-first-letter">#6 Dutch IJ not selected as a single grapheme by ::first-letter</h4><a class="self-link" href="#issue6_initials" aria-label="Permalink for this Section"></a></div>
+<p class="ghLink"><a target="_blank" href="https://github.com/w3c/eurlreq/issues/6" class="issueLink basicIssue">GitHub issue #6</a></p><p class="languageData">Languages: <span class="relevantLanguages">nl</span> <span class="issueScore">1</span></p><p>When 'IJ' appear together at the beginning of a paragraph (eg. in <q>IJzertoren is een toren en vredes­monument in de West-Vlaamse stad Diksmuide.</q>), both the first two letters should be highlighted.
+
+On the other hand, 'Ij' should not be converted to 'IJ', if it occurs, since it may relate to (rare) nouns such as  Ijad, Ijara, Ijaw, Ijaz, Ijebu, Ijenda, Ijeoma, Ijewere, Ijima, Ijja, Ijlal, Ijo, Ijobalit, Ijumaa and probably others. (see https://github.com/w3c/line_paragraph_tests/issues/56#issuecomment-1560126673)
+
+This should only work if the language of the text is set to Dutch.
+
+
+
+
+</p><div class="header-wrapper"><h5 id="the-gap-6"> The Gap:
+</h5><a class="self-link" href="#issue6_initials" aria-label="Permalink for this Section"></a></div>
+Even with the language of the text set to Dutch, neither <span class="fail">Blink</span> nor <span class="fail">Webkit</span> select 'ij' or 'IJ' together.  
+
+This has been fixed, however, for <span class="partial">Gecko</span> if the language of the content is set to Dutch.
+
+However, Gecko also selects 'Ij', which is not correct.
+
+
+
+
+<div class="header-wrapper"><h5 id="priority-6"> Priority:
+</h5><a class="self-link" href="#issue6_initials" aria-label="Permalink for this Section"></a></div>This is a Basic error for Dutch users, and needs to be fixed.
+
+
+
+
+<div class="header-wrapper"><h5 id="tests-results-3"> Tests &amp; results:
+</h5><a class="self-link" href="#issue6_initials" aria-label="Permalink for this Section"></a></div>Interactive test <a href="https://github.com/w3c/line_paragraph_tests/issues/56">Dutch IJ are selected as a single grapheme by ::first-letter</a>
+
+Interactive test <a href="https://github.com/w3c/line_paragraph_tests/issues/85">Ij is non ambiguously not Dutch IJ nor Dutch ij and should not be selected as a single grapheme for ::first-letter.</a>
+
+
+
+<div class="header-wrapper"><h5 id="spec-status"> Spec status:
+</h5><a class="self-link" href="#issue6_initials" aria-label="Permalink for this Section"></a></div>The CSS specification specifically mentions that the IJ combination should be treated as a single letter.
+
+
+
+
+
+<div class="header-wrapper"><h5 id="action-taken-4"> Action taken:
+</h5><a class="self-link" href="#issue6_initials" aria-label="Permalink for this Section"></a></div><a href="https://bugs.chromium.org/p/chromium/issues/detail?id=1172333">Blink</a> • <a href="https://bugs.webkit.org/show_bug.cgi?id=228992">Webkit</a> • <a href="https://bugzilla.mozilla.org/show_bug.cgi?id=1835850">Gecko</a>
+
+
+
+
+<div class="header-wrapper"><h5 id="outcomes-4"> Outcomes
+</h5><a class="self-link" href="#issue6_initials" aria-label="Permalink for this Section"></a></div><span class="partial">Gecko</span> fixed selection of 'ij' and 'IJ', if the language of the content is set to Dutch.
+<p></p>
+</section>
+</div>
+</section>
+
+
+
+
+
+
+
+
+
+
+</section>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<section id="h_pages"><div class="header-wrapper"><h2 id="x8-page-book-layout"><bdi class="secno">8. </bdi>Page &amp; book layout</h2><a class="self-link" href="#h_pages" aria-label="Permalink for Section 8."></a></div>
+
+
+<section id="page_layout" class="ok"><div class="header-wrapper"><h3 id="x8-1-general-page-layout-progression"><bdi class="secno">8.1 </bdi>General page layout &amp; progression</h3><a class="self-link" href="#page_layout" aria-label="Permalink for Section 8.1"></a></div>
+
+<p id="prompt-page_layout" class="status_prompt promptStub">How are the main text area and ancillary areas positioned and defined? Are there any special requirements here, such as dimensions in characters for the Japanese kihon hanmen? The book cover for scripts that are read right-to-left scripts is on the right of the spine, rather than the left. Is that provided for? When content can flow vertically and to the left or right, how do you specify the location of objects, text, etc. relative to the flow? For example, keywords 'left' and 'right' are likely to need to be reversed for pages written in English and page written in Arabic. Do tables and grid layouts work as expected? How do columns work in vertical text? Can you mix block of vertical and horizontal text correctly? Does text scroll in the expected direction? Other topics that belong here include any local requirements for things such as printer marks, tables of contents and indexes. See also <a href="#grids_tables" data-matched-text="[[[#grids_tables]]]" class="sec-ref"><bdi class="secno">8.2 </bdi>Grids &amp; tables</a>.</p>
+
+
+<div id="insert-page-layout"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="grids_tables" class="ok"><div class="header-wrapper"><h3 id="x8-2-grids-tables"><bdi class="secno">8.2 </bdi>Grids &amp; tables</h3><a class="self-link" href="#grids_tables" aria-label="Permalink for Section 8.2"></a></div>
+
+<p id="prompt-grids_tables" class="status_prompt promptStub">As a subtopic of page layout, does the script have special requirements for character grids or for tables?</p>
+
+
+<div id="insert-grids_tables"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="footnotes_etc" class="ok"><div class="header-wrapper"><h3 id="x8-3-footnotes-endnotes-etc"><bdi class="secno">8.3 </bdi>Footnotes, endnotes, etc.</h3><a class="self-link" href="#footnotes_etc" aria-label="Permalink for Section 8.3"></a></div>
+
+<p id="prompt-footnotes_etc" class="status_prompt promptStub">Does your script have special requirements for footnotes, endnotes or other necessary annotations of this kind in the way needed for your culture? (See <a href="#inline_notes" data-matched-text="[[[#inline_notes]]]" class="sec-ref"><bdi class="secno">6.5 </bdi>Inline notes &amp; annotations</a> for purely inline annotations, such as ruby or warichu. This section is more about annotation systems that separate the reference marks and the content of the notes.)</p>
+
+
+<div id="insert-footnotes_etc"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="headers_footers" class="ok"><div class="header-wrapper"><h3 id="x8-4-page-headers-footers-etc"><bdi class="secno">8.4 </bdi>Page headers, footers, etc.</h3><a class="self-link" href="#headers_footers" aria-label="Permalink for Section 8.4"></a></div>
+
+<p id="prompt-headers_footers" class="status_prompt promptStub">Are there special conventions for page numbering, or the way that running headers and the like are handled?</p>
+
+
+
+<div id="insert-headers_footers"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="interaction" class="ok"><div class="header-wrapper"><h3 id="x8-5-forms-user-interaction"><bdi class="secno">8.5 </bdi>Forms &amp; user interaction</h3><a class="self-link" href="#interaction" aria-label="Permalink for Section 8.5"></a></div>
+
+<p id="prompt-interaction" class="status_prompt promptStub">Are vertical form controls well supported? In right-to-left scripts, is it possible to set the base direction for a form field? Is the scroll bar on the correct side? etc. Are there other aspects related to user interaction that need to be addressed?</p>
+
+
+<div id="insert-interaction"></div>
+</section>
+
+
+
+
+
+
+
+
+
+</section>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<section id="h_other"><div class="header-wrapper"><h2 id="x9-other"><bdi class="secno">9. </bdi>Other</h2><a class="self-link" href="#h_other" aria-label="Permalink for Section 9."></a></div>
+
+
+
+
+
+<section id="culturespecific" class="tbd"><div class="header-wrapper"><h3 id="x9-1-culture-specific-features"><bdi class="secno">9.1 </bdi>Culture-specific features</h3><a class="self-link" href="#culturespecific" aria-label="Permalink for Section 9.1"></a></div>
+
+<p class="status_prompt">Sometimes a script or language does things that are not common outside of its sphere of influence. This is a loose bag of additional items that weren't previously mentioned. This section may also be relevant for observations related to locale formats (such as number, date, currency, format support).</p>
+
+
+<div id="insert-culturespecific"></div>
+</section>
+
+
+
+
+
+
+
+
+<section id="other" class="tbd"><div class="header-wrapper"><h3 id="x9-2-what-else"><bdi class="secno">9.2 </bdi>What else?</h3><a class="self-link" href="#other" aria-label="Permalink for Section 9.2"></a></div>
+
+<p class="status_prompt">There are many other CSS modules which may need review for script-specific requirements, not to mention the SVG, HTML, Speech, MathML and other specifications. What else is likely to cause problems for worldwide deployment of the Web, and what requirements need to be addressed to make the Web function well locally?</p>
+
+
+<div id="insert-other"></div>
+</section>
+
+</section>
+
+
+
+
+<details id="summaryStats">
+<summary style="margin-top:4em; cursor: pointer;" onclick="setUpSummary(); printSummary(true)">Show summary</summary>
+<pre id="summaryPlaceholder" style="white-space: pre-wrap;"></pre>
+</details>
+<script>
+if (window.location.href.includes('/TR/')) document.getElementById('summaryStats').style.display = 'none'
+</script>
+
+
+<p role="navigation" id="back-to-top">
+    <a href="#title"><abbr title="Back to Top">↑</abbr></a>
+  </p><script id="respec-highlight-vars">(() => {
+// @ts-check
+
+if (document.respec) {
+  document.respec.ready.then(setupVarHighlighter);
+} else {
+  setupVarHighlighter();
+}
+
+function setupVarHighlighter() {
+  document
+    .querySelectorAll("var")
+    .forEach(varElem => varElem.addEventListener("click", highlightListener));
+}
+
+/**
+ * @param {MouseEvent} ev
+ */
+function highlightListener(ev) {
+  ev.stopPropagation();
+  const varElem = /** @type {HTMLElement} */ (ev.target);
+  const hightligtedElems = highlightVars(varElem);
+  const resetListener = () => {
+    const hlColor = getHighlightColor(varElem);
+    hightligtedElems.forEach(el => removeHighlight(el, hlColor));
+    [...HL_COLORS.keys()].forEach(key => HL_COLORS.set(key, true));
+  };
+  if (hightligtedElems.length) {
+    document.body.addEventListener("click", resetListener, { once: true });
+  }
+}
+
+// availability of highlight colors. colors from var.css
+const HL_COLORS = new Map([
+  ["respec-hl-c1", true],
+  ["respec-hl-c2", true],
+  ["respec-hl-c3", true],
+  ["respec-hl-c4", true],
+  ["respec-hl-c5", true],
+  ["respec-hl-c6", true],
+  ["respec-hl-c7", true],
+]);
+
+/**
+ * @param {HTMLElement} target
+ */
+function getHighlightColor(target) {
+  // return current colors if applicable
+  const { value } = target.classList;
+  const re = /respec-hl-\w+/;
+  const activeClass = re.test(value) && value.match(re);
+  if (activeClass) return activeClass[0];
+
+  // first color preference
+  if (HL_COLORS.get("respec-hl-c1") === true) return "respec-hl-c1";
+
+  // otherwise get some other available color
+  return [...HL_COLORS.keys()].find(c => HL_COLORS.get(c)) || "respec-hl-c1";
+}
+
+/**
+ * @param {HTMLElement} varElem
+ */
+function highlightVars(varElem) {
+  const textContent = norm(varElem.textContent);
+  const parent = /** @type {HTMLElement} */ (
+    varElem.closest(".algorithm, section")
+  );
+  if (!parent) return [];
+  const highlightColor = getHighlightColor(varElem);
+
+  const varsToHighlight = [...parent.querySelectorAll("var")].filter(
+    el =>
+      norm(el.textContent) === textContent &&
+      el.closest(".algorithm, section") === parent
+  );
+
+  // update availability of highlight color
+  const colorStatus = varsToHighlight[0].classList.contains("respec-hl");
+  HL_COLORS.set(highlightColor, colorStatus);
+
+  // highlight vars
+  if (colorStatus) {
+    varsToHighlight.forEach(el => removeHighlight(el, highlightColor));
+    return [];
+  } else {
+    varsToHighlight.forEach(el => addHighlight(el, highlightColor));
+  }
+  return varsToHighlight;
+}
+
+/**
+ * @param {HTMLElement} el
+ * @param {string} highlightColor
+ */
+function removeHighlight(el, highlightColor) {
+  el.classList.remove("respec-hl", highlightColor);
+  // clean up empty class attributes so they don't come in export
+  if (!el.classList.length) el.removeAttribute("class");
+}
+
+/**
+ * @param {HTMLElement} elem
+ * @param {string} highlightColor
+ */
+function addHighlight(elem, highlightColor) {
+  elem.classList.add("respec-hl", highlightColor);
+}
+
+/**
+ * Same as `norm` from src/core/utils, but our build process doesn't allow
+ * imports in runtime scripts, so duplicated here.
+ * @param {string} str
+ */
+function norm(str) {
+  return str.trim().replace(/\s+/g, " ");
+}
+})()</script><script id="respec-dfn-panel">(() => {
+// @ts-check
+if (document.respec) {
+  document.respec.ready.then(setupPanel);
+} else {
+  setupPanel();
+}
+
+function setupPanel() {
+  const listener = panelListener();
+  document.body.addEventListener("keydown", listener);
+  document.body.addEventListener("click", listener);
+}
+
+function panelListener() {
+  /** @type {HTMLElement | null} */
+  let panel = null;
+  /**
+   * @param {KeyboardEvent|MouseEvent} event
+   */
+  return event => {
+    const { target, type } = event;
+
+    if (!(target instanceof HTMLElement)) return;
+
+    // For keys, we only care about Enter key to activate the panel
+    // otherwise it's activated via a click.
+    if (
+      type === "keydown" &&
+      /** @type {KeyboardEvent} */ (event).key !== "Enter"
+    )
+      return;
+
+    const action = deriveAction(event);
+
+    switch (action) {
+      case "show": {
+        hidePanel(panel);
+        /** @type {HTMLElement | null} */
+        const dfn = target.closest("dfn, .index-term");
+        if (!dfn?.id) break;
+        panel = document.getElementById(`dfn-panel-for-${dfn.id}`);
+        if (!panel) break;
+        const coords = deriveCoordinates(
+          /** @type {MouseEvent|KeyboardEvent} */ (event)
+        );
+        displayPanel(dfn, panel, coords);
+        break;
+      }
+      case "dock": {
+        if (panel) {
+          panel.style.left = "";
+          panel.style.top = "";
+          panel.classList.add("docked");
+        }
+        break;
+      }
+      case "hide": {
+        hidePanel(panel);
+        panel = null;
+        break;
+      }
+    }
+  };
+}
+
+/**
+ * @param {MouseEvent|KeyboardEvent} event
+ */
+function deriveCoordinates(event) {
+  const target = /** @type HTMLElement */ (event.target);
+
+  // We prevent synthetic AT clicks from putting
+  // the dialog in a weird place. The AT events sometimes
+  // lack coordinates, so they have clientX/Y = 0
+  const rect = target.getBoundingClientRect();
+  if (
+    event instanceof MouseEvent &&
+    event.clientX >= rect.left &&
+    event.clientY >= rect.top
+  ) {
+    // The event probably happened inside the bounding rect...
+    return { x: event.clientX, y: event.clientY };
+  }
+
+  // Offset to the middle of the element
+  const x = rect.x + rect.width / 2;
+  // Placed at the bottom of the element
+  const y = rect.y + rect.height;
+  return { x, y };
+}
+
+/**
+ * @param {Event} event
+ */
+function deriveAction(event) {
+  const target = /** @type {HTMLElement} */ (event.target);
+  const hitALink = !!target.closest("a");
+  if (target.closest("dfn:not([data-cite]), .index-term")) {
+    return hitALink ? "none" : "show";
+  }
+  if (target.closest(".dfn-panel")) {
+    if (hitALink) {
+      return target.classList.contains("self-link") ? "hide" : "dock";
+    }
+
+    const panel = /** @type {HTMLElement} */ (target.closest(".dfn-panel"));
+    return panel.classList.contains("docked") ? "hide" : "none";
+  }
+  if (document.querySelector(".dfn-panel:not([hidden])")) {
+    return "hide";
+  }
+  return "none";
+}
+
+/**
+ * @param {HTMLElement} dfn
+ * @param {HTMLElement} panel
+ * @param {{ x: number, y: number }} clickPosition
+ */
+function displayPanel(dfn, panel, { x, y }) {
+  panel.hidden = false;
+  // distance (px) between edge of panel and the pointing triangle (caret)
+  const MARGIN = 20;
+
+  const dfnRects = dfn.getClientRects();
+  // Find the `top` offset when the `dfn` can be spread across multiple lines
+  let closestTop = 0;
+  let minDiff = Infinity;
+  for (const rect of dfnRects) {
+    const { top, bottom } = rect;
+    const diffFromClickY = Math.abs((top + bottom) / 2 - y);
+    if (diffFromClickY < minDiff) {
+      minDiff = diffFromClickY;
+      closestTop = top;
+    }
+  }
+
+  const top = window.scrollY + closestTop + dfnRects[0].height;
+  const left = x - MARGIN;
+  panel.style.left = `${left}px`;
+  panel.style.top = `${top}px`;
+
+  // Find if the panel is flowing out of the window
+  const panelRect = panel.getBoundingClientRect();
+  const SCREEN_WIDTH = Math.min(window.innerWidth, window.screen.width);
+  if (panelRect.right > SCREEN_WIDTH) {
+    const newLeft = Math.max(MARGIN, x + MARGIN - panelRect.width);
+    const newCaretOffset = left - newLeft;
+    panel.style.left = `${newLeft}px`;
+    /** @type {HTMLElement | null} */
+    const caret = panel.querySelector(".caret");
+    if (caret) caret.style.left = `${newCaretOffset}px`;
+  }
+
+  // As it's a dialog, we trap focus.
+  // TODO: when <dialog> becomes a implemented, we should really
+  // use that.
+  trapFocus(panel, dfn);
+}
+
+/**
+ * @param {HTMLElement} panel
+ * @param {HTMLElement} dfn
+ * @returns
+ */
+function trapFocus(panel, dfn) {
+  /** @type NodeListOf<HTMLAnchorElement> elements */
+  const anchors = panel.querySelectorAll("a[href]");
+  // No need to trap focus
+  if (!anchors.length) return;
+
+  // Move focus to first anchor element
+  const first = anchors.item(0);
+  first.focus();
+
+  const trapListener = createTrapListener(anchors, panel, dfn);
+  panel.addEventListener("keydown", trapListener);
+
+  // Hiding the panel releases the trap
+  const mo = new MutationObserver(records => {
+    const [record] = records;
+    const target = /** @type HTMLElement */ (record.target);
+    if (target.hidden) {
+      panel.removeEventListener("keydown", trapListener);
+      mo.disconnect();
+    }
+  });
+  mo.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+}
+
+/**
+ *
+ * @param {NodeListOf<HTMLAnchorElement>} anchors
+ * @param {HTMLElement} panel
+ * @param {HTMLElement} dfn
+ * @returns
+ */
+function createTrapListener(anchors, panel, dfn) {
+  const lastIndex = anchors.length - 1;
+  let currentIndex = 0;
+  /**
+   * @param {KeyboardEvent} event
+   */
+  return event => {
+    switch (event.key) {
+      // Hitting "Tab" traps us in a nice loop around elements.
+      case "Tab": {
+        event.preventDefault();
+        currentIndex += event.shiftKey ? -1 : +1;
+        if (currentIndex < 0) {
+          currentIndex = lastIndex;
+        } else if (currentIndex > lastIndex) {
+          currentIndex = 0;
+        }
+        anchors.item(currentIndex).focus();
+        break;
+      }
+
+      // Hitting "Enter" on an anchor releases the trap.
+      case "Enter":
+        hidePanel(panel);
+        break;
+
+      // Hitting "Escape" returns focus to dfn.
+      case "Escape":
+        hidePanel(panel);
+        dfn.focus();
+        return;
+    }
+  };
+}
+
+/** @param {HTMLElement | null} panel */
+function hidePanel(panel) {
+  if (!panel) return;
+  panel.hidden = true;
+  panel.classList.remove("docked");
+}
+})()</script><script src="https://www.w3.org/scripts/TR/2021/fixup.js"></script></body></html>

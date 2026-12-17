@@ -162,6 +162,9 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
         furigana_plain,
         pron: input.pron,
         pitch: input.pitch,
+        gender: String::new(),
+        article: String::new(),
+        inflection_trace: String::new(),
         unlisted: input.unlisted,
         lang,
         scripts_simp: None,
@@ -193,6 +196,7 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
             body: input.cloze_body,
             suffix: input.cloze_suffix,
             sentence_byte_range: None,
+            multi_span_html: None,
         },
         book_title: input.book_title,
     };

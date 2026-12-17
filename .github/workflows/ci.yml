@@ -125,7 +125,7 @@ jobs:
           Copy-Item data/OpenCC-LICENSE.txt "$dir/LICENSE-OpenCC-data.txt"
           Copy-Item data/HSK-LICENSE.txt "$dir/LICENSE-HSK-data.txt"
           Copy-Item data/CEDICT-LICENSE.txt "$dir/LICENSE-CEDICT-data.txt"
-          Copy-Item data/Korean-curriculum-LICENSE.txt, data/Kiwi-NOTICE.txt, data/Duru-catalogue-NOTICE.txt, data/JLPT-LICENSE.txt, data/Jiten-LICENSE.txt, data/Kanji-LICENSE.txt, data/Sudachi-NOTICE.txt, data/EDRDG-NOTICE.txt $dir
+          Copy-Item data/Korean-curriculum-LICENSE.txt, data/Kiwi-NOTICE.txt, data/Duru-catalogue-NOTICE.txt, data/JLPT-LICENSE.txt, data/Jiten-LICENSE.txt, data/Kanji-LICENSE.txt, data/Sudachi-NOTICE.txt, data/EDRDG-NOTICE.txt, data/European-vocab-LICENSE.txt $dir
           Copy-Item assets/fonts/LXGWWenKai-LICENSE.txt "$dir/LICENSE-LXGWWenKai-font.txt"
           Compress-Archive -Path $dir -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()

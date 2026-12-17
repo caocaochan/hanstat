@@ -889,24 +889,58 @@ private fun LookupTerm(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val genderArticle = when {
+                    group.gender.isEmpty() -> null
+                    language == BookLanguage.German -> when (group.gender) {
+                        "m" -> "der"
+                        "f" -> "die"
+                        "n" -> "das"
+                        else -> null
+                    }
+                    language == BookLanguage.French -> when (group.gender) {
+                        "m" -> "le"
+                        "f" -> "la"
+                        else -> null
+                    }
+                    else -> null
+                }
+                val genderCol = if (!BuildConfig.EREADER_BUILD && genderArticle != null) {
+                    popupSettings.genderColor(group.gender, palette)
+                } else {
+                    null
+                }
+                if (genderArticle != null) {
+                    val badgeInk = if (popupSettings.genderColors && genderCol != null) genderCol else palette.muted
+                    Text(
+                        genderArticle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = badgeInk,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(badgeInk.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
                 if (!BuildConfig.EREADER_BUILD && isChinese && popupSettings.toneColorsWord && group.readings.isNotEmpty()) {
                     val coloredWord = remember(group.term, group.readings.first(), palette, popupSettings.customToneColors) {
                         toneColoredHeadword(group.term, group.readings.first(), palette, popupSettings)
                     }
                     LookupText(coloredWord, onLookup, termModifier, style = MaterialTheme.typography.titleMedium)
                 } else {
-                    LookupText(AnnotatedString(group.term), onLookup, termModifier, style = MaterialTheme.typography.titleMedium, color = palette.text)
+                    val headwordColor = if (popupSettings.genderColorsWord && genderCol != null) genderCol else palette.text
+                    LookupText(AnnotatedString(group.term), onLookup, termModifier, style = MaterialTheme.typography.titleMedium, color = headwordColor)
                 }
-                if (group.readings.isNotEmpty()) {
+                val distinctReadings = group.readings.filterNot { it.equals(group.term, ignoreCase = true) }
+                if (distinctReadings.isNotEmpty()) {
                     if (BuildConfig.EREADER_BUILD || !isChinese || !popupSettings.toneColors) {
                         Text(
-                            group.readings.joinToString(" · "),
+                            distinctReadings.joinToString(" · "),
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (BuildConfig.EREADER_BUILD || !isChinese) palette.accentText else palette.muted,
                         )
                     } else {
-                        val colored = remember(group.term, group.readings, palette, popupSettings.customToneColors) {
-                            toneColoredReadings(group.readings, group.term, palette, popupSettings)
+                        val colored = remember(group.term, distinctReadings, palette, popupSettings.customToneColors) {
+                            toneColoredReadings(distinctReadings, group.term, palette, popupSettings)
                         }
                         Text(colored, style = MaterialTheme.typography.bodyMedium)
                     }

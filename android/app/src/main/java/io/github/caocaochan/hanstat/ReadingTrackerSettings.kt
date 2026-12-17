@@ -58,6 +58,9 @@ internal data class ReadingTrackerSettings(
     fun manualCpm(language: BookLanguage): Int = when (language) {
         BookLanguage.Korean -> manualKoreanCpm
         BookLanguage.Japanese -> manualJapaneseCpm
+        BookLanguage.English -> 220
+        BookLanguage.German -> 200
+        BookLanguage.French -> 210
         else -> manualChineseCpm
     }
 

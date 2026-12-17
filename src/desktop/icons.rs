@@ -72,7 +72,7 @@ pub fn cjk_fallbacks_for(script: hanstat_reading_core::typeset::ScriptLang) -> g
     use hanstat_reading_core::typeset::ScriptLang;
     use std::sync::OnceLock;
     match script {
-        ScriptLang::ZhHans => cjk_sans_fallbacks(false),
+        ScriptLang::ZhHans | ScriptLang::Latin => cjk_sans_fallbacks(false),
         ScriptLang::Ko => cjk_sans_fallbacks(true),
         ScriptLang::ZhHant => {
             static ZH_HANT: OnceLock<gpui::FontFallbacks> = OnceLock::new();
@@ -123,7 +123,10 @@ pub fn cjk_fallbacks_for(script: hanstat_reading_core::typeset::ScriptLang) -> g
 pub fn cjk_fallbacks(lang: hanstat_reading_core::lang::Lang) -> gpui::FontFallbacks {
     use hanstat_reading_core::typeset::ScriptLang;
     cjk_fallbacks_for(match lang {
-        hanstat_reading_core::lang::Lang::Zh => ScriptLang::ZhHans,
+        hanstat_reading_core::lang::Lang::Zh
+        | hanstat_reading_core::lang::Lang::En
+        | hanstat_reading_core::lang::Lang::De
+        | hanstat_reading_core::lang::Lang::Fr => ScriptLang::ZhHans,
         hanstat_reading_core::lang::Lang::Ja => ScriptLang::Ja,
         hanstat_reading_core::lang::Lang::Ko => ScriptLang::Ko,
     })

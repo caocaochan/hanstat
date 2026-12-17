@@ -82,9 +82,15 @@ pub fn method() -> &'static str {
 pub fn method_for(lang: Lang) -> &'static str {
     static KOREAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static JAPANESE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static ENGLISH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static GERMAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static FRENCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     match lang {
         Lang::Ko => KOREAN.get_or_init(|| format!("{}/ko/v1", STYLE_LLM.id)),
         Lang::Ja => JAPANESE.get_or_init(|| format!("{}/ja/v1", STYLE_LLM.id)),
+        Lang::En => ENGLISH.get_or_init(|| format!("{}/en/v1", STYLE_LLM.id)),
+        Lang::De => GERMAN.get_or_init(|| format!("{}/de/v1", STYLE_LLM.id)),
+        Lang::Fr => FRENCH.get_or_init(|| format!("{}/fr/v1", STYLE_LLM.id)),
         Lang::Zh => method(),
     }
 }
@@ -124,6 +130,7 @@ pub fn samples(book: &Book) -> Option<Vec<String>> {
         Lang::Ko => crate::korean::is_syllable,
         Lang::Ja => crate::japanese::is_counted_char,
         Lang::Zh => is_han,
+        Lang::En | Lang::De | Lang::Fr => char::is_alphabetic,
     };
     let count = |s: &str| s.chars().filter(|&c| letter(c)).count();
     let body: Vec<&Vec<String>> = book
@@ -433,6 +440,54 @@ const JAPANESE_QUESTIONS: [&str; 5] = [
     "省略と文脈推論のみ：主語・目的語の省略、視点や時間の飛躍、行間や言外の意味を補う難しさを評価してください。1は明示的で直線的、9は省略と飛躍が極めて多い文体です。何段階ですか？",
 ];
 
+const ENGLISH_SYSTEM: &str = "You are a literary prose difficulty rater for English books (1 = easiest graded/children's prose, 9 = densest archaic/modernist literary prose). Judge syntax, register, idiomatic density, figurative language, and implicit context — not raw vocabulary rarity alone.\n\
+1: Very short simple sentences, plain everyday dialogue, concrete action.\n\
+3: Clear modern fiction or young-adult prose, straightforward dialogue and narration.\n\
+5: Standard adult literary or classic 19th/20th-century prose with varied clauses and idioms.\n\
+7: Complex literary or philosophical prose with long periodic sentences, irony, and dense metaphor.\n\
+9: Archaic, experimental, or deeply allusive prose requiring sustained close reading.\n\
+Output only a single digit 1–9.";
+
+const ENGLISH_QUESTIONS: [&str; 5] = [
+    "Using the rubric above, what is the overall stylistic difficulty of this passage?",
+    "Syntax only: sentence length, subordination, periodic clauses, and inversion (1 = short simple sentences, 9 = long nested clauses). Rating?",
+    "Register and idiom only: formal/literary/archaic register and figurative or idiomatic density (1 = plain colloquial, 9 = archaic or elevated literary). Rating?",
+    "Rhetoric and imagery only: metaphor, psychological nuance, irony, and low dialogue share (1 = direct and dialogue-heavy, 9 = dense, layered prose). Rating?",
+    "Implicit context only: ellipsis, perspective shifts, cultural allusion, and reading between the lines (1 = explicit and linear, 9 = highly implicit). Rating?",
+];
+
+const GERMAN_SYSTEM: &str = "Du bewertest die stilistische Leseschwierigkeit deutscher Buchprosa auf einer Skala von 1 (sehr einfach) bis 9 (äußerst anspruchsvoll). Beurteile Satzbau (Schachtelsätze), Stilregister, Konjunktiv, Komposita-Dichte und impliziten Kontext.\n\
+1: Sehr kurze Hauptsätze, einfache Alltagssprache und direkte Dialoge.\n\
+3: Klare moderne Unterhaltungs- oder Jugendliteratur mit einfachem Satzbau.\n\
+5: Gehobene moderne oder klassische Belletristik mit Nebensätzen und Bildsprache.\n\
+7: Komplexe literarische oder philosophische Prosa mit langen Schachtelsätzen, Konjunktiv und dichter Metaphorik.\n\
+9: Äußerst verdichtete, archaische oder experimentelle Prosa mit mehrschichtiger Syntax.\n\
+Gib nur eine einzelne Ziffer von 1 bis 9 aus.";
+
+const GERMAN_QUESTIONS: [&str; 5] = [
+    "Welche stilistische Gesamtschwierigkeit hat dieser Text nach obigem Maßstab?",
+    "Nur Satzbau: Satzlänge, Nebensatz-Verschachtelung (Schachtelsätze) und Klammerstrukturen (1 = kurze Hauptsätze, 9 = stark verschachtelt). Stufe?",
+    "Nur Register und Grammatik: gehobene Schriftsprache, Konjunktiv I/II, Partizipialkonstruktionen und Komposita-Dichte (1 = schlichte Alltagssprache, 9 = sehr gehoben/archaisch). Stufe?",
+    "Nur Rhetorik und Beschreibung: Metaphorik, Ironie, psychologische Tiefe und geringer Dialoganteil (1 = direkt/dialogreich, 9 = hochverdichtet). Stufe?",
+    "Nur Kontext und Implizitheit: Auslassungen, Perspektivwechsel und schwer erschließbare Bezüge (1 = explizit und linear, 9 = stark implizit). Stufe?",
+];
+
+const FRENCH_SYSTEM: &str = "Vous évaluez la difficulté stylistique d'un texte littéraire français sur une échelle de 1 (très simple) à 9 (extrêmement complexe). Évaluez la syntaxe, les temps littéraires (passé simple, imparfait du subjonctif), le registre, la rhétorique et l'implicite.\n\
+1 : Phrases très courtes, langage quotidien simple et dialogues directs.\n\
+3 : Fiction moderne claire et accessible, syntaxe fluide.\n\
+5 : Roman littéraire ou classique au passé simple, phrases variées et style soigné.\n\
+7 : Prose littéraire ou philosophique dense, longues périodes, subjonctif imparfait et métaphores soutenues.\n\
+9 : Prose archaïque, expérimentale ou très allusive exigeant une lecture attentive.\n\
+Répondez uniquement par un seul chiffre de 1 à 9.";
+
+const FRENCH_QUESTIONS: [&str; 5] = [
+    "Selon cette échelle, quelle est la difficulté stylistique globale de cet extrait ?",
+    "Syntaxe uniquement : longueur des phrases, propositions subordonnées et enchâssements (1 = phrases courtes simples, 9 = longues périodes complexes). Note ?",
+    "Registre et temps littéraires uniquement : langue soutenue, passé simple, imparfait du subjonctif, tournures littéraires (1 = familier/courant, 9 = très soutenu/archaïque). Note ?",
+    "Rhétorique et description uniquement : métaphores, nuances psychologiques, ironie et faible part de dialogue (1 = direct et dialogué, 9 = très dense). Note ?",
+    "Implicite uniquement : ellipses, changements de point de vue, allusions et sous-entendus (1 = explicite et linéaire, 9 = fortement implicite). Note ?",
+];
+
 fn request(sample: &str, question: &str, lang: Lang) -> serde_json::Value {
     let (system, prompt) = match lang {
         Lang::Ko => (
@@ -442,6 +497,18 @@ fn request(sample: &str, question: &str, lang: Lang) -> serde_json::Value {
         Lang::Ja => (
             JAPANESE_SYSTEM,
             format!("原文：\n{sample}\n\n{question}アラビア数字1桁のみを出力してください。"),
+        ),
+        Lang::En => (
+            ENGLISH_SYSTEM,
+            format!("Passage:\n{sample}\n\n{question} Output a single digit 1–9 only."),
+        ),
+        Lang::De => (
+            GERMAN_SYSTEM,
+            format!("Textauszug:\n{sample}\n\n{question} Gib nur eine einzelne Ziffer (1–9) aus."),
+        ),
+        Lang::Fr => (
+            FRENCH_SYSTEM,
+            format!("Extrait :\n{sample}\n\n{question} Répondez par un seul chiffre (1–9)."),
         ),
         Lang::Zh => (
             SYSTEM,
@@ -524,6 +591,9 @@ impl Server {
         let questions = match lang {
             Lang::Ko => &KOREAN_QUESTIONS,
             Lang::Ja => &JAPANESE_QUESTIONS,
+            Lang::En => &ENGLISH_QUESTIONS,
+            Lang::De => &GERMAN_QUESTIONS,
+            Lang::Fr => &FRENCH_QUESTIONS,
             Lang::Zh => &QUESTIONS,
         };
         let mut answers = Vec::with_capacity(questions.len());
@@ -1049,6 +1119,7 @@ mod tests {
             title: None,
             format: "TXT",
             lang: Lang::Zh,
+            locale: None,
 
             sections: vec![
                 Section {

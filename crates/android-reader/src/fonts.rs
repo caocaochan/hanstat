@@ -34,6 +34,8 @@ pub struct FontFamilyInfo {
     pub hangul: bool,
     /// It is a Japanese face (kana present + Japanese region/code page 932).
     pub japanese: bool,
+    /// It draws Latin book text (English, German, French accented letters & quotes).
+    pub latin: bool,
     pub faces: Vec<FontFaceInfo>,
 }
 
@@ -65,6 +67,7 @@ pub fn scan_font_files(paths: Vec<String>) -> Vec<FontFamilyInfo> {
                     chinese: false,
                     hangul: false,
                     japanese: false,
+                    latin: false,
                     faces: Vec::new(),
                 });
             if e.local.is_none() {
@@ -73,6 +76,7 @@ pub fn scan_font_files(paths: Vec<String>) -> Vec<FontFamilyInfo> {
             e.chinese |= parsed.chinese;
             e.hangul |= parsed.hangul;
             e.japanese |= parsed.japanese;
+            e.latin |= parsed.latin;
             if !e
                 .faces
                 .iter()
@@ -206,7 +210,9 @@ mod tests {
             .find(|f| f.name == "Malgun Gothic")
             .expect("Malgun");
         assert!(malgun.hangul);
-        assert!(!fams.iter().any(|f| f.name == "Arial"));
+        let arial = fams.iter().find(|f| f.name == "Arial").expect("Arial");
+        assert!(arial.latin);
+        assert!(!arial.chinese && !arial.hangul && !arial.japanese);
     }
 
     #[test]
@@ -311,13 +317,32 @@ mod preview {
         );
         std::fs::create_dir_all(&out).unwrap();
         for d in font_downloads() {
-            let path = dir.join(&d.id).join(&d.files[0].name);
+            let nested = dir.join(&d.id).join(&d.files[0].name);
+            let flat = dir.join(&d.files[0].name);
+            let path = if nested.exists() {
+                nested
+            } else if flat.exists() {
+                flat
+            } else {
+                continue;
+            };
             // The family the app looks for after the download is the one the file carries.
             let found = scan_font_files(vec![path.to_string_lossy().into_owned()]);
+            let is_latin = matches!(d.lang.as_str(), "en" | "de" | "fr");
+            let is_ja = d.lang == "ja";
             assert!(
-                found
-                    .iter()
-                    .any(|f| f.name == d.family && (if d.korean { f.hangul } else { f.chinese })),
+                found.iter().any(|f| {
+                    f.name == d.family
+                        && if d.korean {
+                            f.hangul
+                        } else if is_ja {
+                            f.japanese
+                        } else if is_latin {
+                            f.latin
+                        } else {
+                            f.chinese
+                        }
+                }),
                 "{}: scan found {:?}",
                 d.id,
                 found

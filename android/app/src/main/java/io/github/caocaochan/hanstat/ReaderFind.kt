@@ -108,8 +108,16 @@ internal fun ReaderContents(
             }
         }
     }
-    val unitLabel = if (book.language == BookLanguage.Korean) "syl" else "chars"
-    val tocTitleFont = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null
+    val unitLabel = when {
+        book.language == BookLanguage.Korean -> "syl"
+        book.language.isLatin -> "words"
+        else -> "chars"
+    }
+    val tocTitleFont = if (book.language == BookLanguage.Simplified || book.language == BookLanguage.Traditional) {
+        LocalChineseUiFont.current
+    } else {
+        null
+    }
     val eink = LocalEInkSettings.current
     val tocPageSize = if (BuildConfig.EREADER_BUILD) 16 else 12
     val totalTocItems = if (contents.isEmpty()) book.chapters.size else contents.size

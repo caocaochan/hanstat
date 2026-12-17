@@ -105,6 +105,14 @@ pub enum Align {
     Justify,
 }
 
+/// CSS `hyphens` (`none`, `manual`, `auto`), CSS Text 4 §6.3.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hyphens {
+    None,
+    Manual,
+    Auto,
+}
+
 /// CSS `word-break`, as Korean text reads it: `keep-all` breaks lines only
 /// at spaces, `normal` and `break-all` between syllables too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +210,7 @@ pub struct Style {
     pub family: Family,
     pub weight: u16,
     pub italic: bool,
+    pub small_caps: bool,
     /// `None`: the theme's text colour.
     pub color: Option<Color32>,
     /// `None`: normal; else a factor of the font size.
@@ -221,6 +230,8 @@ pub struct Style {
     pub white_space: WhiteSpace,
     /// `None`: not set, so the reader picks the default line-breaking mode.
     pub word_break: Option<WordBreak>,
+    /// CSS `hyphens` (`none`, `manual`, `auto`).
+    pub hyphens: Option<Hyphens>,
     pub hidden: bool,
     pub writing: Writing,
     pub list_style: ListStyle,
@@ -264,6 +275,7 @@ impl Default for Style {
             family: Family::Default,
             weight: 400,
             italic: false,
+            small_caps: false,
             color: None,
             line_height: None,
             line_height_abs: None,
@@ -276,6 +288,7 @@ impl Default for Style {
             letter_spacing: 0.0,
             white_space: WhiteSpace::Normal,
             word_break: None,
+            hyphens: None,
             hidden: false,
             writing: Writing::Horizontal,
             list_style: ListStyle::Disc,
@@ -312,6 +325,7 @@ impl Style {
             family: self.family,
             weight: self.weight,
             italic: self.italic,
+            small_caps: self.small_caps,
             color: self.color,
             line_height: self.line_height,
             line_height_abs: self.line_height_abs,
@@ -324,6 +338,7 @@ impl Style {
             letter_spacing: self.letter_spacing,
             white_space: self.white_space,
             word_break: self.word_break,
+            hyphens: self.hyphens,
             hidden: self.hidden,
             writing: self.writing,
             list_style: self.list_style,
@@ -503,7 +518,18 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
         }
         "font-weight" => style.weight = font_weight(&lower, parent.weight),
         "font-style" => style.italic = matches!(lower.as_str(), "italic" | "oblique"),
+        "font-variant" | "font-variant-caps" => {
+            style.small_caps = lower.contains("small-caps");
+        }
         "font" => font_shorthand(style, v, parent.weight),
+        "hyphens" | "-webkit-hyphens" | "-epub-hyphens" | "adobe-hyphenate" => {
+            style.hyphens = match lower.as_str() {
+                "none" => Some(Hyphens::None),
+                "manual" => Some(Hyphens::Manual),
+                "auto" => Some(Hyphens::Auto),
+                _ => style.hyphens,
+            };
+        }
         "color" => {
             if let Some(c) =
                 color_mix(&lower, style.color.or(parent.color)).or_else(|| color(&lower))
@@ -854,6 +880,8 @@ fn inherit_one(style: &mut Style, parent: &Style, name: &str) {
         "color" => style.color = parent.color,
         "font-weight" => style.weight = parent.weight,
         "font-style" => style.italic = parent.italic,
+        "font-variant" | "font-variant-caps" => style.small_caps = parent.small_caps,
+        "hyphens" | "-webkit-hyphens" | "-epub-hyphens" => style.hyphens = parent.hyphens,
         "font-family" => style.family = parent.family,
         "text-align" => style.align = parent.align,
         "text-indent" => style.indent = parent.indent,
@@ -1077,10 +1105,12 @@ fn font_shorthand(style: &mut Style, v: &str, parent: u16) {
     let mut tokens = lower.split_whitespace().peekable();
     style.weight = 400;
     style.italic = false;
+    style.small_caps = false;
     while let Some(t) = tokens.peek() {
         match *t {
             "italic" | "oblique" => style.italic = true,
-            "normal" | "small-caps" => {}
+            "small-caps" => style.small_caps = true,
+            "normal" => {}
             "bold" | "bolder" | "lighter" => style.weight = font_weight(t, parent),
             _ if t.parse::<f32>().is_ok() => style.weight = font_weight(t, parent),
             _ => break,

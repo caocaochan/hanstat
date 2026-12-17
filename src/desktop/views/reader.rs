@@ -24,7 +24,7 @@ use crate::icons::{FONT_UI, Icon, icon};
 use crate::motion;
 use crate::reader_state::{
     ContentsTab, FuriganaMode, PageItem, PageSlice, WordHighlightMode, WordMark, compute_para_ruby,
-    compute_word_marks, find_search_byte_ranges_for_lang,
+    compute_word_marks, find_search_byte_ranges_for_lang, resolved_paragraph_gap,
 };
 use crate::store::{
     ChapterBlock, EmphasisSpan, InlineCssSpan, ParaAlign, RubySpan, fmt_duration, fmt_int,
@@ -34,6 +34,7 @@ use crate::theme::{
 };
 use crate::typography::{
     StyledTextSpan, TypesetParagraph, TypographyOpts, typeset_paragraph_cached,
+    typeset_paragraph_cached_styled,
 };
 use crate::vn::{VnGrouping, VnPlacement, VnSlideKind, VnStyle};
 use gpui::{
@@ -553,7 +554,9 @@ const V_SQUEEZE_LEN: usize = 38;
 /// Maps desktop [`Lang`] to shared [`hanstat_reading_core::typeset::ScriptLang`].
 fn vertical_script_lang(lang: Lang) -> hanstat_reading_core::typeset::ScriptLang {
     match lang {
-        Lang::Zh => hanstat_reading_core::typeset::ScriptLang::ZhHans,
+        Lang::Zh | Lang::En | Lang::De | Lang::Fr => {
+            hanstat_reading_core::typeset::ScriptLang::ZhHans
+        }
         Lang::Ja => hanstat_reading_core::typeset::ScriptLang::Ja,
         Lang::Ko => hanstat_reading_core::typeset::ScriptLang::Ko,
     }
@@ -875,6 +878,7 @@ fn compose_columns(
         ts::Opts {
             korean: korean.then_some(typo.ko_breaks),
             japanese: lang.is_ja(),
+            latin: None,
             squeeze_punct: squeeze,
             // A quarter cell between ideographs and sideways Latin.
             latin_gap: typo.latin_gap,
@@ -1149,6 +1153,7 @@ fn cached_vertical_columns(
                     Lang::Ja => chapter.ja_indent_em(*para_idx),
                     Lang::Ko => chapter.ko_indent_em(*para_idx, typo.ko_indent),
                     Lang::Zh => chapter.zh_indent_em(*para_idx),
+                    Lang::En | Lang::De | Lang::Fr => lay.indent_em,
                 };
                 let indent = indent_f.round() as isize;
                 let start = lay.start_em.round().max(0.0) as usize;
@@ -2664,11 +2669,7 @@ fn render_stage(
 ) -> Stateful<Div> {
     let font_size = app.reader_font_size;
     let line_h = font_size * app.reader_line_height;
-    let para_gap = app
-        .reader_prefs
-        .paragraph_spacing
-        .map(|m| (font_size * m).clamp(0.0, font_size * 2.5))
-        .unwrap_or_else(|| (font_size * 0.65).clamp(10.0, 20.0));
+    let para_gap = resolved_paragraph_gap(font_size, app.reader_prefs.paragraph_spacing);
     let reader_font = SharedString::from(active_reader_font(
         &app.reader_prefs,
         &app.reader_fonts,
@@ -2688,6 +2689,16 @@ fn render_stage(
         end_aligned: false,
         japanese: open.lang.is_ja(),
         traditional: open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant,
+        latin: open
+            .lang
+            .is_latin()
+            .then_some(hanstat_reading_core::typeset::LatinOpts {
+                lang: open.lang,
+                hyphenate: app.reader_prefs.latin_hyphenation,
+                optical_margins: app.reader_prefs.latin_optical_margins,
+                fr_canadian: false,
+                hyphen_w: 0.0,
+            }),
     };
     let entity = cx.entity().clone();
     let modifier = app.dict_engine.modifier;
@@ -2738,6 +2749,8 @@ fn render_stage(
             } else {
                 0.0
             }
+        } else if indent && open.lang.is_latin() {
+            chapter.latin_indent_em(idx) * font_size
         } else if indent && open.lang.is_zh() {
             chapter.zh_indent_em(idx) * font_size
         } else {
@@ -2846,7 +2859,7 @@ fn render_stage(
             font_size: px(font_size),
             line_height: px(line_h),
             first_line_indent,
-            typo_opts: para_typo_opts(typo_opts, Some(lay.align), lay.word_break),
+            typo_opts: para_typo_opts(typo_opts, Some(lay.align), lay.word_break, lay.hyphens),
             margin_start: lay.start_em * font_size,
             margin_end: lay.end_em * font_size,
             ink: para_ink,
@@ -3339,6 +3352,8 @@ fn render_stage(
                                     chapter_c.ja_indent_em(p_idx) * font_size
                                 } else if is_korean {
                                     chapter_c.ko_indent_em(p_idx, ko_indent) * font_size
+                                } else if scroll_lang.is_latin() {
+                                    chapter_c.latin_indent_em(p_idx) * font_size
                                 } else {
                                     chapter_c.zh_indent_em(p_idx) * font_size
                                 };
@@ -3458,7 +3473,7 @@ fn render_stage(
                                     font_size: px(font_size),
                                     line_height: px(line_h),
                                     first_line_indent,
-                                    typo_opts: para_typo_opts(typo_opts, Some(lay.align), lay.word_break),
+                                    typo_opts: para_typo_opts(typo_opts, Some(lay.align), lay.word_break, lay.hyphens),
                                     ink: para_ink,
                                     page_rgb: rth_c.page,
                                     dark_theme: rth_c.dark,
@@ -6459,6 +6474,9 @@ fn css_spans_in_slice(
                 underline: sp.underline,
                 underline_wavy: sp.underline_wavy,
                 strike: sp.strike,
+                italic: sp.italic,
+                bold: sp.bold,
+                small_caps: sp.small_caps,
                 opacity: sp.opacity,
                 valign: sp.valign,
             })
@@ -6519,6 +6537,7 @@ fn para_typo_opts(
     mut opts: TypographyOpts,
     align: Option<ParaAlign>,
     word_break: Option<hanstat_reading_core::style::WordBreak>,
+    hyphens: Option<hanstat_reading_core::style::Hyphens>,
 ) -> TypographyOpts {
     match align {
         Some(ParaAlign::End) => opts.end_aligned = true,
@@ -6535,6 +6554,19 @@ fn para_typo_opts(
             }
             _ => {}
         }
+    }
+    if let (Some(latin), Some(h)) = (opts.latin.as_mut(), hyphens) {
+        latin.hyphenate = match h {
+            hanstat_reading_core::style::Hyphens::None => {
+                hanstat_reading_core::typeset::HyphenationMode::Off
+            }
+            hanstat_reading_core::style::Hyphens::Manual => {
+                hanstat_reading_core::typeset::HyphenationMode::Manual
+            }
+            hanstat_reading_core::style::Hyphens::Auto => {
+                hanstat_reading_core::typeset::HyphenationMode::Auto
+            }
+        };
     }
     opts
 }
@@ -6667,6 +6699,7 @@ impl Element for ReaderParagraph {
         let opts = self.typo_opts;
         let margins = self.margin_start + self.margin_end;
         let keep = self.ruby_keep();
+        let css_spans_for_layout = self.css_spans.clone();
 
         let mut style = Style::default();
         style.size.width = gpui::relative(1.0).into();
@@ -6688,7 +6721,7 @@ impl Element for ReaderParagraph {
                 let mut f = font(font_family.clone());
                 f.weight = font_weight;
                 f.fallbacks = Some(typo_fallbacks(opts));
-                let ts = typeset_paragraph_cached(
+                let ts = typeset_paragraph_cached_styled(
                     &text,
                     &font_family,
                     f,
@@ -6698,6 +6731,7 @@ impl Element for ReaderParagraph {
                     indent,
                     opts,
                     &keep,
+                    &css_spans_for_layout,
                     window,
                     cx,
                 );
@@ -6720,7 +6754,7 @@ impl Element for ReaderParagraph {
         let mut f = font(self.font_family.clone());
         f.weight = self.font_weight;
         f.fallbacks = Some(typo_fallbacks(self.typo_opts));
-        let typeset = typeset_paragraph_cached(
+        let typeset = typeset_paragraph_cached_styled(
             &self.text,
             &self.font_family,
             f,
@@ -6730,6 +6764,7 @@ impl Element for ReaderParagraph {
             self.first_line_indent,
             self.typo_opts,
             &self.ruby_keep(),
+            &self.css_spans,
             window,
             cx,
         );
@@ -8652,6 +8687,10 @@ fn render_aa_popover(
         inp.render_compact_numeric(app_th, window, cx)
             .into_any_element()
     });
+    let aa_para_el = app.aa_paragraph_spacing_input.update(cx, |inp, cx| {
+        inp.render_compact_numeric(app_th, window, cx)
+            .into_any_element()
+    });
     let aa_m_el = app.aa_margins_input.update(cx, |inp, cx| {
         inp.render_compact_numeric(app_th, window, cx)
             .into_any_element()
@@ -9648,6 +9687,84 @@ fn render_aa_popover(
                 )
             },
         )
+        .when(book_lang.is_latin(), |col| {
+            col.child(
+                div()
+                    .text_size(gpui::rems(11.0 / 16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rth.muted())
+                    .child("HYPHENATION"),
+            )
+            .child(
+                hanstat_reading_core::typeset::HyphenationMode::ALL
+                    .into_iter()
+                    .fold(r_track(), |track, mode| {
+                        let id: &'static str = match mode {
+                            hanstat_reading_core::typeset::HyphenationMode::Auto => "lat-hyph-auto",
+                            hanstat_reading_core::typeset::HyphenationMode::Manual => {
+                                "lat-hyph-manual"
+                            }
+                            hanstat_reading_core::typeset::HyphenationMode::Off => "lat-hyph-off",
+                        };
+                        track.child(
+                            r_seg(id, mode.title(), app.reader_prefs.latin_hyphenation == mode)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.reader_prefs.latin_hyphenation = mode;
+                                    this.reader_pages_cache_key = None;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12.5 / 16.0))
+                            .text_color(rth.text())
+                            .child("Optical margins"),
+                    )
+                    .child(
+                        r_track()
+                            .child(
+                                r_seg("lat-opt-on", "On", app.reader_prefs.latin_optical_margins)
+                                    .px(app_th.sz(10.0))
+                                    .h(app_th.sz(24.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.reader_prefs.latin_optical_margins {
+                                            this.reader_prefs.latin_optical_margins = true;
+                                            this.reader_pages_cache_key = None;
+                                            this.save_reader_prefs();
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(
+                                r_seg(
+                                    "lat-opt-off",
+                                    "Off",
+                                    !app.reader_prefs.latin_optical_margins,
+                                )
+                                .px(app_th.sz(10.0))
+                                .h(app_th.sz(24.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.reader_prefs.latin_optical_margins {
+                                            this.reader_prefs.latin_optical_margins = false;
+                                            this.reader_pages_cache_key = None;
+                                            this.save_reader_prefs();
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -9770,6 +9887,84 @@ fn render_aa_popover(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .id("rpara-lbl")
+                        .min_w_0()
+                        .truncate()
+                        .text_size(gpui::rems(12.5 / 16.0))
+                        .text_color(rth.text())
+                        .tooltip(tip(
+                            "Space between paragraphs in em (clear or click Auto for default)",
+                            app_th.dark,
+                        ))
+                        .child("Paragraph spacing (em)"),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .when(app.reader_prefs.paragraph_spacing.is_some(), |d| {
+                            d.child(
+                                r_step("rpara-reset", "Auto")
+                                    .px(app_th.sz(7.0))
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(rth.subtle())
+                                    .tooltip(tip("Use default paragraph spacing", app_th.dark))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reader_prefs.paragraph_spacing = None;
+                                        this.save_reader_prefs();
+                                        this.close_all_popups();
+                                        this.sync_numeric_inputs(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            r_step("rpara-dec", "−").on_click(cx.listener(|this, _, _, cx| {
+                                let cur =
+                                    this.reader_prefs.paragraph_spacing.unwrap_or_else(|| {
+                                        let def_em =
+                                            resolved_paragraph_gap(this.reader_font_size, None)
+                                                / this.reader_font_size.max(1.0);
+                                        (def_em * 20.0).round() / 20.0
+                                    });
+                                this.reader_prefs.paragraph_spacing =
+                                    Some(((cur - 0.05).max(0.0) * 100.0).round() / 100.0);
+                                this.save_reader_prefs();
+                                this.close_all_popups();
+                                this.sync_numeric_inputs(cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(div().w(app_th.sz(52.0)).child(aa_para_el))
+                        .child(
+                            r_step("rpara-inc", "+").on_click(cx.listener(|this, _, _, cx| {
+                                let cur =
+                                    this.reader_prefs.paragraph_spacing.unwrap_or_else(|| {
+                                        let def_em =
+                                            resolved_paragraph_gap(this.reader_font_size, None)
+                                                / this.reader_font_size.max(1.0);
+                                        (def_em * 20.0).round() / 20.0
+                                    });
+                                this.reader_prefs.paragraph_spacing =
+                                    Some(((cur + 0.05).min(2.5) * 100.0).round() / 100.0);
+                                this.save_reader_prefs();
+                                this.close_all_popups();
+                                this.sync_numeric_inputs(cx);
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
                 .child(
                     div()
                         .text_size(gpui::rems(12.5 / 16.0))
@@ -9807,11 +10002,15 @@ fn render_aa_popover(
                 ),
         )
         .child({
-            let slots = [
-                ReaderFontSlot::Serif,
-                ReaderFontSlot::Sans,
-                ReaderFontSlot::Kai,
-            ];
+            let slots: &[ReaderFontSlot] = if book_lang.is_latin() {
+                &[ReaderFontSlot::Serif, ReaderFontSlot::Sans]
+            } else {
+                &[
+                    ReaderFontSlot::Serif,
+                    ReaderFontSlot::Sans,
+                    ReaderFontSlot::Kai,
+                ]
+            };
             let mut font_section = div().flex().flex_col().gap(px(7.0)).child(
                 div()
                     .flex()
@@ -9855,7 +10054,7 @@ fn render_aa_popover(
                     ),
             );
 
-            for slot in slots {
+            for &slot in slots {
                 let is_open = app.reader_font_dropdown == Some(slot);
                 // Korean books take Chinese fonts in the Kai slot.
                 let want = if book_lang.is_ko() && slot == ReaderFontSlot::Kai {
@@ -10075,7 +10274,8 @@ fn render_aa_popover(
                         .filter(|m| {
                             hanstat::models::FONT_DOWNLOADS.iter().any(|spec| {
                                 spec.model.id == m.id
-                                    && spec.lang == want
+                                    && (spec.lang == want
+                                        || (spec.lang.is_latin() && want.is_latin()))
                                     && !matching
                                         .iter()
                                         .any(|f| f.name.eq_ignore_ascii_case(spec.family))
@@ -10864,11 +11064,13 @@ fn render_tts_popover(
                                 this.export_book_hbook(true, cx);
                             },
                         )))
-                        .child(r_btn("rtts-exp-mp3", "MP3…", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.export_book_audiobook_mp3(cx);
-                            },
-                        ))),
+                        .child(
+                            r_btn("rtts-exp-mp3", "Audiobook…", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.export_book_audiobook_mp3(cx);
+                                },
+                            )),
+                        ),
                 )
                 .when_some(batch_snap, |d, (lbl, (done, total, finished, err))| {
                     d.child(
@@ -11786,6 +11988,29 @@ fn resolve_pitch_color(
     app_th.pitch_color(accent)
 }
 
+fn resolve_gender_color(
+    gender: hanstat::dict::lookup::GrammaticalGender,
+    cfg: &crate::dict_popup::PopupConfig,
+    app_th: &YeduTheme,
+) -> Hsla {
+    use hanstat::dict::lookup::GrammaticalGender;
+    if let Some(custom) = cfg.custom_gender_colors {
+        let i = match gender {
+            GrammaticalGender::Masculine | GrammaticalGender::MasculineFeminine => 0,
+            GrammaticalGender::Feminine => 1,
+            GrammaticalGender::Neuter => 2,
+        };
+        let [r, g, b] = custom[i];
+        return hex(((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
+    }
+    match gender {
+        GrammaticalGender::Masculine => app_th.blue,
+        GrammaticalGender::Feminine => app_th.red,
+        GrammaticalGender::Neuter => app_th.green,
+        GrammaticalGender::MasculineFeminine => app_th.mauve,
+    }
+}
+
 fn render_popup_row(
     app: &YeduApp,
     lookup: &ActiveLookup,
@@ -11899,10 +12124,12 @@ fn render_popup_row(
                     div()
                         .text_color(rth.subtle())
                         .font_weight(FontWeight::NORMAL)
-                        .child(g.pron.join(" ")),
+                        .child(g.pron.join(" · ")),
                 );
             }
 
+            let gender_article = g.gender.and_then(|gd| gd.article(lang_for_word));
+            let gender_color = g.gender.map(|gd| resolve_gender_color(gd, pop_cfg, app_th));
             let headword_el =
                 if pop_cfg.tone_colors_word && tones_apply && !g.reading_tones.is_empty() {
                     let mut hw = div()
@@ -11927,8 +12154,9 @@ fn render_popup_row(
                     div()
                         .text_size(px(pctx.head_fs))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(match accent_color {
-                            Some(c) if pop_cfg.pitch_colors_word => c,
+                        .text_color(match (accent_color, gender_color) {
+                            (Some(c), _) if pop_cfg.pitch_colors_word => c,
+                            (_, Some(c)) if pop_cfg.gender_colors_word => c,
                             _ => rth.text(),
                         })
                         .child(g.headword.clone())
@@ -11947,6 +12175,26 @@ fn render_popup_row(
                         .items_baseline()
                         .gap(px(8.0))
                         .min_w_0()
+                        .when_some(gender_article, |d, art| {
+                            let pill_col = if pop_cfg.gender_colors {
+                                gender_color.unwrap_or_else(|| rth.accent())
+                            } else {
+                                rth.subtle()
+                            };
+                            d.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(5.0))
+                                    .bg(with_alpha(pill_col, 0.14))
+                                    .border_1()
+                                    .border_color(with_alpha(pill_col, 0.35))
+                                    .text_size(px((pctx.read_fs * 0.85).max(11.0)))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pill_col)
+                                    .child(art),
+                            )
+                        })
                         .child(headword_el)
                         .when(!g.reading_tones.is_empty() || !g.pron.is_empty(), |d| {
                             d.child(reading_row)
@@ -12114,11 +12362,12 @@ fn render_popup_row(
                         .when(pop_cfg.anki.enabled && configured, |d| {
                             let group_for_anki = g.clone();
                             let unlisted_key = g.book_word.clone();
-                            let cloze_for_anki = crate::dict_popup::extract_surrounding_cloze(
+                            let cloze_for_anki = crate::dict_popup::extract_surrounding_cloze_for_lang(
                                 &pctx.para_excerpt,
                                 pctx.source_byte_start,
                                 &g.written,
-                                lang_for_word.is_ko(),
+                                lang_for_word,
+                                &lookup.highlight_byte_ranges,
                             );
                             let title_for_anki = pctx.book_title.clone();
                             let freq_titles_for_anki = pctx.installed_freq_titles.clone();
@@ -12334,6 +12583,28 @@ fn render_popup_row(
                         div()
                             .id(("pop-lvl", id_base + gi * 16))
                             .tooltip(tip(tooltip_text, rth.dark))
+                            .child(pill_badge(label, rth.accent(), rth.accent(), rth.dark)),
+                    );
+                    any_badge = true;
+                }
+            } else if let Some(lang) = app
+                .store
+                .open_book
+                .as_ref()
+                .map(|b| b.lang)
+                .filter(|l| l.is_latin())
+            {
+                if let Some(curr) = hanstat_reading_core::vocab::Curriculum::for_european(lang)
+                    && let Some(lvl) = hanstat_reading_core::vocab::word_level(curr, &g.headword)
+                {
+                    let label = format!("≈ CEFR {}", hanstat_reading_core::vocab::cefr_name(lvl));
+                    badges = badges.child(
+                        div()
+                            .id(("pop-lvl", id_base + gi * 16))
+                            .tooltip(tip(
+                                "Frequency-calibrated CEFR band (CC BY-SA 4.0)",
+                                rth.dark,
+                            ))
                             .child(pill_badge(label, rth.accent(), rth.accent(), rth.dark)),
                     );
                     any_badge = true;

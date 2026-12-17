@@ -132,6 +132,9 @@ internal class SystemTtsSynthesizer(context: Context) {
             BookLanguage.Traditional -> Locale.TRADITIONAL_CHINESE
             BookLanguage.Korean -> Locale.KOREAN
             BookLanguage.Japanese -> Locale.JAPANESE
+            BookLanguage.English -> Locale.US
+            BookLanguage.German -> Locale.GERMANY
+            BookLanguage.French -> Locale.FRANCE
         }
         val utteranceId = UUID.randomUUID().toString()
         val outFile = File(cacheDir, "utt_$utteranceId.wav")

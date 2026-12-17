@@ -177,6 +177,9 @@ pub struct AnkiCardSettings {
     pub chinese: AnkiCardProfile,
     pub korean: AnkiCardProfile,
     pub japanese: AnkiCardProfile,
+    pub english: AnkiCardProfile,
+    pub german: AnkiCardProfile,
+    pub french: AnkiCardProfile,
     /// Legacy pre-2026.12.09.01 Korean deck field before Korean had its own profile.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub korean_deck: String,
@@ -191,6 +194,9 @@ impl Default for AnkiCardSettings {
             chinese: AnkiCardProfile::default(),
             korean: AnkiCardProfile::default(),
             japanese: AnkiCardProfile::default(),
+            english: AnkiCardProfile::default(),
+            german: AnkiCardProfile::default(),
+            french: AnkiCardProfile::default(),
             korean_deck: String::new(),
         }
     }
@@ -222,6 +228,9 @@ impl AnkiCardSettings {
             Lang::Zh => &self.chinese,
             Lang::Ko => &self.korean,
             Lang::Ja => &self.japanese,
+            Lang::En => &self.english,
+            Lang::De => &self.german,
+            Lang::Fr => &self.french,
         }
     }
 
@@ -231,6 +240,9 @@ impl AnkiCardSettings {
             Lang::Zh => &mut self.chinese,
             Lang::Ko => &mut self.korean,
             Lang::Ja => &mut self.japanese,
+            Lang::En => &mut self.english,
+            Lang::De => &mut self.german,
+            Lang::Fr => &mut self.french,
         }
     }
 }
@@ -260,6 +272,12 @@ pub struct PopupConfig {
     pub pitch_colors: bool,
     pub pitch_colors_word: bool,
     pub custom_pitch_colors: Option<[[u8; 3]; 4]>,
+    /// German / French: colour the grammatical gender badge (`der`/`die`/`das`, `le`/`la`)
+    /// and/or headword by noun gender. Off by default.
+    pub gender_colors: bool,
+    pub gender_colors_word: bool,
+    /// `[masculine, feminine, neuter]` custom RGB overrides (defaults: blue / red / green).
+    pub custom_gender_colors: Option<[[u8; 3]; 3]>,
     pub show_lookups: bool,
     pub show_counts: bool,
     /// HSK / TOCFL / NIKL level pills under the headword.
@@ -293,6 +311,9 @@ impl Default for PopupConfig {
             pitch_colors: false,
             pitch_colors_word: false,
             custom_pitch_colors: None,
+            gender_colors: false,
+            gender_colors_word: false,
+            custom_gender_colors: None,
             show_lookups: true,
             show_counts: true,
             show_levels: true,
@@ -540,11 +561,12 @@ pub struct PopupGroupMeta {
     pub lookup_stats: Option<(u32, u64, u64)>,
 }
 
-#[cfg(test)]
-use hanstat_reading_core::anki_template::harmonic_rank;
 pub use hanstat_reading_core::anki_template::{
-    AnkiCardAudio, AnkiFreqEntry, AnkiSentenceCloze, extract_surrounding_cloze, resolve_anki_marker,
+    AnkiCardAudio, AnkiFreqEntry, AnkiSentenceCloze, extract_surrounding_cloze_for_lang,
+    resolve_anki_marker,
 };
+#[cfg(test)]
+use hanstat_reading_core::anki_template::{extract_surrounding_cloze, harmonic_rank};
 
 /// One rendered headword group inside the Yomitan popup.
 #[derive(Clone, Debug)]
@@ -569,7 +591,9 @@ pub struct PopupGroup {
     pub pron: Vec<String>,
     /// Japanese pitch accents (downstep positions) from pitch dictionaries.
     pub pitch: Vec<u8>,
-    /// Korean deinflection trace (e.g. `-아/어요`, `-았/었-`).
+    /// German / French grammatical gender badge (`der`/`die`/`das`, `le`/`la`).
+    pub gender: Option<hanstat::dict::lookup::GrammaticalGender>,
+    /// Deinflection / separable-verb / compound trace labels.
     pub trace: Vec<String>,
     pub reading_tones: Vec<(String, u8)>,
     pub freqs_full: Vec<AnkiFreqEntry>,
@@ -1127,6 +1151,86 @@ pub fn lookup_slice_coalesced(
     ))
 }
 
+/// Context-aware Latin lookup (English, German, French) returning **paragraph-absolute**
+/// highlight byte ranges (so hovering any letter snaps to the whole word, and hovering
+/// either part of a German separable verb `ruft … an` or English phrasal verb `picked … up`
+/// highlights both spans simultaneously!).
+pub fn lookup_latin_context_coalesced(
+    inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
+    paragraph: &str,
+    hover_byte: usize,
+    book_lang: Lang,
+    latest_seq: &std::sync::atomic::AtomicU64,
+    my_seq: u64,
+) -> Option<CachedLookup> {
+    use std::sync::atomic::Ordering;
+    if latest_seq.load(Ordering::Acquire) != my_seq {
+        return None;
+    }
+    let ch = paragraph.get(hover_byte..)?.chars().next()?;
+    if ch.is_whitespace() || is_non_word_punct(ch) {
+        return Some(None);
+    }
+    let Ok(mut guard) = inner.lock() else {
+        return Some(None);
+    };
+    if latest_seq.load(Ordering::Acquire) != my_seq {
+        return None;
+    }
+    guard.engine.set_book_lang(book_lang);
+    let pos_hint = hanstat_analysis::european::pos_hint_at_byte(book_lang, paragraph, hover_byte);
+    let res = guard
+        .engine
+        .lookup_latin_in_context_hinted(book_lang, paragraph, hover_byte, pos_hint, 5, true);
+    if res.groups.is_empty() {
+        return Some(None);
+    }
+
+    let primary = &res.groups[0];
+    let abs_ranges: Vec<Range<usize>> = if !primary.extra_spans.is_empty() {
+        primary.extra_spans.clone()
+    } else {
+        let spans = hanstat_reading_core::eu_morph::tokenize_latin_spans(paragraph);
+        if let Some(tok) = spans
+            .into_iter()
+            .find(|r| r.start <= hover_byte && hover_byte < r.end)
+        {
+            let slice_from_tok = &paragraph[tok.start..];
+            let end_rel = slice_from_tok
+                .char_indices()
+                .nth(primary.matched)
+                .map(|(i, _)| i)
+                .unwrap_or(slice_from_tok.len());
+            std::iter::once(tok.start..(tok.start + end_rel)).collect()
+        } else {
+            return Some(None);
+        }
+    };
+
+    let groups: Vec<PopupGroup> = res
+        .groups
+        .iter()
+        .take(5)
+        .enumerate()
+        .map(|(gi, g)| {
+            let mut pg = build_popup_group(
+                &guard.engine,
+                &guard.sheets,
+                &guard.collapsed_titles,
+                g,
+                &res.text,
+                gi < 2,
+            );
+            // Canonical lemma is what Latin books count & mark known (e.g. `anrufen`, `pick up`).
+            if !g.headword.is_empty() {
+                pg.book_word = g.headword.clone();
+            }
+            pg
+        })
+        .collect();
+    Some(Some((abs_ranges, std::sync::Arc::new(groups))))
+}
+
 /// Run an uncached dictionary lookup against the shared engine (safe on background threads!).
 #[allow(dead_code)]
 pub fn lookup_slice_with_inner(
@@ -1270,6 +1374,7 @@ fn lookup_slice_locked(
                 forms: Vec::new(),
                 pron: Vec::new(),
                 pitch: Vec::new(),
+                gender: None,
                 trace: Vec::new(),
                 reading_tones: Vec::new(),
                 freqs_full: Vec::new(),
@@ -1422,6 +1527,16 @@ pub fn anki_card_data_from_group(
     };
     let furigana_plain = (!reading.is_empty() && reading != headword)
         .then(|| hanstat::japanese::format_anki_furigana(headword, &reading));
+    let gender = g
+        .gender
+        .map(|gd| gd.short_label().to_owned())
+        .unwrap_or_default();
+    let article = g
+        .gender
+        .and_then(|gd| gd.article(lang))
+        .unwrap_or("")
+        .to_owned();
+    let inflection_trace = g.trace.join(", ");
     AnkiCardData {
         headword: g.headword.clone(),
         book_word: g.book_word.clone(),
@@ -1429,6 +1544,9 @@ pub fn anki_card_data_from_group(
         furigana_plain,
         pron: g.pron.clone(),
         pitch: g.pitch.clone(),
+        gender,
+        article,
+        inflection_trace,
         unlisted: g.unlisted,
         lang,
         scripts_simp: g.scripts_simp.clone(),
@@ -2083,13 +2201,15 @@ fn build_popup_group(
         .filter(|&c| hanstat::chars::is_han(c))
         .count();
     // Japanese: the reading as one kana run (no tones), none when the
-    // headword is already kana.
+    // headword is already kana. Latin: omit redundant reading equal to headword.
     let reading_tones = if g.reading.chars().any(hanstat_reading_core::chars::is_kana) {
         if g.reading == g.headword {
             Vec::new()
         } else {
             vec![(g.reading.clone(), 5)]
         }
+    } else if g.reading.is_empty() || g.reading.eq_ignore_ascii_case(&g.headword) {
+        Vec::new()
     } else {
         split_reading_with_tones(&g.reading, headword_han)
     };
@@ -2235,7 +2355,8 @@ fn build_popup_group(
         forms,
         pron: g.pron.clone(),
         pitch: g.pitch.clone(),
-        trace: g.trace.iter().map(|&s| s.to_owned()).collect(),
+        gender: g.gender,
+        trace: g.trace_labels(slice),
         reading_tones,
         freqs_full,
         entries,
@@ -2804,6 +2925,9 @@ mod lookup_key_close_tests {
             furigana_plain: None,
             pron: vec!["fa˥ ɕjɛn˥˩".into()],
             pitch: Vec::new(),
+            gender: String::new(),
+            article: String::new(),
+            inflection_trace: String::new(),
             unlisted: false,
             lang: hanstat_reading_core::lang::Lang::Zh,
             scripts_simp: Some("发现".into()),
@@ -2850,6 +2974,7 @@ mod lookup_key_close_tests {
                 body: "發現".into(),
                 suffix: ">了{reading}。".into(),
                 sentence_byte_range: None,
+                multi_span_html: None,
             },
             book_title: "Book & <Title>".into(),
         };
@@ -3050,6 +3175,7 @@ mod lookup_key_close_tests {
             default_installed: true,
             ko_default_installed: false,
             ja_default_installed: false,
+            extra_defaults_installed: Default::default(),
         }
         .save(&root)
         .unwrap();

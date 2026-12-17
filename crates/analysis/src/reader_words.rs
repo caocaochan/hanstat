@@ -628,6 +628,64 @@ fn han_run_at_utf16(text: &str, utf16_offset: u32) -> Option<(&str, usize, u32)>
         .map(|(sb, su)| (&text[sb..], sb, su))
 }
 
+/// Reader word highlights for English, German, and French paragraphs (E4).
+///
+/// - Pairs German separable verbs (`ruft … an` → `anrufen`) so BOTH spans
+///   receive the knowledge status of the combined lemma.
+/// - Credits English US↔UK spelling variants (`color` ↔ `colour`).
+/// - Skips proper names, numbers, and punctuation.
+pub fn highlight_european(
+    lang: hanstat_reading_core::lang::Lang,
+    text: &str,
+    knowledge: &Knowledge,
+    names: &Names,
+    show: impl Fn(Status) -> bool,
+) -> Vec<HighlightMark> {
+    if text.is_empty() || !lang.is_latin() {
+        return Vec::new();
+    }
+    let forced = rustc_hash::FxHashSet::default();
+    let toks = crate::european::analyze_paragraph(lang, text, &forced, None);
+    let mut out = Vec::new();
+    for tok in toks {
+        if tok.is_proper_name
+            || matches!(
+                tok.upos,
+                crate::european::Upos::Num
+                    | crate::european::Upos::Punct
+                    | crate::european::Upos::Sym
+            )
+            || names.is_name(&tok.lemma)
+            || names.is_name(&tok.surface)
+        {
+            continue;
+        }
+        let mut st = knowledge.word(&tok.lemma);
+        if lang == hanstat_reading_core::lang::Lang::En {
+            let folded = hanstat_reading_core::en::canonical_spelling_key(&tok.lemma);
+            if folded != tok.lemma {
+                st = st.max(knowledge.word(&folded));
+            }
+            for var in hanstat_reading_core::en::us_uk_variants(&tok.lemma) {
+                st = st.max(knowledge.word(&var));
+            }
+        }
+        if show(st) {
+            for span in tok.spans {
+                if span.end > span.start {
+                    out.push(HighlightMark {
+                        start: span.start,
+                        end: span.end,
+                        status: st,
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by_key(|m| (m.start, m.end));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -819,5 +877,33 @@ mod tests {
         k.add_listed(["食べる"]);
         let marks = highlight_japanese_units(&refs, &k, &Names::default(), |s| !s.is_known());
         assert!(marks.is_empty());
+    }
+
+    #[test]
+    fn european_highlights_german_split_verbs_and_english_us_uk_variants() {
+        use hanstat_reading_core::lang::Lang;
+        // German: `ruft … an` highlights both spans when `anrufen` is unknown, and clears both once known.
+        let de_text = "Er ruft seine Mutter an.";
+        let mut k = Knowledge::new(false);
+        k.add_listed(["er", "sein", "Mutter"]);
+        let m1 = highlight_european(Lang::De, de_text, &k, &Names::default(), |s| !s.is_known());
+        let w1: Vec<&str> = m1.iter().map(|m| &de_text[m.start..m.end]).collect();
+        assert!(w1.contains(&"ruft") && w1.contains(&"an"), "got {w1:?}");
+
+        k.add_listed(["anrufen"]);
+        let m2 = highlight_european(Lang::De, de_text, &k, &Names::default(), |s| !s.is_known());
+        let w2: Vec<&str> = m2.iter().map(|m| &de_text[m.start..m.end]).collect();
+        assert!(!w2.contains(&"ruft") && !w2.contains(&"an"), "got {w2:?}");
+
+        // English: knowing US `"color"` credits UK `"colour"`.
+        let en_text = "The colour faded.";
+        let mut ke = Knowledge::new(false);
+        ke.add_listed(["the", "color"]);
+        let me = highlight_european(Lang::En, en_text, &ke, &Names::default(), |s| !s.is_known());
+        let we: Vec<&str> = me.iter().map(|m| &en_text[m.start..m.end]).collect();
+        assert!(
+            !we.contains(&"colour"),
+            "colour should be credited via color: {we:?}"
+        );
     }
 }

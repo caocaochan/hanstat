@@ -57,8 +57,10 @@ pub fn load_ltp_file(path: &Path) -> Result<&'static ltp::CWSModel, String> {
 
 /// Whether a concrete segmenter folds text in `variant` to Simplified.
 fn folds_t2s(kind: SegmenterKind, variant: Variant) -> bool {
-    !matches!(kind, SegmenterKind::Kiwi | SegmenterKind::Sudachi)
-        && matches!(variant, Variant::Traditional | Variant::Mixed)
+    !matches!(
+        kind,
+        SegmenterKind::Kiwi | SegmenterKind::Sudachi | SegmenterKind::European
+    ) && matches!(variant, Variant::Traditional | Variant::Mixed)
 }
 
 /// Human-readable description of the script folding `kind` does for text in
@@ -79,6 +81,8 @@ pub enum SegmenterKind {
     Kiwi,
     /// Japanese: Sudachi with SudachiDict core ([`crate::japanese`]).
     Sudachi,
+    /// English, German, and French: UAX #29 tokenizer + POS/lemmatizer.
+    European,
 }
 
 impl SegmenterKind {
@@ -91,6 +95,7 @@ impl SegmenterKind {
             Self::Jieba => "jieba",
             Self::Kiwi => "Kiwi CoNg",
             Self::Sudachi => "Sudachi",
+            Self::European => "European morphology",
         }
     }
     pub fn description(self) -> &'static str {
@@ -108,6 +113,9 @@ impl SegmenterKind {
             Self::Sudachi => {
                 "Japanese morphology with Sudachi 0.7.0 and SudachiDict core: dictionary-sized words, normalized spellings."
             }
+            Self::European => {
+                "English, German, and French tokenization, POS tagging, lemmatization, and German separable-verb pairing."
+            }
         }
     }
     /// The concrete model `Auto` stands for. (The script no longer matters:
@@ -124,6 +132,9 @@ impl SegmenterKind {
             hanstat_reading_core::lang::Lang::Ko => Self::Kiwi,
             hanstat_reading_core::lang::Lang::Ja => Self::Sudachi,
             hanstat_reading_core::lang::Lang::Zh => self.resolve(variant),
+            hanstat_reading_core::lang::Lang::En
+            | hanstat_reading_core::lang::Lang::De
+            | hanstat_reading_core::lang::Lang::Fr => Self::European,
         }
     }
 
@@ -137,6 +148,7 @@ impl SegmenterKind {
         match self {
             Self::Kiwi => Lang::Ko,
             Self::Sudachi => Lang::Ja,
+            Self::European => Lang::En,
             Self::Auto | Self::Ltp | Self::Jieba => Lang::Zh,
         }
     }
@@ -176,6 +188,9 @@ impl Segmenter {
             SegmenterKind::Kiwi => return Err("Korean requires the morphology analyzer".into()),
             SegmenterKind::Sudachi => {
                 return Err("Japanese requires the morphology analyzer".into());
+            }
+            SegmenterKind::European => {
+                return Err("European languages use the European morphology analyzer".into());
             }
         };
         let words: Vec<&str> = user_words

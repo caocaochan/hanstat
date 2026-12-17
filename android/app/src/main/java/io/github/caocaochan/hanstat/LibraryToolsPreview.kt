@@ -1231,16 +1231,18 @@ internal fun BookAudioScreen(
     }
 
     var pendingAudiobookExt by rememberSaveable { mutableStateOf("mp3") }
+    var pendingAudiobookSpines by remember { mutableStateOf<Set<Int>?>(null) }
     val audiobookPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri: Uri? ->
         val book = selectedBook ?: return@rememberLauncherForActivityResult
         if (uri == null) return@rememberLauncherForActivityResult
         val ext = pendingAudiobookExt
+        val spines = pendingAudiobookSpines
         busyLabel = "Exporting .$ext…"
         status = null
         scope.launch {
-            val res = offlineLibrary.exportAudiobookUri(book, uri, ext)
+            val res = offlineLibrary.exportAudiobookUri(book, uri, ext, spines)
             busyLabel = null
             res.fold(
                 onSuccess = { info ->
@@ -1512,15 +1514,49 @@ internal fun BookAudioScreen(
                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
                     SectionHeading("Audiobook & subtitles export")
                     Text(
-                        "Combine offline MP3 or native chapter narration into a chaptered MP3 audiobook (ID3v2 chapters + cover) or synchronized subtitles.",
+                        "Combine offline MP3, local Qwen3-TTS Opus, or native chapter narration into a chaptered audiobook (chapters + cover) or synchronized subtitles.",
                         color = p.muted,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    var showExportChapterPicker by rememberSaveable(selectedBook.id) { mutableStateOf(false) }
+                    var exportSpines by remember(selectedBook.id) {
+                        mutableStateOf((0 until selectedBook.chapterCount).toSet())
+                    }
+                    TextButton(onClick = { showExportChapterPicker = !showExportChapterPicker }) {
+                        Text(
+                            if (showExportChapterPicker) "Hide audiobook chapters"
+                            else "Choose chapters to include (${exportSpines.size} of ${selectedBook.chapterCount})",
+                        )
+                    }
+                    if (showExportChapterPicker) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.mantle)
+                                .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { exportSpines = (0 until selectedBook.chapterCount).toSet() }) { Text("All") }
+                                TextButton(onClick = { exportSpines = emptySet() }) { Text("None") }
+                            }
+                            (0 until selectedBook.chapterCount).forEach { spine ->
+                                val title = selectedBook.chapterTitle(spine)
+                                AnalysisCheckRow(title, null, spine in exportSpines) { checked ->
+                                    exportSpines = if (checked) exportSpines + spine else exportSpines - spine
+                                }
+                            }
+                        }
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val safeStem = selectedBook.title.replace(Regex("""[\\/:*?"<>|]"""), "_").take(36).ifBlank { "audiobook" }
+                        val safeStem = selectedBook.title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trimEnd('.').take(36).ifBlank { "audiobook" }
+                        val canExportChapters = busyLabel == null && genJob == null && exportSpines.isNotEmpty()
                         fun launchAudiobook(ext: String) {
                             status = null
                             pendingAudiobookExt = ext
+                            pendingAudiobookSpines = exportSpines
                             try {
                                 audiobookPicker.launch("$safeStem.$ext")
                             } catch (_: ActivityNotFoundException) {
@@ -1529,15 +1565,19 @@ internal fun BookAudioScreen(
                             }
                         }
                         androidx.compose.material3.OutlinedButton(
-                            enabled = busyLabel == null && genJob == null,
+                            enabled = canExportChapters,
                             onClick = { launchAudiobook("mp3") },
                         ) { Text("Export .mp3") }
                         androidx.compose.material3.OutlinedButton(
-                            enabled = busyLabel == null && genJob == null,
+                            enabled = canExportChapters,
+                            onClick = { launchAudiobook("opus") },
+                        ) { Text("Export .opus") }
+                        androidx.compose.material3.OutlinedButton(
+                            enabled = canExportChapters,
                             onClick = { launchAudiobook("srt") },
                         ) { Text("Subtitles .srt") }
                         androidx.compose.material3.OutlinedButton(
-                            enabled = busyLabel == null && genJob == null,
+                            enabled = canExportChapters,
                             onClick = { launchAudiobook("vtt") },
                         ) { Text("Subtitles .vtt") }
                     }

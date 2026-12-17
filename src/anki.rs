@@ -334,6 +334,9 @@ pub struct CollectionInfo {
 pub struct SegConfig {
     /// `Auto` resolves by the script of the Anki sentences.
     pub kind: SegmenterKind,
+    /// Optional explicit language override (needed for `SegmenterKind::European` to
+    /// distinguish English, German, and French article-stripping & lemmatization).
+    pub lang: Option<hanstat_reading_core::lang::Lang>,
     pub user_words: Vec<String>,
 }
 
@@ -347,8 +350,19 @@ impl SegConfig {
                 SegmenterKind::Auto => SegmenterKind::Ltp,
                 k => k,
             }),
+            lang: None,
             user_words: user_words.to_vec(),
         }
+    }
+
+    pub fn for_lang(
+        chosen: SegmenterKind,
+        lang: hanstat_reading_core::lang::Lang,
+        user_words: &[String],
+    ) -> Self {
+        let mut c = Self::new(chosen, None, user_words);
+        c.lang = Some(lang);
+        c
     }
 }
 
@@ -974,7 +988,10 @@ impl Collection {
 
         // Sentences and long phrases, segmented together afterwards.
         let korean = seg.kind.is_korean();
-        let fold_on = seg.kind.lang().is_zh() && s.match_across_scripts;
+        let eu_lang = seg.lang.filter(|l| l.is_latin()).or_else(|| {
+            (seg.kind == SegmenterKind::European).then_some(hanstat_reading_core::lang::Lang::En)
+        });
+        let fold_on = seg.kind.lang().is_zh() && eu_lang.is_none() && s.match_across_scripts;
         let mut table = hanstat_reading_core::knowledge::Knowledge::new(fold_on);
         let mut add = |w: &str, st: Status| table.add(w, st);
         let mut to_segment: Vec<(String, Status)> = Vec::new();
@@ -1002,6 +1019,38 @@ impl Collection {
                 for &o in &ords[&mid] {
                     let Some(f) = parts.get(o) else { continue };
                     let text = clean_field(f, &mut norm);
+                    if let Some(el) = eu_lang {
+                        let word_count = text.split_whitespace().count();
+                        if word_count > 0 && word_count <= 4 {
+                            let key = crate::known::normalize_european_list_entry(el, &text);
+                            if !key.is_empty() {
+                                any = true;
+                                add(&key, ns);
+                                if el == hanstat_reading_core::lang::Lang::En {
+                                    let folded =
+                                        hanstat_reading_core::en::canonical_spelling_key(&key);
+                                    if folded != key {
+                                        add(&folded, ns);
+                                    }
+                                }
+                            }
+                        } else if word_count > 4 {
+                            let forced = Default::default();
+                            let toks = hanstat_analysis::european::analyze_paragraph(
+                                el, &text, &forced, None,
+                            );
+                            if !toks.is_empty() {
+                                any = true;
+                                summary.sentences += 1;
+                                for tok in toks {
+                                    if !tok.is_proper_name {
+                                        add(&tok.lemma, ns);
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if korean {
                         if text.chars().any(crate::korean::is_syllable) {
                             any = true;

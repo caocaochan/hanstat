@@ -187,18 +187,19 @@ fn spine_of(spine_node: Option<roxmltree::Node>) -> Vec<(String, bool)> {
         .unwrap_or_default()
 }
 
-/// What is needed of a book that is read but not analysed (a Korean one):
-/// its title, its language and its cover.
+/// What is needed of a book before full analysis: its title, language,
+/// optional regional BCP 47 locale tag, and cover.
 #[derive(Debug, Default)]
 pub struct Package {
     pub title: Option<String>,
     pub lang: Lang,
+    pub locale: Option<String>,
     /// The cover image as stored in the book.
     pub cover: Option<Vec<u8>>,
 }
 
-/// Read an EPUB's [`Package`]: its package document, the cover image, and,
-/// only if its `dc:language` does not say Korean, the first few chapters.
+/// Read an EPUB's [`Package`]: its package document, the cover image, and
+/// enough leading spine documents to verify its language.
 pub fn package(bytes: Vec<u8>) -> Result<Package, String> {
     let mut z = open_zip(bytes)?;
     let (opf_path, opf_src) = package_document(&mut z)?;
@@ -207,7 +208,7 @@ pub fn package(bytes: Vec<u8>) -> Result<Package, String> {
     let opf_dir = dir_of(&opf_path).to_owned();
     let manifest = manifest_of(&opf, &opf_dir);
     let spine = spine_of(opf.descendants().find(|n| n.tag_name().name() == "spine"));
-    let lang = detect_lang(
+    let (lang, locale) = detect_lang_and_locale(
         metadata(&opf, "language"),
         spine
             .iter()
@@ -218,6 +219,7 @@ pub fn package(bytes: Vec<u8>) -> Result<Package, String> {
     Ok(Package {
         title: first_title(&opf),
         lang,
+        locale,
         cover: find_cover(&mut z, &opf, &manifest, &spine, &opf_dir),
     })
 }
@@ -230,52 +232,118 @@ fn first_title(opf: &roxmltree::Document) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The language of a book with these `dc:language` tags: a Korean tag
-/// (`ko`, `ko-KR`, `kor`) says Korean; otherwise the first Chinese or
-/// Japanese one decides. With none of these (no tag, `en`, `und`: often a
-/// tool's default), the text decides, read from `docs` (the first spine
-/// documents, read as needed) by [`script_lang`].
+/// The language of a book with these `dc:language` tags.
+///
+/// - An explicit CJK tag (`ko`, `zh`, `ja`) decides immediately (Korean first,
+///   matching prior behaviour for bilingual metadata).
+/// - A Latin tag (`en`, `de`, `fr`) is checked against the sampled body text so
+///   CJK EPUBs emitted with a tool's default `<dc:language>en</dc:language>` are
+///   still detected as Chinese/Korean/Japanese.
+/// - With no recognized tag (`und`, empty, etc.), the text itself decides via
+///   [`script_lang`].
 pub fn detect_lang<'a>(
     tags: impl IntoIterator<Item = &'a str>,
     docs: impl IntoIterator<Item = String>,
 ) -> Lang {
-    let mut tagged = None;
+    detect_lang_and_locale(tags, docs).0
+}
+
+fn detect_lang_and_locale<'a>(
+    tags: impl IntoIterator<Item = &'a str>,
+    docs: impl IntoIterator<Item = String>,
+) -> (Lang, Option<String>) {
+    let mut cjk_tagged: Option<(Lang, String)> = None;
+    let mut latin_tagged: Option<(Lang, String)> = None;
     for t in tags {
-        match Lang::from_code(t) {
-            Some(Lang::Ko) => return Lang::Ko,
+        let trimmed = t.trim();
+        match Lang::from_code(trimmed) {
+            Some(Lang::Ko) => return (Lang::Ko, Some(trimmed.to_owned())),
+            Some(l) if l.is_cjk() => {
+                cjk_tagged.get_or_insert_with(|| (l, trimmed.to_owned()));
+            }
             Some(l) => {
-                tagged.get_or_insert(l);
+                latin_tagged.get_or_insert_with(|| (l, trimmed.to_owned()));
             }
             None => {}
         }
     }
-    tagged.unwrap_or_else(|| script_lang(docs))
+    if let Some((l, loc)) = cjk_tagged {
+        return (l, Some(loc));
+    }
+    if let Some((l, loc)) = latin_tagged {
+        // Guard against CJK EPUBs carrying a tool's default `<dc:language>en</dc:language>`.
+        let (hangul, kana, cjk, latin, _) = sample_scripts(docs, 4000);
+        if cjk >= 20 && cjk * 5 >= (cjk + latin) {
+            let detected = cjk_lang_from_counts(hangul, kana, cjk);
+            return (detected, None);
+        }
+        return (l, Some(loc));
+    }
+    (script_lang(docs), None)
 }
 
-/// The language the scripts of `docs` say, read until 2,000 CJK letters
-/// (Hangul syllables, Han, kana) or 20 documents: Korean when Hangul is
-/// over half of them, Japanese when kana are at least 5% (Chinese text has
-/// essentially none), Chinese otherwise (also under 3 letters). Markup is
-/// ASCII, so raw documents can be counted.
-pub fn script_lang(docs: impl IntoIterator<Item = String>) -> Lang {
-    use unicode_normalization::UnicodeNormalization;
-    let (mut hangul, mut kana, mut cjk) = (0usize, 0usize, 0usize);
-    for text in docs.into_iter().take(20) {
-        for c in text.nfc() {
-            if crate::chars::is_hangul_syllable(c) {
-                hangul += 1;
-                cjk += 1;
-            } else if crate::chars::is_kana(c) {
-                kana += 1;
-                cjk += 1;
-            } else if crate::chars::is_han(c) {
-                cjk += 1;
-            }
+/// Strip XML/HTML tags and `<head>`/`<style>`/`<script>` blocks when sampling
+/// raw XHTML spine documents for language detection.
+fn append_visible_text(src: &str, out: &mut String, max_chars: usize) {
+    if !src.contains('<') {
+        for c in src.chars().take(max_chars.saturating_sub(out.len())) {
+            out.push(c);
         }
-        if cjk >= 2000 {
-            break;
+        return;
+    }
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    let mut skip_tag: Option<&'static [u8]> = None;
+    while i < bytes.len() && out.len() < max_chars {
+        if bytes[i] == b'<' {
+            let end = src[i..].find('>').map_or(bytes.len(), |k| i + k + 1);
+            let inner = src[i + 1..end.saturating_sub(1)].trim();
+            if let Some(close) = skip_tag {
+                if let Some(rest) = inner.strip_prefix('/')
+                    && rest.len() >= close.len()
+                    && rest.as_bytes()[..close.len()].eq_ignore_ascii_case(close)
+                {
+                    skip_tag = None;
+                }
+            } else if !inner.starts_with(['/', '!', '?']) {
+                let name = inner
+                    .split(|c: char| c.is_whitespace() || c == '/')
+                    .next()
+                    .unwrap_or("");
+                if name.eq_ignore_ascii_case("head") {
+                    skip_tag = Some(b"head");
+                } else if name.eq_ignore_ascii_case("style") {
+                    skip_tag = Some(b"style");
+                } else if name.eq_ignore_ascii_case("script") {
+                    skip_tag = Some(b"script");
+                }
+            }
+            if skip_tag.is_none() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            i = end;
+        } else {
+            let next = src[i..].find('<').map_or(bytes.len(), |k| i + k);
+            if skip_tag.is_none() {
+                let chunk = &src[i..next];
+                let remaining = max_chars.saturating_sub(out.len());
+                if chunk.len() <= remaining {
+                    out.push_str(chunk);
+                } else {
+                    for c in chunk.chars() {
+                        if out.len() + c.len_utf8() > max_chars {
+                            break;
+                        }
+                        out.push(c);
+                    }
+                }
+            }
+            i = next;
         }
     }
+}
+
+fn cjk_lang_from_counts(hangul: usize, kana: usize, cjk: usize) -> Lang {
     if cjk < 3 {
         Lang::Zh
     } else if hangul * 2 > cjk {
@@ -285,6 +353,69 @@ pub fn script_lang(docs: impl IntoIterator<Item = String>) -> Lang {
     } else {
         Lang::Zh
     }
+}
+
+fn sample_scripts(
+    docs: impl IntoIterator<Item = String>,
+    latin_cap: usize,
+) -> (usize, usize, usize, usize, String) {
+    use unicode_normalization::UnicodeNormalization;
+    use unicode_script::{Script, UnicodeScript};
+    let (mut hangul, mut kana, mut cjk, mut latin) = (0usize, 0usize, 0usize, 0usize);
+    let mut sample = String::new();
+    for text in docs.into_iter().take(20) {
+        let mut visible = String::new();
+        append_visible_text(&text, &mut visible, 12_000);
+        for c in visible.nfc() {
+            if crate::chars::is_hangul_syllable(c) {
+                hangul += 1;
+                cjk += 1;
+            } else if crate::chars::is_kana(c) {
+                kana += 1;
+                cjk += 1;
+            } else if crate::chars::is_han(c) {
+                cjk += 1;
+            } else if c.script() == Script::Latin {
+                latin += 1;
+            }
+        }
+        if sample.len() < 16_000 {
+            if !sample.is_empty() {
+                sample.push('\n');
+            }
+            let take = 16_000 - sample.len();
+            if visible.len() <= take {
+                sample.push_str(&visible);
+            } else {
+                for c in visible.chars() {
+                    if sample.len() + c.len_utf8() > 16_000 {
+                        break;
+                    }
+                    sample.push(c);
+                }
+            }
+        }
+        if cjk >= 2000 || (cjk == 0 && latin >= latin_cap) {
+            break;
+        }
+    }
+    (hangul, kana, cjk, latin, sample)
+}
+
+/// The language the scripts of `docs` say: CJK rules when CJK letters are
+/// present (Hangul > 50% → Ko, kana ≥ 5% → Ja, else Zh), or Latin language
+/// identification (En / De / Fr) when Latin letters dominate.
+pub fn script_lang(docs: impl IntoIterator<Item = String>) -> Lang {
+    let (hangul, kana, cjk, latin, sample) = sample_scripts(docs, 4000);
+    if cjk >= 3 && cjk * 4 >= latin {
+        return cjk_lang_from_counts(hangul, kana, cjk);
+    }
+    if latin >= 20
+        && let Some(l) = super::latin_detect::detect_latin_lang(&sample)
+    {
+        return l;
+    }
+    cjk_lang_from_counts(hangul, kana, cjk)
 }
 
 pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
@@ -509,7 +640,7 @@ pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
 
     let cover = find_cover(&mut z, &opf, &manifest, &spine, &opf_dir);
     let languages = metadata(&opf, "language");
-    let lang = detect_lang(
+    let (lang, locale) = detect_lang_and_locale(
         languages,
         sections.iter().map(|section| section.paragraphs.join("\n")),
     );
@@ -518,6 +649,7 @@ pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
         title,
         format: "EPUB",
         lang,
+        locale,
         sections,
         notes,
         cover,

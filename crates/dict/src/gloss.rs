@@ -687,7 +687,7 @@ fn role(key: &str, value: &str) -> Role {
             small: true,
             ..Role::default()
         },
-        ("content", "attribution") => Role {
+        ("content", "attribution" | "backlink") => Role {
             muted: true,
             small: true,
             kind: Some(GlossLineKind::Footer),
@@ -749,6 +749,7 @@ struct Walker<'s> {
     kind: GlossLineKind,
     in_forms: bool,
     in_antonym: bool,
+    in_tags: bool,
     text_len: usize,
     current_link: Option<String>,
 }
@@ -964,6 +965,25 @@ impl Walker<'_> {
             look.muted = false;
             look.small = true;
         }
+        // Kaikki / wiktionary-to-yomitan inline tag chips (`div[data-sc-content="tags"] span`
+        // and `span[data-sc-content="tag"]`): style as compact pills so `vi` / `lit` / `Vt`
+        // never glue onto the following gloss text.
+        if tag == "span" && (self.in_tags || has_attr(attrs, "content", "tag")) {
+            let p = if has_attr(attrs, "category", "partOfSpeech") {
+                GlossPill::PartOfSpeech
+            } else {
+                GlossPill::Meta
+            };
+            self.next_pill += 1;
+            look.pill = p;
+            look.pill_color = None;
+            look.pill_id = self.next_pill;
+            look.color = None;
+            look.muted = false;
+            look.tone = GlossTone::Plain;
+            look.small = true;
+            margin_right = true;
+        }
         StyleResult {
             look,
             display,
@@ -1127,6 +1147,8 @@ impl Walker<'_> {
         let saved_forms = is_forms.then(|| std::mem::replace(&mut self.in_forms, true));
         let is_antonym = has_attr(&attrs, "content", "antonym");
         let saved_antonym = is_antonym.then(|| std::mem::replace(&mut self.in_antonym, true));
+        let is_tags = tag == "div" && has_attr(&attrs, "content", "tags");
+        let saved_tags = is_tags.then(|| std::mem::replace(&mut self.in_tags, true));
 
         // Jitendex: `ul[data-sc-content="sense-groups"]` is a structural wrapper
         // around POS + senses; keeping it flat avoids a redundant bullet & indent.
@@ -1282,6 +1304,9 @@ impl Walker<'_> {
                     }
                 }
             }
+        }
+        if let Some(prev) = saved_tags {
+            self.in_tags = prev;
         }
         if let Some(prev) = saved_antonym {
             self.in_antonym = prev;
@@ -2658,5 +2683,60 @@ mod sample {
             std::fs::write(out.join(format!("forms-{stem}.txt")), text).unwrap();
             std::fs::write(out.join(format!("forms-raw-{stem}.jsonl")), raw_out).unwrap();
         }
+    }
+
+    #[test]
+    fn wty_inline_tag_chips_become_pills_and_never_glue_to_gloss() {
+        let css = r#"
+            div[data-sc-content="tags"] { display: inline; }
+            div[data-sc-content="tags"] span { font-size: 0.8em; margin-right: 0.4em; }
+        "#;
+        let sheet = Sheet::parse(css);
+        let raw = serde_json::json!([
+            {
+                "type": "structured-content",
+                "content": [
+                    {
+                        "tag": "div",
+                        "content": [
+                            {
+                                "tag": "div",
+                                "data": { "content": "tags" },
+                                "content": [
+                                    {
+                                        "tag": "span",
+                                        "content": "vi",
+                                        "data": { "content": "tag", "category": "partOfSpeech" }
+                                    },
+                                    {
+                                        "tag": "span",
+                                        "content": "lit"
+                                    }
+                                ]
+                            },
+                            "to call, to ring"
+                        ]
+                    },
+                    {
+                        "tag": "div",
+                        "data": { "content": "backlink" },
+                        "content": "Wiktionary | Kaikki"
+                    }
+                ]
+            }
+        ]);
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        let lines = gloss_lines(&bytes, Some(&sheet));
+        assert_eq!(lines.len(), 2);
+        let gloss_spans = &lines[0].spans;
+        assert_eq!(gloss_spans.len(), 3);
+        assert_eq!(gloss_spans[0].text, "vi");
+        assert_eq!(gloss_spans[0].pill, GlossPill::PartOfSpeech);
+        assert_eq!(gloss_spans[1].text, "lit");
+        assert_eq!(gloss_spans[1].pill, GlossPill::Meta);
+        assert_ne!(gloss_spans[0].pill_id, gloss_spans[1].pill_id);
+        assert_eq!(gloss_spans[2].text, "to call, to ring");
+        assert_eq!(gloss_spans[2].pill, GlossPill::None);
+        assert_eq!(lines[1].kind, GlossLineKind::Footer);
     }
 }

@@ -16,7 +16,7 @@ private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextS
     if (scale == 1f && !bold && !italic && opacity == 1f && letterSpacing == 0f &&
         color == null && background == null && !underline && !underlineWavy && !strike &&
         emphasis.isEmpty() && emphasisColor == null && emphasisUnder == 0.toByte() && !emphasisLeft &&
-        valign == 0.toUByte() && family == 0.toUByte() && !combine
+        valign == 0.toUByte() && family == 0.toUByte() && !combine && !smallCaps
     ) {
         TextStyleLook.Plain
     } else {
@@ -38,6 +38,7 @@ private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextS
             valign = valign.toInt(),
             family = family.toInt(),
             combine = combine,
+            smallCaps = smallCaps,
         )
     }
 
@@ -82,6 +83,8 @@ internal data class TextStyleLook(
     val family: Int = 0,
     /** CSS `text-combine-upright` (tate-chu-yoko in vertical mode). */
     val combine: Boolean = false,
+    /** CSS `font-variant: small-caps` / `font-variant-caps: small-caps`. */
+    val smallCaps: Boolean = false,
 ) {
     companion object {
         val Plain = TextStyleLook()

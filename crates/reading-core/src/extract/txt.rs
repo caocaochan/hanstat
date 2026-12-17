@@ -22,6 +22,30 @@ static KOREAN_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+static EUROPEAN_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:(?:chapter|part|book|kapitel|teil|buch|abschnitt|chapitre|partie|livre)\s+(?:\d+|[ivxlcdm]+|[a-zäöüßéèêàç]+)(?:\s*[:.\-–—]\s*\S.*|\s+\S.*)?|(?:prologue|epilogue|preface|introduction|afterword|appendix|vorwort|nachwort|prolog|epilog|einleitung|anhang|préface|épilogue|avant-propos|conclusion)|(?:(?:erstes|zweites|drittes|viertes|fünftes|sechstes|siebtes|achtes|neuntes|zehntes)\s+kapitel|(?:premier|deuxième|troisième|quatrième|cinquième)\s+chapitre)(?:\s*[:.\-–—]\s*\S.*)?)$",
+    )
+    .unwrap()
+});
+
+static ROMAN_HEADING_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[IVXLCDM]{1,7}\.?$").unwrap());
+
+pub(crate) fn is_european_heading(line: &str) -> bool {
+    let len = line.chars().take(65).count();
+    if len == 0 || len > 64 {
+        return false;
+    }
+    if line.ends_with(['!', '?', ',', ';']) {
+        return false;
+    }
+    if ROMAN_HEADING_RE.is_match(line) {
+        return true;
+    }
+    !line.ends_with('.') && EUROPEAN_HEADING_RE.is_match(line)
+}
+
 pub(crate) fn is_korean_heading(line: &str) -> bool {
     let normalized;
     let line = if is_nfc(line) {
@@ -180,7 +204,7 @@ fn load_with_encoding(
     let lines: Vec<&str> = text.lines().collect();
 
     // Hard-wrap detection: in paragraph-per-line files almost every non-empty line ends
-    // in punctuation; in hard-wrapped files many end mid-sentence on a Han character.
+    // in punctuation; in hard-wrapped files many end mid-sentence.
     let nonempty: Vec<&str> = lines
         .iter()
         .map(|l| l.trim_end())
@@ -190,11 +214,33 @@ fn load_with_encoding(
         .iter()
         .filter(|l| l.chars().last().is_some_and(is_han))
         .count();
-    let hard_wrapped = nonempty.len() >= 20 && ends_han * 10 > nonempty.len() * 4;
-    if hard_wrapped {
+    let ends_latin_mid = if lang.is_latin() {
+        nonempty
+            .iter()
+            .filter(|l| {
+                l.chars()
+                    .last()
+                    .is_some_and(|c| c.is_alphabetic() || matches!(c, ',' | ';' | ':' | '-'))
+            })
+            .count()
+    } else {
+        0
+    };
+    let has_blank_lines = lines.iter().any(|l| l.trim().is_empty());
+    let hard_wrapped_han = nonempty.len() >= 20 && ends_han * 10 > nonempty.len() * 4;
+    let hard_wrapped_latin = lang.is_latin()
+        && has_blank_lines
+        && nonempty.len() >= 6
+        && ends_latin_mid * 10 > nonempty.len() * 4;
+    if hard_wrapped_han {
         notes.push(format!(
             "Hard-wrapped text detected ({}% of lines end mid-sentence): lines are joined when one ends and the next starts with a Chinese character without indentation.",
             ends_han * 100 / nonempty.len().max(1),
+        ));
+    } else if hard_wrapped_latin {
+        notes.push(format!(
+            "Hard-wrapped Latin text detected ({}% of lines end mid-sentence): wrapped lines inside paragraphs are joined.",
+            ends_latin_mid * 100 / nonempty.len().max(1),
         ));
     }
 
@@ -221,6 +267,7 @@ fn load_with_encoding(
             continue;
         }
         let heading = (analysis_language.is_some() && lang.is_ko() && is_korean_heading(trimmed))
+            || (lang.is_latin() && para.is_empty() && is_european_heading(trimmed))
             || (CHAPTER_RE.is_match(trimmed) && trimmed.chars().take(41).count() <= 40);
         if heading {
             flush(&mut para, &mut cur);
@@ -240,7 +287,18 @@ fn load_with_encoding(
             continue;
         }
         let indented = line.starts_with(|c: char| c.is_whitespace());
-        let joinable = hard_wrapped
+        if hard_wrapped_latin {
+            let starts_dialogue = trimmed.starts_with(['—', '–']);
+            let joinable = !para.is_empty() && !indented && !starts_dialogue;
+            if joinable {
+                para.push(' ');
+            } else {
+                flush(&mut para, &mut cur);
+            }
+            para.push_str(trimmed);
+            continue;
+        }
+        let joinable = hard_wrapped_han
             && !indented
             && para
                 .chars()
@@ -273,6 +331,7 @@ fn load_with_encoding(
         title: None,
         format: "TXT",
         lang,
+        locale: None,
         sections,
         notes,
         cover: None,
@@ -333,6 +392,7 @@ fn aozora_book(doc: super::aozora::Doc, lang: Lang, mut notes: Vec<String>, mark
         title: doc.title,
         format: "TXT",
         lang,
+        locale: None,
         sections,
         notes,
         cover: None,
@@ -397,6 +457,24 @@ mod tests {
             .sections
             .len(),
             1
+        );
+    }
+
+    #[test]
+    fn european_txt_detects_lang_chapters_and_unwraps_hard_wrapped_lines() {
+        let de = "Einleitung\n\nKapitel 1: Der Morgen\nAls Gregor Samsa eines Morgens aus\nunruhigen Träumen erwachte, fand er sich in\nseinem Bett zu einem ungeheueren Ungeziefer\nverwandelt.\n\nEr lag auf seinem panzerartig harten Rücken\nund sah, wenn er den Kopf ein wenig hob,\nseinen gewölbten, braunen Bauch.\n\nKapitel 2: Der Tag\nEs war schon spät am Morgen und er musste\nendlich aufstehen.\n";
+        let book = load(de.as_bytes(), EncodingChoice::Auto);
+        assert_eq!(book.lang, Lang::De);
+        let labels: Vec<_> = book.sections.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Einleitung", "Kapitel 1: Der Morgen", "Kapitel 2: Der Tag"]
+        );
+        assert_eq!(book.sections[1].paragraphs.len(), 3);
+        assert!(book.sections[1].paragraphs[1].contains("eines Morgens aus unruhigen Träumen"));
+        assert_eq!(
+            crate::tree::count_units(Lang::De, &book.sections[1].paragraphs[1]),
+            20
         );
     }
 }

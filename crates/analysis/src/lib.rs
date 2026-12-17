@@ -6,6 +6,7 @@
 
 pub mod analyze;
 pub mod discover;
+pub mod european;
 pub mod japanese;
 pub mod korean;
 pub mod lexicon;

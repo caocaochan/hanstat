@@ -1291,13 +1291,7 @@ fn request_body(
     let mut body = serde_json::json!({
             "max_new_tokens": budget,
             "input": text,
-            "language": if s.japanese {
-                "japanese"
-            } else if s.korean {
-                "korean"
-            } else {
-                "chinese"
-            },
+            "language": s.qwen_language(),
             "response_format": "wav",
             // The server takes a signed 64-bit seed.
             "seed": (seed >> 1) as i64,
@@ -1575,10 +1569,31 @@ pub struct Sample {
 /// Make a take to hear before keeping it. A cut-off take can't be used for
 /// cloning because its transcript would include words it never said.
 pub fn design_sample(description: &str, text: &str, seed: u64) -> Result<Sample, String> {
+    design_sample_for_lang(
+        hanstat_reading_core::lang::Lang::Zh,
+        description,
+        text,
+        seed,
+    )
+}
+
+/// Like [`design_sample`], passing the target language (`english`, `german`,
+/// `french`, `japanese`, `korean`, or `chinese`) to Qwen3-TTS VoiceDesign.
+pub fn design_sample_for_lang(
+    lang: hanstat_reading_core::lang::Lang,
+    description: &str,
+    text: &str,
+    seed: u64,
+) -> Result<Sample, String> {
     if description.trim().is_empty() || text.trim().is_empty() {
         return Err("Enter a description and sample text first.".into());
     }
-    let settings = LocalSettings::default();
+    let settings = LocalSettings {
+        korean: lang.is_ko(),
+        japanese: lang.is_ja(),
+        lang: lang.is_latin().then_some(lang),
+        ..Default::default()
+    };
     let voice = Voice::Design(description);
     let budget = frame_budget(text, &settings, voice)?;
     let wav = server(Mode::Design, 1, |server| {
@@ -1897,6 +1912,20 @@ mod tests {
             request_body("안녕하세요.", &korean, 8, 20, Voice::Custom)["language"],
             "korean"
         );
+        for (lang, expected) in [
+            (hanstat_reading_core::lang::Lang::En, "english"),
+            (hanstat_reading_core::lang::Lang::De, "german"),
+            (hanstat_reading_core::lang::Lang::Fr, "french"),
+        ] {
+            let eu = LocalSettings {
+                lang: Some(lang),
+                ..s.clone()
+            };
+            assert_eq!(
+                request_body("Hallo.", &eu, 8, 20, Voice::Custom)["language"],
+                expected
+            );
+        }
         assert_eq!(custom["voice"], "vivian");
         assert_eq!(custom["instructions"], "慢一点");
         assert_eq!(custom["seed"], 4);

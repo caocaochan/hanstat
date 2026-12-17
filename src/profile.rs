@@ -531,6 +531,7 @@ mod tests {
                 title: None,
                 format: "epub",
                 lang: hanstat_reading_core::lang::Lang::Zh,
+                locale: None,
 
                 sections,
                 notes: Vec::new(),

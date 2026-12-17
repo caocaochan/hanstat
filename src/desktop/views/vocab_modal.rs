@@ -35,6 +35,13 @@ fn level_words(lang: Lang) -> Box<dyn Iterator<Item = (u8, &'static str)>> {
     match lang {
         Lang::Ko => Box::new(korean::curriculum_words()),
         Lang::Ja => Box::new(japanese::curriculum_words()),
+        Lang::En | Lang::De | Lang::Fr => {
+            if let Some(curr) = hanstat_reading_core::vocab::Curriculum::for_european(lang) {
+                Box::new(hanstat_reading_core::vocab::entries(curr).iter().copied())
+            } else {
+                Box::new(std::iter::empty())
+            }
+        }
         Lang::Zh => Box::new(std::iter::empty()),
     }
 }
@@ -43,6 +50,7 @@ fn level_list(lang: Lang) -> &'static [u8] {
     match lang {
         Lang::Ko => &korean::LEVELS,
         Lang::Ja => &japanese::LEVELS,
+        Lang::En | Lang::De | Lang::Fr => &[1, 2, 3, 4, 5, 6],
         Lang::Zh => &[],
     }
 }
@@ -58,6 +66,9 @@ fn level_count(lang: Lang, level: u8) -> usize {
 fn level_chip(lang: Lang, level: u8) -> String {
     match lang {
         Lang::Ja => format!("JLPT {}", japanese::level_name(level)),
+        Lang::En | Lang::De | Lang::Fr => {
+            format!("CEFR {}", hanstat_reading_core::vocab::cefr_name(level))
+        }
         _ => format!("NIKL Level {level}"),
     }
 }
@@ -234,11 +245,17 @@ pub fn render_vocab_modal(
                                         Lang::Zh => th.mauve,
                                         Lang::Ko => th.teal,
                                         Lang::Ja => th.peach,
+                                        Lang::En => th.blue,
+                                        Lang::De => th.yellow,
+                                        Lang::Fr => th.green,
                                     },
                                     match lang {
                                         Lang::Zh => th.mauve_ink,
                                         Lang::Ko => th.teal_ink,
                                         Lang::Ja => th.peach_ink,
+                                        Lang::En => th.blue_ink,
+                                        Lang::De => th.yellow_ink,
+                                        Lang::Fr => th.green_ink,
                                     },
                                     th.dark,
                                 )),
@@ -1046,6 +1063,8 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
                 .child(kicker(
                     if lang.is_ja() {
                         "JLPT N5–N1 (UNOFFICIAL LISTS, JONATHAN WALLER)"
+                    } else if lang.is_latin() {
+                        "CEFR A1–C2 BANDS (≈ BY FREQUENCY, CC BY-SA 4.0)"
                     } else {
                         "KOREAN NIKL CURRICULUM LEVELS 1–6"
                     },

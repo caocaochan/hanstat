@@ -59,6 +59,7 @@ import io.github.caocaochan.hanstat.readerbridge.AnalyzedGrammarRow
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisReport
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.CoverageMilestone
+import io.github.caocaochan.hanstat.readerbridge.EuropeanReadability
 import io.github.caocaochan.hanstat.readerbridge.ReadingWordRow
 import io.github.caocaochan.hanstat.readerbridge.SuggestedWord
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
@@ -251,6 +252,16 @@ private fun RealBookAnalysisScreen(
             }
         }
     }
+    val europeanReadability by produceState<EuropeanReadability?>(null, session, excluded, book.language) {
+        val activeSession = session
+        value = if (activeSession == null || !book.language.isLatin) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                activeSession.europeanReadability(excluded.map(Int::toUInt))
+            }
+        }
+    }
     val languageTotals by produceState<LanguageReadingTotals?>(null, report?.korean, offlineLibrary.statsVersion) {
         val isKo = report?.korean ?: return@produceState
         value = offlineLibrary.loadLanguageTotals(isKo)
@@ -415,12 +426,13 @@ private fun RealBookAnalysisScreen(
             return@LazyColumn
         }
         val isKorean = current.korean
+        val isChinese = !isKorean && !book.language.isLatin && book.language != BookLanguage.Japanese
         val activeNames = (if (isKorean) vocabState.namesKo else vocabState.namesZh).toSet()
 
         when (tab) {
             AnalysisTab.Overview -> {
                 item { SectionHeading(book.title, "Options") { optionsOpen = true } }
-                if (!BuildConfig.EREADER_BUILD && !isKorean && !ltpReady) {
+                if (!BuildConfig.EREADER_BUILD && isChinese && !ltpReady) {
                     item {
                         LtpModelPanel(ltpState, offlineLibrary.ltpStore.sizeBytes, offlineLibrary::downloadLtpModel)
                     }
@@ -554,6 +566,9 @@ private fun RealBookAnalysisScreen(
                 }
                 if (current.coverageMilestones.isNotEmpty()) {
                     item { CoverageMilestonesCard(current.coverageMilestones) }
+                }
+                europeanReadability?.let { readMetrics ->
+                    item { EuropeanReadabilityCard(readMetrics) }
                 }
                 item {
                     BookCompositionCard(
@@ -1130,6 +1145,32 @@ private fun ReadingSpeedAndProgressCard(
         Slider(
             state = rememberSyncedSliderState(activeCpm.toFloat(), 50f..800f),
             onValueChange = { onCpmChange((it / 10f).roundToInt() * 10) },
+        )
+    }
+}
+
+@Composable
+private fun EuropeanReadabilityCard(r: EuropeanReadability) {
+    val p = LocalYedu.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Readability", style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Metric("%.1f".format(r.primaryScore), r.primaryName, Modifier.weight(1f))
+            Metric("%.1f".format(r.secondaryScore), r.secondaryName, Modifier.weight(1f))
+            Metric("%.1f".format(r.lix), "LIX", Modifier.weight(1f))
+        }
+        Text(
+            "${"%.1f".format(r.avgSentenceLen)} words/sentence · ${"%.2f".format(r.avgSyllablesPerWord)} syllables/word · ${formatCount(r.sentences.toInt())} sentences",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
         )
     }
 }

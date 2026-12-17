@@ -70,6 +70,10 @@ pub struct ParsedFace {
     /// cut, not Korean-first unless explicitly JP, and OS/2 JIS code page 932
     /// when CJK code-page bits are set.
     pub japanese: bool,
+    /// Draws Western European Latin (English, German, French: Basic Latin +
+    /// `äöüßéèç«»—`).
+    #[serde(default)]
+    pub latin: bool,
     /// Normalized `OS/2` `usWeightClass` (1..=9 scaled by 100; default 400).
     pub weight: u16,
     pub italic: bool,
@@ -158,11 +162,14 @@ fn read_face(f: &mut File, index: u32, off: u64) -> Option<ParsedFace> {
     }
     let &(co, cl) = tables.get(&b"cmap"[..])?;
     let cmap = read_at(f, co, cl)?;
-    let has = |cs: [char; 3]| cs.iter().all(|c| cmap_has(&cmap, *c as u32));
-    let chinese = has(['我', '的', '国']) || has(['我', '的', '國']);
-    let hangul = has(['가', '한', '글']);
-    let kana = has(['あ', 'の', 'ア']);
-    if !chinese && !hangul && !kana {
+    let has = |cs: &[char]| cs.iter().all(|c| cmap_has(&cmap, *c as u32));
+    let chinese = has(&['我', '的', '国']) || has(&['我', '的', '國']);
+    let hangul = has(&['가', '한', '글']);
+    let kana = has(&['あ', 'の', 'ア']);
+    let latin = has(&[
+        'A', 'a', 'e', 'ä', 'ö', 'ü', 'ß', 'é', 'è', 'ç', '«', '»', '—',
+    ]);
+    if !chinese && !hangul && !kana && !latin {
         return None;
     }
     let &(no, nl) = tables.get(&b"name"[..])?;
@@ -210,6 +217,7 @@ fn read_face(f: &mut File, index: u32, off: u64) -> Option<ParsedFace> {
         chinese,
         hangul,
         japanese,
+        latin,
         weight,
         italic,
         fvar,
@@ -474,6 +482,18 @@ pub fn fits_language_family(
     japanese: bool,
     lang: crate::lang::Lang,
 ) -> bool {
+    fits_language_family_full(name, chinese, hangul, japanese, true, lang)
+}
+
+/// Language suitability check including explicit Latin-script coverage.
+pub fn fits_language_family_full(
+    name: &str,
+    chinese: bool,
+    hangul: bool,
+    japanese: bool,
+    latin: bool,
+    lang: crate::lang::Lang,
+) -> bool {
     let region_suffix = name
         .rsplit(|c: char| !c.is_ascii_alphanumeric())
         .find(|tok| !tok.is_empty())
@@ -509,6 +529,11 @@ pub fn fits_language_family(
             region_suffix
                 .as_deref()
                 .is_none_or(|s| !matches!(s, "JP" | "KR" | "J" | "K"))
+        }
+        crate::lang::Lang::En | crate::lang::Lang::De | crate::lang::Lang::Fr => {
+            // Prefer dedicated Latin / multilingual faces; skip CJK-only cuts whose
+            // proportional Latin metrics are cramped or lack true italics.
+            latin && !chinese && !hangul && !japanese && region_suffix.is_none()
         }
     }
 }
@@ -608,7 +633,12 @@ mod tests {
         let arial = dir.join("arial.ttf");
         if arial.is_file() {
             let faces = read_faces(&arial).expect("arial");
-            assert!(faces.is_empty());
+            assert!(!faces.is_empty());
+            assert!(
+                faces
+                    .iter()
+                    .all(|f| f.latin && !f.chinese && !f.hangul && !f.japanese)
+            );
         }
     }
 }

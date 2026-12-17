@@ -1085,6 +1085,47 @@ impl BookAnalysisSession {
         self.notes.clone()
     }
 
+    /// Readability scores (Flesch–Kincaid, Amstad/WSTF 1, Kandel–Moles, LIX)
+    /// for the included sections of an English, German, or French book.
+    pub fn european_readability(
+        &self,
+        excluded_spines: Vec<u32>,
+    ) -> Option<crate::european::EuropeanReadability> {
+        let parsed = self.parsed.as_ref()?;
+        if !parsed.lang.is_latin() {
+            return None;
+        }
+        let excluded: FxHashSet<u32> = excluded_spines.into_iter().collect();
+        let mut paragraphs: Vec<&str> = Vec::new();
+        for sec in &self.sections {
+            if excluded.contains(&sec.spine) {
+                continue;
+            }
+            if let Some(idx) = sec.extract_index
+                && let Some(section) = parsed.sections.get(idx)
+            {
+                for p in &section.paragraphs {
+                    paragraphs.push(p.as_str());
+                }
+            }
+        }
+        if paragraphs.is_empty() {
+            return None;
+        }
+        let m = hanstat_analysis::european::compute_readability(parsed.lang, &paragraphs);
+        Some(crate::european::EuropeanReadability {
+            words: m.words,
+            sentences: m.sentences,
+            avg_sentence_len: m.avg_sentence_len,
+            avg_syllables_per_word: m.avg_syllables_per_word,
+            lix: m.lix,
+            primary_name: m.primary_name.to_owned(),
+            primary_score: m.primary_score,
+            secondary_name: m.secondary_name.to_owned(),
+            secondary_score: m.secondary_score,
+        })
+    }
+
     /// This book's words (included sections, most frequent first) that
     /// books marked read made known, taken back ones included and flagged.
     pub fn reading_words(
@@ -1173,6 +1214,9 @@ impl BookAnalysisSession {
         let Some(parsed) = &self.parsed else {
             return Vec::new();
         };
+        if parsed.lang.is_latin() {
+            return Vec::new();
+        }
         let mut mask = vec![false; parsed.sections.len()];
         let mut words: FxHashMap<&str, u32> = FxHashMap::default();
         let mut unglued: std::collections::HashMap<String, u32> = Default::default();

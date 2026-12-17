@@ -309,6 +309,7 @@ impl OpenBook {
         match self.lang {
             Lang::Ja => ScriptLang::Ja,
             Lang::Ko => ScriptLang::Ko,
+            Lang::En | Lang::De | Lang::Fr => ScriptLang::Latin,
             Lang::Zh => {
                 let dir = match &self.script.conversion {
                     Some(c) => hanconv::Direction::parse(&c.direction).ok(),
@@ -715,6 +716,46 @@ impl ChapterView {
             self.paragraphs.get(para).and_then(|p| p.chars().next()),
             hanstat_reading_core::typeset::KoIndent::None,
             false,
+        )
+    }
+
+    /// First-line indent of paragraph `para` in an English/German/French book (`latinreq` §6):
+    /// honors book CSS `text-indent`, else 1.25 em after another body paragraph and 0 after headings/rules.
+    pub fn latin_indent_em(&self, para: usize) -> f32 {
+        let l = self.layout_of(para);
+        let align = match l.align {
+            ParaAlign::Start => hanstat_reading_core::typeset::Align::Start,
+            ParaAlign::Center => hanstat_reading_core::typeset::Align::Center,
+            ParaAlign::End => hanstat_reading_core::typeset::Align::End,
+        };
+        let mut prev_is_body_para = false;
+        for blk in &self.blocks {
+            match blk {
+                ChapterBlock::Paragraph {
+                    para_idx, spoiler, ..
+                } => {
+                    if *para_idx == para {
+                        break;
+                    }
+                    if !*spoiler {
+                        prev_is_body_para = true;
+                    }
+                }
+                ChapterBlock::Heading { .. } | ChapterBlock::Rule => {
+                    prev_is_body_para = false;
+                }
+                ChapterBlock::Image { .. } => {}
+            }
+        }
+        hanstat_reading_core::typeset::para_indent_em(
+            hanstat_reading_core::typeset::ScriptLang::Latin,
+            align,
+            l.own_indent,
+            l.indent_em,
+            self.has_indents,
+            self.paragraphs.get(para).and_then(|p| p.chars().next()),
+            hanstat_reading_core::typeset::KoIndent::None,
+            prev_is_body_para,
         )
     }
 
@@ -1970,6 +2011,9 @@ pub struct InlineCssSpan {
     pub underline: bool,
     pub underline_wavy: bool,
     pub strike: bool,
+    pub italic: bool,
+    pub bold: bool,
+    pub small_caps: bool,
     pub opacity: f32,
     /// 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
@@ -1996,6 +2040,8 @@ pub struct ParaLayout {
     pub align: ParaAlign,
     /// CSS `word-break` (`keep-all` / `break-all`), KLREQ §7.1.1.
     pub word_break: Option<hanstat_reading_core::style::WordBreak>,
+    /// CSS `hyphens` (`none` / `manual` / `auto`), CSS Text 4 §6.3.1.
+    pub hyphens: Option<hanstat_reading_core::style::Hyphens>,
     /// Block-level EPUB CSS visual properties.
     pub block_color: Option<hanstat_reading_core::style::Color32>,
     pub block_bg: Option<hanstat_reading_core::style::Color32>,
@@ -2205,6 +2251,7 @@ impl Flatten<'_> {
                 layout.own_indent = true;
             }
             layout.word_break = s.word_break;
+            layout.hyphens = s.hyphens;
             layout.block_color = s.color;
             layout.block_bg = s.background.filter(|c| c.a() > 0);
             if let Some(b) = s.border.iter().find(|b| b.visible()) {
@@ -2290,10 +2337,14 @@ impl Flatten<'_> {
                             hanstat_reading_core::style::VAlign::Super => 1,
                             hanstat_reading_core::style::VAlign::Sub => 2,
                         };
+                        let bold = st.weight >= 600;
                         if st.color.is_some()
                             || bg.is_some()
                             || st.underline
                             || st.strike
+                            || st.italic
+                            || bold
+                            || st.small_caps
                             || valign != 0
                             || op < 0.999
                         {
@@ -2307,6 +2358,9 @@ impl Flatten<'_> {
                                         && last.underline_wavy == st.underline_wavy
                                         && !st.underline
                                         && last.strike == st.strike
+                                        && last.italic == st.italic
+                                        && last.bold == bold
+                                        && last.small_caps == st.small_caps
                                         && last.valign == valign
                                         && (last.opacity - op).abs() < 0.005 =>
                                 {
@@ -2319,6 +2373,9 @@ impl Flatten<'_> {
                                     underline: st.underline,
                                     underline_wavy: st.underline_wavy,
                                     strike: st.strike,
+                                    italic: st.italic,
+                                    bold,
+                                    small_caps: st.small_caps,
                                     opacity: op,
                                     valign,
                                 }),
@@ -2355,7 +2412,16 @@ impl Flatten<'_> {
                             hanstat_reading_core::style::VAlign::Super => 1,
                             hanstat_reading_core::style::VAlign::Sub => 2,
                         };
-                        if bg.is_some() || st.underline || st.strike || valign != 0 || op < 0.999 {
+                        let bold = st.weight >= 600;
+                        if bg.is_some()
+                            || st.underline
+                            || st.strike
+                            || st.italic
+                            || bold
+                            || st.small_caps
+                            || valign != 0
+                            || op < 0.999
+                        {
                             p.css_spans.push(InlineCssSpan {
                                 bytes: start..end,
                                 color: st.color,
@@ -2363,6 +2429,9 @@ impl Flatten<'_> {
                                 underline: st.underline,
                                 underline_wavy: st.underline_wavy,
                                 strike: st.strike,
+                                italic: st.italic,
+                                bold,
+                                small_caps: st.small_caps,
                                 opacity: op,
                                 valign,
                             });

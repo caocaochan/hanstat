@@ -224,6 +224,7 @@ internal object ReaderTypefaces {
         BookLanguage.Traditional -> "zh_hant_"
         BookLanguage.Korean -> "ko_"
         BookLanguage.Japanese -> "ja_"
+        BookLanguage.English, BookLanguage.German, BookLanguage.French -> "latin_"
     }
 
     fun slotKey(slot: ReaderFontSlot, language: BookLanguage): String =
@@ -235,7 +236,7 @@ internal object ReaderTypefaces {
             ReaderFontSlot.Sans -> "zh_sans"
             ReaderFontSlot.Kai -> null
         }
-        BookLanguage.Korean, BookLanguage.Japanese -> null
+        BookLanguage.Korean, BookLanguage.Japanese, BookLanguage.English, BookLanguage.German, BookLanguage.French -> null
     }
 
     fun slot(font: ReaderFont, korean: Boolean): String =
@@ -288,7 +289,7 @@ internal object ReaderTypefaces {
     fun key(font: ReaderFont, language: BookLanguage): String {
         version
         val primary = chosen(if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans, language)
-        val kai = if (language != BookLanguage.Korean) chosen(ReaderFontSlot.Kai, language) else null
+        val kai = if (language != BookLanguage.Korean && !language.isLatin) chosen(ReaderFontSlot.Kai, language) else null
         val w1 = primary?.let { bodyWeight(it.family) } ?: 0
         val w2 = kai?.let { bodyWeight(it.family) } ?: 0
         return "${primary?.family.orEmpty()}:$w1|${kai?.family.orEmpty()}:$w2"
@@ -563,10 +564,12 @@ internal fun fitsScript(info: FontFamilyInfo, korean: Boolean): Boolean =
     )
 
 internal fun fitsLanguage(info: FontFamilyInfo, language: BookLanguage): Boolean {
+    if (language.isLatin) return info.latin
     val code = when (language) {
         BookLanguage.Japanese -> "ja"
         BookLanguage.Korean -> "ko"
         BookLanguage.Simplified, BookLanguage.Traditional -> "zh"
+        BookLanguage.English, BookLanguage.German, BookLanguage.French -> "en"
     }
     return io.github.caocaochan.hanstat.readerbridge.fontFitsLanguageFamily(
         info.name, info.chinese, info.hangul, info.japanese, code,
@@ -577,6 +580,7 @@ private const val SAMPLE_ZH = "夜深了，还想再读一页。"
 private const val SAMPLE_ZH_TC = "夜深了，還想再讀一頁。"
 private const val SAMPLE_KO = "밤이 깊었지만 한 페이지만 더."
 private const val SAMPLE_JA = "夜が更けても、もう一頁だけ。"
+private const val SAMPLE_LATIN = "The night grew late — „noch eine Seite“, « encore une page »."
 
 /**
  * Aa → Fonts: the typeface the book uses, and the family for it among the installed fonts that
@@ -597,10 +601,11 @@ internal fun ReaderFontPanel(
     val store = remember(context) { ReaderFontStore(context) }
     var selectedLang by rememberSaveable { mutableStateOf(language ?: BookLanguage.Simplified) }
     val korean = selectedLang == BookLanguage.Korean
+    val latin = selectedLang.isLatin
     var selectedSlot by rememberSaveable {
         mutableStateOf(if (layout.font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans)
     }
-    if (korean && selectedSlot == ReaderFontSlot.Kai) selectedSlot = ReaderFontSlot.Serif
+    if ((korean || latin) && selectedSlot == ReaderFontSlot.Kai) selectedSlot = ReaderFontSlot.Serif
     var families by remember { mutableStateOf<List<InstalledFont>?>(null) }
     var rescan by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
@@ -617,8 +622,9 @@ internal fun ReaderFontPanel(
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { store.import(uri) } }
             result.onSuccess { found ->
-                val fit = found.firstOrNull { if (korean) it.hangul else it.chinese } ?: found.first()
-                if (if (korean) fit.hangul else fit.chinese) choose(fit)
+                val matches: (FontFamilyInfo) -> Boolean = { fitsLanguage(it, selectedLang) }
+                val fit = found.firstOrNull(matches) ?: found.first()
+                if (matches(fit)) choose(fit)
                 message = "Added ${fit.name}." to false
                 rescan++
             }.onFailure { message = (it.message ?: "Could not add the font.") to true }
@@ -629,6 +635,7 @@ internal fun ReaderFontPanel(
         BookLanguage.Japanese -> SAMPLE_JA
         BookLanguage.Traditional -> SAMPLE_ZH_TC
         BookLanguage.Simplified -> SAMPLE_ZH
+        BookLanguage.English, BookLanguage.German, BookLanguage.French -> SAMPLE_LATIN
     }
 
     SectionHeading("Fonts", "Back", onBack)
@@ -637,10 +644,11 @@ internal fun ReaderFontPanel(
         FilterChip(selectedLang == BookLanguage.Traditional, { selectedLang = BookLanguage.Traditional }, { Text("Traditional") })
         FilterChip(selectedLang == BookLanguage.Korean, { selectedLang = BookLanguage.Korean }, { Text("Korean") })
         FilterChip(selectedLang == BookLanguage.Japanese, { selectedLang = BookLanguage.Japanese }, { Text("Japanese") })
+        FilterChip(selectedLang.isLatin, { selectedLang = BookLanguage.English }, { Text("EN / DE / FR") })
     }
     Text("Font slot", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val slots = if (korean) listOf(ReaderFontSlot.Serif, ReaderFontSlot.Sans) else ReaderFontSlot.entries
+        val slots = if (korean || latin) listOf(ReaderFontSlot.Serif, ReaderFontSlot.Sans) else ReaderFontSlot.entries
         for (slot in slots) {
             FilterChip(
                 selected = selectedSlot == slot,
@@ -661,6 +669,7 @@ internal fun ReaderFontPanel(
         BookLanguage.Traditional -> "Traditional Chinese"
         BookLanguage.Korean -> "Korean"
         BookLanguage.Japanese -> "Japanese"
+        BookLanguage.English, BookLanguage.German, BookLanguage.French -> "English, German & French"
     }
     val slotDesc = if (selectedSlot == ReaderFontSlot.Kai) {
         "Used for EPUB Kai / FangSong passages (letters, epigraphs, citations) in $langLabel books."
@@ -737,6 +746,7 @@ internal fun ReaderFontPanel(
     val selectedLangCode = when (selectedLang) {
         BookLanguage.Korean -> "ko"
         BookLanguage.Japanese -> "ja"
+        BookLanguage.English, BookLanguage.German, BookLanguage.French -> "en"
         else -> "zh"
     }
     val installedNames = list.orEmpty().map { it.name.lowercase() }.toSet()

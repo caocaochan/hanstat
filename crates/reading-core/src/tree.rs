@@ -225,8 +225,9 @@ pub fn in_ranges(ranges: &[std::ops::Range<u32>], at: u32) -> bool {
     ranges.get(i).is_some_and(|r| r.start <= at)
 }
 
-/// A letter reading stats count: a Hangul syllable in a Korean book, a
-/// Chinese character in any other.
+/// A letter reading stats / spoken-sentence filters treat as content:
+/// Hangul syllables in Korean, kana + kanji in Japanese, Han characters in
+/// Chinese, and alphabetic letters in English/German/French.
 pub fn counted(lang: Lang, c: char) -> bool {
     match lang {
         // A modern decomposed syllable starts with a single choseong.
@@ -235,6 +236,23 @@ pub fn counted(lang: Lang, c: char) -> bool {
         // Kana and kanji (ruby annotations are not counted: see `rt`).
         Lang::Ja => crate::chars::is_kana(c) || crate::chars::is_han(c),
         Lang::Zh => crate::chars::is_han(c),
+        Lang::En | Lang::De | Lang::Fr => c.is_alphabetic(),
+    }
+}
+
+/// Count the reading units of `text` for `lang`: Han characters (Zh),
+/// Hangul syllables (Ko), kana + kanji (Ja), or lexical words (En/De/Fr).
+pub fn count_units(lang: Lang, text: &str) -> usize {
+    use crate::lang::CountUnit;
+    use unicode_segmentation::UnicodeSegmentation;
+    match lang.spec().count_unit {
+        CountUnit::Han | CountUnit::Syllables | CountUnit::KanaKanji => {
+            text.chars().filter(|&c| counted(lang, c)).count()
+        }
+        CountUnit::Words => text
+            .unicode_words()
+            .filter(|w| w.chars().any(char::is_alphabetic))
+            .count(),
     }
 }
 

@@ -18,6 +18,8 @@ const VERSION: &str = "3";
 struct Snapshot {
     title: Option<String>,
     lang: hanstat_reading_core::lang::Lang,
+    #[serde(default)]
+    locale: Option<String>,
     sections: Vec<SavedSection>,
     notes: Vec<String>,
 }
@@ -115,6 +117,7 @@ fn get(path: &Path) -> io::Result<Book> {
         title: snapshot.title,
         format: "EPUB",
         lang: snapshot.lang,
+        locale: snapshot.locale,
 
         sections: snapshot
             .sections

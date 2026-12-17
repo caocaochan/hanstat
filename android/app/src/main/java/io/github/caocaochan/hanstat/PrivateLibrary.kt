@@ -32,11 +32,15 @@ internal enum class ImportLanguage(val label: String, val language: BookLanguage
     Traditional("Traditional Chinese", BookLanguage.Traditional, TextLanguage.CHINESE),
     Korean("Korean", BookLanguage.Korean, TextLanguage.KOREAN),
     Japanese("Japanese", BookLanguage.Japanese, TextLanguage.JAPANESE),
+    English("English", BookLanguage.English, TextLanguage.ENGLISH),
+    German("German", BookLanguage.German, TextLanguage.GERMAN),
+    French("French", BookLanguage.French, TextLanguage.FRENCH),
 }
 
 internal enum class ImportEncoding(val label: String, val native: TextEncoding, val wire: String) {
     Auto("Detect automatically", TextEncoding.AUTO, "auto"),
     Utf8("UTF-8", TextEncoding.UTF8, "utf8"),
+    Windows1252("Windows-1252 / Latin-1", TextEncoding.WINDOWS1252, "windows-1252"),
     Gb18030("GB18030", TextEncoding.GB18030, "gb18030"),
     Big5("Big5", TextEncoding.BIG5, "big5"),
     EucKr("EUC-KR", TextEncoding.EUC_KR, "euc-kr"),
@@ -314,6 +318,9 @@ internal class PrivateLibrary(context: Context) {
         try {
             val info = native.info()
             val language = options.language.language ?: when {
+                info.lang == "en" -> BookLanguage.English
+                info.lang == "de" -> BookLanguage.German
+                info.lang == "fr" -> BookLanguage.French
                 info.lang == "ja" -> BookLanguage.Japanese
                 info.korean -> BookLanguage.Korean
                 info.traditional -> BookLanguage.Traditional

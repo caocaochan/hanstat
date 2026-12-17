@@ -234,6 +234,7 @@ fn import_and_look_up() {
         default_installed: false,
         ko_default_installed: false,
         ja_default_installed: false,
+        extra_defaults_installed: Default::default(),
     }
     .save(&root)
     .unwrap();
@@ -424,6 +425,7 @@ fn save_manifest(root: &std::path::Path, ids: &[&str]) {
         default_installed: false,
         ko_default_installed: false,
         ja_default_installed: false,
+        extra_defaults_installed: Default::default(),
     }
     .save(root)
     .unwrap();

@@ -5,6 +5,7 @@ mod catalogues;
 mod cut;
 mod dict;
 mod dict_legacy;
+mod european;
 mod fonts;
 mod gloss;
 mod japanese;
@@ -36,6 +37,10 @@ pub use catalogues::{
 pub use dict::{
     DefaultDictInfo, DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense,
     DictionaryEngine, dict_default_specs, dict_is_revision_newer,
+};
+pub use european::{
+    EuropeanHighlightSpan, EuropeanReadability, compute_european_readability,
+    highlight_european_utf16, load_european_pos_model, search_european_lemma_utf16,
 };
 pub use fonts::{
     FontDownload, FontDownloadFile, FontFaceInfo, FontFamilyInfo, font_downloads, scan_font_files,
@@ -120,6 +125,7 @@ pub enum ReaderError {
 pub enum TextEncoding {
     Auto,
     Utf8,
+    Windows1252,
     Gb18030,
     Big5,
     EucKr,
@@ -132,6 +138,7 @@ impl From<TextEncoding> for EncodingChoice {
         match value {
             TextEncoding::Auto => Self::Auto,
             TextEncoding::Utf8 => Self::Utf8,
+            TextEncoding::Windows1252 => Self::Windows1252,
             TextEncoding::Gb18030 => Self::Gb18030,
             TextEncoding::Big5 => Self::Big5,
             TextEncoding::EucKr => Self::EucKr,
@@ -147,6 +154,9 @@ pub enum TextLanguage {
     Chinese,
     Korean,
     Japanese,
+    English,
+    German,
+    French,
 }
 
 impl From<TextLanguage> for LanguageChoice {
@@ -156,6 +166,9 @@ impl From<TextLanguage> for LanguageChoice {
             TextLanguage::Chinese => Self::Chinese,
             TextLanguage::Korean => Self::Korean,
             TextLanguage::Japanese => Self::Japanese,
+            TextLanguage::English => Self::English,
+            TextLanguage::German => Self::German,
+            TextLanguage::French => Self::French,
         }
     }
 }
@@ -247,6 +260,8 @@ pub struct TextLook {
     pub family: u8,
     /// CSS `text-combine-upright` (tate-chu-yoko in vertical text).
     pub combine: bool,
+    /// CSS `font-variant: small-caps` / `font-variant-caps: small-caps`.
+    pub small_caps: bool,
 }
 
 impl Default for TextLook {
@@ -276,6 +291,7 @@ impl TextLook {
             valign: l.valign,
             family: l.family,
             combine: l.combine,
+            small_caps: l.small_caps,
         };
         to_core(self).same(&to_core(other))
     }
@@ -311,6 +327,7 @@ impl From<hanstat_reading_core::chapter::TextLook> for TextLook {
             valign: l.valign,
             family: l.family,
             combine: l.combine,
+            small_caps: l.small_caps,
         }
     }
 }
@@ -836,6 +853,43 @@ impl ReaderBook {
                                             (para_start + rs) as u32..(para_start + re) as u32,
                                         );
                                     }
+                                }
+                            }
+                        }
+                    }
+                    para_start = para_end + 1;
+                }
+                if !lemma_hits.is_empty() {
+                    hits.extend(lemma_hits);
+                    hits = search::merge_ranges(hits);
+                    hits.truncate(remaining);
+                }
+            } else if self.epub.lang.is_latin() {
+                let mut para_start = 0usize;
+                let mut lemma_hits = Vec::new();
+                while para_start < chapter.chars.len() {
+                    let mut para_end = para_start;
+                    while para_end < chapter.chars.len() && chapter.chars[para_end] != '\0' {
+                        para_end += 1;
+                    }
+                    if para_end > para_start {
+                        let para: String = chapter.chars[para_start..para_end].iter().collect();
+                        let byte_ranges =
+                            search::find_european_lemma_ranges(self.epub.lang, &para, &raw_query);
+                        if !byte_ranges.is_empty() {
+                            let char_bytes: Vec<usize> = para
+                                .char_indices()
+                                .map(|(b, _)| b)
+                                .chain(std::iter::once(para.len()))
+                                .collect();
+                            for br in byte_ranges {
+                                if let (Ok(rs), Ok(re)) = (
+                                    char_bytes.binary_search(&br.start),
+                                    char_bytes.binary_search(&br.end),
+                                ) && rs < re
+                                {
+                                    lemma_hits
+                                        .push((para_start + rs) as u32..(para_start + re) as u32);
                                 }
                             }
                         }

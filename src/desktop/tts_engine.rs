@@ -106,14 +106,20 @@ pub enum VoiceLangSlot {
     Traditional,
     Korean,
     Japanese,
+    English,
+    German,
+    French,
 }
 
 impl VoiceLangSlot {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::Simplified,
         Self::Traditional,
         Self::Korean,
         Self::Japanese,
+        Self::English,
+        Self::German,
+        Self::French,
     ];
 
     pub fn lang(self) -> Lang {
@@ -121,6 +127,9 @@ impl VoiceLangSlot {
             Self::Simplified | Self::Traditional => Lang::Zh,
             Self::Korean => Lang::Ko,
             Self::Japanese => Lang::Ja,
+            Self::English => Lang::En,
+            Self::German => Lang::De,
+            Self::French => Lang::Fr,
         }
     }
 
@@ -130,6 +139,9 @@ impl VoiceLangSlot {
             Self::Traditional => "Traditional Chinese",
             Self::Korean => "Korean",
             Self::Japanese => "Japanese",
+            Self::English => "English",
+            Self::German => "German",
+            Self::French => "French",
         }
     }
 
@@ -139,6 +151,9 @@ impl VoiceLangSlot {
             Self::Traditional => "traditional",
             Self::Korean => "korean",
             Self::Japanese => "japanese",
+            Self::English => "english",
+            Self::German => "german",
+            Self::French => "french",
         }
     }
 
@@ -149,6 +164,9 @@ impl VoiceLangSlot {
             Self::Traditional => "zh-TW-HsiaoChenNeural",
             Self::Korean => "ko-KR-SunHiNeural",
             Self::Japanese => "ja-JP-NanamiNeural",
+            Self::English => "en-US-AndrewMultilingualNeural",
+            Self::German => "de-DE-KatjaNeural",
+            Self::French => "fr-FR-DeniseNeural",
         }
     }
 
@@ -182,6 +200,32 @@ impl VoiceLangSlot {
                 ("ja-JP-MayuNeural", "Mayu (Gentle Female)"),
                 ("ja-JP-NaokiNeural", "Naoki (Storyteller Male)"),
             ],
+            Self::English => &[
+                ("en-US-AndrewMultilingualNeural", "Andrew (Natural US Male)"),
+                ("en-US-AvaMultilingualNeural", "Ava (Warm US Female)"),
+                ("en-US-JennyNeural", "Jenny (Clear US Female)"),
+                ("en-GB-SoniaNeural", "Sonia (UK Female)"),
+                ("en-GB-RyanNeural", "Ryan (UK Male)"),
+            ],
+            Self::German => &[
+                ("de-DE-KatjaNeural", "Katja (Natural Female)"),
+                ("de-DE-ConradNeural", "Conrad (Natural Male)"),
+                (
+                    "de-DE-SeraphinaMultilingualNeural",
+                    "Seraphina (Expressive Female)",
+                ),
+                ("de-AT-IngridNeural", "Ingrid (Austrian Female)"),
+                ("de-CH-LeniNeural", "Leni (Swiss Female)"),
+            ],
+            Self::French => &[
+                ("fr-FR-DeniseNeural", "Denise (Natural Female)"),
+                ("fr-FR-HenriNeural", "Henri (Natural Male)"),
+                (
+                    "fr-FR-VivienneMultilingualNeural",
+                    "Vivienne (Expressive Female)",
+                ),
+                ("fr-CA-SylvieNeural", "Sylvie (Canadian Female)"),
+            ],
         }
     }
 }
@@ -198,6 +242,9 @@ pub struct TtsConfig {
     pub voice_trad: String,
     pub voice_ko: String,
     pub voice_ja: String,
+    pub voice_en: String,
+    pub voice_de: String,
+    pub voice_fr: String,
     pub azure_rate: i32,
     pub prefer_duchinese_audio: bool,
     pub local_speaker: String,
@@ -227,6 +274,9 @@ impl Default for TtsConfig {
             voice_trad: "zh-TW-HsiaoChenNeural".to_owned(),
             voice_ko: "ko-KR-SunHiNeural".to_owned(),
             voice_ja: "ja-JP-NanamiNeural".to_owned(),
+            voice_en: "en-US-AndrewMultilingualNeural".to_owned(),
+            voice_de: "de-DE-KatjaNeural".to_owned(),
+            voice_fr: "fr-FR-DeniseNeural".to_owned(),
             azure_rate: 0,
             prefer_duchinese_audio: true,
             local_speaker: "vivian".to_owned(),
@@ -319,6 +369,33 @@ impl TtsConfig {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("ja-JP-NanamiNeural")
             .to_owned();
+        let voice_en = val
+            .and_then(|v| {
+                v.get("english")
+                    .and_then(|s| s.get("voice"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("en-US-AndrewMultilingualNeural")
+            .to_owned();
+        let voice_de = val
+            .and_then(|v| {
+                v.get("german")
+                    .and_then(|s| s.get("voice"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("de-DE-KatjaNeural")
+            .to_owned();
+        let voice_fr = val
+            .and_then(|v| {
+                v.get("french")
+                    .and_then(|s| s.get("voice"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("fr-FR-DeniseNeural")
+            .to_owned();
         let playback_speed = slot_val
             .and_then(|s| s.get("playback"))
             .or_else(|| val.and_then(|v| v.get("playback")))
@@ -366,6 +443,7 @@ impl TtsConfig {
             .unwrap_or(match slot {
                 VoiceLangSlot::Korean => "sohee",
                 VoiceLangSlot::Japanese => "ono_anna",
+                VoiceLangSlot::English | VoiceLangSlot::German | VoiceLangSlot::French => "ryan",
                 VoiceLangSlot::Simplified | VoiceLangSlot::Traditional => "vivian",
             })
             .to_owned();
@@ -424,6 +502,9 @@ impl TtsConfig {
             voice_trad,
             voice_ko,
             voice_ja,
+            voice_en,
+            voice_de,
+            voice_fr,
             azure_rate,
             prefer_duchinese_audio,
             local_speaker,
@@ -450,6 +531,9 @@ impl TtsConfig {
             VoiceLangSlot::Traditional => &self.voice_trad,
             VoiceLangSlot::Korean => &self.voice_ko,
             VoiceLangSlot::Japanese => &self.voice_ja,
+            VoiceLangSlot::English => &self.voice_en,
+            VoiceLangSlot::German => &self.voice_de,
+            VoiceLangSlot::French => &self.voice_fr,
         }
     }
 
@@ -459,6 +543,9 @@ impl TtsConfig {
             VoiceLangSlot::Traditional => self.voice_trad = voice,
             VoiceLangSlot::Korean => self.voice_ko = voice,
             VoiceLangSlot::Japanese => self.voice_ja = voice,
+            VoiceLangSlot::English => self.voice_en = voice,
+            VoiceLangSlot::German => self.voice_de = voice,
+            VoiceLangSlot::French => self.voice_fr = voice,
         }
     }
 
@@ -578,6 +665,7 @@ impl TtsConfig {
             seed: self.local_seed,
             korean: lang.is_ko(),
             japanese: lang.is_ja(),
+            lang: lang.is_latin().then_some(lang),
             ..Default::default()
         }
     }
@@ -593,6 +681,60 @@ impl TtsConfig {
             .find(|&&(id, _, _, _)| id == self.local_speaker)
             .map(|&(_, name, _, _)| name.to_owned())
             .unwrap_or_else(|| self.local_speaker.clone())
+    }
+
+    pub fn slot_for_book(lang: Lang, traditional: bool) -> VoiceLangSlot {
+        match lang {
+            Lang::Zh if traditional => VoiceLangSlot::Traditional,
+            Lang::Zh => VoiceLangSlot::Simplified,
+            Lang::Ko => VoiceLangSlot::Korean,
+            Lang::Ja => VoiceLangSlot::Japanese,
+            Lang::En => VoiceLangSlot::English,
+            Lang::De => VoiceLangSlot::German,
+            Lang::Fr => VoiceLangSlot::French,
+        }
+    }
+
+    /// Build fallback `Speech` candidates for `(lang, traditional)` from the
+    /// book's language slot (and opposite Chinese script slot) so legacy caches
+    /// without `profiles/*.json` still match cached Azure MP3 and Local Opus clips.
+    pub fn fallback_speech_profiles(
+        &self,
+        lang: Lang,
+        traditional: bool,
+    ) -> Vec<hanstat_reading_core::audio::Speech> {
+        use hanstat_reading_core::audio::Speech;
+        let slot = Self::slot_for_book(lang, traditional);
+        let slot_cfg = if self.active_slot == slot {
+            self.clone()
+        } else {
+            Self::load_for_slot(slot)
+        };
+        let azure = Speech::azure(slot_cfg.active_azure_voice(), slot_cfg.azure_rate);
+        let local = Speech::local(slot_cfg.local_settings(lang));
+        let mut out = if slot_cfg.source == TtsSource::Local {
+            vec![local, azure]
+        } else {
+            vec![azure, local]
+        };
+        if lang == Lang::Zh {
+            let alt_slot = if traditional {
+                VoiceLangSlot::Simplified
+            } else {
+                VoiceLangSlot::Traditional
+            };
+            let alt_cfg = if self.active_slot == alt_slot {
+                self.clone()
+            } else {
+                Self::load_for_slot(alt_slot)
+            };
+            out.push(Speech::azure(
+                alt_cfg.active_azure_voice(),
+                alt_cfg.azure_rate,
+            ));
+            out.push(Speech::local(alt_cfg.local_settings(lang)));
+        }
+        out
     }
 }
 
@@ -955,6 +1097,9 @@ impl TtsController {
         let slot = match lang {
             Lang::Ko => VoiceLangSlot::Korean,
             Lang::Ja => VoiceLangSlot::Japanese,
+            Lang::En => VoiceLangSlot::English,
+            Lang::De => VoiceLangSlot::German,
+            Lang::Fr => VoiceLangSlot::French,
             Lang::Zh if traditional => VoiceLangSlot::Traditional,
             Lang::Zh => VoiceLangSlot::Simplified,
         };
@@ -1289,12 +1434,21 @@ pub struct VoicePreviewRequest {
     pub target: VoicePreviewTarget,
 }
 
+const VOICE_PREVIEW_ENGLISH: &str =
+    "The evening rain softened over the rooftops as she opened the book to the first chapter.";
+const VOICE_PREVIEW_GERMAN: &str =
+    "Der Abendregen fiel leise auf die Dächer, als sie das Buch im ersten Kapitel aufschlug.";
+const VOICE_PREVIEW_FRENCH: &str = "La pluie du soir tombait doucement sur les toits tandis qu’elle ouvrait le livre au premier chapitre.";
+
 pub fn voice_preview_sentence(slot: VoiceLangSlot) -> &'static str {
     match slot {
         VoiceLangSlot::Simplified => VOICE_PREVIEW_SIMPLIFIED,
         VoiceLangSlot::Traditional => VOICE_PREVIEW_TRADITIONAL,
         VoiceLangSlot::Korean => VOICE_PREVIEW_KOREAN,
         VoiceLangSlot::Japanese => VOICE_PREVIEW_JAPANESE,
+        VoiceLangSlot::English => VOICE_PREVIEW_ENGLISH,
+        VoiceLangSlot::German => VOICE_PREVIEW_GERMAN,
+        VoiceLangSlot::French => VOICE_PREVIEW_FRENCH,
     }
 }
 
@@ -1303,6 +1457,12 @@ pub fn voice_preview_sentence_for_azure(voice: &str, slot: VoiceLangSlot) -> &'s
         VOICE_PREVIEW_JAPANESE
     } else if voice.starts_with("ko-") {
         VOICE_PREVIEW_KOREAN
+    } else if voice.starts_with("en-") {
+        VOICE_PREVIEW_ENGLISH
+    } else if voice.starts_with("de-") {
+        VOICE_PREVIEW_GERMAN
+    } else if voice.starts_with("fr-") {
+        VOICE_PREVIEW_FRENCH
     } else if voice.starts_with("zh-TW") || voice.starts_with("zh-HK") {
         VOICE_PREVIEW_TRADITIONAL
     } else if voice.starts_with("zh-CN") {
@@ -1444,12 +1604,69 @@ pub fn prepare_voice_preview_blocking(
     prepare_voice_preview_in(&voice_preview_cache_dir(), req)
 }
 
-pub fn design_voice_preview_blocking(
+/// Ready-to-use Qwen3-TTS VoiceDesign presets (native audiobook narrators).
+#[derive(Clone, Copy, Debug)]
+pub struct VoiceDesignPreset {
+    pub label: &'static str,
+    pub lang: Lang,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub sample_text: &'static str,
+}
+
+pub const VOICE_DESIGN_PRESETS: &[VoiceDesignPreset] = &[
+    VoiceDesignPreset {
+        label: "English Narrator",
+        lang: Lang::En,
+        name: "English Narrator",
+        description: "A warm, clear native English audiobook narrator with calm, steady pacing and crisp diction.",
+        sample_text: VOICE_PREVIEW_ENGLISH,
+    },
+    VoiceDesignPreset {
+        label: "German Narrator",
+        lang: Lang::De,
+        name: "German Narrator",
+        description: "A warm, clear native German audiobook narrator with natural standard Hochdeutsch pronunciation and calm pacing.",
+        sample_text: VOICE_PREVIEW_GERMAN,
+    },
+    VoiceDesignPreset {
+        label: "French Narrator",
+        lang: Lang::Fr,
+        name: "French Narrator",
+        description: "A warm, clear native French audiobook narrator with natural Parisian French pronunciation and calm pacing.",
+        sample_text: VOICE_PREVIEW_FRENCH,
+    },
+    VoiceDesignPreset {
+        label: "Japanese Narrator",
+        lang: Lang::Ja,
+        name: "Japanese Narrator",
+        description: "A calm, clear native Japanese audiobook narrator with natural Tokyo intonation and gentle pacing.",
+        sample_text: VOICE_PREVIEW_JAPANESE,
+    },
+    VoiceDesignPreset {
+        label: "Korean Narrator",
+        lang: Lang::Ko,
+        name: "Korean Narrator",
+        description: "A warm, clear native Korean audiobook narrator with natural standard Seoul pronunciation and steady pacing.",
+        sample_text: VOICE_PREVIEW_KOREAN,
+    },
+    VoiceDesignPreset {
+        label: "Mandarin Narrator",
+        lang: Lang::Zh,
+        name: "Mandarin Narrator",
+        description: "声音温和沉稳、吐字清晰、节奏自然的中文有声书旁白。",
+        sample_text: VOICE_PREVIEW_SIMPLIFIED,
+    },
+];
+
+pub fn design_voice_preview_for_lang_blocking(
+    lang: Lang,
     description: &str,
     sample_text: &str,
     seed: u64,
 ) -> Result<(Vec<u8>, Vec<i16>), String> {
-    let sample = hanstat::tts_core::local::design_sample(description, sample_text, seed)?;
+    let sample =
+        hanstat::tts_core::local::design_sample_for_lang(lang, description, sample_text, seed)?;
     Ok((sample.wav, sample.pcm))
 }
 
@@ -1800,23 +2017,23 @@ pub fn export_hbook_package(
     .map(|n| n as usize)
 }
 
-/// Export cached MP3 TTS or native chapter narration (EPUB 3 SMIL, DuChinese,
-/// or imported `.hbook`) as a chaptered MP3 audiobook (with ID3v2.3 `CHAP`/`CTOC`
-/// + cover art) alongside synchronized `.srt` and `.vtt` subtitle tracks.
-pub fn export_book_audiobook_mp3(
+fn lang_choice_for(lang: Lang) -> hanstat_reading_core::extract::LanguageChoice {
+    use hanstat_reading_core::extract::LanguageChoice;
+    match lang {
+        Lang::Zh => LanguageChoice::Chinese,
+        Lang::Ko => LanguageChoice::Korean,
+        Lang::Ja => LanguageChoice::Japanese,
+        Lang::En => LanguageChoice::English,
+        Lang::De => LanguageChoice::German,
+        Lang::Fr => LanguageChoice::French,
+    }
+}
+
+fn collect_extra_native_for_epub(
+    epub: &hanstat_reading_core::epub::Epub,
     book_path: &std::path::Path,
     book_id: &str,
-    title: &str,
-    traditional: bool,
-    preferred_profile_id: Option<&str>,
-    dest_mp3: &std::path::Path,
-) -> Result<hanstat_reading_core::audio::AudiobookExportResult, String> {
-    let epub = hanstat_reading_core::epub::Epub::open(
-        book_path,
-        hanstat_reading_core::extract::EncodingChoice::Auto,
-        hanstat_reading_core::extract::LanguageChoice::Auto,
-    )?;
-    let audio_dir = book_audio_cache_dir(book_id);
+) -> std::collections::BTreeMap<usize, (PathBuf, Option<PathBuf>)> {
     let mut extra_native = std::collections::BTreeMap::new();
     for (spine, href) in epub.spine.iter().enumerate() {
         let native_ctx = NativeAudioCtx {
@@ -1829,19 +2046,122 @@ pub fn export_book_audiobook_mp3(
             extra_native.insert(spine, pair);
         }
     }
-    let dest_srt = dest_mp3.with_extension("srt");
-    let dest_vtt = dest_mp3.with_extension("vtt");
-    hanstat_reading_core::audio::export_audiobook_mp3(
+    extra_native
+}
+
+fn open_or_reuse_epub(
+    existing_epub: Option<Arc<hanstat_reading_core::epub::Epub>>,
+    book_path: &std::path::Path,
+    lang: Lang,
+) -> Result<Arc<hanstat_reading_core::epub::Epub>, String> {
+    if let Some(ep) = existing_epub {
+        return Ok(ep);
+    }
+    hanstat_reading_core::epub::Epub::open(
+        book_path,
+        hanstat_reading_core::extract::EncodingChoice::Auto,
+        lang_choice_for(lang),
+    )
+    .map(Arc::new)
+}
+
+/// Normalize the chosen destination path to carry the target audio extension
+/// without mangling dots in book titles (e.g. `Vol. 1`), and derive optional
+/// sibling `.srt` / `.vtt` subtitle paths.
+pub fn resolve_audiobook_output_paths(
+    chosen: &std::path::Path,
+    format: hanstat_reading_core::audio::AudiobookFormat,
+    write_srt: bool,
+    write_vtt: bool,
+) -> (PathBuf, Option<PathBuf>, Option<PathBuf>) {
+    let want_ext = format.ext();
+    let audio_path = if chosen
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(want_ext))
+    {
+        chosen.to_path_buf()
+    } else {
+        let mut os = chosen.as_os_str().to_os_string();
+        os.push(".");
+        os.push(want_ext);
+        PathBuf::from(os)
+    };
+    let srt_path = write_srt.then(|| audio_path.with_extension("srt"));
+    let vtt_path = write_vtt.then(|| audio_path.with_extension("vtt"));
+    (audio_path, srt_path, vtt_path)
+}
+
+/// Scan available cached/native audiobook voices and per-chapter audio coverage
+/// for the desktop Export Audiobook dialog.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_book_audiobook_sources(
+    existing_epub: Option<Arc<hanstat_reading_core::epub::Epub>>,
+    book_path: &std::path::Path,
+    book_id: &str,
+    lang: Lang,
+    fallback_profiles: &[hanstat_reading_core::audio::Speech],
+    chapter_groups: &[(String, Vec<usize>)],
+) -> Result<hanstat_reading_core::audio::AudiobookScanResult, String> {
+    let epub = open_or_reuse_epub(existing_epub, book_path, lang)?;
+    let audio_dir = book_audio_cache_dir(book_id);
+    let extra_native = collect_extra_native_for_epub(&epub, book_path, book_id);
+    Ok(hanstat_reading_core::audio::scan_audiobook_sources(
+        &epub,
+        &audio_dir,
+        fallback_profiles,
+        &extra_native,
+        chapter_groups,
+    ))
+}
+
+/// Export selected chapters of a book as a chaptered MP3 or Ogg Opus audiobook
+/// (with embedded chapters + cover art) plus optional synchronized `.srt` / `.vtt`
+/// subtitle tracks.
+#[allow(clippy::too_many_arguments)]
+pub fn export_book_audiobook(
+    existing_epub: Option<Arc<hanstat_reading_core::epub::Epub>>,
+    book_path: &std::path::Path,
+    book_id: &str,
+    title: &str,
+    lang: Lang,
+    traditional: bool,
+    preferred_profile_id: Option<&str>,
+    fallback_profiles: &[hanstat_reading_core::audio::Speech],
+    chapter_groups: &[(String, Vec<usize>)],
+    format: hanstat_reading_core::audio::AudiobookFormat,
+    native_only: bool,
+    tts_only: bool,
+    dest_chosen: &std::path::Path,
+    write_srt: bool,
+    write_vtt: bool,
+) -> Result<(hanstat_reading_core::audio::AudiobookExportResult, PathBuf), String> {
+    let epub = open_or_reuse_epub(existing_epub, book_path, lang)?;
+    let audio_dir = book_audio_cache_dir(book_id);
+    let extra_native = collect_extra_native_for_epub(&epub, book_path, book_id);
+    let (dest_audio, dest_srt, dest_vtt) =
+        resolve_audiobook_output_paths(dest_chosen, format, write_srt, write_vtt);
+    let opts = hanstat_reading_core::audio::AudiobookExportOptions {
+        preferred_profile_id,
+        fallback_profiles,
+        selected_spines: None,
+        chapter_groups: Some(chapter_groups),
+        format: Some(format),
+        tts_only,
+        native_only,
+    };
+    let res = hanstat_reading_core::audio::export_audiobook(
         &epub,
         title,
         traditional,
         &audio_dir,
-        preferred_profile_id,
         &extra_native,
-        Some(dest_mp3),
-        Some(&dest_srt),
-        Some(&dest_vtt),
-    )
+        &opts,
+        Some(&dest_audio),
+        dest_srt.as_deref(),
+        dest_vtt.as_deref(),
+    )?;
+    Ok((res, dest_audio))
 }
 
 fn synthesize_azure_mp3(
@@ -3153,6 +3473,9 @@ pub fn resolve_card_tts_audio(
     let want_slot = match ctx.lang {
         Lang::Ko => VoiceLangSlot::Korean,
         Lang::Ja => VoiceLangSlot::Japanese,
+        Lang::En => VoiceLangSlot::English,
+        Lang::De => VoiceLangSlot::German,
+        Lang::Fr => VoiceLangSlot::French,
         Lang::Zh if ctx.traditional => VoiceLangSlot::Traditional,
         Lang::Zh => VoiceLangSlot::Simplified,
     };
@@ -3610,5 +3933,97 @@ mod tests {
         assert_eq!(cfg_ko.voice_ko, "ko-KR-YuJinNeural");
         assert_eq!(cfg_ko.azure_rate, -10);
         assert!(cfg_ko.prefer_duchinese_audio);
+    }
+
+    #[test]
+    fn resolve_audiobook_output_paths_preserves_dots_in_title() {
+        use hanstat_reading_core::audio::AudiobookFormat;
+        let (a, s, v) = resolve_audiobook_output_paths(
+            std::path::Path::new("Dr. Jekyll"),
+            AudiobookFormat::Mp3,
+            true,
+            false,
+        );
+        assert_eq!(a, PathBuf::from("Dr. Jekyll.mp3"));
+        assert_eq!(s, Some(PathBuf::from("Dr. Jekyll.srt")));
+        assert_eq!(v, None);
+
+        let (a2, s2, v2) = resolve_audiobook_output_paths(
+            std::path::Path::new("Story.opus"),
+            AudiobookFormat::Opus,
+            true,
+            true,
+        );
+        assert_eq!(a2, PathBuf::from("Story.opus"));
+        assert_eq!(s2, Some(PathBuf::from("Story.srt")));
+        assert_eq!(v2, Some(PathBuf::from("Story.vtt")));
+    }
+
+    #[test]
+    fn stitched_local_opus_audiobook_decodes_cleanly_with_libopus() {
+        use hanstat_reading_core::audio::{
+            AudiobookExportOptions, AudiobookFormat, LocalSettings, Speech, export_audiobook,
+            save_speech_profile, sentence_text, sentences_from_chapter,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let txt_path = dir.path().join("book.txt");
+        std::fs::write(&txt_path, "第一章\n\n第一句话。\n\n第二章\n\n第二句话。\n").unwrap();
+        let epub = hanstat_reading_core::epub::Epub::open(
+            &txt_path,
+            hanstat_reading_core::extract::EncodingChoice::Auto,
+            hanstat_reading_core::extract::LanguageChoice::Chinese,
+        )
+        .unwrap();
+        let audio_dir = dir.path().join("cache");
+        std::fs::create_dir_all(&audio_dir).unwrap();
+        let speech = Speech::local(LocalSettings::default());
+        save_speech_profile(&audio_dir, &speech, true, true).unwrap();
+
+        // Synthesize two real 0.25s 24 kHz sine clips using libopus!
+        let n = 6000usize;
+        let pcm: Vec<i16> = (0..n)
+            .map(|i| {
+                ((i as f32 / 24_000.0 * 440.0 * std::f32::consts::TAU).sin() * 10_000.0) as i16
+            })
+            .collect();
+        let ogg_clip = hanstat::tts_core::opus::encode(&pcm).unwrap();
+        let mut sheets = hanstat_reading_core::tree::SheetCache::default();
+        for href in &epub.spine {
+            let ch = hanstat_reading_core::tree::build(&epub, href, &mut sheets);
+            for r in sentences_from_chapter(&ch) {
+                let t = sentence_text(&ch.chars, &r);
+                std::fs::write(audio_dir.join(speech.clip_filename(&t)), &ogg_clip).unwrap();
+            }
+        }
+
+        let out_opus = dir.path().join("out.opus");
+        let out_srt = dir.path().join("out.srt");
+        let opts = AudiobookExportOptions {
+            format: Some(AudiobookFormat::Opus),
+            ..Default::default()
+        };
+        let res = export_audiobook(
+            &epub,
+            "测试有声书",
+            false,
+            &audio_dir,
+            &std::collections::BTreeMap::new(),
+            &opts,
+            Some(&out_opus),
+            Some(&out_srt),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.format, AudiobookFormat::Opus);
+        assert!(res.chapters >= 2);
+        let bytes = std::fs::read(&out_opus).unwrap();
+        let (decoded, rate) = hanstat::tts_core::opus::decode(bytes).unwrap();
+        assert_eq!(rate, 24_000);
+        assert!(
+            decoded.len() >= n * 2,
+            "expected >= {} decoded samples, got {}",
+            n * 2,
+            decoded.len()
+        );
     }
 }

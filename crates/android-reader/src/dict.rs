@@ -179,6 +179,10 @@ pub struct DictLookupGroup {
     pub forms: Vec<String>,
     /// Kanji dictionary entries for characters in `term` (when kanji dictionaries are installed).
     pub kanji: Vec<DictKanjiEntry>,
+    /// German/French grammatical gender: `"m"`, `"f"`, `"n"`, or `""`.
+    pub gender: String,
+    /// Additional UTF-16 `(start, end)` highlight pairs in the source paragraph (e.g. detached German separable verb particle).
+    pub extra_spans_utf16: Vec<u32>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -484,6 +488,32 @@ impl DictionaryEngine {
         self.lookup_in_text(text, Vec::new())
     }
 
+    /// Context-aware English/German/French lookup at a tapped UTF-16 offset in `paragraph`:
+    /// resolves German separable verbs (`ruft … an`), German compounds, French elisions &
+    /// enclitics, and English phrasal verbs, returning UTF-16 extra highlight spans & gender.
+    pub fn lookup_latin_in_context(
+        &self,
+        paragraph: String,
+        utf16_offset: u32,
+        lang_code: String,
+    ) -> Vec<DictLookupGroup> {
+        let Some(lang) = Lang::from_code(&lang_code).filter(|l| l.is_latin()) else {
+            return Vec::new();
+        };
+        let byte_off = utf16_to_byte(&paragraph, utf16_offset as usize);
+        let pos_hint = hanstat_analysis::european::pos_hint_at_byte(lang, &paragraph, byte_off);
+        let mut l = self.loaded.lock().unwrap();
+        let found = l.engine.lookup_latin_in_context_hinted(
+            lang,
+            &paragraph,
+            byte_off,
+            pos_hint,
+            MAX_LOOKUP_GROUPS,
+            true,
+        );
+        convert_with_paragraph(&l, &found, Some(&paragraph))
+    }
+
     /// The styled lines of a sense the lookup left `deferred`.
     pub fn gloss_lines(&self, gloss: GlossRef) -> Vec<crate::gloss::GlossLine> {
         let mut l = self.loaded.lock().unwrap();
@@ -612,7 +642,31 @@ fn clean_query(raw: &str) -> &str {
 /// The engine's groups as the popup takes them: plain and styled lines,
 /// the first [`EAGER_STYLED_SENSES`] senses styled now and the rest when
 /// they scroll into view.
+fn utf16_to_byte(text: &str, target_u16: usize) -> usize {
+    let mut u16_pos = 0usize;
+    for (b, ch) in text.char_indices() {
+        if u16_pos >= target_u16 {
+            return b;
+        }
+        u16_pos += ch.len_utf16();
+    }
+    text.len()
+}
+
+fn byte_to_utf16(text: &str, byte_idx: usize) -> u32 {
+    let clamped = byte_idx.min(text.len());
+    text[..clamped].encode_utf16().count() as u32
+}
+
 fn convert(l: &Loaded, found: &Lookup) -> Vec<DictLookupGroup> {
+    convert_with_paragraph(l, found, None)
+}
+
+fn convert_with_paragraph(
+    l: &Loaded,
+    found: &Lookup,
+    paragraph: Option<&str>,
+) -> Vec<DictLookupGroup> {
     let mut styled = 0usize;
     let mut out = Vec::with_capacity(found.groups.len());
     for g in &found.groups {
@@ -744,6 +798,23 @@ fn convert(l: &Loaded, found: &Lookup) -> Vec<DictLookupGroup> {
         } else {
             Vec::new()
         };
+        let gender = match g.gender {
+            Some(hanstat_dict::lookup::GrammaticalGender::Masculine) => "m".to_owned(),
+            Some(hanstat_dict::lookup::GrammaticalGender::Feminine) => "f".to_owned(),
+            Some(hanstat_dict::lookup::GrammaticalGender::Neuter) => "n".to_owned(),
+            Some(hanstat_dict::lookup::GrammaticalGender::MasculineFeminine) => "mf".to_owned(),
+            None => String::new(),
+        };
+        let extra_spans_utf16 = if let Some(para) = paragraph {
+            let mut spans = Vec::with_capacity(g.extra_spans.len() * 2);
+            for r in &g.extra_spans {
+                spans.push(byte_to_utf16(para, r.start));
+                spans.push(byte_to_utf16(para, r.end));
+            }
+            spans
+        } else {
+            Vec::new()
+        };
         out.push(DictLookupGroup {
             term: g.headword.clone(),
             trace: trace_of(g, &found.text),
@@ -759,6 +830,8 @@ fn convert(l: &Loaded, found: &Lookup) -> Vec<DictLookupGroup> {
             senses,
             forms,
             kanji,
+            gender,
+            extra_spans_utf16,
         });
     }
     out
@@ -767,7 +840,14 @@ fn convert(l: &Loaded, found: &Lookup) -> Vec<DictLookupGroup> {
 /// How the group was reached: the endings taken off, or how a Chinese word
 /// written apart or doubled was found.
 fn trace_of(g: &Group, text: &str) -> Vec<String> {
-    g.trace_labels(text)
+    let mut out = g.trace_labels(text);
+    if let Some(note) = &g.trace_note
+        && !note.is_empty()
+        && !out.contains(note)
+    {
+        out.insert(0, note.clone());
+    }
+    out
 }
 
 /// Frequency badges, lowest (commonest) first, each dictionary's display once.

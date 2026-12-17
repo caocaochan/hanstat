@@ -201,6 +201,7 @@ pub enum ScriptLang {
     ZhHant,
     Ja,
     Ko,
+    Latin,
 }
 
 impl ScriptLang {
@@ -270,6 +271,77 @@ pub fn para_indent_em(
                 }
             }
         }
+        ScriptLang::Latin => {
+            // `latinreq` §6: honor book CSS `text-indent`; otherwise indent body
+            // paragraphs following another body paragraph (1.25 em), 0 after headings/breaks.
+            if own_indent {
+                indent_em
+            } else if prev_is_body_para {
+                1.25
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
+/// Hyphenation control for Latin-script books (`latinreq` §4.1, CSS Text 4 §6.3.1).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum HyphenationMode {
+    #[default]
+    Auto,
+    Manual,
+    Off,
+}
+
+impl HyphenationMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Manual, Self::Off];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Manual => "Manual",
+            Self::Off => "Off",
+        }
+    }
+}
+
+/// Options for Latin-script (`En`/`De`/`Fr`) paragraph composition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatinOpts {
+    pub lang: crate::lang::Lang,
+    pub hyphenate: HyphenationMode,
+    pub optical_margins: bool,
+    /// `fr-CA` omits narrow spaces before `; ! ?` (`latn-gap` §7.3 issue #43).
+    pub fr_canadian: bool,
+    /// Measured advance of `-` / `U+2010` in the active font (0.0 falls back to `0.34 * em`).
+    pub hyphen_w: f32,
+}
+
+impl LatinOpts {
+    pub const fn new(lang: crate::lang::Lang) -> Self {
+        Self {
+            lang,
+            hyphenate: HyphenationMode::Auto,
+            optical_margins: true,
+            fr_canadian: false,
+            hyphen_w: 0.0,
+        }
+    }
+}
+
+impl Eq for LatinOpts {}
+
+impl std::hash::Hash for LatinOpts {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.lang.hash(state);
+        self.hyphenate.hash(state);
+        self.optical_margins.hash(state);
+        self.fr_canadian.hash(state);
+        (self.hyphen_w * 100.0).round().to_bits().hash(state);
     }
 }
 
@@ -290,6 +362,9 @@ pub struct Opts {
     /// A Japanese paragraph: mid-line full stops keep their blank (JLREQ §3.8.3),
     /// cl-08 `…‥—―` may start lines (JLREQ §3.1.7), and cl-04 `！？` stay full-width.
     pub japanese: bool,
+    /// A Latin-script paragraph (`En`, `De`, `Fr`): uses Knuth–Plass inter-word
+    /// justification, `hypher` hyphenation, French punctuation spacing, and optical margins.
+    pub latin: Option<LatinOpts>,
     pub squeeze_punct: bool,
     pub latin_gap: bool,
     pub justify: bool,
@@ -345,6 +420,14 @@ pub struct Line {
     pub x0: f32,
     /// Its natural width with the cells set (no trailing ASCII spaces).
     pub width: f32,
+    /// True when the line ended at an automatic or soft-hyphen word split:
+    /// the renderer paints a visual hyphen glyph at the line end without
+    /// modifying source UTF-8 bytes.
+    pub hyphenated: bool,
+    /// Optical margin overhang at line start (opening quotes).
+    pub hang_left: f32,
+    /// Optical margin overhang at line end (hyphens, periods, commas, closing quotes).
+    pub hang_right: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -366,6 +449,9 @@ pub fn compose(
     opts: Opts,
     keep: &[Range<usize>],
 ) -> Composed {
+    if let Some(latin) = opts.latin {
+        return crate::typeset_latin::compose_latin(cells, width, indent, em, opts, latin, keep);
+    }
     let n = cells.len();
     if n == 0 {
         return Composed::default();
@@ -613,6 +699,9 @@ pub fn compose(
             next: lp.next,
             x0,
             width: width_set,
+            hyphenated: false,
+            hang_left: 0.0,
+            hang_right: 0.0,
         });
     }
     Composed { lines, fits }
@@ -2058,6 +2147,7 @@ mod tests {
         Opts {
             korean: None,
             japanese: false,
+            latin: None,
             squeeze_punct: true,
             latin_gap: true,
             justify: true,
@@ -2076,6 +2166,7 @@ mod tests {
         Opts {
             korean: Some(k),
             japanese: false,
+            latin: None,
             squeeze_punct: true,
             latin_gap: false,
             justify: true,

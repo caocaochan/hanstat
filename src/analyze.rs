@@ -158,8 +158,10 @@ fn analyze_book_impl(
     let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
     let korean = book.lang.is_ko() || kind.is_korean();
     let japanese = !korean && (book.lang.is_ja() || kind == SegmenterKind::Sudachi);
+    let european =
+        !korean && !japanese && (book.lang.is_latin() || kind == SegmenterKind::European);
 
-    let variant = if korean || japanese {
+    let variant = if korean || japanese || european {
         Variant::Unknown
     } else {
         variant.unwrap_or_else(|| {
@@ -167,7 +169,7 @@ fn analyze_book_impl(
             script::classify(tr, si)
         })
     };
-    let llm_review = options.llm_review && !korean && !japanese;
+    let llm_review = options.llm_review && !korean && !japanese && !european;
     let words = normalize_words(user_words);
     let known = normalize_words(known_words);
     let resolved = kind.for_book(book, variant);
@@ -248,6 +250,20 @@ fn analyze_book_impl(
             let _ = cache.put(key, &stats, &[], None);
         }
         return Ok(prepared(stats, Vec::new(), false, None));
+    }
+    if european {
+        let (stats, auto_names) = hanstat_analysis::european::analyze_european(
+            book,
+            &words,
+            &known,
+            &|done, _| progress(done, total),
+            &cancelled,
+        )?
+        .ok_or_else(|| CANCELLED.to_owned())?;
+        if let (Some(cache), Some(key)) = (cache, &base_key) {
+            let _ = cache.put(key, &stats, &auto_names, None);
+        }
+        return Ok(prepared(stats, auto_names, false, None));
     }
 
     let on_starting = || {
@@ -551,6 +567,7 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
                 Lang::Ko => crate::korean::is_syllable(c),
                 Lang::Ja => crate::japanese::is_counted_char(c),
                 Lang::Zh => chars::is_han(c),
+                Lang::En | Lang::De | Lang::Fr => c.is_alphabetic(),
             })
             .count();
         han_in_words += count as u64 * *n as u64;

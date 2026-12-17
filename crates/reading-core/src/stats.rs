@@ -22,10 +22,11 @@ pub const HEATMAP_MINS: [u32; 3] = [15, 35, 75];
 /// Earliest valid epoch day accepted for manual dated-book ranges (`1900-01-01`).
 pub const MIN_VALID_EPOCH_DAY: i32 = -25_567;
 
-/// Count the characters `lang` counts in `text` (Han, Hangul syllables, Japanese
-/// kana + kanji), matching `tree::counted` and Library analysis.
+/// Count the units `lang` counts in `text` (Han characters, Hangul syllables,
+/// Japanese kana + kanji, or English/German/French words), matching
+/// `tree::count_units` and Library analysis.
 pub fn count_chars(text: &str, lang: Lang) -> u64 {
-    text.chars().filter(|&c| tree::counted(lang, c)).count() as u64
+    tree::count_units(lang, text) as u64
 }
 
 /// Characters per minute once there is at least `min_secs` of reading time.

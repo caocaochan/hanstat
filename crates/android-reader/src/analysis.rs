@@ -128,6 +128,12 @@ pub(crate) fn book_sections_full_with_segmenter(
     {
         return full;
     }
+    if !korean
+        && book.epub_ref().lang.is_latin()
+        && let Ok(full) = european_sections(book)
+    {
+        return full;
+    }
     if !korean && let Ok(full) = chinese_sections(book, matcher, segmenter_override) {
         return full;
     }
@@ -172,6 +178,29 @@ pub(crate) fn book_sections_full_with_segmenter(
         auto_names: Vec::new(),
         notes: Vec::new(),
     }
+}
+
+/// The desktop's English/German/French analysis of the book's file.
+fn european_sections(book: &ReaderBook) -> Result<BookSections, String> {
+    let (path, encoding, _) = &book.source;
+    let choice = match book.epub_ref().lang {
+        hanstat_reading_core::lang::Lang::En => LanguageChoice::English,
+        hanstat_reading_core::lang::Lang::De => LanguageChoice::German,
+        hanstat_reading_core::lang::Lang::Fr => LanguageChoice::French,
+        _ => LanguageChoice::Auto,
+    };
+    let parsed = extract::load_for_language(path, *encoding, choice)?;
+    let (stats, auto_names) =
+        hanstat_analysis::european::analyze_european(&parsed, &[], &[], &|_, _| {}, &|| false)?
+            .ok_or_else(|| "European analysis cancelled".to_owned())?;
+    let notes = parsed.notes.clone();
+    let sections = sections_for_reader(book, &parsed, stats);
+    Ok(BookSections {
+        sections,
+        parsed: Some(parsed),
+        auto_names,
+        notes,
+    })
 }
 
 /// The desktop's Japanese analysis of the book's file via Sudachi.

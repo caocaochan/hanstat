@@ -1001,9 +1001,12 @@ fn main() {
             "--language" => {
                 language = Some(match args.next().as_deref() {
                     Some("auto") => LanguageChoice::Auto,
-                    Some("chinese") => LanguageChoice::Chinese,
-                    Some("korean") => LanguageChoice::Korean,
-                    Some("japanese") => LanguageChoice::Japanese,
+                    Some("chinese") | Some("zh") => LanguageChoice::Chinese,
+                    Some("korean") | Some("ko") => LanguageChoice::Korean,
+                    Some("japanese") | Some("ja") => LanguageChoice::Japanese,
+                    Some("english") | Some("en") => LanguageChoice::English,
+                    Some("german") | Some("de") => LanguageChoice::German,
+                    Some("french") | Some("fr") => LanguageChoice::French,
                     _ => {
                         eprintln!("--language expects auto, chinese, korean or japanese");
                         std::process::exit(2);

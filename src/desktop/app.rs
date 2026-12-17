@@ -281,6 +281,7 @@ pub enum ActiveModal {
     GoalEditor,
     QuoteCard,
     BookReport,
+    AudiobookExport,
     Sync,
     Catalogues,
     WhatsNew,
@@ -290,6 +291,110 @@ pub enum ActiveModal {
     ReadingDates,
     #[cfg(feature = "lastingtales")]
     LastingTales,
+}
+
+#[derive(Clone, Debug)]
+pub struct AudiobookChapterChoice {
+    pub label: String,
+    pub spines: Vec<usize>,
+    pub checked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudiobookChapterBadge {
+    Ready(String),
+    Partial { cached: usize, total: usize },
+    OtherVoice,
+    None,
+}
+
+#[derive(Clone)]
+pub struct AudiobookExportDialog {
+    pub book_id: String,
+    pub title: String,
+    pub book_path: std::path::PathBuf,
+    pub lang: Lang,
+    pub traditional: bool,
+    pub epub: Option<Arc<hanstat_reading_core::epub::Epub>>,
+    pub fallback_profiles: Vec<hanstat_reading_core::audio::Speech>,
+    pub chapters: Vec<AudiobookChapterChoice>,
+    pub scanning: bool,
+    pub scan: Option<hanstat_reading_core::audio::AudiobookScanResult>,
+    pub selected_voice_idx: usize,
+    pub include_srt: bool,
+    pub include_vtt: bool,
+    pub exporting: bool,
+    pub error: Option<String>,
+}
+
+impl AudiobookExportDialog {
+    pub fn selected_voice(&self) -> Option<&hanstat_reading_core::audio::AudiobookVoiceOption> {
+        let scan = self.scan.as_ref()?;
+        scan.voices
+            .get(self.selected_voice_idx)
+            .or_else(|| scan.voices.first())
+    }
+
+    pub fn chapter_badge(&self, idx: usize) -> AudiobookChapterBadge {
+        let Some(scan) = &self.scan else {
+            return AudiobookChapterBadge::None;
+        };
+        let Some(status) = scan.chapters.get(idx) else {
+            return AudiobookChapterBadge::None;
+        };
+        let Some(voice) = self.selected_voice() else {
+            return AudiobookChapterBadge::None;
+        };
+        match &voice.profile_id {
+            None => {
+                if status.has_native {
+                    let lbl = status
+                        .native_label
+                        .as_deref()
+                        .unwrap_or("Native")
+                        .trim_end_matches(" audio")
+                        .to_owned();
+                    AudiobookChapterBadge::Ready(lbl)
+                } else if !status.profile_hits.is_empty() {
+                    AudiobookChapterBadge::OtherVoice
+                } else {
+                    AudiobookChapterBadge::None
+                }
+            }
+            Some(pid) => {
+                if let Some(&(_, hits)) = status.profile_hits.iter().find(|(id, _)| id == pid) {
+                    if status.total_sentences > 0 && hits < status.total_sentences {
+                        AudiobookChapterBadge::Partial {
+                            cached: hits,
+                            total: status.total_sentences,
+                        }
+                    } else {
+                        AudiobookChapterBadge::Ready("Ready".to_owned())
+                    }
+                } else if status.has_native || !status.profile_hits.is_empty() {
+                    AudiobookChapterBadge::OtherVoice
+                } else {
+                    AudiobookChapterBadge::None
+                }
+            }
+        }
+    }
+
+    pub fn chapter_has_selected_audio(&self, idx: usize) -> bool {
+        matches!(
+            self.chapter_badge(idx),
+            AudiobookChapterBadge::Ready(_) | AudiobookChapterBadge::Partial { .. }
+        )
+    }
+
+    pub fn select_chapters_with_audio(&mut self) {
+        let flags: Vec<bool> = (0..self.chapters.len())
+            .map(|i| self.chapter_has_selected_audio(i))
+            .collect();
+        for (ch, has) in self.chapters.iter_mut().zip(flags) {
+            ch.checked = has;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -767,6 +872,8 @@ pub struct YeduApp {
     pub reader_stats_open: bool,
     pub reader_tts_open: bool,
     pub tts_picker: Option<Vec<crate::tts_engine::chapters::ChapterChoice>>,
+    pub audiobook_export: Option<AudiobookExportDialog>,
+    audiobook_scan_task: Option<gpui::Task<()>>,
     pub chapter_audio: Arc<Vec<Option<crate::tts_engine::chapters::ChapterAudio>>>,
     chapter_audio_scan: Option<gpui::Task<()>>,
     pub reader_word_highlights: WordHighlightMode,
@@ -840,6 +947,7 @@ pub struct YeduApp {
     pub aa_font_size_input: Entity<TextInput>,
     pub aa_popup_size_input: Entity<TextInput>,
     pub aa_line_height_input: Entity<TextInput>,
+    pub aa_paragraph_spacing_input: Entity<TextInput>,
     pub aa_margins_input: Entity<TextInput>,
     pub settings_scroll: gpui::ScrollHandle,
     pub nested_list_scrolls:
@@ -907,6 +1015,7 @@ pub struct YeduApp {
     pub vd_name_input: Entity<TextInput>,
     pub vd_desc_input: Entity<TextInput>,
     pub vd_text_input: Entity<TextInput>,
+    pub vd_lang: hanstat_reading_core::lang::Lang,
     pub vd_busy: bool,
     pub vd_sample: Option<(Vec<u8>, Vec<i16>, u64)>,
     pub voice_preview_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -1333,6 +1442,35 @@ impl YeduApp {
                 }
             });
             t.set_value(init_aa_lh);
+            t
+        });
+        let parent_for_aaps = cx.entity().downgrade();
+        let init_aa_ps = reader_prefs
+            .paragraph_spacing
+            .map(|p| format!("{:.2}", p.clamp(0.0, 2.5)))
+            .unwrap_or_default();
+        let aa_paragraph_spacing_input = cx.new(|cx| {
+            let mut t = TextInput::new("Auto", None, cx).on_change(move |v, _, cx| {
+                let trimmed = v.trim();
+                let parsed = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                    Some(None)
+                } else if let Ok(p) = trimmed.parse::<f32>()
+                    && (0.0..=2.5).contains(&p)
+                {
+                    Some(Some((p * 100.0).round() / 100.0))
+                } else {
+                    None
+                };
+                if let Some(next_spacing) = parsed {
+                    let _ = parent_for_aaps.update(cx, |app, cx| {
+                        app.reader_prefs.paragraph_spacing = next_spacing;
+                        app.save_reader_prefs();
+                        app.close_all_popups();
+                        cx.notify();
+                    });
+                }
+            });
+            t.set_value(init_aa_ps);
             t
         });
         let parent_for_aam = cx.entity().downgrade();
@@ -1967,6 +2105,8 @@ impl YeduApp {
             reader_stats_open: false,
             reader_tts_open: false,
             tts_picker: None,
+            audiobook_export: None,
+            audiobook_scan_task: None,
             chapter_audio: Arc::default(),
             chapter_audio_scan: None,
             reader_word_highlights,
@@ -2039,6 +2179,7 @@ impl YeduApp {
             aa_font_size_input,
             aa_popup_size_input,
             aa_line_height_input,
+            aa_paragraph_spacing_input,
             aa_margins_input,
             settings_scroll: gpui::ScrollHandle::new(),
             nested_list_scrolls: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -2103,6 +2244,7 @@ impl YeduApp {
             vd_name_input,
             vd_desc_input,
             vd_text_input,
+            vd_lang: hanstat_reading_core::lang::Lang::Zh,
             vd_busy: false,
             vd_sample: None,
             voice_preview_stop: None,
@@ -2493,7 +2635,7 @@ impl YeduApp {
             }
         }
         if let Some((ps, choice)) = outcome.applied_reader_settings {
-            self.apply_synced_reader_settings(&ps, choice);
+            self.apply_synced_reader_settings(&ps, choice, cx);
         }
         if outcome.need_dict_reload {
             self.dict_engine.reload();
@@ -4798,6 +4940,7 @@ impl YeduApp {
         &mut self,
         ps: &hanstat_reading_core::lan::PortableSettings,
         choice: hanstat_reading_core::lan::SettingsChoice,
+        cx: &mut Context<Self>,
     ) {
         let mut prefs_dirty = false;
         if choice.direction
@@ -4822,6 +4965,9 @@ impl YeduApp {
             self.reader_font_size = f32::from(typo.font_size).clamp(12.0, 48.0);
             self.reader_line_height =
                 (f32::from(typo.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
+            self.reader_prefs.paragraph_spacing = typo
+                .paragraph_spacing_hundredths
+                .map(|p| (f32::from(p) / 100.0).clamp(0.0, 2.5));
             self.reader_prefs.margins =
                 (f32::from(typo.margins_hundredths) / 100.0).clamp(0.5, 1.8);
             prefs_dirty = true;
@@ -4837,6 +4983,7 @@ impl YeduApp {
         if prefs_dirty {
             self.reader_pages_cache_key = None;
             self.save_reader_prefs_inner(false);
+            self.sync_numeric_inputs(cx);
         }
     }
 
@@ -5079,7 +5226,7 @@ impl YeduApp {
         }
 
         if let Some((ps, choice)) = outcome.applied_reader_settings {
-            self.apply_synced_reader_settings(&ps, choice);
+            self.apply_synced_reader_settings(&ps, choice, cx);
         }
         if outcome.need_dict_reload {
             self.dict_engine.reload();
@@ -7011,6 +7158,15 @@ impl YeduApp {
             i.set_value(lh_s);
             cx.notify();
         });
+        let ps_s = self
+            .reader_prefs
+            .paragraph_spacing
+            .map(|p| format!("{:.2}", p.clamp(0.0, 2.5)))
+            .unwrap_or_default();
+        self.aa_paragraph_spacing_input.update(cx, |i, cx| {
+            i.set_value(ps_s);
+            cx.notify();
+        });
         let m_s = format!("{:.1}", self.reader_prefs.margins);
         self.aa_margins_input.update(cx, |i, cx| {
             i.set_value(m_s);
@@ -7231,6 +7387,69 @@ impl YeduApp {
                     cx,
                 );
             }
+            return;
+        }
+
+        // English, German, French: context-aware word-snap + separable verb / phrasal verb lookup
+        // returning paragraph-absolute highlight byte ranges (supports 2 spans for `ruft … an`!).
+        if book_lang.is_latin() {
+            let para_owned = text.to_owned();
+            let shared = self.dict_engine.shared_inner();
+            self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
+            let seq = self.popup_lookup_seq;
+            self.popup_lookup_latest
+                .store(seq, std::sync::atomic::Ordering::Release);
+            let latest = std::sync::Arc::clone(&self.popup_lookup_latest);
+            cx.spawn(async move |this, cx| {
+                let Some(abs_hit) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::dict_popup::lookup_latin_context_coalesced(
+                            &shared,
+                            &para_owned,
+                            byte_idx,
+                            book_lang,
+                            &latest,
+                            seq,
+                        )
+                    })
+                    .await
+                else {
+                    return;
+                };
+                let _ = this.update(cx, |app, cx| {
+                    if app.popup_lookup_seq != seq || app.route != Route::Reader {
+                        return;
+                    }
+                    if let Some((ranges, groups_arc)) = abs_hit {
+                        let first_start = ranges.first().map_or(byte_idx, |r| r.start);
+                        let (word_bounds, anchor_origin, vertical) = anchor
+                            .as_ref()
+                            .map(|a| {
+                                let (wb, orig) =
+                                    a.resolve_bounds(para_idx, &ranges, fallback_bounds);
+                                (wb, orig, a.is_vertical())
+                            })
+                            .unwrap_or((fallback_bounds, fallback_bounds.origin, false));
+                        app.set_root_lookup(
+                            ActiveLookup {
+                                chapter_idx,
+                                para_idx,
+                                byte_start: byte_offset + first_start,
+                                highlight_byte_ranges: ranges,
+                                word_bounds,
+                                anchor_origin,
+                                vertical,
+                                groups: (*groups_arc).clone(),
+                                meta: Vec::new(),
+                            },
+                            false,
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
             return;
         }
 
@@ -7643,6 +7862,34 @@ impl YeduApp {
             Error(String),
         }
 
+        let Some(target_lang_name) = self.reader_prefs.translation_target.resolve_for(lang) else {
+            let msg = if self.reader_prefs.translation_target
+                == hanstat::llm::TranslationTarget::Off
+            {
+                "Inline translation is turned off in Settings › Reader.".to_owned()
+            } else {
+                format!(
+                    "Choose a different translation target language in Settings › Reader to translate {} text.",
+                    lang.name()
+                )
+            };
+            self.reader_translation = Some(ReaderTranslation {
+                id,
+                source,
+                translated: msg,
+                status: String::new(),
+                loading: false,
+                is_error: true,
+                needs_download: None,
+                lang,
+                context,
+                anchor,
+                cancel,
+            });
+            cx.notify();
+            return;
+        };
+
         let (tx, rx) = std::sync::mpsc::channel::<TrMsg>();
         let cancel_bg = cancel.clone();
         let _ = std::thread::Builder::new()
@@ -7659,10 +7906,11 @@ impl YeduApp {
                         return;
                     }
                 }
-                let res = hanstat::llm::translate_stream_for_lang(
+                let res = hanstat::llm::translate_stream_with_target(
                     &source,
                     context.as_deref(),
                     lang,
+                    target_lang_name,
                     &cancel_bg,
                     |ev| match ev {
                         hanstat::llm::TranslateEvent::Starting => {
@@ -7959,6 +8207,60 @@ impl YeduApp {
                     let msg = done.join("; ");
                     app.dict_update_status = Some(msg.clone());
                     app.push_toast(msg, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Manually download & install a starter Yomitan dictionary from Settings → Dictionary.
+    pub fn install_starter_dict_bg(
+        &mut self,
+        title: &'static str,
+        url: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dict_importing || self.dict_checking_updates || !self.dict_updating_ids.is_empty() {
+            return;
+        }
+        self.dict_importing = true;
+        let msg = format!("Downloading {title}…");
+        self.dict_update_status = Some(msg.clone());
+        self.push_toast(msg, cx);
+        cx.notify();
+
+        let shared_inner = self.dict_engine.shared_inner();
+        let freq_sort = self.dict_engine.config.freq_sort.clone();
+        cx.spawn(async move |this, cx| {
+            let (res, loaded) = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::dict_popup::install_dict_blocking(
+                        &shared_inner,
+                        title,
+                        url,
+                        freq_sort.as_deref(),
+                        |_| {},
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.dict_importing = false;
+                if let Some(loaded) = loaded {
+                    app.dict_engine.install_loaded(loaded);
+                    app.notify_dict_popup(cx);
+                }
+                match res {
+                    Ok(msg) => {
+                        app.dict_update_status = Some(msg.clone());
+                        app.push_toast(msg, cx);
+                    }
+                    Err(e) => {
+                        let msg = format!("{title}: download failed ({e})");
+                        app.dict_update_status = Some(msg.clone());
+                        app.push_toast(msg, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -9643,7 +9945,10 @@ impl YeduApp {
             self.push_toast("Cannot locate book file for .hbook export", cx);
             return;
         };
-        let default_name = format!("{}.hbook", open.title);
+        let default_name = format!(
+            "{}.hbook",
+            hanstat_reading_core::audio::sanitize_export_stem(&open.title)
+        );
         let open_id = open.id.clone();
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
@@ -9680,61 +9985,284 @@ impl YeduApp {
 
     pub fn export_book_audiobook_mp3(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.store.open_book.clone() else {
+            self.push_toast("Open a book first to export an audiobook", cx);
             return;
         };
-        let Some(book_row) = self.store.books.iter().find(|b| b.id == open.id).cloned() else {
-            self.push_toast("Cannot locate book file for MP3 audiobook export", cx);
+        let book_row = self.store.books.iter().find(|b| b.id == open.id).cloned();
+        let book_path = book_row
+            .as_ref()
+            .map(|b| b.path.clone())
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| open.path.clone());
+        if open.epub.is_none() && !book_path.is_file() {
+            self.push_toast("Cannot locate book file for audiobook export", cx);
             return;
-        };
-        let default_name = format!("{}.mp3", open.title);
+        }
+        let traditional = book_row
+            .as_ref()
+            .is_some_and(|b| b.variant.eq_ignore_ascii_case("traditional"));
+        let fallback_profiles = self
+            .tts
+            .config
+            .fallback_speech_profiles(open.lang, traditional);
+
+        let raw_choices = crate::tts_engine::chapters::choices(&open);
+        let mut chapters: Vec<AudiobookChapterChoice> = Vec::with_capacity(raw_choices.len());
+        for c in raw_choices {
+            let mut spines: Vec<usize> = Vec::new();
+            for ch_idx in c.range {
+                if let Some(ch) = open.chapters.get(ch_idx)
+                    && !spines.contains(&ch.spine_idx)
+                {
+                    spines.push(ch.spine_idx);
+                }
+            }
+            if !spines.is_empty() {
+                chapters.push(AudiobookChapterChoice {
+                    label: c.label,
+                    spines,
+                    checked: true,
+                });
+            }
+        }
+        if chapters.is_empty() {
+            self.push_toast("This book has no readable chapters to export", cx);
+            return;
+        }
+
+        let scan_groups: Vec<(String, Vec<usize>)> = chapters
+            .iter()
+            .map(|c| (c.label.clone(), c.spines.clone()))
+            .collect();
         let open_id = open.id.clone();
-        let title = open.title.clone();
-        let book_path = book_row.path.clone();
-        let traditional = book_row.variant.eq_ignore_ascii_case("traditional");
-        let preferred_profile = (self.tts.config.source == crate::tts_engine::TtsSource::Azure)
-            .then(|| {
-                hanstat_reading_core::audio::Speech::azure(
-                    self.tts.config.active_azure_voice(),
-                    self.tts.config.azure_rate,
-                )
-                .profile_id()
+        let open_lang = open.lang;
+        let open_epub = open.epub.clone();
+        let scan_path = book_path.clone();
+        let scan_fallbacks = fallback_profiles.clone();
+        let prefer_local = self.tts.config.source == crate::tts_engine::TtsSource::Local;
+
+        self.reader_tts_open = false;
+        self.book_export_open = false;
+        self.audiobook_export = Some(AudiobookExportDialog {
+            book_id: open.id.clone(),
+            title: open.title.clone(),
+            book_path,
+            lang: open.lang,
+            traditional,
+            epub: open.epub.clone(),
+            fallback_profiles,
+            chapters,
+            scanning: true,
+            scan: None,
+            selected_voice_idx: 0,
+            include_srt: true,
+            include_vtt: true,
+            exporting: false,
+            error: None,
+        });
+        self.active_modal = Some(ActiveModal::AudiobookExport);
+        self.modal_epoch += 1;
+        let epoch = self.modal_epoch;
+        cx.notify();
+
+        self.audiobook_scan_task = Some(cx.spawn(async move |this, cx| {
+            let scanned = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::tts_engine::scan_book_audiobook_sources(
+                        open_epub,
+                        &scan_path,
+                        &open_id,
+                        open_lang,
+                        &scan_fallbacks,
+                        &scan_groups,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.active_modal != Some(ActiveModal::AudiobookExport)
+                    || app.modal_epoch != epoch
+                {
+                    return;
+                }
+                let Some(dialog) = &mut app.audiobook_export else {
+                    return;
+                };
+                dialog.scanning = false;
+                match scanned {
+                    Ok(scan) => {
+                        let best_idx = if scan.voices.is_empty() {
+                            0
+                        } else {
+                            let want_fmt = if prefer_local {
+                                hanstat_reading_core::audio::AudiobookFormat::Opus
+                            } else {
+                                hanstat_reading_core::audio::AudiobookFormat::Mp3
+                            };
+                            scan.voices
+                                .iter()
+                                .enumerate()
+                                .max_by_key(|&(i, v)| {
+                                    (
+                                        v.chapters_with_audio,
+                                        usize::from(v.format == want_fmt),
+                                        usize::MAX - i,
+                                    )
+                                })
+                                .map(|(i, _)| i)
+                                .unwrap_or(0)
+                        };
+                        dialog.selected_voice_idx = best_idx;
+                        dialog.scan = Some(scan);
+                        dialog.select_chapters_with_audio();
+                    }
+                    Err(e) => {
+                        dialog.error = Some(e);
+                    }
+                }
+                cx.notify();
             });
+        }));
+    }
+
+    pub fn select_audiobook_export_voice(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(dialog) = &mut self.audiobook_export {
+            dialog.selected_voice_idx = idx;
+            dialog.error = None;
+            dialog.select_chapters_with_audio();
+            cx.notify();
+        }
+    }
+
+    pub fn run_audiobook_export(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.audiobook_export.clone() else {
+            return;
+        };
+        if dialog.scanning || dialog.exporting {
+            return;
+        }
+        let Some(voice) = dialog.selected_voice().cloned() else {
+            if let Some(d) = &mut self.audiobook_export {
+                d.error = Some(
+                    "No cached or built-in audio found for this book yet. Pre-generate chapters in the Reader first."
+                        .to_owned(),
+                );
+                cx.notify();
+            }
+            return;
+        };
+        let selected_groups: Vec<(String, Vec<usize>)> = dialog
+            .chapters
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| c.checked && dialog.chapter_has_selected_audio(i))
+            .map(|(_, c)| (c.label.clone(), c.spines.clone()))
+            .collect();
+        if selected_groups.is_empty() {
+            if let Some(d) = &mut self.audiobook_export {
+                d.error = Some(
+                    "Select at least one chapter that has cached audio for the chosen voice."
+                        .to_owned(),
+                );
+                cx.notify();
+            }
+            return;
+        }
+
+        let format = voice.format;
+        let ext = format.ext();
+        let stem = hanstat_reading_core::audio::sanitize_export_stem(&dialog.title);
+        let default_name = format!("{stem}.{ext}");
+        let filter_label = match format {
+            hanstat_reading_core::audio::AudiobookFormat::Mp3 => "MP3 Audiobook (.mp3 + .srt/.vtt)",
+            hanstat_reading_core::audio::AudiobookFormat::Opus => {
+                "Opus Audiobook (.opus + .srt/.vtt)"
+            }
+        };
+        let native_only = voice.profile_id.is_none();
+        let tts_only = voice.profile_id.is_some();
+        let preferred_profile = voice.profile_id.clone();
+        let write_srt = dialog.include_srt;
+        let write_vtt = dialog.include_vtt;
+        let epoch = self.modal_epoch;
+
+        if let Some(d) = &mut self.audiobook_export {
+            d.error = None;
+            d.exporting = true;
+            cx.notify();
+        }
+
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
                 .set_file_name(&default_name)
-                .add_filter("MP3 Audiobook (.mp3 + .srt/.vtt)", &["mp3"])
+                .add_filter(filter_label, &[ext])
                 .save_file()
                 .await;
             let Some(handle) = picked else {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(d) = &mut app.audiobook_export {
+                        d.exporting = false;
+                        cx.notify();
+                    }
+                });
                 return;
             };
             let dest = handle.path().to_path_buf();
-            let dest_disp = dest.display().to_string();
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::tts_engine::export_book_audiobook_mp3(
-                        &book_path,
-                        &open_id,
-                        &title,
-                        traditional,
+                    crate::tts_engine::export_book_audiobook(
+                        dialog.epub,
+                        &dialog.book_path,
+                        &dialog.book_id,
+                        &dialog.title,
+                        dialog.lang,
+                        dialog.traditional,
                         preferred_profile.as_deref(),
+                        &dialog.fallback_profiles,
+                        &selected_groups,
+                        format,
+                        native_only,
+                        tts_only,
                         &dest,
+                        write_srt,
+                        write_vtt,
                     )
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(r) => {
+                Ok((r, audio_path)) => {
                     let mins = (r.duration_ms / 60_000).max(1);
+                    let subs = match (write_srt, write_vtt) {
+                        (true, true) => " + .srt/.vtt",
+                        (true, false) => " + .srt",
+                        (false, true) => " + .vtt",
+                        (false, false) => "",
+                    };
+                    if app.active_modal == Some(ActiveModal::AudiobookExport)
+                        && app.modal_epoch == epoch
+                    {
+                        app.active_modal = None;
+                        app.audiobook_export = None;
+                    }
                     app.push_toast(
                         format!(
-                            "Exported MP3 audiobook ({} ch, ~{mins}m, {} cues) + .srt/.vtt to {dest_disp}",
-                            r.chapters, r.cues
+                            "Exported {} audiobook ({} ch, ~{mins}m, {} cues){subs} to {}",
+                            r.format.label(),
+                            r.chapters,
+                            r.cues,
+                            audio_path.display()
                         ),
                         cx,
                     );
                 }
-                Err(e) => app.push_toast(e, cx),
+                Err(e) => {
+                    if let Some(d) = &mut app.audiobook_export {
+                        d.exporting = false;
+                        d.error = Some(e.clone());
+                    }
+                    app.push_toast(e, cx);
+                }
             });
         })
         .detach();
@@ -9742,11 +10270,7 @@ impl YeduApp {
 
     pub fn export_collection_png(&mut self, cx: &mut Context<Self>) {
         let lang = self.library_lang;
-        let lang_label = match lang {
-            hanstat_reading_core::lang::Lang::Zh => "Chinese",
-            hanstat_reading_core::lang::Lang::Ko => "Korean",
-            hanstat_reading_core::lang::Lang::Ja => "Japanese",
-        };
+        let lang_label = lang.name();
         let vocab = self.lib_vocab_stats.as_ref().filter(|s| s.lang == lang);
         let style_on = self.store.settings.writing_style;
         let books_in_lang: Vec<crate::store::BookRow> = self
@@ -10044,8 +10568,31 @@ impl YeduApp {
         self.stop_voice_preview();
         self.vd_sample = None;
         self.vd_busy = false;
+        self.vd_lang = self.tts.config.active_slot.lang();
         self.active_modal = Some(ActiveModal::VoiceDesigner);
         self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn apply_voice_design_preset(
+        &mut self,
+        preset: crate::tts_engine::VoiceDesignPreset,
+        cx: &mut Context<Self>,
+    ) {
+        self.vd_lang = preset.lang;
+        self.vd_sample = None;
+        self.vd_name_input.update(cx, |inp, cx| {
+            inp.set_value(preset.name);
+            cx.notify();
+        });
+        self.vd_desc_input.update(cx, |inp, cx| {
+            inp.set_value(preset.description);
+            cx.notify();
+        });
+        self.vd_text_input.update(cx, |inp, cx| {
+            inp.set_value(preset.sample_text);
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -10059,6 +10606,7 @@ impl YeduApp {
             self.push_toast("Enter both a voice description and sample text", cx);
             return;
         }
+        let lang = self.vd_lang;
         let seed = crate::store::now_unix();
         self.stop_voice_preview();
         self.vd_busy = true;
@@ -10067,7 +10615,9 @@ impl YeduApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::tts_engine::design_voice_preview_blocking(&desc, &text, seed)
+                    crate::tts_engine::design_voice_preview_for_lang_blocking(
+                        lang, &desc, &text, seed,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -11058,12 +11608,13 @@ impl YeduApp {
         let target = match lang {
             Lang::Ko => crate::tts_engine::VoiceLangSlot::Korean,
             Lang::Ja => crate::tts_engine::VoiceLangSlot::Japanese,
+            Lang::En => crate::tts_engine::VoiceLangSlot::English,
+            Lang::De => crate::tts_engine::VoiceLangSlot::German,
+            Lang::Fr => crate::tts_engine::VoiceLangSlot::French,
             Lang::Zh => match self.tts.config.active_slot {
-                crate::tts_engine::VoiceLangSlot::Korean
-                | crate::tts_engine::VoiceLangSlot::Japanese => {
-                    crate::tts_engine::VoiceLangSlot::Simplified
-                }
-                other => other,
+                crate::tts_engine::VoiceLangSlot::Simplified
+                | crate::tts_engine::VoiceLangSlot::Traditional => self.tts.config.active_slot,
+                _ => crate::tts_engine::VoiceLangSlot::Simplified,
             },
         };
         if self.tts.config.active_slot != target {
@@ -11531,10 +12082,10 @@ impl YeduApp {
         let fs10 = (self.reader_font_size * 10.0).round() as u32;
         let lh100 = (self.reader_line_height * 100.0).round() as u32;
         let ms100 = (mscale * 100.0).round() as u32;
-        let pg10 = self
+        let pg100 = self
             .reader_prefs
             .paragraph_spacing
-            .map(|v| (v * 10.0).round() as i32)
+            .map(|v| (v * 100.0).round() as i32)
             .unwrap_or(-1);
         let pw_key = (custom_w / 8.0).round() as i32;
         if let Some((ref id, c, lay, kw, kh, kfs, klh, kms, kpg, kpw)) = self.reader_pages_cache_key
@@ -11546,7 +12097,7 @@ impl YeduApp {
             && kfs == fs10
             && klh == lh100
             && kms == ms100
-            && kpg == pg10
+            && kpg == pg100
             && kpw == pw_key
             && !self.reader_pages_cache.is_empty()
         {
@@ -11577,7 +12128,7 @@ impl YeduApp {
             fs10,
             lh100,
             ms100,
-            pg10,
+            pg100,
             pw_key,
         ));
 

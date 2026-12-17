@@ -212,6 +212,527 @@ pub fn render_report_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         )
 }
 
+/// Interactive Audiobook Export dialog with voice/format selection, per-chapter
+/// cached-audio indicators, chapter checkboxes, and `.srt`/`.vtt` subtitle toggles.
+pub fn render_audiobook_export_modal(
+    app: &mut YeduApp,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    use crate::app::{AudiobookChapterBadge, Route};
+    let Some(dialog) = app.audiobook_export.clone() else {
+        return div();
+    };
+    let voices = dialog
+        .scan
+        .as_ref()
+        .map(|s| s.voices.clone())
+        .unwrap_or_default();
+    let selected_voice = dialog.selected_voice().cloned();
+    let total_chapters = dialog.chapters.len();
+    let checked_count = dialog.chapters.iter().filter(|c| c.checked).count();
+    let checked_with_audio = dialog
+        .chapters
+        .iter()
+        .enumerate()
+        .filter(|&(i, c)| c.checked && dialog.chapter_has_selected_audio(i))
+        .count();
+    let any_with_audio = (0..total_chapters).any(|i| dialog.chapter_has_selected_audio(i));
+    let can_export = !dialog.scanning && !dialog.exporting && checked_with_audio > 0;
+
+    let ent = cx.entity();
+    let accent = th.mauve;
+    let accent_ink = th.mauve_ink;
+    let text_col = th.text;
+    let muted = th.muted;
+    let subtext = th.subtext1;
+    let yellow_ink = th.yellow_ink;
+    let yellow_bg = with_alpha(th.yellow, 0.14);
+    let accent_bg = with_alpha(th.mauve, 0.14);
+    let hover = with_alpha(th.text, 0.06);
+    let dark = th.dark;
+    let scanning = dialog.scanning;
+
+    let list = gpui::uniform_list(
+        "audiobook-export-chapters",
+        total_chapters,
+        move |range, _, cx| {
+            let app = ent.read(cx);
+            let Some(d) = &app.audiobook_export else {
+                return Vec::new();
+            };
+            range
+                .map(|i| {
+                    let ch = &d.chapters[i];
+                    let checked = ch.checked;
+                    let badge = d.chapter_badge(i);
+                    let has_audio = matches!(
+                        badge,
+                        AudiobookChapterBadge::Ready(_) | AudiobookChapterBadge::Partial { .. }
+                    );
+                    let ent = ent.clone();
+                    let status_el = if scanning {
+                        div()
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .text_color(muted)
+                            .child("…")
+                    } else {
+                        match badge {
+                            AudiobookChapterBadge::Ready(lbl) => div()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(999.0))
+                                .bg(accent_bg)
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(accent_ink)
+                                .child(lbl),
+                            AudiobookChapterBadge::Partial { cached, total } => div()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(999.0))
+                                .bg(yellow_bg)
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(yellow_ink)
+                                .child(format!("{cached}/{total} lines")),
+                            AudiobookChapterBadge::OtherVoice => div()
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .text_color(muted)
+                                .child("Other voice"),
+                            AudiobookChapterBadge::None => div()
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .text_color(muted)
+                                .child("No audio"),
+                        }
+                    };
+                    div()
+                        .id(("ab-exp-ch", i))
+                        .w_full()
+                        .h(gpui::rems(34.0 / 16.0))
+                        .px(px(10.0))
+                        .rounded(px(7.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |_, _, cx| {
+                            ent.update(cx, |app, cx| {
+                                if let Some(dlg) = &mut app.audiobook_export
+                                    && let Some(item) = dlg.chapters.get_mut(i)
+                                {
+                                    item.checked = !item.checked;
+                                    dlg.error = None;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(gpui::rems(1.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(if checked { accent } else { muted })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(checked, |d| {
+                                    d.bg(with_alpha(accent, 0.16)).child(icon(
+                                        Icon::Check,
+                                        12.0,
+                                        true,
+                                        accent,
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(("ab-exp-lbl", i))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(gpui::rems(13.0 / 16.0))
+                                .text_color(if has_audio || scanning {
+                                    text_col
+                                } else {
+                                    subtext
+                                })
+                                .tooltip(tip(ch.label.clone(), dark))
+                                .child(ch.label.clone()),
+                        )
+                        .child(status_el)
+                })
+                .collect()
+        },
+    )
+    .track_scroll(app.nested_list_scroll("audiobook-export-chapters"))
+    .flex_1()
+    .min_h_0()
+    .w_full();
+
+    let mut body = div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .p(th.sz(18.0))
+        .flex()
+        .flex_col()
+        .gap(th.sz(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(gpui::rems(13.5 / 16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(dialog.title.clone()),
+                )
+                .when_some(selected_voice.as_ref(), |d, v| {
+                    d.child(pill_badge(
+                        format!("{} (.{})", v.format.label(), v.format.ext()),
+                        th.mauve,
+                        th.mauve_ink,
+                        th.dark,
+                    ))
+                }),
+        );
+
+    // Voice / audio source selector when multiple sources exist, or summary pill
+    if !dialog.scanning && !voices.is_empty() {
+        let mut voice_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+        for (idx, v) in voices.iter().enumerate() {
+            let active = idx == dialog.selected_voice_idx;
+            let lbl = format!(
+                "{} · .{} ({} ch)",
+                v.label,
+                v.format.ext(),
+                v.chapters_with_audio
+            );
+            voice_row = voice_row.child(
+                div()
+                    .id(("ab-voice-opt", idx))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(if active { th.mauve } else { th.hairline })
+                    .bg(if active {
+                        with_alpha(th.mauve, 0.14)
+                    } else {
+                        th.surface0
+                    })
+                    .text_size(gpui::rems(12.0 / 16.0))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if active { th.mauve_ink } else { th.text })
+                    .cursor(CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_audiobook_export_voice(idx, cx);
+                    }))
+                    .child(lbl),
+            );
+        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(kicker("AUDIO SOURCE", th.muted))
+                .child(voice_row),
+        );
+    }
+
+    // Empty-audio guidance banner
+    if !dialog.scanning && voices.is_empty() {
+        body = body.child(
+            div()
+                .w_full()
+                .p(px(12.0))
+                .rounded(px(10.0))
+                .bg(with_alpha(th.yellow, 0.12))
+                .border_1()
+                .border_color(with_alpha(th.yellow, 0.35))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(gpui::rems(12.5 / 16.0))
+                        .line_height(gpui::rems(18.0 / 16.0))
+                        .text_color(th.text)
+                        .child(
+                            "No cached or built-in chapter audio found for this book yet. Pre-generate chapters in the Reader (Read Aloud → Select chapters) first.",
+                        ),
+                )
+                .child(
+                    button(
+                        "ab-open-reader",
+                        "Open Reader",
+                        Some(Icon::BookOpen),
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.active_modal = None;
+                        this.audiobook_export = None;
+                        this.route = Route::Reader;
+                        this.reader_tts_open = true;
+                        this.pick_tts_chapters(cx);
+                    })),
+                ),
+        );
+    }
+
+    // Chapter selection header + quick buttons
+    body = body
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(th.subtext1)
+                        .child(if dialog.scanning {
+                            "Scanning cached chapter audio…".to_owned()
+                        } else {
+                            format!(
+                                "{checked_count} of {total_chapters} chapters selected ({checked_with_audio} with audio)"
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when(!dialog.scanning && any_with_audio, |d| {
+                            d.child(
+                                button(
+                                    "ab-sel-audio",
+                                    "With audio",
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(dlg) = &mut this.audiobook_export {
+                                        dlg.select_chapters_with_audio();
+                                        dlg.error = None;
+                                        cx.notify();
+                                    }
+                                })),
+                            )
+                        })
+                        .child(
+                            button("ab-sel-all", "All", None, ButtonVariant::Ghost, false, th)
+                                .h(th.sz(26.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(dlg) = &mut this.audiobook_export {
+                                        for c in &mut dlg.chapters {
+                                            c.checked = true;
+                                        }
+                                        dlg.error = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            button("ab-sel-none", "None", None, ButtonVariant::Ghost, false, th)
+                                .h(th.sz(26.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(dlg) = &mut this.audiobook_export {
+                                        for c in &mut dlg.chapters {
+                                            c.checked = false;
+                                        }
+                                        dlg.error = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h(th.sz(200.0))
+                .rounded(px(10.0))
+                .bg(th.mantle)
+                .border_1()
+                .border_color(th.hairline)
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .child(list),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(16.0))
+                        .child(
+                            div()
+                                .id("ab-toggle-srt")
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(dlg) = &mut this.audiobook_export {
+                                        dlg.include_srt = !dlg.include_srt;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(toggle_switch("ab-sw-srt", dialog.include_srt, th))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(12.5 / 16.0))
+                                        .text_color(th.text)
+                                        .child("Include .srt subtitles"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("ab-toggle-vtt")
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(dlg) = &mut this.audiobook_export {
+                                        dlg.include_vtt = !dlg.include_vtt;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(toggle_switch("ab-sw-vtt", dialog.include_vtt, th))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(12.5 / 16.0))
+                                        .text_color(th.text)
+                                        .child("Include .vtt subtitles"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(gpui::rems(11.5 / 16.0))
+                        .text_color(th.muted)
+                        .child("Includes chapter markers & cover art"),
+                ),
+        )
+        .when_some(dialog.error.clone(), |d, err| {
+            d.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(with_alpha(th.red, 0.12))
+                    .border_1()
+                    .border_color(with_alpha(th.red, 0.36))
+                    .text_size(gpui::rems(12.5 / 16.0))
+                    .line_height(gpui::rems(18.0 / 16.0))
+                    .text_color(th.red_ink)
+                    .child(err),
+            )
+        });
+
+    let export_btn_label = if dialog.exporting {
+        "Exporting…".to_owned()
+    } else if let Some(v) = &selected_voice {
+        format!(
+            "Export {} Audiobook ({checked_with_audio} ch)…",
+            v.format.label()
+        )
+    } else {
+        "Export Audiobook…".to_owned()
+    };
+
+    let footer = div()
+        .flex_none()
+        .border_t_1()
+        .border_color(th.hairline)
+        .px(th.sz(18.0))
+        .py(th.sz(14.0))
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(10.0))
+        .child(
+            button(
+                "ab-cancel",
+                "Cancel",
+                None,
+                ButtonVariant::Secondary,
+                dialog.exporting,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.active_modal = None;
+                this.audiobook_export = None;
+                cx.notify();
+            })),
+        )
+        .child(
+            button(
+                "ab-export-go",
+                export_btn_label,
+                Some(Icon::SpeakerHigh),
+                ButtonVariant::Primary,
+                !can_export,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.run_audiobook_export(cx);
+            })),
+        );
+
+    div()
+        .w(th.sz(620.0))
+        .max_w_full()
+        .h(th.sz(600.0))
+        .max_h_full()
+        .rounded(px(16.0))
+        .bg(th.base)
+        .border_1()
+        .border_color(th.hairline)
+        .shadow(th.popover_shadow())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(modal_header("Export Audiobook", th, cx).flex_none())
+        .child(body)
+        .child(footer)
+}
+
 /// Live Quote Card PNG Export modal (Horizontal & Vertical `vertical-rl`, editable metadata, built-in & custom themes).
 pub fn render_quote_modal(
     app: &mut YeduApp,
@@ -4332,6 +4853,43 @@ pub fn render_voice_designer_modal(
                         .flex_col()
                         .gap(px(10.0))
                         .child(kicker("CREATE A NEW CUSTOM VOICE", th.mauve_ink))
+                        .child({
+                            let mut preset_row = div()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.0));
+                            for (pi, &preset) in crate::tts_engine::VOICE_DESIGN_PRESETS
+                                .iter()
+                                .enumerate()
+                            {
+                                let active = app.vd_lang == preset.lang;
+                                preset_row = preset_row.child(
+                                    button(
+                                        ("vd-preset", pi),
+                                        preset.label,
+                                        None,
+                                        if active {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Secondary
+                                        },
+                                        false,
+                                        th,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_voice_design_preset(preset, cx);
+                                    })),
+                                );
+                            }
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(kicker("PRESETS", th.muted))
+                                .child(preset_row)
+                        })
                         .child(div().flex().flex_col().gap(px(4.0)).child(kicker("NAME", th.muted)).child(name_el))
                         .child(div().flex().flex_col().gap(px(4.0)).child(kicker("VOICE DESCRIPTION", th.muted)).child(desc_el))
                         .child(div().flex().flex_col().gap(px(4.0)).child(kicker("SAMPLE TEXT", th.muted)).child(text_el))

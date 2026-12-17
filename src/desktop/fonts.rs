@@ -75,12 +75,23 @@ pub struct ReaderFontFamily {
     /// 角 in their Chinese forms.
     #[doc(hidden)]
     pub japanese: bool,
+    /// Draws Western European Latin (English, German, French: `äöüßéèç«»—`).
+    pub latin: bool,
+    /// Family contains a real italic face (`OS/2` italic bit).
+    pub has_italic: bool,
 }
 
 impl ReaderFontFamily {
     /// Whether this family should be listed for a book in `lang` (including pan-CJK regional filtering).
     pub fn fits(&self, lang: Lang) -> bool {
-        core_fonts::fits_language_family(&self.name, self.chinese, self.hangul, self.japanese, lang)
+        core_fonts::fits_language_family_full(
+            &self.name,
+            self.chinese,
+            self.hangul,
+            self.japanese,
+            self.latin,
+            lang,
+        )
     }
 
     /// Display label combining English name + localized CJK name when available.
@@ -135,6 +146,8 @@ pub fn initial_bundled_fonts() -> Vec<ReaderFontFamily> {
         chinese: true,
         hangul: false,
         japanese: false,
+        latin: false,
+        has_italic: false,
     }]
 }
 
@@ -277,6 +290,8 @@ pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFont
         prefs.ja_serif.as_deref(),
         prefs.ja_sans.as_deref(),
         prefs.ja_kai.as_deref(),
+        prefs.latin_serif.as_deref(),
+        prefs.latin_sans.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -339,6 +354,9 @@ pub fn default_font_for_slot(
 ) -> String {
     if lang.is_ja() {
         return default_ja_font(families, slot);
+    }
+    if lang.is_latin() {
+        return default_latin_font(families, slot);
     }
     let korean = lang.is_ko();
     let preferred: &[&str] = match (korean, slot) {
@@ -490,6 +508,63 @@ fn default_ja_font(families: &[ReaderFontFamily], slot: ReaderFontSlot) -> Strin
         .unwrap_or_else(|| FONT_LITERARY.to_owned())
 }
 
+fn default_latin_font(families: &[ReaderFontFamily], slot: ReaderFontSlot) -> String {
+    const SERIF: &[&str] = &[
+        "Literata",
+        "EB Garamond",
+        "Source Serif 4",
+        "Source Serif Pro",
+        "Lora",
+        "Libre Baskerville",
+        "Georgia",
+        "Palatino Linotype",
+        "Palatino",
+        "Book Antiqua",
+        "Charter",
+        "Iowan Old Style",
+        "Cambria",
+        "Times New Roman",
+        "Liberation Serif",
+        "DejaVu Serif",
+    ];
+    const SANS: &[&str] = &[
+        "Source Sans 3",
+        "Source Sans Pro",
+        "Inter",
+        "Atkinson Hyperlegible Next",
+        "Atkinson Hyperlegible",
+        "Segoe UI",
+        "Helvetica Neue",
+        "SF Pro Text",
+        "Roboto",
+        "Noto Sans",
+        "Liberation Sans",
+        "DejaVu Sans",
+        "Arial",
+    ];
+    let lists: &[&[&str]] = match slot {
+        ReaderFontSlot::Sans => &[SANS, SERIF],
+        ReaderFontSlot::Serif | ReaderFontSlot::Kai => &[SERIF, SANS],
+    };
+    for list in lists {
+        for pref in *list {
+            if let Some(found) = families
+                .iter()
+                .find(|f| f.fits(Lang::En) && f.name.eq_ignore_ascii_case(pref))
+            {
+                return found.name.clone();
+            }
+        }
+    }
+    // Prefer a Latin family with true italics when falling back.
+    families
+        .iter()
+        .find(|f| f.fits(Lang::En) && f.has_italic)
+        .or_else(|| families.iter().find(|f| f.fits(Lang::En)))
+        .map(|f| f.name.clone())
+        .unwrap_or_else(|| "Georgia".to_owned())
+}
+
 /// The saved font for `slot` in books in `lang` (`None` = Default).
 pub fn slot_pref(prefs: &ReaderPrefs, slot: ReaderFontSlot, lang: Lang) -> Option<&str> {
     match (slot, lang) {
@@ -498,6 +573,10 @@ pub fn slot_pref(prefs: &ReaderPrefs, slot: ReaderFontSlot, lang: Lang) -> Optio
         (ReaderFontSlot::Serif, Lang::Ja) => prefs.ja_serif.as_deref(),
         (ReaderFontSlot::Sans, Lang::Ja) => prefs.ja_sans.as_deref(),
         (ReaderFontSlot::Kai, Lang::Ja) => prefs.ja_kai.as_deref(),
+        (ReaderFontSlot::Serif | ReaderFontSlot::Kai, Lang::En | Lang::De | Lang::Fr) => {
+            prefs.latin_serif.as_deref()
+        }
+        (ReaderFontSlot::Sans, Lang::En | Lang::De | Lang::Fr) => prefs.latin_sans.as_deref(),
         (ReaderFontSlot::Serif, _) => prefs.serif.as_deref(),
         (ReaderFontSlot::Sans, _) => prefs.sans.as_deref(),
         (ReaderFontSlot::Kai, _) => prefs.kai.as_deref(),
@@ -518,6 +597,10 @@ pub fn slot_pref_mut(
         (ReaderFontSlot::Serif, Lang::Ja) => &mut prefs.ja_serif,
         (ReaderFontSlot::Sans, Lang::Ja) => &mut prefs.ja_sans,
         (ReaderFontSlot::Kai, Lang::Ja) => &mut prefs.ja_kai,
+        (ReaderFontSlot::Serif | ReaderFontSlot::Kai, Lang::En | Lang::De | Lang::Fr) => {
+            &mut prefs.latin_serif
+        }
+        (ReaderFontSlot::Sans, Lang::En | Lang::De | Lang::Fr) => &mut prefs.latin_sans,
         (ReaderFontSlot::Serif, _) => &mut prefs.serif,
         (ReaderFontSlot::Sans, _) => &mut prefs.sans,
         (ReaderFontSlot::Kai, _) => &mut prefs.kai,
@@ -759,6 +842,8 @@ fn scan_disk_cjk_fonts() -> Vec<ReaderFontFamily> {
             chinese: true,
             hangul: false,
             japanese: false,
+            latin: false,
+            has_italic: false,
         });
     }
     out
@@ -873,8 +958,8 @@ struct CachedFontEntry {
 }
 
 fn font_cache_path() -> PathBuf {
-    // v6: shared `reading_core::fonts::ParsedFace` (includes Japanese local names & fvar).
-    hanstat::models::app_dir().join("font-scan-cache-v6.json")
+    // v7: includes Western European Latin script coverage (`ParsedFace::latin`).
+    hanstat::models::app_dir().join("font-scan-cache-v7.json")
 }
 
 fn file_sig(path: &Path) -> Option<(u64, u64)> {
@@ -950,7 +1035,7 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
     if cache_dirty && let Ok(json) = serde_json::to_vec(&next_cache) {
         let _ = hanstat::saver::write(&cache_path, json);
         // Earlier versions' caches are never read again.
-        for v in 1..6 {
+        for v in 1..7 {
             let _ = std::fs::remove_file(
                 hanstat::models::app_dir().join(format!("font-scan-cache-v{v}.json")),
             );
@@ -975,6 +1060,8 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
                         chinese: false,
                         hangul: false,
                         japanese: false,
+                        latin: false,
+                        has_italic: false,
                     },
                     Vec::new(),
                     Vec::new(),
@@ -992,6 +1079,8 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
             entry.chinese |= face.chinese;
             entry.hangul |= face.hangul;
             entry.japanese |= face.japanese;
+            entry.latin |= face.latin;
+            entry.has_italic |= face.italic;
             if !entry.paths.contains(&path) {
                 entry.paths.push(path.clone());
             }
@@ -1038,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn scanner_keeps_only_cjk_or_korean_fonts() {
+    fn scanner_keeps_cjk_korean_and_latin_book_fonts() {
         let dir = tempfile::tempdir().unwrap();
         let wenkai = include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf");
         let inter = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
@@ -1048,12 +1137,24 @@ mod tests {
         let mut files = Vec::new();
         collect_font_files(dir.path(), &mut files, 0);
         let fams = families_of(files);
-        assert_eq!(fams.len(), 1);
-        assert_eq!(fams[0].name, FONT_LITERARY);
-        assert!(fams[0].fits(Lang::Zh));
-        assert_eq!(fams[0].available_weights(), &[500]);
-        assert_eq!(fams[0].default_weight(), 500);
-        assert_eq!(fams[0].resolve_weight(Some(700)), 500);
+        assert_eq!(fams.len(), 2);
+        let wk = fams
+            .iter()
+            .find(|f| f.name == FONT_LITERARY)
+            .expect("WenKai");
+        assert!(wk.fits(Lang::Zh));
+        assert!(!wk.fits(Lang::En));
+        assert_eq!(wk.available_weights(), &[500]);
+        assert_eq!(wk.default_weight(), 500);
+        assert_eq!(wk.resolve_weight(Some(700)), 500);
+
+        let inter_fam = fams.iter().find(|f| f.name == "Inter").expect("Inter");
+        assert!(inter_fam.fits(Lang::En));
+        assert!(inter_fam.fits(Lang::De));
+        assert!(inter_fam.fits(Lang::Fr));
+        assert!(!inter_fam.fits(Lang::Zh));
+        assert!(!inter_fam.fits(Lang::Ko));
+        assert!(!inter_fam.fits(Lang::Ja));
     }
 
     #[test]
@@ -1116,6 +1217,8 @@ mod tests {
             chinese,
             hangul: false,
             japanese,
+            latin: false,
+            has_italic: false,
         };
         let fams = vec![
             fam(FONT_LITERARY, true, false),
@@ -1187,6 +1290,8 @@ mod tests {
             chinese: true,
             hangul: false,
             japanese: false,
+            latin: false,
+            has_italic: false,
         };
         assert_eq!(fam.default_weight(), 400);
         assert_eq!(fam.resolve_weight(Some(290)), 290);
@@ -1195,17 +1300,49 @@ mod tests {
         assert_eq!(fam.resolve_weight(Some(900)), 700);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn scanner_detects_latin_book_fonts_with_italics() {
+        let dir = std::path::Path::new(r"C:\Windows\Fonts");
+        let files: Vec<_> = [
+            "georgia.ttf",
+            "georgiai.ttf",
+            "georgiab.ttf",
+            "times.ttf",
+            "timesi.ttf",
+        ]
+        .iter()
+        .map(|f| dir.join(f))
+        .filter(|p| p.exists())
+        .collect();
+        if !files.is_empty() {
+            let fams = families_of(files);
+            let georgia = fams.iter().find(|f| f.name == "Georgia");
+            assert!(georgia.is_some_and(|f| f.latin
+                && f.has_italic
+                && f.fits(Lang::En)
+                && f.fits(Lang::De)
+                && f.fits(Lang::Fr)));
+            assert!(georgia.is_some_and(|f| !f.fits(Lang::Zh) && !f.fits(Lang::Ja)));
+        }
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
-    fn linux_scan_discovers_system_cjk_and_excludes_latin_only() {
+    fn linux_scan_discovers_system_cjk_and_latin_fonts() {
         let fams = scan_disk_cjk_fonts();
         assert!(fams.iter().any(|f| f.name == FONT_LITERARY));
-        assert!(fams.iter().all(|f| f.chinese || f.hangul));
+        assert!(fams.iter().all(|f| f.chinese || f.hangul || f.latin));
         assert!(
             fams.iter()
+                .filter(|f| f.fits(Lang::Zh))
                 .all(|f| !f.name.eq_ignore_ascii_case("DejaVu Sans"))
         );
-        assert!(fams.iter().all(|f| !f.name.eq_ignore_ascii_case("Ubuntu")));
+        assert!(
+            fams.iter()
+                .filter(|f| f.fits(Lang::Zh))
+                .all(|f| !f.name.eq_ignore_ascii_case("Ubuntu"))
+        );
         if Path::new("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf").exists() {
             assert!(
                 fams.iter().any(|f| f.name.to_lowercase().contains("droid")),

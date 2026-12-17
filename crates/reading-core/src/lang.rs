@@ -13,6 +13,9 @@ pub enum Lang {
     Zh,
     Ko,
     Ja,
+    En,
+    De,
+    Fr,
 }
 
 /// What is counted as a book's length and reading speed.
@@ -24,6 +27,8 @@ pub enum CountUnit {
     Syllables,
     /// Kana and kanji (Japanese 文字).
     KanaKanji,
+    /// Lexical words (English, German, French).
+    Words,
 }
 
 impl CountUnit {
@@ -33,6 +38,7 @@ impl CountUnit {
             Self::Han => "characters",
             Self::Syllables => "syllables",
             Self::KanaKanji => "characters",
+            Self::Words => "words",
         }
     }
 
@@ -41,6 +47,16 @@ impl CountUnit {
         match self {
             Self::Han | Self::KanaKanji => "Characters",
             Self::Syllables => "Syllables",
+            Self::Words => "Words",
+        }
+    }
+
+    /// Short speed unit label (`"CPM"`, `"SPM"`, `"WPM"`).
+    pub const fn speed_short(self) -> &'static str {
+        match self {
+            Self::Han | Self::KanaKanji => "CPM",
+            Self::Syllables => "SPM",
+            Self::Words => "WPM",
         }
     }
 }
@@ -91,11 +107,39 @@ pub static LANGS: [LangSpec; Lang::COUNT] = [
         count_unit: CountUnit::KanaKanji,
         default_speed: 300.0,
     },
+    LangSpec {
+        lang: Lang::En,
+        tag: "en",
+        name: "English",
+        native: "English",
+        other_codes: &["eng"],
+        count_unit: CountUnit::Words,
+        default_speed: 220.0,
+    },
+    LangSpec {
+        lang: Lang::De,
+        tag: "de",
+        name: "German",
+        native: "Deutsch",
+        other_codes: &["deu", "ger"],
+        count_unit: CountUnit::Words,
+        default_speed: 200.0,
+    },
+    LangSpec {
+        lang: Lang::Fr,
+        tag: "fr",
+        name: "French",
+        native: "Français",
+        other_codes: &["fra", "fre"],
+        count_unit: CountUnit::Words,
+        default_speed: 210.0,
+    },
 ];
 
 impl Lang {
-    pub const COUNT: usize = 3;
-    pub const ALL: [Lang; Lang::COUNT] = [Lang::Zh, Lang::Ko, Lang::Ja];
+    pub const COUNT: usize = 6;
+    pub const ALL: [Lang; Lang::COUNT] =
+        [Lang::Zh, Lang::Ko, Lang::Ja, Lang::En, Lang::De, Lang::Fr];
 
     pub const fn index(self) -> usize {
         self as usize
@@ -123,6 +167,28 @@ impl Lang {
 
     pub const fn is_ja(self) -> bool {
         matches!(self, Lang::Ja)
+    }
+
+    pub const fn is_en(self) -> bool {
+        matches!(self, Lang::En)
+    }
+
+    pub const fn is_de(self) -> bool {
+        matches!(self, Lang::De)
+    }
+
+    pub const fn is_fr(self) -> bool {
+        matches!(self, Lang::Fr)
+    }
+
+    /// True for Latin-script European languages (`En`, `De`, `Fr`).
+    pub const fn is_latin(self) -> bool {
+        matches!(self, Lang::En | Lang::De | Lang::Fr)
+    }
+
+    /// True for East Asian languages (`Zh`, `Ko`, `Ja`).
+    pub const fn is_cjk(self) -> bool {
+        matches!(self, Lang::Zh | Lang::Ko | Lang::Ja)
     }
 
     /// The language of data stored as the old Chinese/Korean flag.
@@ -231,9 +297,18 @@ mod tests {
         assert_eq!(Lang::from_code("JPN"), Some(Lang::Ja));
         assert_eq!(Lang::from_code("zh_Hant"), Some(Lang::Zh));
         assert_eq!(Lang::from_code("ko"), Some(Lang::Ko));
-        assert_eq!(Lang::from_code("en"), None);
+        assert_eq!(Lang::from_code("en"), Some(Lang::En));
+        assert_eq!(Lang::from_code("en-GB"), Some(Lang::En));
+        assert_eq!(Lang::from_code("de-CH"), Some(Lang::De));
+        assert_eq!(Lang::from_code("ger"), Some(Lang::De));
+        assert_eq!(Lang::from_code("fr-CA"), Some(Lang::Fr));
+        assert_eq!(Lang::from_code("fre"), Some(Lang::Fr));
+        assert_eq!(Lang::from_code("es"), None);
         assert_eq!(Lang::from_code("und"), None);
         assert_eq!(Lang::from_name("Japanese"), Some(Lang::Ja));
+        assert_eq!(Lang::from_name("German"), Some(Lang::De));
+        assert_eq!(Lang::from_name("French"), Some(Lang::Fr));
+        assert_eq!(Lang::from_name("English"), Some(Lang::En));
         let l: Lang = serde_json::from_str("\"Korean\"").unwrap();
         assert_eq!(l, Lang::Ko);
         assert_eq!(serde_json::to_string(&Lang::Ja).unwrap(), "\"ja\"");

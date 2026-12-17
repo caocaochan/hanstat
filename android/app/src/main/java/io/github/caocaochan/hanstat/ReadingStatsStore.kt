@@ -146,14 +146,8 @@ internal data class LanguageReadingTotals(
 internal fun countReadingChars(text: String, korean: Boolean): Int =
     statsCountChars(text, korean).toInt()
 
-internal fun countReadingChars(text: String, language: BookLanguage): Int {
-    val code = when (language) {
-        BookLanguage.Korean -> "ko"
-        BookLanguage.Japanese -> "ja"
-        else -> "zh"
-    }
-    return io.github.caocaochan.hanstat.readerbridge.statsCountCharsLang(text, code).toInt()
-}
+internal fun countReadingChars(text: String, language: BookLanguage): Int =
+    io.github.caocaochan.hanstat.readerbridge.statsCountCharsLang(text, language.dictCode).toInt()
 
 internal const val DayReadStreakSeconds = 60
 
@@ -171,14 +165,8 @@ internal data class LookedUpWord(
 internal fun lookupKey(word: String, korean: Boolean): String =
     io.github.caocaochan.hanstat.readerbridge.syncLookupKey(word, if (korean) "ko" else "zh")
 
-internal fun lookupKey(word: String, language: BookLanguage): String {
-    val code = when (language) {
-        BookLanguage.Korean -> "ko"
-        BookLanguage.Japanese -> "ja"
-        else -> "zh"
-    }
-    return io.github.caocaochan.hanstat.readerbridge.syncLookupKey(word, code)
-}
+internal fun lookupKey(word: String, language: BookLanguage): String =
+    io.github.caocaochan.hanstat.readerbridge.syncLookupKey(word, language.dictCode)
 
 /** SQLite-backed reading session tracker with stable UUID session IDs for idempotent sync. */
 internal class ReadingStatsStore(context: Context, name: String = "reading_stats.db") :

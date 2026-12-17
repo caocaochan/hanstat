@@ -1333,32 +1333,27 @@ pub fn translation_request_for_lang(
     stream: bool,
     lang: hanstat_reading_core::lang::Lang,
 ) -> serde_json::Value {
+    translation_request_with_target(target, context, stream, lang, "English")
+}
+
+/// Build a Hy-MT3 translation prompt from `lang` into `target_lang_name`
+/// (e.g. `"English"`, `"Chinese"`, `"German"`, `"French"`).
+pub fn translation_request_with_target(
+    target: &str,
+    context: Option<&str>,
+    stream: bool,
+    lang: hanstat_reading_core::lang::Lang,
+    target_lang_name: &str,
+) -> serde_json::Value {
     use hanstat_reading_core::lang::Lang;
     let context = context.map(str::trim).filter(|c| !c.is_empty());
+    let dest = if target_lang_name.trim().is_empty() {
+        "English"
+    } else {
+        target_lang_name.trim()
+    };
     let user = match lang {
-        Lang::Ko => {
-            if let Some(ctx) = context {
-                format!(
-                    "[Background Information]\n{ctx}\n\nTranslate only the [Source Text] from Korean into English. Output the translation only.\n\n[Source Text]\n{target}"
-                )
-            } else {
-                format!(
-                    "Translate the following Korean text into natural English. Output only the translation.\n{target}"
-                )
-            }
-        }
-        Lang::Ja => {
-            if let Some(ctx) = context {
-                format!(
-                    "[Background Information]\n{ctx}\n\nTranslate only the [Source Text] from Japanese into natural English. Output the translation only.\n\n[Source Text]\n{target}"
-                )
-            } else {
-                format!(
-                    "Translate the following Japanese text into natural English. Output only the translation.\n{target}"
-                )
-            }
-        }
-        Lang::Zh => match context {
+        Lang::Zh if dest.eq_ignore_ascii_case("English") => match context {
             Some(ctx) => {
                 format!(
                     "〖背景信息〗\n{ctx}\n\n请参考背景，将待翻译文本忠实地翻译成自然的英语，只输出译文。\n〖待翻译文本〗\n{target}"
@@ -1366,6 +1361,18 @@ pub fn translation_request_for_lang(
             }
             None => format!("将以下文本忠实地翻译成自然的英语，只输出译文。\n{target}"),
         },
+        other => {
+            let src_name = other.name();
+            if let Some(ctx) = context {
+                format!(
+                    "[Background Information]\n{ctx}\n\nTranslate only the [Source Text] from {src_name} into natural {dest}. Output the translation only.\n\n[Source Text]\n{target}"
+                )
+            } else {
+                format!(
+                    "Translate the following {src_name} text into natural {dest}. Output only the translation.\n{target}"
+                )
+            }
+        }
     };
     // Generous token ceiling: ~3 English tokens per Chinese character, clamped.
     let chars = target.chars().count();
@@ -1421,6 +1428,76 @@ pub fn translate_stream_for(
     )
 }
 
+/// Configurable target language for inline Hy-MT3 reader translations (§8.2).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TranslationTarget {
+    /// English for non-English books; disabled/prompt on English books (never translates EN→EN).
+    #[default]
+    Auto,
+    English,
+    Chinese,
+    German,
+    French,
+    Japanese,
+    Korean,
+    Off,
+}
+
+impl TranslationTarget {
+    pub const ALL: [Self; 8] = [
+        Self::Auto,
+        Self::English,
+        Self::Chinese,
+        Self::German,
+        Self::French,
+        Self::Japanese,
+        Self::Korean,
+        Self::Off,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (English)",
+            Self::English => "English",
+            Self::Chinese => "Chinese",
+            Self::German => "German",
+            Self::French => "French",
+            Self::Japanese => "Japanese",
+            Self::Korean => "Korean",
+            Self::Off => "Off",
+        }
+    }
+
+    /// Resolve the prompt target language name for a book in `source`, returning `None`
+    /// when disabled or when source and target are identical.
+    pub const fn resolve_for(
+        self,
+        source: hanstat_reading_core::lang::Lang,
+    ) -> Option<&'static str> {
+        use hanstat_reading_core::lang::Lang;
+        match (self, source) {
+            (Self::Off, _) => None,
+            (Self::Auto, Lang::En) => None,
+            (Self::Auto, _) => Some("English"),
+            (Self::English, Lang::En) => None,
+            (Self::English, _) => Some("English"),
+            (Self::Chinese, Lang::Zh) => None,
+            (Self::Chinese, _) => Some("Chinese"),
+            (Self::German, Lang::De) => None,
+            (Self::German, _) => Some("German"),
+            (Self::French, Lang::Fr) => None,
+            (Self::French, _) => Some("French"),
+            (Self::Japanese, Lang::Ja) => None,
+            (Self::Japanese, _) => Some("Japanese"),
+            (Self::Korean, Lang::Ko) => None,
+            (Self::Korean, _) => Some("Korean"),
+        }
+    }
+}
+
 pub fn translate_stream_for_lang(
     target: &str,
     context: Option<&str>,
@@ -1428,10 +1505,21 @@ pub fn translate_stream_for_lang(
     cancel: &AtomicBool,
     on_event: impl Fn(TranslateEvent),
 ) -> Result<(String, RunInfo), String> {
+    translate_stream_with_target(target, context, lang, "English", cancel, on_event)
+}
+
+pub fn translate_stream_with_target(
+    target: &str,
+    context: Option<&str>,
+    lang: hanstat_reading_core::lang::Lang,
+    target_lang_name: &str,
+    cancel: &AtomicBool,
+    on_event: impl Fn(TranslateEvent),
+) -> Result<(String, RunInfo), String> {
     if !supported() {
         return Err("Local translation is not available on this platform.".into());
     }
-    let req = translation_request_for_lang(target, context, true, lang);
+    let req = translation_request_with_target(target, context, true, lang, target_lang_name);
     let log = crate::style::Log::default();
     match with_shared_server(
         Task::Translation,

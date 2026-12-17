@@ -30,6 +30,9 @@ const KO_MAX_SCAN: usize = 24;
 const JA_EXTRA: usize = 8;
 /// ...but no more than this.
 const JA_MAX_SCAN: usize = 24;
+/// Characters read for English, German, and French lookups (covering long
+/// German compounds and multi-word expressions).
+const LATIN_MAX_SCAN: usize = 64;
 /// Groups kept for one lookup.
 const MAX_GROUPS: usize = 32;
 const CACHE: usize = 64;
@@ -68,6 +71,102 @@ pub struct FreqBadge {
     pub folded: bool,
 }
 
+/// Grammatical gender extracted from European dictionary tags (`der`/`die`/`das`, `le`/`la`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GrammaticalGender {
+    Masculine,
+    Feminine,
+    Neuter,
+    MasculineFeminine,
+}
+
+impl GrammaticalGender {
+    /// Definite article badge for the language (`der`/`die`/`das` in German, `le`/`la` in French).
+    pub const fn article(self, lang: Lang) -> Option<&'static str> {
+        match (lang, self) {
+            (Lang::De, Self::Masculine) => Some("der"),
+            (Lang::De, Self::Feminine) => Some("die"),
+            (Lang::De, Self::Neuter) => Some("das"),
+            (Lang::De, Self::MasculineFeminine) => Some("der/die"),
+            (Lang::Fr, Self::Masculine) => Some("le"),
+            (Lang::Fr, Self::Feminine) => Some("la"),
+            (Lang::Fr, Self::MasculineFeminine) => Some("le/la"),
+            _ => None,
+        }
+    }
+
+    /// Short grammatical abbreviation (`m.`, `f.`, `n.`, `m./f.`).
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Masculine => "m.",
+            Self::Feminine => "f.",
+            Self::Neuter => "n.",
+            Self::MasculineFeminine => "m./f.",
+        }
+    }
+}
+
+/// Extract grammatical gender from Yomitan/Kaikki tags (`def_tags`, `term_tags`) or
+/// opening glossary markers (`m`, `f`, `n`, `masc`, `fem`, `neut`, `der`/`die`/`das`).
+pub fn extract_gender(lang: Lang, parts: &[Part]) -> Option<GrammaticalGender> {
+    if !matches!(lang, Lang::De | Lang::Fr) {
+        return None;
+    }
+    let mut m = false;
+    let mut f = false;
+    let mut n = false;
+    for part in parts {
+        for g in &part.glossaries {
+            for src in [&g.def_tags, &g.term_tags] {
+                let mut bare_n_count = 0usize;
+                let mut saw_explicit_pos = false;
+                for raw in
+                    src.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '/')
+                {
+                    match raw.trim().to_ascii_lowercase().as_str() {
+                        "noun" | "subst" | "substantiv" => saw_explicit_pos = true,
+                        "m" | "m." | "masc" | "masc." | "masculine" | "nm" | "n-m" | "der" => {
+                            m = true;
+                        }
+                        "f" | "f." | "fem" | "fem." | "feminine" | "nf" | "n-f" | "die" => {
+                            f = true;
+                        }
+                        "n." | "neut" | "neut." | "neuter" | "nn" | "n-n" | "das"
+                            if lang == Lang::De =>
+                        {
+                            n = true;
+                        }
+                        "n" if lang == Lang::De => {
+                            bare_n_count += 1;
+                        }
+                        "mf" | "m/f" | "m./f." => {
+                            m = true;
+                            f = true;
+                        }
+                        _ => {}
+                    }
+                }
+                // Bare `"n"` is ambiguous between POS "noun" (`"n m"`) and neuter gender
+                // (`"n n"` or `"noun n"`): treat it as neuter when repeated or after explicit noun tag.
+                if lang == Lang::De
+                    && !m
+                    && !f
+                    && (bare_n_count >= 2 || (bare_n_count == 1 && saw_explicit_pos))
+                {
+                    n = true;
+                }
+            }
+        }
+    }
+    match (m, f, n) {
+        (true, true, false) => Some(GrammaticalGender::MasculineFeminine),
+        (true, false, false) => Some(GrammaticalGender::Masculine),
+        (false, true, false) => Some(GrammaticalGender::Feminine),
+        (false, false, true) => Some(GrammaticalGender::Neuter),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Group {
     pub headword: String,
@@ -81,13 +180,26 @@ pub struct Group {
     /// A word in a doubled or A-not-A form ([`super::split::doubled`]):
     /// where its two characters are in the form (高高兴兴: 0 and 2).
     pub picked: Option<[u8; 2]>,
-    /// Matched only once the text was folded to Simplified (or Traditional).
+    /// Matched only once the text was folded to Simplified (or Traditional)
+    /// or case-folded / orthographic fallback.
     pub folded: bool,
-    /// Korean and Japanese: the endings taken off to reach the headword,
+    /// Korean, Japanese, and European: the endings taken off to reach the headword,
     /// outermost first (먹었어요: -아/어요, -았/었-; 食べなかった: past,
     /// negative). Empty: matched as written.
     pub trace: Vec<&'static str>,
-    /// Korean: its pronunciations, from the pronunciation dictionaries.
+    /// Optional custom trace chip for multi-span or compound matches
+    /// (e.g. `"separable verb: ruft … an"`, `"phrasal verb: picked … up"`,
+    /// `"compound: Krankenhaus + Aufenthalt"`).
+    pub trace_note: Option<String>,
+    /// Byte spans in the source sentence/paragraph for multi-span matches
+    /// (German separable verbs, English phrasal verbs, French discontinuous forms).
+    /// Empty for single-span lookups.
+    pub extra_spans: Vec<std::ops::Range<usize>>,
+    /// Grammatical gender badge (`der`/`die`/`das`, `le`/`la`) when known.
+    pub gender: Option<GrammaticalGender>,
+    /// German compound constituents when decomposed (`["Krankenhaus", "Aufenthalt"]`).
+    pub compound_parts: Vec<String>,
+    /// Pronunciations (IPA), from the pronunciation dictionaries.
     pub pron: Vec<String>,
     /// Japanese: its pitch accents, downstep positions (0: 平板), from the
     /// first pitch dictionary that has the word and reading.
@@ -101,8 +213,12 @@ pub struct Group {
 
 impl Group {
     /// Human-readable trace labels for the popup: how a Chinese word written
-    /// apart or doubled was found, or the Korean/Japanese deinflection chain.
+    /// apart or doubled was found, a multi-span/compound trace note, or the
+    /// Korean/Japanese/European deinflection chain.
     pub fn trace_labels(&self, text: &str) -> Vec<String> {
+        if let Some(note) = &self.trace_note {
+            return vec![note.clone()];
+        }
         let written: String = text.chars().take(self.matched).collect();
         if self.picked.is_some() {
             vec![format!("doubled: {written}")]
@@ -211,6 +327,10 @@ impl Group {
             picked: None,
             folded: false,
             trace: Vec::new(),
+            trace_note: None,
+            extra_spans: Vec::new(),
+            gender: None,
+            compound_parts: Vec::new(),
             pron: Vec::new(),
             pitch: Vec::new(),
             freqs: Vec::new(),
@@ -331,6 +451,10 @@ pub struct Engine {
     ko_longest: usize,
     /// Characters a Japanese lookup reads ([`JA_EXTRA`]).
     ja_longest: usize,
+    /// Characters an English, German, or French lookup reads.
+    en_longest: usize,
+    de_longest: usize,
+    fr_longest: usize,
     /// The language of the book being read: text that could be Chinese or
     /// Japanese (kanji) is looked up as this ([`Engine::set_book_lang`]).
     book_lang: Lang,
@@ -346,6 +470,9 @@ impl Engine {
             longest: 0,
             ko_longest: 0,
             ja_longest: 0,
+            en_longest: 0,
+            de_longest: 0,
+            fr_longest: 0,
             book_lang: Lang::Zh,
             cache: Vec::new(),
         }
@@ -395,6 +522,9 @@ impl Engine {
             0 => 0,
             n => (n + JA_EXTRA).min(JA_MAX_SCAN),
         };
+        e.en_longest = longest(Lang::En).min(LATIN_MAX_SCAN);
+        e.de_longest = longest(Lang::De).min(LATIN_MAX_SCAN);
+        e.fr_longest = longest(Lang::Fr).min(LATIN_MAX_SCAN);
         e.freq_sort = freq_sort.and_then(|key| {
             e.dicts
                 .iter()
@@ -450,12 +580,23 @@ impl Engine {
     }
 
     /// The language `text` is looked up as: Korean if it starts with
-    /// Hangul; Japanese if a Japanese dictionary is loaded and the book is
-    /// Japanese, the text has kana near its start, or no Chinese dictionary
-    /// is loaded; else Chinese.
+    /// Hangul; Latin (`En`/`De`/`Fr`) if the open book is Latin and the text
+    /// begins with Latin letters; Japanese if a Japanese dictionary is loaded
+    /// and the book is Japanese, the text has kana near its start, or no
+    /// Chinese dictionary is loaded; else Chinese.
     pub fn lang_of(&self, text: &str) -> Lang {
-        if text.chars().next().is_some_and(hangul::is_hangul) {
+        let first = text.chars().next();
+        if first.is_some_and(hangul::is_hangul) {
             return Lang::Ko;
+        }
+        if self.book_lang.is_latin()
+            && first.is_some_and(|c| {
+                c.is_alphabetic()
+                    && !hanstat_reading_core::chars::is_han(c)
+                    && !hanstat_reading_core::chars::is_kana(c)
+            })
+        {
+            return self.book_lang;
         }
         if self.ja_longest > 0
             && (self.book_lang == Lang::Ja
@@ -476,6 +617,27 @@ impl Engine {
             Lang::Zh => self.longest,
             Lang::Ko => self.ko_longest,
             Lang::Ja => self.ja_longest,
+            Lang::En => {
+                if self.en_longest > 0 {
+                    LATIN_MAX_SCAN
+                } else {
+                    0
+                }
+            }
+            Lang::De => {
+                if self.de_longest > 0 {
+                    LATIN_MAX_SCAN
+                } else {
+                    0
+                }
+            }
+            Lang::Fr => {
+                if self.fr_longest > 0 {
+                    LATIN_MAX_SCAN
+                } else {
+                    0
+                }
+            }
         }
     }
 
@@ -495,6 +657,9 @@ impl Engine {
             Lang::Ko => self.lookup_ko_limit(&chars, MAX_GROUPS, false),
             Lang::Ja => self.lookup_ja_limit(&chars, MAX_GROUPS, false, None),
             Lang::Zh => self.lookup_uncached_min(&chars, 1, MAX_GROUPS, false),
+            Lang::En | Lang::De | Lang::Fr => {
+                self.lookup_latin_limit(lang, &chars, MAX_GROUPS, false)
+            }
         });
         if self.cache.len() >= CACHE {
             self.cache.remove(0);
@@ -521,7 +686,436 @@ impl Engine {
             Lang::Ko => self.lookup_ko_limit(&chars, limit, skip_form_strip),
             Lang::Ja => self.lookup_ja_limit(&chars, limit, skip_form_strip, None),
             Lang::Zh => self.lookup_uncached_min(&chars, 1, limit, skip_form_strip),
+            Lang::En | Lang::De | Lang::Fr => {
+                self.lookup_latin_limit(lang, &chars, limit, skip_form_strip)
+            }
         })
+    }
+
+    /// Fast existence check for a Latin headword across enabled dictionaries of `lang`.
+    pub fn has_latin_term(&self, lang: Lang, word: &str) -> bool {
+        self.stores
+            .iter()
+            .any(|s| s.lang == lang && s.meta.has_terms() && s.has_latin_term(word))
+    }
+
+    /// Context-aware Latin lookup (Desktop & Android reader hover/tap):
+    /// snaps `hover_byte` to the enclosing word in `sentence`, detects German
+    /// separable verbs (`ruft … an`), English separable phrasal verbs (`picked … up`),
+    /// French discontinuous reflexives/negations (`s'est assise`, `ne … guère`),
+    /// contiguous MWEs (up to 4 words, exact or lemmatized verb), clean-room
+    /// deinflection with POS filtering, exact-case priority, and German compound
+    /// decomposition.
+    pub fn lookup_latin_in_context(
+        &mut self,
+        lang: Lang,
+        sentence: &str,
+        hover_byte: usize,
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Arc<Lookup> {
+        self.lookup_latin_in_context_hinted(
+            lang,
+            sentence,
+            hover_byte,
+            None,
+            max_groups,
+            skip_form_strip,
+        )
+    }
+
+    /// Context-aware Latin lookup with an optional POS-tagger morph mask hint
+    /// (`eu_morph::pos::VERB`, `pos::NOUN`, etc.) from the bundled UD POS tagger so
+    /// ambiguous homographs (`I saw the saw`, `Il est à l'est`) rank the in-context
+    /// part of speech first.
+    pub fn lookup_latin_in_context_hinted(
+        &mut self,
+        lang: Lang,
+        sentence: &str,
+        hover_byte: usize,
+        pos_hint: Option<u16>,
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Arc<Lookup> {
+        use hanstat_reading_core::{de_split, en, eu_morph, fr};
+        if !lang.is_latin() || sentence.is_empty() {
+            return self.lookup_limit(sentence, max_groups, skip_form_strip);
+        }
+        let stores: Vec<usize> = (0..self.stores.len())
+            .filter(|&si| self.stores[si].lang == lang && self.stores[si].meta.has_terms())
+            .collect();
+        if stores.is_empty() {
+            return Arc::new(Lookup {
+                text: String::new(),
+                groups: Vec::new(),
+            });
+        }
+
+        let spans = eu_morph::tokenize_latin_spans(sentence);
+        let Some(tok_idx) = spans
+            .iter()
+            .position(|r| r.start <= hover_byte && hover_byte < r.end)
+            .or_else(|| spans.iter().position(|r| r.start >= hover_byte))
+        else {
+            return Arc::new(Lookup {
+                text: String::new(),
+                groups: Vec::new(),
+            });
+        };
+
+        let mut hovered_span = spans[tok_idx].clone();
+        let raw_tok = &sentence[hovered_span.clone()];
+        // French elision snap: if hovering inside the stem after `'` in `l'homme`
+        // (and it is not a lexicalized apostrophe word like `aujourd'hui`), snap to `homme`
+        // while keeping `l'` if hovering before `'`.
+        let mut french_sub_word: Option<String> = None;
+        if lang == Lang::Fr
+            && let Some((pref, rest)) = fr::split_elision(raw_tok)
+        {
+            let raw_apos_end = raw_tok
+                .char_indices()
+                .find(|&(_, c)| matches!(c, '\'' | '\u{2019}' | '\u{02BC}'))
+                .map(|(i, c)| hovered_span.start + i + c.len_utf8());
+            if let Some(apos_end) = raw_apos_end {
+                if hover_byte >= apos_end && apos_end < hovered_span.end {
+                    french_sub_word = Some(rest);
+                    hovered_span = apos_end..hovered_span.end;
+                } else {
+                    french_sub_word = Some(pref.to_owned());
+                    hovered_span = hovered_span.start..apos_end.min(hovered_span.end);
+                }
+            }
+        }
+
+        let mut by_key: HashMap<(String, String), usize> = HashMap::new();
+        let mut groups: Vec<Group> = Vec::new();
+        let mut members: Vec<Vec<(usize, TermRef, u64)>> = Vec::new();
+        let mut rank_keys: Vec<(u8, bool, bool, usize, bool, usize)> = Vec::new();
+        let mut seen_terms: HashSet<(usize, u64)> = HashSet::new();
+        let mut buf: Vec<(TermRef, bool)> = Vec::new();
+        let mut found_direct = false;
+
+        // Helper to push matches for a candidate query string.
+        // `tier`: 0 = multi-span split verb / MWE, 1 = contiguous MWE, 2 = single word, 3 = compound parts
+        let mut probe_query = |query: &str,
+                               pos_mask: u16,
+                               matched_chars: usize,
+                               tier: u8,
+                               is_fallback: bool,
+                               trace: Vec<&'static str>,
+                               trace_note: Option<String>,
+                               extra_spans: Vec<std::ops::Range<usize>>|
+         -> bool {
+            let mut hit = false;
+            let norm = eu_morph::normalize_apostrophes(query);
+            let lower = norm.to_lowercase();
+            let queries: [&str; 2] = if norm != lower {
+                [norm.as_str(), lower.as_str()]
+            } else {
+                [norm.as_str(), ""]
+            };
+            for (qi, q) in queries.into_iter().enumerate() {
+                if q.is_empty() {
+                    continue;
+                }
+                let key = xxh64::key(q);
+                for &si in &stores {
+                    buf.clear();
+                    self.stores[si].terms_latin(q, key, &mut buf);
+                    for &(t, folded_hit) in &buf {
+                        let Some(r) = self.stores[si].record(t) else {
+                            continue;
+                        };
+                        let entry_flags = eu_morph::term_flags(r.rules);
+                        if pos_mask != eu_morph::pos::ANY && (entry_flags & pos_mask) == 0 {
+                            continue;
+                        }
+                        let exact_case_miss = folded_hit || qi > 0 || r.expr != query;
+                        let pos_miss = match pos_hint {
+                            Some(hint) if tier == 2 && hint != eu_morph::pos::ANY => {
+                                (entry_flags != eu_morph::pos::ANY && (entry_flags & hint) == 0)
+                                    || (pos_mask != eu_morph::pos::ANY && (pos_mask & hint) == 0)
+                            }
+                            _ => false,
+                        };
+                        if !seen_terms.insert((si, t.offset)) {
+                            continue;
+                        }
+                        hit = true;
+                        let new_rank = (
+                            tier,
+                            is_fallback,
+                            pos_miss,
+                            trace.len(),
+                            exact_case_miss,
+                            si,
+                        );
+                        let k = (r.expr.to_owned(), reading_key(r.reading));
+                        let gi = *by_key.entry(k).or_insert_with(|| {
+                            groups.push(Group {
+                                headword: r.expr.to_owned(),
+                                reading: r.reading.to_owned(),
+                                matched: matched_chars,
+                                gap: 0,
+                                picked: None,
+                                folded: exact_case_miss || is_fallback,
+                                trace: trace.clone(),
+                                trace_note: trace_note.clone(),
+                                extra_spans: extra_spans.clone(),
+                                gender: None,
+                                compound_parts: Vec::new(),
+                                pron: Vec::new(),
+                                pitch: Vec::new(),
+                                freqs: Vec::new(),
+                                parts: Vec::new(),
+                                forms: Vec::new(),
+                            });
+                            members.push(Vec::new());
+                            rank_keys.push(new_rank);
+                            groups.len() - 1
+                        });
+                        if new_rank < rank_keys[gi] {
+                            rank_keys[gi] = new_rank;
+                        }
+                        members[gi].push((si, t, r.order));
+                    }
+                }
+            }
+            hit
+        };
+
+        // 1. Discontinuous multi-span expressions (German separable verbs, English phrasal verbs, French reflexives/negation)
+        let full_tok_span = spans[tok_idx].clone();
+        match lang {
+            Lang::De => {
+                if let Some(m) =
+                    de_split::find_separable_verb_at(sentence, full_tok_span.clone(), |w| {
+                        stores.iter().any(|&si| self.stores[si].has_latin_lemma(w))
+                    })
+                {
+                    let matched_c = sentence[hovered_span.clone()].chars().count();
+                    let mut spans_pair = vec![m.verb_span.clone(), m.particle_span.clone()];
+                    spans_pair.sort_by_key(|r| r.start);
+                    probe_query(
+                        &m.lemma,
+                        eu_morph::pos::VERB,
+                        matched_c,
+                        0,
+                        false,
+                        Vec::new(),
+                        Some(m.trace),
+                        spans_pair,
+                    );
+                }
+            }
+            Lang::En => {
+                if let Some(m) = en::find_phrasal_verb(sentence, full_tok_span.clone(), |w| {
+                    stores.iter().any(|&si| self.stores[si].has_latin_lemma(w))
+                }) {
+                    let matched_c = sentence[hovered_span.clone()].chars().count();
+                    let mut spans_pair = vec![m.verb_span.clone(), m.particle_span.clone()];
+                    spans_pair.sort_by_key(|r| r.start);
+                    probe_query(
+                        &m.lemma,
+                        eu_morph::pos::ANY,
+                        matched_c,
+                        0,
+                        false,
+                        Vec::new(),
+                        Some(m.trace),
+                        spans_pair,
+                    );
+                }
+            }
+            Lang::Fr => {
+                if let Some(m) = fr::find_fr_discontinuous(sentence, full_tok_span.clone(), |w| {
+                    stores.iter().any(|&si| self.stores[si].has_latin_lemma(w))
+                }) {
+                    let matched_c = sentence[hovered_span.clone()].chars().count();
+                    let mut spans_pair = vec![m.primary_span.clone(), m.secondary_span.clone()];
+                    spans_pair.sort_by_key(|r| r.start);
+                    probe_query(
+                        &m.lemma,
+                        eu_morph::pos::ANY,
+                        matched_c,
+                        0,
+                        false,
+                        Vec::new(),
+                        Some(m.trace),
+                        spans_pair,
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        // 2. Contiguous MWE window (2..=4 words starting at `tok_idx`, exact + lemmatized position-0 verb)
+        let max_w = (spans.len() - tok_idx).min(4);
+        for wlen in (2..=max_w).rev() {
+            let end_byte = spans[tok_idx + wlen - 1].end;
+            let between = &sentence[spans[tok_idx].start..end_byte];
+            if between
+                .chars()
+                .any(|c| matches!(c, '.' | '!' | '?' | ';' | ':' | ',' | '\n' | '—' | '–'))
+            {
+                continue;
+            }
+            let matched_c = between.chars().count();
+            let mwe_range = spans[tok_idx].start..end_byte;
+            let mwe_span = vec![mwe_range];
+            // Exact phrase
+            probe_query(
+                between,
+                eu_morph::pos::ANY,
+                matched_c,
+                1,
+                false,
+                Vec::new(),
+                None,
+                mwe_span.clone(),
+            );
+            // Lemmatized first word + rest of phrase (`gave up` → `give up`, `rendit compte` → `rendre compte`)
+            let first_word = &sentence[spans[tok_idx].clone()];
+            let rest_phrase: String = spans[tok_idx + 1..tok_idx + wlen]
+                .iter()
+                .map(|r| eu_morph::normalize_apostrophes(&sentence[r.clone()]).to_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let first_cands = deinflect_for_lang(lang, first_word);
+            for c in first_cands.into_iter().take(6) {
+                if c.trace.is_empty() || c.fallback {
+                    continue;
+                }
+                let lemma_phrase = format!("{} {rest_phrase}", c.text);
+                probe_query(
+                    &lemma_phrase,
+                    eu_morph::pos::ANY,
+                    matched_c,
+                    1,
+                    false,
+                    c.trace,
+                    None,
+                    mwe_span.clone(),
+                );
+            }
+        }
+
+        // 3. Single-word deinflection on hovered word (plus French apostrophe subword if snapped)
+        let hovered_word = french_sub_word
+            .as_deref()
+            .unwrap_or(&sentence[hovered_span.clone()]);
+        let hovered_chars = hovered_word.chars().count();
+        let single_span = vec![hovered_span.clone()];
+        for cand in deinflect_for_lang(lang, hovered_word) {
+            found_direct |= probe_query(
+                &cand.text,
+                cand.pos_mask,
+                hovered_chars,
+                2,
+                cand.fallback,
+                cand.trace,
+                None,
+                single_span.clone(),
+            );
+        }
+        // If French elided token had a lexicalized full form (`aujourd'hui`, `d'accord`), also probe full token
+        if french_sub_word.is_some() {
+            let full_span = vec![full_tok_span.clone()];
+            for cand in deinflect_for_lang(lang, raw_tok).into_iter().take(3) {
+                found_direct |= probe_query(
+                    &cand.text,
+                    cand.pos_mask,
+                    raw_tok.chars().count(),
+                    1,
+                    cand.fallback,
+                    cand.trace,
+                    None,
+                    full_span.clone(),
+                );
+            }
+        }
+
+        // 4. German DP compound decomposition fallback when direct/deinflected lookup found nothing
+        let mut compound_header: Option<Group> = None;
+        if lang == Lang::De
+            && !found_direct
+            && hovered_chars >= hanstat_reading_core::de_compound::MIN_COMPOUND_CHARS
+            && let Some(parts) =
+                hanstat_reading_core::de_compound::split_compound(hovered_word, |w| {
+                    stores.iter().any(|&si| self.stores[si].has_latin_lemma(w))
+                })
+        {
+            let mut hdr = Group::unlisted(hovered_word);
+            hdr.trace_note = Some(format!("compound: {}", parts.join(" + ")));
+            hdr.compound_parts = parts.clone();
+            hdr.extra_spans = single_span.clone();
+            compound_header = Some(hdr);
+            for part in &parts {
+                probe_query(
+                    part,
+                    eu_morph::pos::ANY,
+                    hovered_chars,
+                    3,
+                    false,
+                    Vec::new(),
+                    Some("compound part".to_owned()),
+                    single_span.clone(),
+                );
+            }
+        }
+
+        // Sort matched groups: tier → non-fallback → shorter trace → exact-case → dict order
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by_key(|&i| {
+            let first = members[i]
+                .iter()
+                .map(|m| (m.0, m.2))
+                .min()
+                .unwrap_or((usize::MAX, u64::MAX));
+            (rank_keys[i], first.0, first.1)
+        });
+        let limit = max_groups.clamp(1, MAX_GROUPS);
+        let cap = if compound_header.is_some() {
+            limit.saturating_sub(1)
+        } else {
+            limit
+        };
+        order.truncate(cap);
+
+        let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+        let mut out = Vec::with_capacity(order.len() + usize::from(compound_header.is_some()));
+        if let Some(hdr) = compound_header {
+            out.push(hdr);
+        }
+        for i in order {
+            let mut g = taken[i].take().unwrap();
+            g.freqs = self.freqs_in(lang, &g.headword, &g.reading);
+            g.pron = self.pron_in(lang, &g.headword);
+            g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            g.forms = forms_of(&g.parts, &g.headword);
+            g.gender = extract_gender(lang, &g.parts);
+            out.push(g);
+        }
+
+        Arc::new(Lookup {
+            text: sentence[hovered_span.start..]
+                .chars()
+                .take(LATIN_MAX_SCAN)
+                .collect(),
+            groups: out,
+        })
+    }
+
+    /// Latin-script lookup starting at offset 0 of `chars` (delegates to full E2 engine).
+    fn lookup_latin_limit(
+        &mut self,
+        lang: Lang,
+        chars: &[char],
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Lookup {
+        let text: String = chars.iter().collect();
+        (*self.lookup_latin_in_context(lang, &text, 0, max_groups, skip_form_strip)).clone()
     }
 
     /// Look up `text`, whose first `len` characters are a word of the book
@@ -801,6 +1395,10 @@ impl Engine {
                     picked: None,
                     folded: is_fold,
                     trace: Vec::new(),
+                    trace_note: None,
+                    extra_spans: Vec::new(),
+                    gender: None,
+                    compound_parts: Vec::new(),
                     pron: Vec::new(),
                     pitch: Vec::new(),
                     freqs: Vec::new(),
@@ -1026,6 +1624,10 @@ impl Engine {
                     picked: None,
                     folded: false,
                     trace,
+                    trace_note: None,
+                    extra_spans: Vec::new(),
+                    gender: None,
+                    compound_parts: Vec::new(),
                     pron: Vec::new(),
                     pitch: Vec::new(),
                     freqs: Vec::new(),
@@ -1160,6 +1762,10 @@ impl Engine {
                     picked: None,
                     folded: false,
                     trace: h.trace.clone(),
+                    trace_note: None,
+                    extra_spans: Vec::new(),
+                    gender: None,
+                    compound_parts: Vec::new(),
                     pron: Vec::new(),
                     pitch: Vec::new(),
                     freqs: Vec::new(),
@@ -1337,18 +1943,42 @@ impl Engine {
     /// A Korean headword's pronunciations, from every pronunciation
     /// dictionary, each once.
     pub fn pron(&self, headword: &str) -> Vec<String> {
+        self.pron_in(Lang::Ko, headword)
+    }
+
+    /// A headword's IPA pronunciations from every pronunciation dictionary for `lang`.
+    pub fn pron_in(&self, lang: Lang, headword: &str) -> Vec<String> {
         let key = xxh64::key(headword);
-        let mut out: Vec<String> = Vec::new();
+        let mut exact: Vec<String> = Vec::new();
+        let mut fallback: Vec<String> = Vec::new();
         for s in self
             .stores
             .iter()
-            .filter(|s| s.lang == Lang::Ko && s.meta.has_pron())
+            .filter(|s| s.lang == lang && s.meta.has_pron())
         {
             for f in s.freq(headword, key) {
-                if !out.contains(&f.display) {
-                    out.push(f.display);
+                let target = if !lang.is_latin()
+                    || f.reading.is_empty()
+                    || f.reading.eq_ignore_ascii_case(headword)
+                {
+                    &mut exact
+                } else {
+                    &mut fallback
+                };
+                if lang.is_latin() {
+                    for ipa in clean_latin_ipa_tokens(&f.display) {
+                        if !target.iter().any(|x| x == &ipa) {
+                            target.push(ipa);
+                        }
+                    }
+                } else if !target.contains(&f.display) {
+                    target.push(f.display);
                 }
             }
+        }
+        let mut out = if exact.is_empty() { fallback } else { exact };
+        if lang.is_latin() && out.len() > 2 {
+            out.truncate(2);
         }
         out
     }
@@ -1509,5 +2139,349 @@ impl Engine {
             }
         }
         out
+    }
+}
+
+fn deinflect_for_lang(lang: Lang, word: &str) -> Vec<hanstat_reading_core::eu_morph::Candidate> {
+    match lang {
+        Lang::En => hanstat_reading_core::en::deinflect(word),
+        Lang::De => hanstat_reading_core::de::deinflect(word),
+        Lang::Fr => hanstat_reading_core::fr::deinflect(word),
+        _ => Vec::new(),
+    }
+}
+
+/// Split and normalize messy Wiktionary/Kaikki IPA strings (which may pack multiple
+/// `[...]` or `/.../` variants, ` / ` separators, or mismatched `/...]/` delimiters)
+/// into clean deduplicated transcriptions.
+fn clean_latin_ipa_tokens(raw: &str) -> Vec<String> {
+    fn push_ipa(out: &mut Vec<String>, seg: &str, bracket: bool) {
+        let inner = seg
+            .trim()
+            .trim_matches(|c: char| matches!(c, '/' | '[' | ']' | ',' | ';'))
+            .trim();
+        if inner.chars().count() < 2 {
+            return;
+        }
+        let formatted = if bracket {
+            format!("[{inner}]")
+        } else {
+            format!("/{inner}/")
+        };
+        if !out.iter().any(|x: &String| x == &formatted) {
+            out.push(formatted);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut i = 0;
+    let bytes = raw.as_bytes();
+    while i < bytes.len() {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',' | b';') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'[' {
+            let start = i + 1;
+            if let Some(rel) = raw[start..].find(']') {
+                push_ipa(&mut out, &raw[start..start + rel], true);
+                i = start + rel + 1;
+                continue;
+            }
+        }
+        if bytes[i] == b'/' {
+            while i < bytes.len() && bytes[i] == b'/' {
+                i += 1;
+            }
+            let start = i;
+            if let Some(rel) = raw[start..].find('/') {
+                let piece = &raw[start..start + rel];
+                if piece.contains('[') {
+                    for sub in clean_latin_ipa_tokens(piece) {
+                        if !out.contains(&sub) {
+                            out.push(sub);
+                        }
+                    }
+                } else {
+                    let is_bracket = piece.trim_end().ends_with(']');
+                    push_ipa(&mut out, piece, is_bracket);
+                }
+                i = start + rel + 1;
+                continue;
+            }
+        }
+        let start = i;
+        let next = raw[start..]
+            .find(['[', '/'])
+            .map(|r| start + r)
+            .unwrap_or(raw.len());
+        let piece = &raw[start..next];
+        push_ipa(&mut out, piece, piece.trim_end().ends_with(']'));
+        i = next;
+    }
+    out
+}
+
+#[cfg(test)]
+mod latin_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn make_yomitan_zip(lang: &str, title: &str, rows: &[(&str, &str, &str, &str)]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            let idx = serde_json::json!({
+                "title": title,
+                "revision": "1",
+                "format": 3,
+                "sourceLanguage": lang,
+            });
+            z.write_all(idx.to_string().as_bytes()).unwrap();
+
+            z.start_file("term_bank_1.json", opts).unwrap();
+            let arr: Vec<serde_json::Value> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, &(expr, def_tags, rules, gloss))| {
+                    serde_json::json!([expr, "", def_tags, rules, 0, [gloss], i as i64, ""])
+                })
+                .collect();
+            z.write_all(serde_json::to_string(&arr).unwrap().as_bytes())
+                .unwrap();
+            z.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    fn engine_with(
+        lang: Lang,
+        code: &str,
+        rows: &[(&str, &str, &str, &str)],
+    ) -> (tempfile::TempDir, Engine) {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_bytes = make_yomitan_zip(code, "TestDict", rows);
+        let zip_path = dir.path().join("dict.zip");
+        std::fs::write(&zip_path, &zip_bytes).unwrap();
+        let store_root = dir.path().join("dicts");
+        std::fs::create_dir_all(&store_root).unwrap();
+        let prog = crate::import::Progress::default();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        crate::manage::install(&store_root, &zip_path, None, &prog, &cancel, |_| Ok(())).unwrap();
+        let (mut eng, errs) = Engine::load(&store_root, None);
+        assert!(errs.is_empty(), "load errors: {errs:?}");
+        eng.set_book_lang(lang);
+        (dir, eng)
+    }
+
+    #[test]
+    fn german_separable_verbs_compounds_case_priority_and_gender() {
+        let (_dir, mut eng) = engine_with(
+            Lang::De,
+            "de",
+            &[
+                ("Weg", "n m", "n", "way, path"),
+                ("weg", "adv", "adv", "away"),
+                ("gehen", "v", "v", "to go"),
+                ("anrufen", "v", "v", "to call (phone)"),
+                ("rufen", "v", "v", "to call, shout"),
+                ("an", "prep", "prep", "at, on"),
+                ("aufliegen", "v", "v", "to rest on"),
+                ("liegen", "v", "v", "to lie"),
+                ("Krankenhaus", "n n", "n", "hospital"),
+                ("Aufenthalt", "n m", "n", "stay, residence"),
+                ("Straße", "n f", "n", "street"),
+            ],
+        );
+
+        // Exact-case priority: `Weg` prefers noun `Weg` (`der`) over adverb `weg`!
+        let l_weg = eng.lookup("Weg");
+        assert_eq!(l_weg.groups[0].headword, "Weg");
+        assert_eq!(l_weg.groups[0].gender, Some(GrammaticalGender::Masculine));
+        assert_eq!(
+            l_weg.groups[0].gender.unwrap().article(Lang::De),
+            Some("der")
+        );
+
+        // Sentence-initial capitalized verb `Gehen` seamlessly finds `gehen`!
+        let l_gehen = eng.lookup("Gehen");
+        assert_eq!(l_gehen.groups[0].headword, "gehen");
+
+        // `-ge-` infix deinflection `angerufen` → `anrufen`
+        let l_inf = eng.lookup("angerufen");
+        assert_eq!(l_inf.groups[0].headword, "anrufen");
+
+        // `ß`↔`ss` fallback: Swiss `Strasse` finds `Straße` (`die`)
+        let l_sz = eng.lookup("Strasse");
+        assert_eq!(l_sz.groups[0].headword, "Straße");
+        assert_eq!(l_sz.groups[0].gender, Some(GrammaticalGender::Feminine));
+
+        // Separable verb in context: hovering EITHER `ruft` OR `an` ranks `anrufen` first with 2 spans!
+        let sent = "Er ruft seine Mutter am Abend an.";
+        let ruft_at = sent.find("ruft").unwrap();
+        let an_at = sent.rfind("an").unwrap();
+        let l_v = eng.lookup_latin_in_context(Lang::De, sent, ruft_at, 5, true);
+        assert_eq!(l_v.groups[0].headword, "anrufen");
+        assert_eq!(l_v.groups[0].extra_spans.len(), 2);
+        assert!(l_v.groups.iter().any(|g| g.headword == "rufen"));
+
+        let l_p = eng.lookup_latin_in_context(Lang::De, sent, an_at, 5, true);
+        assert_eq!(l_p.groups[0].headword, "anrufen");
+        assert_eq!(l_p.groups[0].extra_spans.len(), 2);
+
+        // Preposition trap: `Das Buch liegt auf dem Tisch.` must NOT match `aufliegen`!
+        let trap = "Das Buch liegt auf dem Tisch.";
+        let liegt_at = trap.find("liegt").unwrap();
+        let l_trap = eng.lookup_latin_in_context(Lang::De, trap, liegt_at, 5, true);
+        assert_eq!(l_trap.groups[0].headword, "liegen");
+
+        // Compound decomposition: `Krankenhausaufenthalt` → header + `Krankenhaus` + `Aufenthalt`!
+        let l_comp = eng.lookup("Krankenhausaufenthalt");
+        assert!(l_comp.groups[0].is_unlisted());
+        assert_eq!(
+            l_comp.groups[0].compound_parts,
+            vec!["Krankenhaus".to_owned(), "Aufenthalt".to_owned()]
+        );
+        let heads: Vec<&str> = l_comp.groups[1..]
+            .iter()
+            .map(|g| g.headword.as_str())
+            .collect();
+        assert!(heads.contains(&"Krankenhaus") && heads.contains(&"Aufenthalt"));
+    }
+
+    #[test]
+    fn english_phrasal_verbs_mwe_and_us_uk_lookup() {
+        let (_dir, mut eng) = engine_with(
+            Lang::En,
+            "en",
+            &[
+                ("pick up", "v", "v", "to lift or collect"),
+                ("pick", "v", "v", "to choose"),
+                ("give up", "v", "v", "to quit"),
+                ("color", "n", "n", "hue"),
+            ],
+        );
+
+        // Contiguous lemmatized MWE: `gave up` → `give up`
+        let l_mwe = eng.lookup_latin_in_context(Lang::En, "He gave up quickly.", 3, 5, true);
+        assert_eq!(l_mwe.groups[0].headword, "give up");
+
+        // Separable phrasal verb: `picked the heavy box up` → `pick up` (2 spans)
+        let s = "She picked the heavy box up.";
+        let l_pv = eng.lookup_latin_in_context(Lang::En, s, s.find("picked").unwrap(), 5, true);
+        assert_eq!(l_pv.groups[0].headword, "pick up");
+        assert_eq!(l_pv.groups[0].extra_spans.len(), 2);
+
+        // UK↔US spelling fallback: `colour` → `color`
+        let l_uk = eng.lookup("colour");
+        assert_eq!(l_uk.groups[0].headword, "color");
+    }
+
+    #[test]
+    fn french_elisions_enclitics_passe_simple_and_reflexives() {
+        let (_dir, mut eng) = engine_with(
+            Lang::Fr,
+            "fr",
+            &[
+                ("homme", "n m", "n", "man"),
+                ("dire", "v", "v", "to say"),
+                ("parler", "v", "v", "to speak"),
+                ("s'asseoir", "v", "v", "to sit down"),
+                ("se rendre compte", "v", "v", "to realize"),
+                ("aujourd'hui", "adv", "adv", "today"),
+            ],
+        );
+
+        // Elision snap on `homme` in `l’homme` — highlight span must cover exact `homme`, not `l’hom`!
+        let s1 = "C’est l’homme.";
+        let homme_at = s1.find("homme").unwrap();
+        let l1 = eng.lookup_latin_in_context(Lang::Fr, s1, homme_at, 5, true);
+        assert_eq!(l1.groups[0].headword, "homme");
+        assert_eq!(
+            l1.groups[0].extra_spans,
+            vec![homme_at..homme_at + "homme".len()]
+        );
+        assert_eq!(l1.groups[0].gender, Some(GrammaticalGender::Masculine));
+        assert_eq!(l1.groups[0].gender.unwrap().article(Lang::Fr), Some("le"));
+
+        // Lexicalized `aujourd’hui` stays whole
+        let l_auj = eng.lookup("aujourd’hui");
+        assert_eq!(l_auj.groups[0].headword, "aujourd'hui");
+
+        // Enclitic inversion `dit-il` → `dire` and passé simple `parlèrent` → `parler`
+        assert_eq!(eng.lookup("dit-il").groups[0].headword, "dire");
+        assert_eq!(eng.lookup("parlèrent").groups[0].headword, "parler");
+
+        // Reflexive `s’est assise` → `s'asseoir` and `se rendit compte` → `se rendre compte`
+        let s2 = "Elle s’est assise ici.";
+        let l2 = eng.lookup_latin_in_context(Lang::Fr, s2, s2.find("assise").unwrap(), 5, true);
+        assert_eq!(l2.groups[0].headword, "s'asseoir");
+
+        let s3 = "Il se rendit compte de tout.";
+        let l3 = eng.lookup_latin_in_context(Lang::Fr, s3, s3.find("rendit").unwrap(), 5, true);
+        assert_eq!(l3.groups[0].headword, "se rendre compte");
+    }
+
+    #[test]
+    fn german_separable_verb_prefers_lemma_ausmachen_over_non_lemma_ausmachten() {
+        let (_dir, mut eng) = engine_with(
+            Lang::De,
+            "de",
+            &[
+                ("ausmachen", "v", "v", "to turn off"),
+                ("ausmachten", "non-lemma v", "v", "past plural of ausmachen"),
+                ("machen", "v", "v", "to make"),
+            ],
+        );
+        let s = "Macht ihr bitte das Licht im Treppenhaus aus?";
+        let l = eng.lookup_latin_in_context(Lang::De, s, 0, 5, true);
+        assert_eq!(l.groups[0].headword, "ausmachen");
+    }
+
+    #[test]
+    fn clean_latin_ipa_splits_and_normalizes_messy_kaikki_entries() {
+        let raw = "['anˌʁuːfn̩] / 'anruːfən / ['ʔanʁuːfm̩] /ˈanˌʁuːfn̩]/ //ˈanruːfən/";
+        let out = clean_latin_ipa_tokens(raw);
+        assert_eq!(out[0], "['anˌʁuːfn̩]");
+        assert!(out.iter().all(|s| !s.contains("//") && !s.ends_with("]/")));
+    }
+
+    #[test]
+    fn pos_hint_disambiguates_homographs() {
+        let (_dir, mut eng) = engine_with(
+            Lang::En,
+            "en",
+            &[
+                ("saw", "n", "n", "a cutting tool"),
+                ("see", "v", "v", "to perceive with eyes"),
+            ],
+        );
+        let s = "I saw the saw.";
+        let first_saw = s.find("saw").unwrap();
+        let second_saw = s.rfind("saw").unwrap();
+
+        let as_verb = eng.lookup_latin_in_context_hinted(
+            Lang::En,
+            s,
+            first_saw,
+            Some(hanstat_reading_core::eu_morph::pos::VERB),
+            5,
+            true,
+        );
+        assert_eq!(as_verb.groups[0].headword, "see");
+
+        let as_noun = eng.lookup_latin_in_context_hinted(
+            Lang::En,
+            s,
+            second_saw,
+            Some(hanstat_reading_core::eu_morph::pos::NOUN),
+            5,
+            true,
+        );
+        assert_eq!(as_noun.groups[0].headword, "saw");
     }
 }

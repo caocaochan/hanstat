@@ -36,6 +36,7 @@ pub fn model_for(kind: SegmenterKind) -> Option<&'static models::Model> {
         SegmenterKind::Jieba => None,
         SegmenterKind::Kiwi => models::KIWI.as_ref(),
         SegmenterKind::Sudachi => Some(&models::SUDACHI),
+        SegmenterKind::European => None,
     }
 }
 

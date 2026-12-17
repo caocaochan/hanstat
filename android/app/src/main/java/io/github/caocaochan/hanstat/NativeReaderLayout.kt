@@ -37,6 +37,7 @@ internal data class NativeStyleRun(
     val valign: Int = 0,
     val family: Int = 0,
     val combine: Boolean = false,
+    val smallCaps: Boolean = false,
 )
 
 internal data class NativeTextLine(
@@ -90,6 +91,10 @@ internal data class NativeTextLine(
     val verticalSideways: BooleanArray? = null,
     /** Vertical mode: local `start, end` pairs set across in one upright cell (tate-chu-yoko). */
     val verticalAcross: IntArray? = null,
+    /** Latin mode: composer inserted a visual trailing hyphen at line end (not in [text]). */
+    val hyphenated: Boolean = false,
+    /** CSS `font-variant: small-caps` / `font-variant-caps: small-caps`. */
+    val smallCaps: Boolean = false,
 ) {
     /** Draws [text] (horizontal lines) at [x], [baseline], in pieces when punctuation/justification adjusted positions. */
     fun drawHorizontal(canvas: android.graphics.Canvas, paint: Paint) {
@@ -589,6 +594,7 @@ internal object NativeReaderLayoutEngine {
                 typeface = typefaceFor(layout.font, look.bold, look.italic, language, look.family)
                 textLocale = locale
                 letterSpacing = look.letterSpacing
+                fontFeatureSettings = if (look.smallCaps) "'smcp' 1" else null
             }
         }
         val titlePx = bodyPx * 0.78f
@@ -959,6 +965,7 @@ internal object NativeReaderLayoutEngine {
                 styleBoundaries = styleBoundaries,
                 keep = keepRanges,
                 japanese = language == BookLanguage.Japanese,
+                latinLang = EastAsianTypography.latinLangCode(language),
             )
 
             // Pre-split any ruby whose base wraps across multiple lines (JLREQ §3.3.7).
@@ -1013,6 +1020,7 @@ internal object NativeReaderLayoutEngine {
                 val squeezeShift: FloatArray?,
                 val pieceGaps: FloatArray?,
                 val runs: List<NativeStyleRun>?,
+                val hyphenated: Boolean,
             )
 
             val pending = ArrayList<PendingLine>(composedLines.size)
@@ -1049,6 +1057,7 @@ internal object NativeReaderLayoutEngine {
                         valign = piece.look.valign,
                         family = piece.look.family,
                         combine = piece.look.combine,
+                        smallCaps = piece.look.smallCaps,
                     )
                 }
                 val lineW = cl.width
@@ -1061,7 +1070,7 @@ internal object NativeReaderLayoutEngine {
                 val x = leftEdge + when (align) {
                     TextAlign.CENTER -> ((availLineW - inkW) / 2f).coerceAtLeast(0f)
                     TextAlign.END -> (availLineW - inkW).coerceAtLeast(0f)
-                    TextAlign.START -> indentNow
+                    TextAlign.START -> if (language.isLatin) cl.x0 else indentNow
                 }
                 val ascent = fm.ascent * sizeRatio
                 val descent = fm.descent * sizeRatio
@@ -1081,6 +1090,7 @@ internal object NativeReaderLayoutEngine {
                         squeezeShift = cl.squeezeShift,
                         pieceGaps = cl.pieceGaps,
                         runs = lineRuns,
+                        hyphenated = cl.hyphenated,
                     ),
                 )
             }
@@ -1144,7 +1154,12 @@ internal object NativeReaderLayoutEngine {
                 // push `pl` to the next page too so the next page starts with 2 lines.
                 val wouldWidow = !continuous && y > 0f && li == pending.size - 2 && pending.size >= 3 &&
                     y + pl.lineH <= pageHeight && y + pl.lineH + pending[li + 1].lineH > pageHeight
-                if (!continuous && y > 0f && (y + pl.lineH > pageHeight || wouldWidow)) {
+                // `latinreq` §5.5 recto/verso hyphen avoidance: don't turn the page on a hyphenated
+                // Latin line when pulling it to the next page still leaves at least 2 lines here.
+                val wouldEndPageHyphenated = !continuous && language.isLatin && pl.hyphenated &&
+                    li >= 2 && li + 1 < pending.size &&
+                    y + pl.lineH <= pageHeight && y + pl.lineH + pending[li + 1].lineH > pageHeight
+                if (!continuous && y > 0f && (y + pl.lineH > pageHeight || wouldWidow || wouldEndPageHyphenated)) {
                     commitQuoteBar()
                     commitBlockBox()
                     flushPage(start + pl.localStart)
@@ -1183,6 +1198,8 @@ internal object NativeReaderLayoutEngine {
                         emphasisLeft = look.emphasisLeft,
                         valign = look.valign,
                         family = look.family,
+                        hyphenated = pl.hyphenated,
+                        smallCaps = look.smallCaps,
                     ),
                 )
                 if (isQuote) {
@@ -1609,6 +1626,7 @@ internal object NativeReaderLayoutEngine {
                         valign = piece.look.valign,
                         family = piece.look.family,
                         combine = piece.look.combine,
+                        smallCaps = piece.look.smallCaps,
                     )
                 }
                 val startY = when (align) {

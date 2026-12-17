@@ -271,6 +271,81 @@ impl Store {
         }
     }
 
+    /// Latin-script lookup matching exact headwords (`false`) as well as
+    /// apostrophe-normalized / case-folded headwords (`true`).
+    pub fn terms_latin(&self, text: &str, key: u64, out: &mut Vec<(TermRef, bool)>) {
+        if !self.may_have(key) {
+            return;
+        }
+        let text_norm = hanstat_reading_core::eu_morph::normalize_apostrophes(text);
+        let text_lower = text_norm.to_lowercase();
+        let n = self.keys.len() / 16;
+        let mut i = lower_bound(&self.keys, key);
+        while i < n && u64_at(&self.keys, i * 16) == Some(key) {
+            let at = u64_at(&self.keys, i * 16 + 8).unwrap_or(u64::MAX);
+            i += 1;
+            let Some(r) = TermRecord::read(&self.terms, at as usize) else {
+                continue;
+            };
+            if r.expr == text
+                || hanstat_reading_core::eu_morph::normalize_apostrophes(r.expr) == text_norm
+            {
+                out.push((TermRef { offset: at }, false));
+            } else if hanstat_reading_core::eu_morph::normalize_apostrophes(r.expr).to_lowercase()
+                == text_lower
+            {
+                out.push((TermRef { offset: at }, true));
+            }
+        }
+    }
+
+    /// Fast Bloom + index existence test for Latin headwords (exact or case-folded),
+    /// without decompressing any glossary.
+    pub fn has_latin_term(&self, text: &str) -> bool {
+        self.has_latin_matching(text, false)
+    }
+
+    /// Like [`Store::has_latin_term`], skipping Wiktionary/Kaikki `"non-lemma"`
+    /// inflected-form redirects so separable-verb and compound checks only match
+    /// real dictionary headwords (e.g. `ausmachen`, not inflected `ausmachten`).
+    pub fn has_latin_lemma(&self, text: &str) -> bool {
+        self.has_latin_matching(text, true)
+    }
+
+    fn has_latin_matching(&self, text: &str, lemma_only: bool) -> bool {
+        let norm = hanstat_reading_core::eu_morph::normalize_apostrophes(text);
+        let lower = norm.to_lowercase();
+        let check = |q: &str| -> bool {
+            let key = super::xxh64::key(q);
+            if !self.may_have(key) {
+                return false;
+            }
+            let n = self.keys.len() / 16;
+            let mut i = lower_bound(&self.keys, key);
+            while i < n && u64_at(&self.keys, i * 16) == Some(key) {
+                let at = u64_at(&self.keys, i * 16 + 8).unwrap_or(u64::MAX);
+                i += 1;
+                if let Some(r) = TermRecord::read(&self.terms, at as usize)
+                    && (r.expr == q
+                        || hanstat_reading_core::eu_morph::normalize_apostrophes(r.expr)
+                            .to_lowercase()
+                            == lower)
+                {
+                    if lemma_only
+                        && (r.def_tags.split_whitespace().any(|t| t == "non-lemma")
+                            || r.term_tags.split_whitespace().any(|t| t == "non-lemma")
+                            || r.rules.split_whitespace().any(|t| t == "non-lemma"))
+                    {
+                        continue;
+                    }
+                    return true;
+                }
+            }
+            false
+        };
+        check(&norm) || (lower != norm && check(&lower))
+    }
+
     pub fn record(&self, t: TermRef) -> Option<TermRecord<'_>> {
         TermRecord::read(&self.terms, t.offset as usize)
     }

@@ -73,6 +73,8 @@ pub struct TextLook {
     pub family: u8,
     /// CSS `text-combine-upright` (tate-chu-yoko in vertical text).
     pub combine: bool,
+    /// CSS `font-variant: small-caps` / `font-variant-caps: small-caps`.
+    pub small_caps: bool,
 }
 
 impl Default for TextLook {
@@ -95,6 +97,7 @@ impl Default for TextLook {
             valign: 0,
             family: 0,
             combine: false,
+            small_caps: false,
         }
     }
 }
@@ -167,6 +170,7 @@ impl TextLook {
             valign,
             family,
             combine: style.combine,
+            small_caps: style.small_caps,
         }
     }
 
@@ -188,6 +192,7 @@ impl TextLook {
             && self.valign == other.valign
             && self.family == other.family
             && self.combine == other.combine
+            && self.small_caps == other.small_caps
     }
 }
 

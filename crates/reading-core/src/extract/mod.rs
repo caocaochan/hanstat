@@ -3,6 +3,7 @@
 pub mod aozora;
 pub mod epub;
 pub mod html;
+pub mod latin_detect;
 pub mod txt;
 
 use crate::lang::Lang;
@@ -42,6 +43,10 @@ pub struct Book {
     pub title: Option<String>,
     pub format: &'static str,
     pub lang: Lang,
+    /// Optional BCP 47 regional tag from EPUB `<dc:language>` (e.g. `"en-GB"`,
+    /// `"de-CH"`, `"fr-CA"`), used for locale-sensitive typography and TTS defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
     pub sections: Vec<Section>,
     /// Human-readable notes about how the file was read (encoding, skipped items, ...).
     pub notes: Vec<String>,
@@ -56,6 +61,7 @@ pub enum EncodingChoice {
     #[default]
     Auto,
     Utf8,
+    Windows1252,
     Gb18030,
     Big5,
     EucKr,
@@ -64,9 +70,10 @@ pub enum EncodingChoice {
 }
 
 impl EncodingChoice {
-    pub const ALL: [EncodingChoice; 7] = [
+    pub const ALL: [EncodingChoice; 8] = [
         Self::Auto,
         Self::Utf8,
+        Self::Windows1252,
         Self::Gb18030,
         Self::Big5,
         Self::EucKr,
@@ -77,6 +84,7 @@ impl EncodingChoice {
         match self {
             Self::Auto => "Auto-detect",
             Self::Utf8 => "UTF-8",
+            Self::Windows1252 => "Western European (Windows-1252 / Latin-1)",
             Self::Gb18030 => "GB18030 / GBK",
             Self::Big5 => "Big5",
             Self::EucKr => "Korean (EUC-KR / CP949)",
@@ -92,17 +100,22 @@ impl EncodingChoice {
         if label.eq_ignore_ascii_case("cp949") {
             return Some(Self::EucKr);
         }
+        if label.eq_ignore_ascii_case("latin-1") || label.eq_ignore_ascii_case("latin1") {
+            return Some(Self::Windows1252);
+        }
         let encoding = encoding_rs::Encoding::for_label(label.as_bytes())?;
         Self::ALL
             .into_iter()
             .find(|choice| choice.encoding() == Some(encoding))
             .or_else(|| (encoding == encoding_rs::GBK).then_some(Self::Gb18030))
+            .or_else(|| (encoding == encoding_rs::ISO_8859_15).then_some(Self::Windows1252))
     }
 
     pub fn encoding(self) -> Option<&'static encoding_rs::Encoding> {
         Some(match self {
             Self::Auto => return None,
             Self::Utf8 => encoding_rs::UTF_8,
+            Self::Windows1252 => encoding_rs::WINDOWS_1252,
             Self::Gb18030 => encoding_rs::GB18030,
             Self::Big5 => encoding_rs::BIG5,
             Self::EucKr => encoding_rs::EUC_KR,
@@ -120,10 +133,21 @@ pub enum LanguageChoice {
     Chinese,
     Korean,
     Japanese,
+    English,
+    German,
+    French,
 }
 
 impl LanguageChoice {
-    pub const ALL: [Self; 4] = [Self::Auto, Self::Chinese, Self::Korean, Self::Japanese];
+    pub const ALL: [Self; 7] = [
+        Self::Auto,
+        Self::Chinese,
+        Self::Korean,
+        Self::Japanese,
+        Self::English,
+        Self::German,
+        Self::French,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -131,6 +155,9 @@ impl LanguageChoice {
             Self::Chinese => "Chinese",
             Self::Korean => "Korean",
             Self::Japanese => "Japanese",
+            Self::English => "English",
+            Self::German => "German",
+            Self::French => "French",
         }
     }
 
@@ -141,6 +168,9 @@ impl LanguageChoice {
             Self::Chinese => Lang::Zh,
             Self::Korean => Lang::Ko,
             Self::Japanese => Lang::Ja,
+            Self::English => Lang::En,
+            Self::German => Lang::De,
+            Self::French => Lang::Fr,
         }
     }
 }

@@ -62,6 +62,9 @@ pub struct LocalSettings {
     pub korean: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub japanese: bool,
+    /// Explicit language for European books (EN/DE/FR); `None` uses `korean`/`japanese`/Chinese.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Lang>,
     pub speaker: String,
     /// A kept sample's WAV hash. Base reads it in place of a named speaker.
     pub designed: Option<String>,
@@ -89,6 +92,7 @@ impl Default for LocalSettings {
         Self {
             korean: false,
             japanese: false,
+            lang: None,
             speaker: "vivian".into(),
             designed: None,
             instruct: String::new(),
@@ -107,6 +111,21 @@ impl Default for LocalSettings {
 }
 
 impl LocalSettings {
+    /// Language string passed to Qwen3-TTS `tts-server`.
+    pub fn qwen_language(&self) -> &'static str {
+        match self.lang {
+            Some(Lang::En) => "english",
+            Some(Lang::De) => "german",
+            Some(Lang::Fr) => "french",
+            Some(Lang::Ja) => "japanese",
+            Some(Lang::Ko) => "korean",
+            Some(Lang::Zh) => "chinese",
+            None if self.japanese => "japanese",
+            None if self.korean => "korean",
+            None => "chinese",
+        }
+    }
+
     /// The cache-key part: what the audio depends on.
     pub fn key_text(&self) -> String {
         let voice = match &self.designed {
@@ -129,10 +148,10 @@ impl LocalSettings {
             self.seed,
             self.chunk_chars,
         );
-        if self.japanese {
-            key.push_str("|japanese");
-        } else if self.korean {
-            key.push_str("|korean");
+        let qwen_lang = self.qwen_language();
+        if qwen_lang != "chinese" {
+            key.push('|');
+            key.push_str(qwen_lang);
         }
         key
     }
@@ -397,7 +416,7 @@ pub fn collect_book_audio_dir_files(audio_dir: &Path) -> BTreeMap<String, PathBu
 /// Sentences in a chapter that should be spoken aloud (excluding spoilers and
 /// sentences without counted target-language characters).
 pub fn sentences_from_chapter(ch: &Chapter) -> Vec<Range<u32>> {
-    let mut out = tts_split::split_sentences_chars(&ch.chars, ch.lang.is_ko());
+    let mut out = tts_split::split_sentences_chars_for_lang(&ch.chars, ch.lang);
     out.retain(|r| {
         let spoiler = !ch.spoiler_ranges.is_empty()
             && ch
@@ -471,6 +490,18 @@ impl AzureVoice {
         self.locale == "ja-JP"
     }
 
+    pub fn is_english(&self) -> bool {
+        self.locale.starts_with("en-")
+    }
+
+    pub fn is_german(&self) -> bool {
+        self.locale.starts_with("de-")
+    }
+
+    pub fn is_french(&self) -> bool {
+        self.locale.starts_with("fr-")
+    }
+
     pub fn is_chinese(&self) -> bool {
         self.locale_name.starts_with("Chinese")
             || self.locale.starts_with("zh-")
@@ -505,7 +536,14 @@ fn azure_locale_rank(v: &AzureVoice) -> u8 {
         "yue-CN" => 3,
         "ko-KR" => 5,
         "ja-JP" => 6,
-        _ => 4,
+        "en-US" => 7,
+        "en-GB" => 8,
+        "de-DE" => 9,
+        "de-AT" => 10,
+        "de-CH" => 11,
+        "fr-FR" => 12,
+        "fr-CA" => 13,
+        _ => 14,
     }
 }
 
@@ -529,7 +567,7 @@ pub fn available_azure_voices(all: Vec<AzureVoice>, include_korean: bool) -> Vec
     v
 }
 
-/// Filter Azure voices for a single language (`Zh`, `Ko`, `Ja`), neural GA only.
+/// Filter Azure voices for a single language, neural GA only.
 pub fn available_azure_voices_for(all: Vec<AzureVoice>, lang: Lang) -> Vec<AzureVoice> {
     let mut v: Vec<AzureVoice> = all
         .into_iter()
@@ -538,6 +576,9 @@ pub fn available_azure_voices_for(all: Vec<AzureVoice>, lang: Lang) -> Vec<Azure
                 Lang::Zh => v.locale_name.starts_with("Chinese"),
                 Lang::Ko => v.is_korean(),
                 Lang::Ja => v.is_japanese(),
+                Lang::En => v.is_english(),
+                Lang::De => v.is_german(),
+                Lang::Fr => v.is_french(),
             };
             lang_ok && v.voice_type.contains("Neural") && v.status.eq_ignore_ascii_case("GA")
         })
@@ -552,12 +593,17 @@ pub fn available_azure_voices_for(all: Vec<AzureVoice>, lang: Lang) -> Vec<Azure
     v
 }
 
-/// Filter Azure voices for all three supported book languages (Chinese, Korean, Japanese), neural GA only.
+/// Filter Azure voices for all supported book languages, neural GA only.
 pub fn available_azure_voices_all_cjk(all: Vec<AzureVoice>) -> Vec<AzureVoice> {
     let mut v: Vec<AzureVoice> = all
         .into_iter()
         .filter(|v| {
-            (v.locale_name.starts_with("Chinese") || v.is_korean() || v.is_japanese())
+            (v.locale_name.starts_with("Chinese")
+                || v.is_korean()
+                || v.is_japanese()
+                || v.is_english()
+                || v.is_german()
+                || v.is_french())
                 && v.voice_type.contains("Neural")
                 && v.status.eq_ignore_ascii_case("GA")
         })
@@ -734,6 +780,118 @@ pub fn default_azure_voices() -> Vec<AzureVoice> {
             "Male",
             "ja-JP",
             "Japanese (Japan)",
+        ),
+        (
+            "en-US-AndrewMultilingualNeural",
+            "Andrew Multilingual",
+            "Andrew",
+            "Male",
+            "en-US",
+            "English (United States)",
+        ),
+        (
+            "en-US-AvaMultilingualNeural",
+            "Ava Multilingual",
+            "Ava",
+            "Female",
+            "en-US",
+            "English (United States)",
+        ),
+        (
+            "en-US-JennyNeural",
+            "Jenny",
+            "Jenny",
+            "Female",
+            "en-US",
+            "English (United States)",
+        ),
+        (
+            "en-GB-SoniaNeural",
+            "Sonia",
+            "Sonia",
+            "Female",
+            "en-GB",
+            "English (United Kingdom)",
+        ),
+        (
+            "en-GB-RyanNeural",
+            "Ryan",
+            "Ryan",
+            "Male",
+            "en-GB",
+            "English (United Kingdom)",
+        ),
+        (
+            "de-DE-KatjaNeural",
+            "Katja",
+            "Katja",
+            "Female",
+            "de-DE",
+            "German (Germany)",
+        ),
+        (
+            "de-DE-ConradNeural",
+            "Conrad",
+            "Conrad",
+            "Male",
+            "de-DE",
+            "German (Germany)",
+        ),
+        (
+            "de-DE-SeraphinaMultilingualNeural",
+            "Seraphina Multilingual",
+            "Seraphina",
+            "Female",
+            "de-DE",
+            "German (Germany)",
+        ),
+        (
+            "de-AT-IngridNeural",
+            "Ingrid",
+            "Ingrid",
+            "Female",
+            "de-AT",
+            "German (Austria)",
+        ),
+        (
+            "de-CH-LeniNeural",
+            "Leni",
+            "Leni",
+            "Female",
+            "de-CH",
+            "German (Switzerland)",
+        ),
+        (
+            "fr-FR-DeniseNeural",
+            "Denise",
+            "Denise",
+            "Female",
+            "fr-FR",
+            "French (France)",
+        ),
+        (
+            "fr-FR-HenriNeural",
+            "Henri",
+            "Henri",
+            "Male",
+            "fr-FR",
+            "French (France)",
+        ),
+        (
+            "fr-FR-VivienneMultilingualNeural",
+            "Vivienne Multilingual",
+            "Vivienne",
+            "Female",
+            "fr-FR",
+            "French (France)",
+        ),
+        (
+            "fr-CA-SylvieNeural",
+            "Sylvie",
+            "Sylvie",
+            "Female",
+            "fr-CA",
+            "French (Canada)",
         ),
     ];
     rows.iter()
@@ -1655,12 +1813,69 @@ pub fn extract_mp3_clip(
     Ok(true)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudiobookFormat {
+    Mp3,
+    Opus,
+}
+
+impl AudiobookFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Opus => "opus",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mp3 => "MP3",
+            Self::Opus => "Opus",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AudiobookExportResult {
     pub chapters: u32,
     pub cues: u32,
     pub duration_ms: u64,
     pub bytes: u64,
+    pub format: AudiobookFormat,
+}
+
+/// Sanitize a book title into a cross-platform filename stem safe for Windows,
+/// macOS, Linux, and Android file pickers.
+pub fn sanitize_export_stem(title: &str) -> String {
+    let mut out = String::with_capacity(title.len().min(120));
+    let mut last_space = false;
+    for ch in title.chars() {
+        let mapped = if ch.is_control()
+            || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        {
+            '_'
+        } else {
+            ch
+        };
+        if mapped.is_whitespace() {
+            if !last_space && !out.is_empty() {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            out.push(mapped);
+            last_space = false;
+        }
+        if out.chars().count() >= 100 {
+            break;
+        }
+    }
+    let trimmed = out.trim().trim_end_matches(['.', ' ']).trim();
+    if trimmed.is_empty() || trimmed.chars().all(|c| c == '_') {
+        "audiobook".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn id3_text_frame(id: &[u8; 4], text: &str) -> Vec<u8> {
@@ -1756,22 +1971,668 @@ pub fn format_srt_time(ms: u64, comma: bool) -> String {
     format!("{hours:02}:{mins:02}:{secs:02}{sep}{millis:03}")
 }
 
-/// Export cached MP3 or native chapter narration for an `Epub` as a chaptered MP3
-/// audiobook (ID3v2.3 `CHAP`/`CTOC` + embedded cover art) and/or synchronized
+// ---------------------------------------------------------------------------
+// Pure-Rust Ogg Opus (RFC 7845 / RFC 6716) lossless reader & chaptered writer
+// ---------------------------------------------------------------------------
+
+fn ogg_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for &b in data {
+        crc ^= (b as u32) << 24;
+        for _ in 0..8 {
+            if (crc & 0x8000_0000) != 0 {
+                crc = (crc << 1) ^ 0x04C1_1DB7;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+/// Exact number of 48 kHz samples decoded from one Opus packet (RFC 6716 §3.1).
+pub fn opus_packet_samples_48k(packet: &[u8]) -> Option<u64> {
+    let &toc = packet.first()?;
+    let config = toc >> 3;
+    let frame_samples: u64 = match config {
+        0..=11 => [480, 960, 1920, 2880][(config % 4) as usize],
+        12..=15 => [480, 960][(config & 1) as usize],
+        _ => [120, 240, 480, 960][(config % 4) as usize],
+    };
+    let frame_count: u64 = match toc & 0x03 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => {
+            let count = (*packet.get(1)? & 0x3F) as u64;
+            if count == 0 {
+                return None;
+            }
+            count
+        }
+    };
+    Some(frame_samples * frame_count)
+}
+
+#[derive(Clone, Debug)]
+struct ParsedOggOpus {
+    channels: u8,
+    pre_skip: u16,
+    input_sample_rate: u32,
+    output_gain: i16,
+    mapping_family: u8,
+    packets: Vec<(Vec<u8>, u64)>,
+    total_samples_48k: u64,
+}
+
+fn parse_ogg_opus_clip(bytes: &[u8]) -> Option<ParsedOggOpus> {
+    let mut pos = 0usize;
+    let mut packets: Vec<Vec<u8>> = Vec::new();
+    let mut cur_pkt: Vec<u8> = Vec::new();
+    let mut in_packet = false;
+
+    while pos + 27 <= bytes.len() {
+        if &bytes[pos..pos + 4] != b"OggS" || bytes[pos + 4] != 0 {
+            pos += 1;
+            continue;
+        }
+        let header_type = bytes[pos + 5];
+        let seg_count = bytes[pos + 26] as usize;
+        let seg_start = pos + 27;
+        let data_start = seg_start + seg_count;
+        if data_start > bytes.len() {
+            break;
+        }
+        let segs = &bytes[seg_start..data_start];
+        let body_len: usize = segs.iter().map(|&s| s as usize).sum();
+        if data_start + body_len > bytes.len() {
+            break;
+        }
+        if (header_type & 0x01) == 0 && in_packet {
+            cur_pkt.clear();
+            in_packet = false;
+        }
+        let mut cursor = data_start;
+        for &seg in segs {
+            let seg_len = seg as usize;
+            cur_pkt.extend_from_slice(&bytes[cursor..cursor + seg_len]);
+            cursor += seg_len;
+            in_packet = true;
+            if seg < 255 {
+                packets.push(std::mem::take(&mut cur_pkt));
+                in_packet = false;
+            }
+        }
+        pos = data_start + body_len;
+    }
+
+    let head = packets.first()?;
+    if head.len() < 19 || &head[..8] != b"OpusHead" || head[9] == 0 {
+        return None;
+    }
+    let channels = head[9];
+    let pre_skip = u16::from_le_bytes([head[10], head[11]]);
+    let input_sample_rate = u32::from_le_bytes([head[12], head[13], head[14], head[15]]);
+    let output_gain = i16::from_le_bytes([head[16], head[17]]);
+    let mapping_family = head[18];
+
+    let mut audio_packets = Vec::new();
+    let mut total_samples_48k = 0u64;
+    let mut skipped_tags = false;
+    for pkt in packets.into_iter().skip(1) {
+        if !skipped_tags {
+            skipped_tags = true;
+            if pkt.starts_with(b"OpusTags") {
+                continue;
+            }
+        }
+        if let Some(samples) = opus_packet_samples_48k(&pkt) {
+            total_samples_48k += samples;
+            audio_packets.push((pkt, samples));
+        }
+    }
+    if audio_packets.is_empty() {
+        return None;
+    }
+    Some(ParsedOggOpus {
+        channels,
+        pre_skip,
+        input_sample_rate,
+        output_gain,
+        mapping_family,
+        packets: audio_packets,
+        total_samples_48k,
+    })
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn build_opus_tags(title: &str, cover: Option<&[u8]>, chapters: &[(String, u64, u64)]) -> Vec<u8> {
+    let mut comments: Vec<String> = Vec::new();
+    if !title.is_empty() {
+        comments.push(format!("TITLE={title}"));
+    }
+    for (idx, (ch_title, start_ms, _)) in chapters.iter().enumerate() {
+        let n = idx + 1;
+        comments.push(format!(
+            "CHAPTER{n:03}={}",
+            format_srt_time(*start_ms, false)
+        ));
+        comments.push(format!("CHAPTER{n:03}NAME={ch_title}"));
+    }
+    if let Some(img) = cover
+        && !img.is_empty()
+        && img.len() <= 8 * 1024 * 1024
+    {
+        let mime = if img.starts_with(b"\x89PNG") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        let mut pic = Vec::with_capacity(32 + mime.len() + img.len());
+        pic.extend_from_slice(&3u32.to_be_bytes()); // Front cover
+        pic.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+        pic.extend_from_slice(mime.as_bytes());
+        pic.extend_from_slice(&0u32.to_be_bytes()); // description len
+        pic.extend_from_slice(&0u32.to_be_bytes()); // width
+        pic.extend_from_slice(&0u32.to_be_bytes()); // height
+        pic.extend_from_slice(&0u32.to_be_bytes()); // color depth
+        pic.extend_from_slice(&0u32.to_be_bytes()); // indexed colors
+        pic.extend_from_slice(&(img.len() as u32).to_be_bytes());
+        pic.extend_from_slice(img);
+        comments.push(format!("METADATA_BLOCK_PICTURE={}", base64_encode(&pic)));
+    }
+    let vendor = b"hanstat";
+    let mut out = Vec::new();
+    out.extend_from_slice(b"OpusTags");
+    out.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    out.extend_from_slice(vendor);
+    out.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for c in &comments {
+        let bytes = c.as_bytes();
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+struct OggPageWriter<W: Write> {
+    writer: W,
+    serial: u32,
+    seq: u32,
+    written: u64,
+}
+
+impl<W: Write> OggPageWriter<W> {
+    fn new(writer: W, serial: u32) -> Self {
+        Self {
+            writer,
+            serial,
+            seq: 0,
+            written: 0,
+        }
+    }
+
+    fn write_page(
+        &mut self,
+        header_type: u8,
+        granule: u64,
+        segments: &[u8],
+        payload: &[u8],
+    ) -> Result<(), String> {
+        let mut page = Vec::with_capacity(27 + segments.len() + payload.len());
+        page.extend_from_slice(b"OggS");
+        page.push(0); // stream_structure_version
+        page.push(header_type);
+        page.extend_from_slice(&granule.to_le_bytes());
+        page.extend_from_slice(&self.serial.to_le_bytes());
+        page.extend_from_slice(&self.seq.to_le_bytes());
+        page.extend_from_slice(&0u32.to_le_bytes()); // CRC placeholder
+        page.push(segments.len() as u8);
+        page.extend_from_slice(segments);
+        page.extend_from_slice(payload);
+        let crc = ogg_crc32(&page);
+        page[22..26].copy_from_slice(&crc.to_le_bytes());
+        self.writer
+            .write_all(&page)
+            .map_err(|e| format!("Could not write Ogg Opus page: {e}"))?;
+        self.seq = self.seq.wrapping_add(1);
+        self.written += page.len() as u64;
+        Ok(())
+    }
+
+    fn write_single_packet_pages(
+        &mut self,
+        packet: &[u8],
+        first_flags: u8,
+        end_flags: u8,
+        granule: u64,
+    ) -> Result<(), String> {
+        let mut lacing = Vec::with_capacity(packet.len() / 255 + 1);
+        let mut rem = packet.len();
+        while rem >= 255 {
+            lacing.push(255u8);
+            rem -= 255;
+        }
+        lacing.push(rem as u8);
+
+        let mut seg_idx = 0usize;
+        let mut byte_idx = 0usize;
+        let mut first = true;
+        while seg_idx < lacing.len() {
+            let take = (lacing.len() - seg_idx).min(255);
+            let page_segs = &lacing[seg_idx..seg_idx + take];
+            let body_len: usize = page_segs.iter().map(|&s| s as usize).sum();
+            let last = seg_idx + take == lacing.len();
+            let mut flags = 0u8;
+            if first {
+                flags |= first_flags;
+            } else {
+                flags |= 0x01; // continued packet
+            }
+            if last {
+                flags |= end_flags;
+            }
+            let page_granule = if last { granule } else { u64::MAX };
+            self.write_page(
+                flags,
+                page_granule,
+                page_segs,
+                &packet[byte_idx..byte_idx + body_len],
+            )?;
+            seg_idx += take;
+            byte_idx += body_len;
+            first = false;
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_ogg_opus_audiobook<W: Write>(
+    writer: W,
+    channels: u8,
+    pre_skip: u16,
+    input_sample_rate: u32,
+    output_gain: i16,
+    mapping_family: u8,
+    title: &str,
+    cover: Option<&[u8]>,
+    chapters: &[(String, u64, u64)],
+    packets: &[(Vec<u8>, u64)],
+) -> Result<u64, String> {
+    let mut ogg = OggPageWriter::new(writer, 0x6873_7461);
+
+    let mut head = Vec::with_capacity(19);
+    head.extend_from_slice(b"OpusHead");
+    head.push(1);
+    head.push(channels);
+    head.extend_from_slice(&pre_skip.to_le_bytes());
+    head.extend_from_slice(&input_sample_rate.to_le_bytes());
+    head.extend_from_slice(&output_gain.to_le_bytes());
+    head.push(mapping_family);
+    ogg.write_single_packet_pages(&head, 0x02, 0x00, 0)?;
+
+    let tags = build_opus_tags(title, cover, chapters);
+    ogg.write_single_packet_pages(&tags, 0x00, 0x00, 0)?;
+
+    let mut segs: Vec<u8> = Vec::with_capacity(255);
+    let mut payload: Vec<u8> = Vec::with_capacity(16 * 1024);
+    let mut granule = 0u64;
+    let mut page_granule = 0u64;
+
+    for (idx, (pkt, samples_48k)) in packets.iter().enumerate() {
+        let is_last = idx + 1 == packets.len();
+        let needed_segs = pkt.len() / 255 + 1;
+        if needed_segs > 255 {
+            if !segs.is_empty() {
+                ogg.write_page(0x00, page_granule, &segs, &payload)?;
+                segs.clear();
+                payload.clear();
+            }
+            granule += *samples_48k;
+            ogg.write_single_packet_pages(pkt, 0x00, if is_last { 0x04 } else { 0x00 }, granule)?;
+            page_granule = granule;
+            continue;
+        }
+        if !segs.is_empty()
+            && (segs.len() + needed_segs > 255 || payload.len() + pkt.len() > 16_384)
+        {
+            ogg.write_page(0x00, page_granule, &segs, &payload)?;
+            segs.clear();
+            payload.clear();
+        }
+        let mut rem = pkt.len();
+        while rem >= 255 {
+            segs.push(255u8);
+            rem -= 255;
+        }
+        segs.push(rem as u8);
+        payload.extend_from_slice(pkt);
+        granule += *samples_48k;
+        page_granule = granule;
+
+        if is_last {
+            ogg.write_page(0x04, page_granule, &segs, &payload)?;
+            segs.clear();
+            payload.clear();
+        }
+    }
+
+    ogg.writer
+        .flush()
+        .map_err(|e| format!("Could not flush audiobook Opus: {e}"))?;
+    Ok(ogg.written)
+}
+
+#[derive(Clone, Debug)]
+pub struct AudiobookVoiceOption {
+    /// `None` for built-in/native narration (SMIL / DuChinese / imported `.hbook` native).
+    pub profile_id: Option<String>,
+    pub label: String,
+    pub format: AudiobookFormat,
+    /// Number of logical chapters with at least one clip in this source.
+    pub chapters_with_audio: usize,
+    /// Number of logical chapters that are 100% cached in this source.
+    pub complete_chapters: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct AudiobookChapterStatus {
+    pub total_sentences: usize,
+    pub has_native: bool,
+    pub native_label: Option<String>,
+    /// `(profile_id, cached_sentences)` for each TTS profile with >= 1 clip in this chapter.
+    pub profile_hits: Vec<(String, usize)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AudiobookScanResult {
+    pub voices: Vec<AudiobookVoiceOption>,
+    pub chapters: Vec<AudiobookChapterStatus>,
+}
+
+fn collect_candidate_profiles(
+    audio_dir: &Path,
+    preferred_profile_id: Option<&str>,
+    fallback_profiles: &[Speech],
+    format_filter: Option<AudiobookFormat>,
+) -> Vec<Speech> {
+    let (disk_profiles, preferred_disk) = load_profiles(audio_dir);
+    let mut all: Vec<Speech> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push_unique = |s: Speech| {
+        if let Some(fmt) = format_filter
+            && s.ext() != fmt.ext()
+        {
+            return;
+        }
+        let id = s.profile_id();
+        if seen.insert(id) {
+            all.push(s);
+        }
+    };
+
+    // 1. Explicitly requested profile first (matching either disk or fallback).
+    if let Some(req) = preferred_profile_id {
+        if let Some(p) = disk_profiles.iter().find(|p| p.profile_id() == req) {
+            push_unique(p.clone());
+        } else if let Some(p) = fallback_profiles.iter().find(|p| p.profile_id() == req) {
+            push_unique(p.clone());
+        }
+    }
+    // 2. Book's preferred/imported voice.
+    if let Some(pref) = preferred_disk {
+        push_unique(pref);
+    }
+    // 3. All other disk profiles.
+    for p in disk_profiles {
+        push_unique(p);
+    }
+    // 4. Caller's current voice settings (handles legacy caches without `profiles/*.json`).
+    for p in fallback_profiles {
+        push_unique(p.clone());
+    }
+    all
+}
+
+fn index_audio_dir_clips(audio_dir: &Path) -> (HashSet<u64>, HashSet<u64>) {
+    let mut mp3 = HashSet::new();
+    let mut opus = HashSet::new();
+    if let Ok(entries) = fs::read_dir(audio_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some((stem, ext)) = name.to_str().and_then(|n| n.rsplit_once('.')) else {
+                continue;
+            };
+            if stem.len() != 16 {
+                continue;
+            }
+            let Ok(key) = u64::from_str_radix(stem, 16) else {
+                continue;
+            };
+            if !entry.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+                continue;
+            }
+            match ext {
+                "mp3" => {
+                    mp3.insert(key);
+                }
+                "opus" => {
+                    opus.insert(key);
+                }
+                _ => {}
+            }
+        }
+    }
+    (mp3, opus)
+}
+
+fn speech_has_clip(speech: &Speech, text: &str, mp3: &HashSet<u64>, opus: &HashSet<u64>) -> bool {
+    let set = if speech.local.is_some() { opus } else { mp3 };
+    set.contains(&speech.key(text)) || set.contains(&speech.legacy_key(text))
+}
+
+fn resolve_clip_path(audio_dir: &Path, speech: &Speech, text: &str) -> Option<PathBuf> {
+    let ext = speech.ext();
+    let canonical = audio_dir.join(format!("{:016x}.{ext}", speech.key(text)));
+    if canonical.is_file() {
+        return Some(canonical);
+    }
+    let legacy = audio_dir.join(format!("{:016x}.{ext}", speech.legacy_key(text)));
+    legacy.is_file().then_some(legacy)
+}
+
+fn has_native_for_spine(
+    epub: &Epub,
+    spine: usize,
+    audio_dir: &Path,
+    extra_native: &BTreeMap<usize, (PathBuf, Option<PathBuf>)>,
+) -> Option<&'static str> {
+    let spine_href = epub.spine.get(spine)?;
+    if let Some(pars) = parse_smil_chapter(epub, spine_href)
+        && pars.iter().any(|p| {
+            p.audio_rel.to_ascii_lowercase().ends_with(".mp3") && epub.read(&p.audio_rel).is_some()
+        })
+    {
+        return Some(native_source_label(Some(epub), true));
+    }
+    let local_mp3 = audio_dir.join("native").join(format!("{spine}.mp3"));
+    if local_mp3.is_file() || extra_native.contains_key(&spine) {
+        return Some(native_source_label(Some(epub), false));
+    }
+    None
+}
+
+/// Inspect cached audio availability across logical chapter groups (or individual
+/// spines) for an audiobook export dialog.
+pub fn scan_audiobook_sources(
+    epub: &Epub,
+    audio_dir: &Path,
+    fallback_profiles: &[Speech],
+    extra_native: &BTreeMap<usize, (PathBuf, Option<PathBuf>)>,
+    chapter_groups: &[(String, Vec<usize>)],
+) -> AudiobookScanResult {
+    let (mp3_clips, opus_clips) = index_audio_dir_clips(audio_dir);
+    let candidates = collect_candidate_profiles(audio_dir, None, fallback_profiles, None);
+    let mut sheets = SheetCache::default();
+
+    let mut native_ch_count = 0usize;
+    let mut native_complete_count = 0usize;
+    let mut native_display_label: Option<&'static str> = None;
+    let mut prof_ch_counts = vec![0usize; candidates.len()];
+    let mut prof_complete_counts = vec![0usize; candidates.len()];
+    let mut chapters = Vec::with_capacity(chapter_groups.len());
+
+    for (_, spines) in chapter_groups {
+        let mut total_sentences = 0usize;
+        let mut native_spines = 0usize;
+        let mut ch_native_label: Option<&'static str> = None;
+        let mut prof_hits = vec![0usize; candidates.len()];
+
+        for &spine in spines {
+            let Some(href) = epub.spine.get(spine) else {
+                continue;
+            };
+            if let Some(lbl) = has_native_for_spine(epub, spine, audio_dir, extra_native) {
+                native_spines += 1;
+                ch_native_label.get_or_insert(lbl);
+                native_display_label.get_or_insert(lbl);
+            }
+            if !candidates.is_empty() && (!mp3_clips.is_empty() || !opus_clips.is_empty()) {
+                let chapter = tree::build(epub, href, &mut sheets);
+                for range in sentences_from_chapter(&chapter) {
+                    let text = sentence_text(&chapter.chars, &range);
+                    total_sentences += 1;
+                    for (pi, speech) in candidates.iter().enumerate() {
+                        if speech_has_clip(speech, &text, &mp3_clips, &opus_clips) {
+                            prof_hits[pi] += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let has_native = native_spines > 0;
+        if has_native {
+            native_ch_count += 1;
+            if native_spines == spines.len() && !spines.is_empty() {
+                native_complete_count += 1;
+            }
+        }
+        let mut chapter_profile_hits = Vec::new();
+        for (pi, &hits) in prof_hits.iter().enumerate() {
+            if hits > 0 {
+                prof_ch_counts[pi] += 1;
+                if total_sentences > 0 && hits == total_sentences {
+                    prof_complete_counts[pi] += 1;
+                }
+                chapter_profile_hits.push((candidates[pi].profile_id(), hits));
+            }
+        }
+        chapters.push(AudiobookChapterStatus {
+            total_sentences,
+            has_native,
+            native_label: ch_native_label.map(str::to_owned),
+            profile_hits: chapter_profile_hits,
+        });
+    }
+
+    let mut voices = Vec::new();
+    if native_ch_count > 0 {
+        voices.push(AudiobookVoiceOption {
+            profile_id: None,
+            label: native_display_label
+                .unwrap_or("Native narration")
+                .to_owned(),
+            format: AudiobookFormat::Mp3,
+            chapters_with_audio: native_ch_count,
+            complete_chapters: native_complete_count,
+        });
+    }
+    for (pi, speech) in candidates.iter().enumerate() {
+        if prof_ch_counts[pi] > 0 {
+            let format = if speech.local.is_some() {
+                AudiobookFormat::Opus
+            } else {
+                AudiobookFormat::Mp3
+            };
+            voices.push(AudiobookVoiceOption {
+                profile_id: Some(speech.profile_id()),
+                label: speech.label(),
+                format,
+                chapters_with_audio: prof_ch_counts[pi],
+                complete_chapters: prof_complete_counts[pi],
+            });
+        }
+    }
+
+    AudiobookScanResult { voices, chapters }
+}
+
+/// Options controlling chapter selection, voice selection, and audio format for
+/// [`export_audiobook`].
+#[derive(Clone, Debug, Default)]
+pub struct AudiobookExportOptions<'a> {
+    pub preferred_profile_id: Option<&'a str>,
+    /// Extra candidate speech profiles (e.g. current desktop/Android voice
+    /// settings) checked even when `profiles/*.json` is absent.
+    pub fallback_profiles: &'a [Speech],
+    /// When `Some`, only export these spine indices (in book order).
+    pub selected_spines: Option<&'a [usize]>,
+    /// Optional logical chapter groupings `(title, spine_indices)` so
+    /// multi-spine TOC chapters produce a single chapter marker.
+    pub chapter_groups: Option<&'a [(String, Vec<usize>)]>,
+    /// Restrict export to a specific audio format, or `None` to auto-detect
+    /// (prefers MP3 when MP3/native audio is present, otherwise Opus).
+    pub format: Option<AudiobookFormat>,
+    /// When `true`, skip native/SMIL audio and export only the TTS profile.
+    pub tts_only: bool,
+    /// When `true` (and `preferred_profile_id` is `None`), export only native/SMIL audio.
+    pub native_only: bool,
+}
+
+/// Export cached MP3, Local Qwen3-TTS Opus, or native chapter narration for an
+/// `Epub` as a chaptered audiobook (`.mp3` with ID3v2.3 `CHAP`/`CTOC` + cover
+/// art, or `.opus` with VorbisComment chapters + cover art) and/or synchronized
 /// `.srt` / `.vtt` subtitle tracks.
 #[allow(clippy::too_many_arguments)]
-pub fn export_audiobook_mp3(
+pub fn export_audiobook(
     epub: &Epub,
     title: &str,
     traditional: bool,
     audio_dir: &Path,
-    preferred_profile_id: Option<&str>,
     extra_native: &BTreeMap<usize, (PathBuf, Option<PathBuf>)>,
-    dest_mp3_path: Option<&Path>,
+    options: &AudiobookExportOptions<'_>,
+    dest_audio_path: Option<&Path>,
     dest_srt_path: Option<&Path>,
     dest_vtt_path: Option<&Path>,
 ) -> Result<AudiobookExportResult, String> {
     let chapter_count = epub.spine.len();
+    if chapter_count == 0 {
+        return Err("This book has no readable chapters to export.".to_owned());
+    }
     let chapter_title = |spine: usize| -> String {
         epub.toc
             .iter()
@@ -1781,180 +2642,489 @@ pub fn export_audiobook_mp3(
             .unwrap_or_else(|| format!("Chapter {}", spine + 1))
     };
 
-    let active_speech = resolve_active_profile(audio_dir, preferred_profile_id);
+    // Build ordered chapter groups `(label, spines)` to export.
+    let groups: Vec<(String, Vec<usize>)> = if let Some(custom) = options.chapter_groups {
+        let mut seen_spines = HashSet::new();
+        custom
+            .iter()
+            .filter_map(|(lbl, spines)| {
+                let kept: Vec<usize> = spines
+                    .iter()
+                    .copied()
+                    .filter(|&s| s < chapter_count && seen_spines.insert(s))
+                    .collect();
+                (!kept.is_empty()).then(|| {
+                    let title = if lbl.trim().is_empty() {
+                        chapter_title(kept[0])
+                    } else {
+                        lbl.clone()
+                    };
+                    (title, kept)
+                })
+            })
+            .collect()
+    } else if let Some(selected) = options.selected_spines {
+        let wanted: HashSet<usize> = selected.iter().copied().collect();
+        (0..chapter_count)
+            .filter(|s| wanted.contains(s))
+            .map(|s| (chapter_title(s), vec![s]))
+            .collect()
+    } else {
+        (0..chapter_count)
+            .map(|s| (chapter_title(s), vec![s]))
+            .collect()
+    };
+
+    if groups.is_empty() {
+        return Err("No chapters were selected to export.".to_owned());
+    }
+
+    let (mp3_clips, opus_clips) = index_audio_dir_clips(audio_dir);
+    let candidates = collect_candidate_profiles(
+        audio_dir,
+        options.preferred_profile_id,
+        options.fallback_profiles,
+        options.format,
+    );
+
+    // Resolve the actual target format & best matching TTS speech profile across
+    // the selected spines so a stale/empty `imported-voice.json` never causes a
+    // false "no audio found" error.
     let mut sheets = SheetCache::default();
-    let mut audio_frames: Vec<u8> = Vec::new();
+    let allow_native = !options.tts_only && options.format != Some(AudiobookFormat::Opus);
+    let has_any_native = allow_native
+        && groups
+            .iter()
+            .flat_map(|(_, ss)| ss.iter().copied())
+            .any(|spine| has_native_for_spine(epub, spine, audio_dir, extra_native).is_some());
+
+    let selected_speech: Option<Speech> = if options.native_only
+        || candidates.is_empty()
+        || (mp3_clips.is_empty() && opus_clips.is_empty())
+    {
+        None
+    } else {
+        // Count sentence hits per candidate profile across the selected spines.
+        let mut hit_counts = vec![0usize; candidates.len()];
+        for (_, spines) in &groups {
+            for &spine in spines {
+                let Some(href) = epub.spine.get(spine) else {
+                    continue;
+                };
+                let chapter = tree::build(epub, href, &mut sheets);
+                for range in sentences_from_chapter(&chapter) {
+                    let text = sentence_text(&chapter.chars, &range);
+                    for (pi, speech) in candidates.iter().enumerate() {
+                        if speech_has_clip(speech, &text, &mp3_clips, &opus_clips) {
+                            hit_counts[pi] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // If the user explicitly requested a profile and it has clips, honor it.
+        if let Some(req) = options.preferred_profile_id
+            && let Some(idx) = candidates.iter().position(|p| p.profile_id() == req)
+            && hit_counts[idx] > 0
+        {
+            Some(candidates[idx].clone())
+        } else {
+            // If native MP3 exists and format is auto, prefer MP3 TTS profiles so
+            // native + TTS chapters stay in one homogeneous MP3 stream.
+            let prefer_mp3 = options.format == Some(AudiobookFormat::Mp3) || has_any_native;
+            let best_in = |want_mp3: bool| -> Option<usize> {
+                candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, s)| hit_counts[i] > 0 && (s.local.is_none() == want_mp3))
+                    .max_by(|&(ia, _), &(ib, _)| {
+                        hit_counts[ia].cmp(&hit_counts[ib]).then(ib.cmp(&ia))
+                    })
+                    .map(|(i, _)| i)
+            };
+            let chosen_idx = if prefer_mp3 {
+                best_in(true).or_else(|| {
+                    if options.format.is_none() && !has_any_native {
+                        best_in(false)
+                    } else {
+                        None
+                    }
+                })
+            } else if options.format == Some(AudiobookFormat::Opus) {
+                best_in(false)
+            } else {
+                best_in(true).or_else(|| best_in(false))
+            };
+            chosen_idx.map(|i| candidates[i].clone())
+        }
+    };
+
+    let active_format = match options.format {
+        Some(f) => f,
+        None => {
+            if has_any_native || selected_speech.as_ref().is_some_and(|s| s.local.is_none()) {
+                AudiobookFormat::Mp3
+            } else if selected_speech.as_ref().is_some_and(|s| s.local.is_some()) {
+                AudiobookFormat::Opus
+            } else {
+                AudiobookFormat::Mp3
+            }
+        }
+    };
+
+    let mut mp3_frames_out: Vec<u8> = Vec::new();
+    let mut opus_packets_out: Vec<(Vec<u8>, u64)> = Vec::new();
+    let mut opus_head_meta: Option<(u8, u16, u32, i16, u8)> = None;
+    let mut opus_granule_48k: u64 = 0;
+
     let mut chapters_meta: Vec<(String, u64, u64)> = Vec::new();
     let mut cues: Vec<(u64, u64, String)> = Vec::new();
     let mut cur_ms: f64 = 0.0;
 
-    for (spine, spine_href) in epub.spine.iter().enumerate() {
+    for (group_title, spines) in &groups {
         let ch_start = cur_ms.round() as u64;
-        let mut ch_added = false;
+        let mut group_added = false;
 
-        // 1. EPUB 3 SMIL Media Overlay
-        if let Some(pars) = parse_smil_chapter(epub, spine_href)
-            && let Some(first_rel) = pars.first().map(|p| p.audio_rel.as_str())
-            && first_rel.to_ascii_lowercase().ends_with(".mp3")
-            && let Some(bytes) = epub.read(first_rel)
-        {
-            let frames = scan_mp3_frames(&bytes);
-            if !frames.is_empty() {
-                let dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
-                if dest_mp3_path.is_some() {
-                    for f in &frames {
-                        audio_frames.extend_from_slice(&bytes[f.offset..f.offset + f.len]);
-                    }
-                }
-                for par in &pars {
-                    if par.audio_rel != first_rel {
-                        continue;
-                    }
-                    let text = par.elem_text.trim();
-                    let end = par.end_ms.unwrap_or(dur_ms.round() as u64);
-                    if !text.is_empty() && end > par.begin_ms {
-                        cues.push((ch_start + par.begin_ms, ch_start + end, text.to_owned()));
-                    }
-                }
-                cur_ms += dur_ms;
-                ch_added = true;
-            }
-        }
-
-        // 2. Native DuChinese / imported `.hbook` chapter MP3 (+ optional `.crd` json)
-        if !ch_added {
-            let native_dir = audio_dir.join("native");
-            let local_mp3 = native_dir.join(format!("{spine}.mp3"));
-            let local_crd = native_dir.join(format!("{spine}.json"));
-            let pair = if local_mp3.is_file() {
-                Some((local_mp3, local_crd.is_file().then_some(local_crd)))
-            } else {
-                extra_native.get(&spine).cloned()
+        for &spine in spines {
+            let Some(spine_href) = epub.spine.get(spine) else {
+                continue;
             };
-            if let Some((mp3_path, crd_path)) = pair
-                && let Ok(bytes) = fs::read(&mp3_path)
-            {
-                let frames = scan_mp3_frames(&bytes);
-                if !frames.is_empty() {
-                    let dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
-                    if dest_mp3_path.is_some() {
-                        for f in &frames {
-                            audio_frames.extend_from_slice(&bytes[f.offset..f.offset + f.len]);
+            let mut spine_added = false;
+
+            if active_format == AudiobookFormat::Mp3 && !options.tts_only {
+                // 1. EPUB 3 SMIL Media Overlay (supports both single-file and multi-file SMIL)
+                if let Some(pars) = parse_smil_chapter(epub, spine_href) {
+                    let mut unique_rels: Vec<String> = Vec::new();
+                    for par in &pars {
+                        if par.audio_rel.to_ascii_lowercase().ends_with(".mp3")
+                            && !unique_rels.contains(&par.audio_rel)
+                        {
+                            unique_rels.push(par.audio_rel.clone());
                         }
                     }
-                    if let Some(crd_p) = crd_path
-                        && let Ok(crd_bytes) = fs::read(&crd_p)
-                        && let Ok(crd) = Crd::parse(&crd_bytes)
-                    {
-                        let chapter = tree::build(epub, spine_href, &mut sheets);
-                        let ranges = sentences_from_chapter(&chapter);
-                        let sents: Vec<String> = ranges
-                            .iter()
-                            .map(|r| sentence_text(&chapter.chars, r))
-                            .collect();
-                        let refs: Vec<&str> = sents.iter().map(String::as_str).collect();
-                        if let Some(aligned) = align_duchinese_crd(
-                            &crd,
-                            traditional,
-                            &refs,
-                            Some(dur_ms.round() as u64),
-                        ) {
-                            for item in aligned {
-                                let text = sents[item.sentence_idx].trim();
-                                let end = item.end_ms.unwrap_or(dur_ms.round() as u64);
-                                if !text.is_empty() && end > item.begin_ms {
+                    if unique_rels.len() == 1 {
+                        let rel = &unique_rels[0];
+                        if let Some(bytes) = epub.read(rel) {
+                            let frames = scan_mp3_frames(&bytes);
+                            if !frames.is_empty() {
+                                let total_dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
+                                let min_begin = pars.iter().map(|p| p.begin_ms).min().unwrap_or(0);
+                                let max_end = pars
+                                    .iter()
+                                    .filter_map(|p| p.end_ms)
+                                    .max()
+                                    .unwrap_or(total_dur_ms.round() as u64);
+                                // If this MP3 is shared across multiple chapters (only a sub-range
+                                // is referenced), slice just this chapter's frames.
+                                let slice_subrange = min_begin > 2_000
+                                    || (max_end > min_begin
+                                        && (max_end as f64) + 2_000.0 < total_dur_ms);
+                                let spine_start_ms = cur_ms.round() as u64;
+                                let (used_dur_ms, base_offset_ms) = if slice_subrange {
+                                    let start_f = min_begin as f64;
+                                    let end_f = max_end as f64;
+                                    let mut dur = 0.0f64;
+                                    let mut actual_start: Option<f64> = None;
+                                    for f in &frames {
+                                        let f_end = f.start_ms + f.duration_ms;
+                                        if f_end > start_f && f.start_ms < end_f {
+                                            if actual_start.is_none() {
+                                                actual_start = Some(f.start_ms);
+                                            }
+                                            if dest_audio_path.is_some() {
+                                                mp3_frames_out.extend_from_slice(
+                                                    &bytes[f.offset..f.offset + f.len],
+                                                );
+                                            }
+                                            dur += f.duration_ms;
+                                        }
+                                    }
+                                    (dur, actual_start.unwrap_or(start_f).round() as u64)
+                                } else {
+                                    if dest_audio_path.is_some() {
+                                        for f in &frames {
+                                            mp3_frames_out.extend_from_slice(
+                                                &bytes[f.offset..f.offset + f.len],
+                                            );
+                                        }
+                                    }
+                                    (total_dur_ms, 0u64)
+                                };
+                                if used_dur_ms > 0.0 {
+                                    for par in &pars {
+                                        if par.audio_rel != *rel {
+                                            continue;
+                                        }
+                                        let text = par.elem_text.trim();
+                                        let rel_begin = par.begin_ms.saturating_sub(base_offset_ms);
+                                        let rel_end = par
+                                            .end_ms
+                                            .map(|e| e.saturating_sub(base_offset_ms))
+                                            .unwrap_or(used_dur_ms.round() as u64);
+                                        if !text.is_empty() && rel_end > rel_begin {
+                                            cues.push((
+                                                spine_start_ms + rel_begin,
+                                                spine_start_ms + rel_end,
+                                                text.to_owned(),
+                                            ));
+                                        }
+                                    }
+                                    cur_ms += used_dur_ms;
+                                    spine_added = true;
+                                }
+                            }
+                        }
+                    } else if unique_rels.len() > 1 {
+                        // Multi-file SMIL chapter (e.g. one MP3 per paragraph/sentence).
+                        for rel in &unique_rels {
+                            let Some(bytes) = epub.read(rel) else {
+                                continue;
+                            };
+                            let frames = scan_mp3_frames(&bytes);
+                            if frames.is_empty() {
+                                continue;
+                            }
+                            let file_start_ms = cur_ms.round() as u64;
+                            let dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
+                            if dest_audio_path.is_some() {
+                                for f in &frames {
+                                    mp3_frames_out
+                                        .extend_from_slice(&bytes[f.offset..f.offset + f.len]);
+                                }
+                            }
+                            for par in &pars {
+                                if par.audio_rel != *rel {
+                                    continue;
+                                }
+                                let text = par.elem_text.trim();
+                                let end = par.end_ms.unwrap_or(dur_ms.round() as u64);
+                                if !text.is_empty() && end > par.begin_ms {
                                     cues.push((
-                                        ch_start + item.begin_ms,
-                                        ch_start + end,
+                                        file_start_ms + par.begin_ms,
+                                        file_start_ms + end,
                                         text.to_owned(),
                                     ));
                                 }
                             }
+                            cur_ms += dur_ms;
+                            spine_added = true;
                         }
                     }
-                    cur_ms += dur_ms;
-                    ch_added = true;
                 }
-            }
-        }
 
-        // 3. Cached per-sentence MP3 clips for the active speech profile
-        if !ch_added
-            && let Some(ref speech) = active_speech
-            && speech.ext() == "mp3"
-        {
-            let chapter = tree::build(epub, spine_href, &mut sheets);
-            for range in sentences_from_chapter(&chapter) {
-                let text = sentence_text(&chapter.chars, &range);
-                let canonical = audio_dir.join(format!("{:016x}.mp3", speech.key(&text)));
-                let path = if canonical.is_file() {
-                    canonical
-                } else {
-                    let legacy = audio_dir.join(format!("{:016x}.mp3", speech.legacy_key(&text)));
-                    if legacy.is_file() {
-                        legacy
+                // 2. Native DuChinese / imported `.hbook` chapter MP3 (+ optional `.crd` json)
+                if !spine_added {
+                    let native_dir = audio_dir.join("native");
+                    let local_mp3 = native_dir.join(format!("{spine}.mp3"));
+                    let local_crd = native_dir.join(format!("{spine}.json"));
+                    let pair = if local_mp3.is_file() {
+                        Some((local_mp3, local_crd.is_file().then_some(local_crd)))
                     } else {
-                        continue;
+                        extra_native.get(&spine).cloned()
+                    };
+                    if let Some((mp3_path, crd_path)) = pair
+                        && let Ok(bytes) = fs::read(&mp3_path)
+                    {
+                        let frames = scan_mp3_frames(&bytes);
+                        if !frames.is_empty() {
+                            let spine_start_ms = cur_ms.round() as u64;
+                            let dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
+                            if dest_audio_path.is_some() {
+                                for f in &frames {
+                                    mp3_frames_out
+                                        .extend_from_slice(&bytes[f.offset..f.offset + f.len]);
+                                }
+                            }
+                            if let Some(crd_p) = crd_path
+                                && let Ok(crd_bytes) = fs::read(&crd_p)
+                                && let Ok(crd) = Crd::parse(&crd_bytes)
+                            {
+                                let chapter = tree::build(epub, spine_href, &mut sheets);
+                                let ranges = sentences_from_chapter(&chapter);
+                                let sents: Vec<String> = ranges
+                                    .iter()
+                                    .map(|r| sentence_text(&chapter.chars, r))
+                                    .collect();
+                                let refs: Vec<&str> = sents.iter().map(String::as_str).collect();
+                                if let Some(aligned) = align_duchinese_crd(
+                                    &crd,
+                                    traditional,
+                                    &refs,
+                                    Some(dur_ms.round() as u64),
+                                ) {
+                                    for item in aligned {
+                                        let text = sents[item.sentence_idx].trim();
+                                        let end = item.end_ms.unwrap_or(dur_ms.round() as u64);
+                                        if !text.is_empty() && end > item.begin_ms {
+                                            cues.push((
+                                                spine_start_ms + item.begin_ms,
+                                                spine_start_ms + end,
+                                                text.to_owned(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            cur_ms += dur_ms;
+                            spine_added = true;
+                        }
                     }
-                };
-                let Ok(bytes) = fs::read(&path) else {
-                    continue;
-                };
-                let frames = scan_mp3_frames(&bytes);
-                if frames.is_empty() {
-                    continue;
                 }
-                let clip_start = cur_ms.round() as u64;
-                let dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
-                if dest_mp3_path.is_some() {
-                    for f in &frames {
-                        audio_frames.extend_from_slice(&bytes[f.offset..f.offset + f.len]);
-                    }
-                }
-                cur_ms += dur_ms;
-                let clip_end = cur_ms.round() as u64;
-                let clean = text.trim();
-                if !clean.is_empty() && clip_end > clip_start {
-                    cues.push((clip_start, clip_end, clean.to_owned()));
-                }
-                ch_added = true;
             }
+
+            // 3. Cached per-sentence TTS clips (Azure MP3 or Local Qwen3-TTS Opus)
+            if !spine_added
+                && !options.native_only
+                && let Some(ref speech) = selected_speech
+                && speech.ext() == active_format.ext()
+            {
+                let chapter = tree::build(epub, spine_href, &mut sheets);
+                for range in sentences_from_chapter(&chapter) {
+                    let text = sentence_text(&chapter.chars, &range);
+                    let Some(path) = resolve_clip_path(audio_dir, speech, &text) else {
+                        continue;
+                    };
+                    let Ok(bytes) = fs::read(&path) else {
+                        continue;
+                    };
+                    match active_format {
+                        AudiobookFormat::Mp3 => {
+                            let frames = scan_mp3_frames(&bytes);
+                            if frames.is_empty() {
+                                continue;
+                            }
+                            let clip_start = cur_ms.round() as u64;
+                            let dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
+                            if dest_audio_path.is_some() {
+                                for f in &frames {
+                                    mp3_frames_out
+                                        .extend_from_slice(&bytes[f.offset..f.offset + f.len]);
+                                }
+                            }
+                            cur_ms += dur_ms;
+                            let clip_end = cur_ms.round() as u64;
+                            let clean = text.trim();
+                            if !clean.is_empty() && clip_end > clip_start {
+                                cues.push((clip_start, clip_end, clean.to_owned()));
+                            }
+                            spine_added = true;
+                        }
+                        AudiobookFormat::Opus => {
+                            let Some(parsed) = parse_ogg_opus_clip(&bytes) else {
+                                continue;
+                            };
+                            let first_pre_skip = match opus_head_meta {
+                                Some((ch, ps, _, _, mf)) => {
+                                    if parsed.channels != ch || parsed.mapping_family != mf {
+                                        continue;
+                                    }
+                                    ps as u64
+                                }
+                                None => {
+                                    opus_head_meta = Some((
+                                        parsed.channels,
+                                        parsed.pre_skip,
+                                        parsed.input_sample_rate,
+                                        parsed.output_gain,
+                                        parsed.mapping_family,
+                                    ));
+                                    parsed.pre_skip as u64
+                                }
+                            };
+                            let clip_start = cur_ms.round() as u64;
+                            opus_granule_48k += parsed.total_samples_48k;
+                            cur_ms = opus_granule_48k.saturating_sub(first_pre_skip) as f64 / 48.0;
+                            if dest_audio_path.is_some() {
+                                opus_packets_out.extend(parsed.packets);
+                            }
+                            let clip_end = cur_ms.round() as u64;
+                            let clean = text.trim();
+                            if !clean.is_empty() && clip_end > clip_start {
+                                cues.push((clip_start, clip_end, clean.to_owned()));
+                            }
+                            spine_added = true;
+                        }
+                    }
+                }
+            }
+
+            group_added |= spine_added;
         }
 
-        if ch_added {
+        if group_added {
             let ch_end = cur_ms.round() as u64;
             if ch_end > ch_start {
-                chapters_meta.push((chapter_title(spine), ch_start, ch_end));
+                chapters_meta.push((group_title.clone(), ch_start, ch_end));
             }
         }
     }
 
-    if chapter_count == 0 || chapters_meta.is_empty() {
-        return Err("No cached MP3 or native chapter audio found to export.".to_owned());
+    if chapters_meta.is_empty() {
+        if options.format == Some(AudiobookFormat::Mp3) && !opus_clips.is_empty() {
+            return Err(
+                "Only local Qwen3-TTS (.opus) clips were found for the selected chapters; export as .opus instead."
+                    .to_owned(),
+            );
+        }
+        return Err(
+            "No cached or native chapter audio found for the selected chapters. Pre-generate audio in the Reader first."
+                .to_owned(),
+        );
     }
 
     let mut written_bytes = 0u64;
-    if let Some(mp3_path) = dest_mp3_path {
-        if let Some(parent) = mp3_path.parent()
+    if let Some(audio_path) = dest_audio_path {
+        if let Some(parent) = audio_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create export folder: {e}"))?;
         }
         let cover = epub.cover.as_deref().and_then(|c| epub.read(c));
-        let header = build_id3v23_header(title, cover.as_deref(), &chapters_meta);
-        let file =
-            File::create(mp3_path).map_err(|e| format!("Could not create audiobook MP3: {e}"))?;
-        let mut writer = BufWriter::new(file);
-        writer
-            .write_all(&header)
-            .map_err(|e| format!("Could not write ID3 header: {e}"))?;
-        writer
-            .write_all(&audio_frames)
-            .map_err(|e| format!("Could not write MP3 audio frames: {e}"))?;
-        writer
-            .flush()
-            .map_err(|e| format!("Could not flush audiobook MP3: {e}"))?;
-        written_bytes = (header.len() + audio_frames.len()) as u64;
+        match active_format {
+            AudiobookFormat::Mp3 => {
+                if mp3_frames_out.is_empty() {
+                    return Err("No valid MP3 audio frames found to write.".to_owned());
+                }
+                let header = build_id3v23_header(title, cover.as_deref(), &chapters_meta);
+                let file = File::create(audio_path)
+                    .map_err(|e| format!("Could not create audiobook MP3: {e}"))?;
+                let mut writer = BufWriter::new(file);
+                writer
+                    .write_all(&header)
+                    .map_err(|e| format!("Could not write ID3 header: {e}"))?;
+                writer
+                    .write_all(&mp3_frames_out)
+                    .map_err(|e| format!("Could not write MP3 audio frames: {e}"))?;
+                writer
+                    .flush()
+                    .map_err(|e| format!("Could not flush audiobook MP3: {e}"))?;
+                written_bytes = (header.len() + mp3_frames_out.len()) as u64;
+            }
+            AudiobookFormat::Opus => {
+                let Some((channels, pre_skip, input_sr, gain, mapping)) = opus_head_meta else {
+                    return Err("No valid Opus audio packets found to write.".to_owned());
+                };
+                if opus_packets_out.is_empty() {
+                    return Err("No valid Opus audio packets found to write.".to_owned());
+                }
+                let file = File::create(audio_path)
+                    .map_err(|e| format!("Could not create audiobook Opus: {e}"))?;
+                let writer = BufWriter::new(file);
+                written_bytes = write_ogg_opus_audiobook(
+                    writer,
+                    channels,
+                    pre_skip,
+                    input_sr,
+                    gain,
+                    mapping,
+                    title,
+                    cover.as_deref(),
+                    &chapters_meta,
+                    &opus_packets_out,
+                )?;
+            }
+        }
     }
 
     if let Some(srt_path) = dest_srt_path {
@@ -2007,7 +3177,41 @@ pub fn export_audiobook_mp3(
         cues: cues.len() as u32,
         duration_ms: cur_ms.round() as u64,
         bytes: written_bytes,
+        format: active_format,
     })
+}
+
+/// Export cached MP3 or native chapter narration for an `Epub` as a chaptered MP3
+/// audiobook (ID3v2.3 `CHAP`/`CTOC` + embedded cover art) and/or synchronized
+/// `.srt` / `.vtt` subtitle tracks.
+#[allow(clippy::too_many_arguments)]
+pub fn export_audiobook_mp3(
+    epub: &Epub,
+    title: &str,
+    traditional: bool,
+    audio_dir: &Path,
+    preferred_profile_id: Option<&str>,
+    extra_native: &BTreeMap<usize, (PathBuf, Option<PathBuf>)>,
+    dest_mp3_path: Option<&Path>,
+    dest_srt_path: Option<&Path>,
+    dest_vtt_path: Option<&Path>,
+) -> Result<AudiobookExportResult, String> {
+    let options = AudiobookExportOptions {
+        preferred_profile_id,
+        format: dest_mp3_path.map(|_| AudiobookFormat::Mp3),
+        ..Default::default()
+    };
+    export_audiobook(
+        epub,
+        title,
+        traditional,
+        audio_dir,
+        extra_native,
+        &options,
+        dest_mp3_path,
+        dest_srt_path,
+        dest_vtt_path,
+    )
 }
 
 #[cfg(test)]
@@ -2115,5 +3319,222 @@ mod tests {
         assert_eq!(mp3_duration_ms(&two), 48);
         assert_eq!(format_srt_time(3_661_234, true), "01:01:01,234");
         assert_eq!(format_srt_time(3_661_234, false), "01:01:01.234");
+    }
+
+    #[test]
+    fn sanitize_export_stem_removes_illegal_chars() {
+        assert_eq!(
+            sanitize_export_stem("Book 1: The/Beginning? *Vol. 2*... "),
+            "Book 1_ The_Beginning_ _Vol. 2_"
+        );
+        assert_eq!(sanitize_export_stem("///:::"), "audiobook");
+        assert_eq!(sanitize_export_stem("三体"), "三体");
+    }
+
+    fn make_test_ogg_opus_clip(num_frames: usize) -> Vec<u8> {
+        // Minimal valid 20ms mono SILK Opus packet: TOC byte 0x08 (config=1 -> 20ms, code=0 -> 1 frame)
+        let pkt = vec![0x08u8, 0x01, 0x02, 0x03];
+        let packets: Vec<(Vec<u8>, u64)> = (0..num_frames).map(|_| (pkt.clone(), 960u64)).collect();
+        let mut out = Vec::new();
+        write_ogg_opus_audiobook(&mut out, 1, 312, 24_000, 0, 0, "", None, &[], &packets).unwrap();
+        out
+    }
+
+    fn make_test_mp3_clip(num_frames: usize) -> Vec<u8> {
+        let mut frame = vec![0u8; 144];
+        frame[0] = 0xFF;
+        frame[1] = 0xF3;
+        frame[2] = 0x64;
+        frame[3] = 0xC0;
+        let mut out = Vec::with_capacity(144 * num_frames);
+        for _ in 0..num_frames {
+            out.extend_from_slice(&frame);
+        }
+        out
+    }
+
+    #[test]
+    fn ogg_opus_stitch_writes_chapters_and_cover_and_parses_back() {
+        let clip1 = make_test_ogg_opus_clip(5); // 100 ms
+        let clip2 = make_test_ogg_opus_clip(10); // 200 ms
+        let p1 = parse_ogg_opus_clip(&clip1).expect("parse clip1");
+        let p2 = parse_ogg_opus_clip(&clip2).expect("parse clip2");
+        assert_eq!(p1.packets.len(), 5);
+        assert_eq!(p1.total_samples_48k, 5 * 960);
+        assert_eq!(p2.packets.len(), 10);
+
+        let mut all = Vec::new();
+        all.extend(p1.packets);
+        all.extend(p2.packets);
+        let fake_png = b"\x89PNG\r\n\x1a\nfake-cover";
+        let chapters = vec![
+            ("Chapter One".to_owned(), 0, 94),
+            ("Chapter Two".to_owned(), 94, 294),
+        ];
+        let mut out = Vec::new();
+        write_ogg_opus_audiobook(
+            &mut out,
+            1,
+            312,
+            24_000,
+            0,
+            0,
+            "My Book",
+            Some(fake_png),
+            &chapters,
+            &all,
+        )
+        .unwrap();
+
+        assert!(out.starts_with(b"OggS"));
+        let raw_str = String::from_utf8_lossy(&out);
+        assert!(raw_str.contains("TITLE=My Book"));
+        assert!(raw_str.contains("CHAPTER001=00:00:00.000"));
+        assert!(raw_str.contains("CHAPTER001NAME=Chapter One"));
+        assert!(raw_str.contains("CHAPTER002=00:00:00.094"));
+        assert!(raw_str.contains("CHAPTER002NAME=Chapter Two"));
+        assert!(raw_str.contains("METADATA_BLOCK_PICTURE="));
+
+        let reparsed = parse_ogg_opus_clip(&out).expect("reparse stitched opus");
+        assert_eq!(reparsed.packets.len(), 15);
+        assert_eq!(reparsed.total_samples_48k, 15 * 960);
+    }
+
+    #[test]
+    fn export_audiobook_filters_chapters_handles_fallback_profile_and_opus_and_english() {
+        let dir = std::env::temp_dir().join(format!(
+            "hanstat-ab-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let audio_dir = dir.join("audio");
+        fs::create_dir_all(&audio_dir).unwrap();
+
+        // Multi-chapter English TXT book -> Epub::open
+        let txt = "Chapter 1\n\nDr. Smith arrived early. He opened the door.\n\nChapter 2\n\nThe room was quiet.\n";
+        let txt_path = dir.join("english_story.txt");
+        fs::write(&txt_path, txt.as_bytes()).unwrap();
+        let epub = Epub::open(
+            &txt_path,
+            crate::extract::EncodingChoice::Auto,
+            crate::extract::LanguageChoice::English,
+        )
+        .unwrap();
+        assert!(
+            epub.spine.len() >= 2,
+            "expected >= 2 spines, got {}",
+            epub.spine.len()
+        );
+
+        // Verify `sentences_from_chapter` matches `split_spoken_sentences` for English!
+        let mut sheets = SheetCache::default();
+        let ch0 = tree::build(&epub, &epub.spine[0], &mut sheets);
+        let sents0: Vec<String> = sentences_from_chapter(&ch0)
+            .iter()
+            .map(|r| sentence_text(&ch0.chars, r))
+            .collect();
+        assert!(
+            sents0.iter().any(|s| s == "Dr. Smith arrived early."),
+            "Dr. should not split sentence: {sents0:?}"
+        );
+
+        let ch1 = tree::build(&epub, &epub.spine[1], &mut sheets);
+        let sents1: Vec<String> = sentences_from_chapter(&ch1)
+            .iter()
+            .map(|r| sentence_text(&ch1.chars, r))
+            .collect();
+
+        // 1) Legacy Azure MP3 cache WITHOUT profiles/*.json (relies on fallback_profiles!)
+        let az = Speech::azure("en-US-AvaMultilingualNeural", 0);
+        let mp3_bytes = make_test_mp3_clip(4);
+        for s in sents0.iter().chain(sents1.iter()) {
+            fs::write(audio_dir.join(az.clip_filename(s)), &mp3_bytes).unwrap();
+        }
+
+        // Export ONLY spine 1 (chapter 2) using fallback_profiles!
+        let out_mp3 = dir.join("ch2.mp3");
+        let out_srt = dir.join("ch2.srt");
+        let opts = AudiobookExportOptions {
+            preferred_profile_id: Some(&az.profile_id()),
+            fallback_profiles: std::slice::from_ref(&az),
+            selected_spines: Some(&[1]),
+            format: Some(AudiobookFormat::Mp3),
+            ..Default::default()
+        };
+        let res = export_audiobook(
+            &epub,
+            "English Story",
+            false,
+            &audio_dir,
+            &BTreeMap::new(),
+            &opts,
+            Some(&out_mp3),
+            Some(&out_srt),
+            None,
+        )
+        .expect("fallback Azure MP3 export for selected chapter");
+        assert_eq!(res.format, AudiobookFormat::Mp3);
+        assert_eq!(res.chapters, 1);
+        assert!(out_mp3.is_file() && out_mp3.metadata().unwrap().len() > 0);
+        let srt_text = fs::read_to_string(&out_srt).unwrap();
+        assert!(srt_text.contains("The room was quiet."));
+        assert!(!srt_text.contains("Dr. Smith"));
+
+        // 2) Local Qwen3-TTS Opus cache (auto-detected & exported as .opus + .srt)
+        let opus_dir = dir.join("audio_opus");
+        fs::create_dir_all(&opus_dir).unwrap();
+        let mut ls = LocalSettings::default();
+        ls.lang = Some(Lang::En);
+        let local_speech = Speech::local(ls);
+        save_speech_profile(&opus_dir, &local_speech, true, true).unwrap();
+        let opus_bytes = make_test_ogg_opus_clip(5);
+        for s in &sents0 {
+            fs::write(opus_dir.join(local_speech.clip_filename(s)), &opus_bytes).unwrap();
+        }
+
+        let groups: Vec<(String, Vec<usize>)> = epub
+            .spine
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (format!("Ch {}", i + 1), vec![i]))
+            .collect();
+        let scan = scan_audiobook_sources(&epub, &opus_dir, &[], &BTreeMap::new(), &groups);
+        assert_eq!(scan.voices.len(), 1);
+        assert_eq!(scan.voices[0].format, AudiobookFormat::Opus);
+        assert_eq!(scan.voices[0].chapters_with_audio, 1);
+        assert_eq!(scan.chapters[0].profile_hits.len(), 1);
+        assert!(scan.chapters[1].profile_hits.is_empty());
+
+        let out_opus = dir.join("ch1.opus");
+        let out_vtt = dir.join("ch1.vtt");
+        let opus_opts = AudiobookExportOptions {
+            chapter_groups: Some(&groups[..1]),
+            ..Default::default()
+        };
+        let res_opus = export_audiobook(
+            &epub,
+            "English Story",
+            false,
+            &opus_dir,
+            &BTreeMap::new(),
+            &opus_opts,
+            Some(&out_opus),
+            None,
+            Some(&out_vtt),
+        )
+        .expect("local Opus audiobook export");
+        assert_eq!(res_opus.format, AudiobookFormat::Opus);
+        assert_eq!(res_opus.chapters, 1);
+        assert!(out_opus.is_file());
+        let reparsed = parse_ogg_opus_clip(&fs::read(&out_opus).unwrap()).expect("valid opus");
+        assert!(reparsed.packets.len() >= 5);
+        let vtt_text = fs::read_to_string(&out_vtt).unwrap();
+        assert!(vtt_text.contains("Dr. Smith arrived early."));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

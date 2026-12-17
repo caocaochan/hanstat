@@ -85,6 +85,9 @@ internal data class AnkiDroidConfig(
     val chinese: AnkiCardProfile = AnkiCardProfile(),
     val korean: AnkiCardProfile = AnkiCardProfile(),
     val japanese: AnkiCardProfile = AnkiCardProfile(),
+    val english: AnkiCardProfile = AnkiCardProfile(),
+    val german: AnkiCardProfile = AnkiCardProfile(),
+    val french: AnkiCardProfile = AnkiCardProfile(),
     val deckId: Long = -1L,
     val deckName: String = "",
     val modelId: Long = -1L,
@@ -99,6 +102,9 @@ internal data class AnkiDroidConfig(
     fun profile(language: BookLanguage): AnkiCardProfile = when (language) {
         BookLanguage.Korean -> korean
         BookLanguage.Japanese -> japanese
+        BookLanguage.English -> english
+        BookLanguage.German -> german
+        BookLanguage.French -> french
         BookLanguage.Simplified, BookLanguage.Traditional -> chinese
     }
 
@@ -109,6 +115,9 @@ internal data class AnkiDroidConfig(
         when (language) {
             BookLanguage.Korean -> copy(korean = transform(this.korean))
             BookLanguage.Japanese -> copy(japanese = transform(this.japanese))
+            BookLanguage.English -> copy(english = transform(this.english))
+            BookLanguage.German -> copy(german = transform(this.german))
+            BookLanguage.French -> copy(french = transform(this.french))
             BookLanguage.Simplified, BookLanguage.Traditional -> {
                 val next = transform(chinese)
                 copy(
@@ -328,6 +337,9 @@ internal class AnkiDroidStore(
         }
         val korean = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("korean")) else AnkiCardProfile()
         val japanese = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("japanese")) else AnkiCardProfile()
+        val english = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("english")) else AnkiCardProfile()
+        val german = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("german")) else AnkiCardProfile()
+        val french = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("french")) else AnkiCardProfile()
 
         return AnkiDroidConfig(
             includeSuspended = prefs.getBoolean("include_suspended", false),
@@ -336,6 +348,9 @@ internal class AnkiDroidStore(
             chinese = chinese,
             korean = korean,
             japanese = japanese,
+            english = english,
+            german = german,
+            french = french,
             deckId = chinese.deckId.takeIf { it > 0L } ?: legacyDeckId,
             deckName = chinese.deckName.ifBlank { legacyDeckName },
             modelId = chinese.modelId.takeIf { it > 0L } ?: legacyModelId,
@@ -356,6 +371,9 @@ internal class AnkiDroidStore(
             put("chinese", serializeProfile(config.chinese))
             put("korean", serializeProfile(config.korean))
             put("japanese", serializeProfile(config.japanese))
+            put("english", serializeProfile(config.english))
+            put("german", serializeProfile(config.german))
+            put("french", serializeProfile(config.french))
         }
         prefs.edit {
             putString("scan_sources", sources.toString())

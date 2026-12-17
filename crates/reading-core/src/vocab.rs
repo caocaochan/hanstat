@@ -11,6 +11,9 @@ static HSK2_TSV: &str = include_str!("../../../data/HSK20-2012.tsv");
 static TOCFL_TSV: &str = include_str!("../../../data/TOCFL-2024.tsv");
 static KOREAN_TSV: &str = include_str!("../../../data/Korean-curriculum-words.tsv");
 static JLPT_TSV: &str = include_str!("../../../data/JLPT-Waller.tsv");
+static CEFR_EN_TSV: &str = include_str!("../../../data/CEFR-en.tsv");
+static CEFR_DE_TSV: &str = include_str!("../../../data/CEFR-de.tsv");
+static CEFR_FR_TSV: &str = include_str!("../../../data/CEFR-fr.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Curriculum {
@@ -21,6 +24,23 @@ pub enum Curriculum {
     Korean,
     /// Unofficial JLPT lists; level 1 = N5 … 5 = N1.
     Jlpt,
+    /// English frequency-calibrated CEFR bands; level 1 = A1 … 6 = C2.
+    CefrEn,
+    /// German frequency-calibrated CEFR bands (case-preserving); level 1 = A1 … 6 = C2.
+    CefrDe,
+    /// French book-frequency CEFR bands (Lexique 3.83); level 1 = A1 … 6 = C2.
+    CefrFr,
+}
+
+impl Curriculum {
+    pub const fn for_european(lang: crate::lang::Lang) -> Option<Self> {
+        match lang {
+            crate::lang::Lang::En => Some(Self::CefrEn),
+            crate::lang::Lang::De => Some(Self::CefrDe),
+            crate::lang::Lang::Fr => Some(Self::CefrFr),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +71,9 @@ static HSK2: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(HSK2
 static TOCFL: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(TOCFL_TSV));
 static KOREAN: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(KOREAN_TSV));
 static JLPT: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(JLPT_TSV));
+static CEFR_EN: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_EN_TSV));
+static CEFR_DE: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_DE_TSV));
+static CEFR_FR: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_FR_TSV));
 
 fn build_folded_map(entries: &[(u8, &'static str)], fold: bool) -> HashMap<String, u8> {
     let mut map = HashMap::with_capacity(entries.len());
@@ -75,6 +98,25 @@ static TOCFL_MAP: LazyLock<HashMap<String, u8>> = LazyLock::new(|| build_folded_
 static KOREAN_MAP: LazyLock<HashMap<String, u8>> =
     LazyLock::new(|| build_folded_map(&KOREAN, false));
 static JLPT_MAP: LazyLock<HashMap<String, u8>> = LazyLock::new(|| build_folded_map(&JLPT, false));
+static CEFR_EN_MAP: LazyLock<HashMap<String, u8>> =
+    LazyLock::new(|| build_folded_map(&CEFR_EN, false));
+static CEFR_DE_MAP: LazyLock<HashMap<String, u8>> =
+    LazyLock::new(|| build_folded_map(&CEFR_DE, false));
+static CEFR_FR_MAP: LazyLock<HashMap<String, u8>> =
+    LazyLock::new(|| build_folded_map(&CEFR_FR, false));
+
+/// `"A1"` .. `"C2"` for CEFR level 1..=6.
+pub const fn cefr_name(level: u8) -> &'static str {
+    match level {
+        1 => "A1",
+        2 => "A2",
+        3 => "B1",
+        4 => "B2",
+        5 => "C1",
+        6 => "C2",
+        _ => "?",
+    }
+}
 
 /// "N5" for JLPT level 1 … "N1" for level 5.
 pub fn jlpt_name(level: u8) -> String {
@@ -114,6 +156,9 @@ pub fn level_label(curriculum: Curriculum, level: u8) -> String {
         Curriculum::Tocfl => format!("TOCFL {}", tocfl_level_name(level)),
         Curriculum::Korean => format!("TOPIK / Level {level}"),
         Curriculum::Jlpt => format!("JLPT {}", jlpt_name(level)),
+        Curriculum::CefrEn | Curriculum::CefrDe | Curriculum::CefrFr => {
+            format!("CEFR {}", cefr_name(level))
+        }
     }
 }
 
@@ -130,6 +175,7 @@ pub fn short_level_label(curriculum: Curriculum, level: u8) -> String {
         Curriculum::Tocfl => tocfl_level_name(level).to_owned(),
         Curriculum::Korean => format!("Level {level}"),
         Curriculum::Jlpt => jlpt_name(level),
+        Curriculum::CefrEn | Curriculum::CefrDe | Curriculum::CefrFr => cefr_name(level).to_owned(),
     }
 }
 
@@ -147,13 +193,20 @@ fn raw_entries(curriculum: Curriculum) -> &'static [(u8, &'static str)] {
         Curriculum::Tocfl => &TOCFL,
         Curriculum::Korean => &KOREAN,
         Curriculum::Jlpt => &JLPT,
+        Curriculum::CefrEn => &CEFR_EN,
+        Curriculum::CefrDe => &CEFR_DE,
+        Curriculum::CefrFr => &CEFR_FR,
     }
 }
 
 pub fn curriculum_levels(curriculum: Curriculum) -> Vec<CurriculumLevel> {
     let levels: &[u8] = match curriculum {
         Curriculum::Hsk2025 | Curriculum::Hsk2021 | Curriculum::Tocfl => &[1, 2, 3, 4, 5, 6, 7],
-        Curriculum::Hsk2 | Curriculum::Korean => &[1, 2, 3, 4, 5, 6],
+        Curriculum::Hsk2
+        | Curriculum::Korean
+        | Curriculum::CefrEn
+        | Curriculum::CefrDe
+        | Curriculum::CefrFr => &[1, 2, 3, 4, 5, 6],
         Curriculum::Jlpt => &[1, 2, 3, 4, 5],
     };
     levels
@@ -203,6 +256,23 @@ pub fn word_level(curriculum: Curriculum, word: &str) -> Option<u8> {
         Curriculum::Tocfl => TOCFL_MAP.get(&fold_t2s(trimmed)).copied(),
         Curriculum::Korean => KOREAN_MAP.get(trimmed).copied(),
         Curriculum::Jlpt => JLPT_MAP.get(trimmed).copied(),
+        Curriculum::CefrEn => {
+            let low = trimmed.to_lowercase();
+            let direct = CEFR_EN_MAP.get(&low).copied();
+            let alt = crate::en::us_uk_variants(&low)
+                .into_iter()
+                .filter_map(|v| CEFR_EN_MAP.get(&v).copied())
+                .min();
+            match (direct, alt) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
+        }
+        Curriculum::CefrDe => CEFR_DE_MAP
+            .get(trimmed)
+            .copied()
+            .or_else(|| CEFR_DE_MAP.get(&trimmed.to_lowercase()).copied()),
+        Curriculum::CefrFr => CEFR_FR_MAP.get(&trimmed.to_lowercase()).copied(),
     }
 }
 
@@ -232,6 +302,12 @@ pub fn word_level_badges(word: &str, lang: crate::lang::Lang) -> Vec<String> {
     if lang.is_ja() {
         if let Some(&level) = JLPT_MAP.get(trimmed) {
             badges.push(level_label(Curriculum::Jlpt, level));
+        }
+        return badges;
+    }
+    if let Some(curr) = Curriculum::for_european(lang) {
+        if let Some(level) = word_level(curr, trimmed) {
+            badges.push(format!("≈ {}", level_label(curr, level)));
         }
         return badges;
     }
@@ -567,6 +643,40 @@ mod tests {
         );
         assert!(word_level(Curriculum::Hsk2025, "说话").is_some());
         assert_eq!(word_level(Curriculum::Korean, "가게"), Some(1));
+
+        // European CEFR frequency-calibrated lists (CC BY-SA 4.0)
+        for curr in [Curriculum::CefrEn, Curriculum::CefrDe, Curriculum::CefrFr] {
+            let lvls = curriculum_levels(curr);
+            assert_eq!(lvls.len(), 6);
+            assert_eq!(lvls.iter().map(|l| l.word_count).sum::<usize>(), 18_000);
+        }
+        assert!(matches!(
+            word_level(Curriculum::CefrEn, "color"),
+            Some(1..=3)
+        ));
+        assert_eq!(
+            word_level(Curriculum::CefrEn, "colour"),
+            word_level(Curriculum::CefrEn, "color")
+        );
+        assert_eq!(word_level(Curriculum::CefrDe, "Haus"), Some(1));
+        assert_eq!(word_level(Curriculum::CefrDe, "gehen"), Some(1));
+        assert_eq!(word_level(Curriculum::CefrFr, "être"), Some(1));
+        assert_eq!(word_level(Curriculum::CefrFr, "maison"), Some(1));
+
+        // 6-language badge isolation: Latin never bleeds HSK/TOCFL and vice versa.
+        assert_eq!(
+            word_level_badges("the", crate::lang::Lang::En),
+            vec!["≈ CEFR A1".to_owned()]
+        );
+        assert_eq!(
+            word_level_badges("Haus", crate::lang::Lang::De),
+            vec!["≈ CEFR A1".to_owned()]
+        );
+        assert_eq!(
+            word_level_badges("être", crate::lang::Lang::Fr),
+            vec!["≈ CEFR A1".to_owned()]
+        );
+        assert!(word_level_badges("说话", crate::lang::Lang::En).is_empty());
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub struct DefaultDict {
     pub match_tokens: &'static [&'static str],
 }
 
-/// Starter dictionaries in display order (Chinese, Korean, Japanese).
+/// Starter dictionaries in display order (Chinese, Korean, Japanese, English, German, French).
 pub const ALL: &[DefaultDict] = &[
     DefaultDict {
         id: "cc-cedict",
@@ -46,16 +46,94 @@ pub const ALL: &[DefaultDict] = &[
         url: "https://github.com/stephenmk/stephenmk.github.io/releases/latest/download/jitendex-yomitan.zip",
         match_tokens: &["jitendex", "jmdict"],
     },
+    DefaultDict {
+        id: "wty-en-en",
+        title: "Kaikki EN→EN",
+        lang: Lang::En,
+        subtitle: "English monolingual · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/en/en/wty-en-en.zip?download=true",
+        match_tokens: &["wty-en-en", "kty-en-en"],
+    },
+    DefaultDict {
+        id: "wty-en-ipa",
+        title: "Kaikki EN IPA",
+        lang: Lang::En,
+        subtitle: "English IPA pronunciations · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/all/en/wty-en-ipa.zip?download=true",
+        match_tokens: &["wty-en-ipa", "kty-en-ipa"],
+    },
+    DefaultDict {
+        id: "wty-de-en",
+        title: "Kaikki DE→EN",
+        lang: Lang::De,
+        subtitle: "German–English · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/de/en/wty-de-en.zip?download=true",
+        match_tokens: &["wty-de-en", "kty-de-en"],
+    },
+    DefaultDict {
+        id: "wty-de-de",
+        title: "Kaikki DE→DE",
+        lang: Lang::De,
+        subtitle: "German monolingual · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/de/de/wty-de-de.zip?download=true",
+        match_tokens: &["wty-de-de", "kty-de-de"],
+    },
+    DefaultDict {
+        id: "wty-de-ipa",
+        title: "Kaikki DE IPA",
+        lang: Lang::De,
+        subtitle: "German IPA pronunciations · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/all/de/wty-de-ipa.zip?download=true",
+        match_tokens: &["wty-de-ipa", "kty-de-ipa"],
+    },
+    DefaultDict {
+        id: "wty-fr-en",
+        title: "Kaikki FR→EN",
+        lang: Lang::Fr,
+        subtitle: "French–English · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/fr/en/wty-fr-en.zip?download=true",
+        match_tokens: &["wty-fr-en", "kty-fr-en"],
+    },
+    DefaultDict {
+        id: "wty-fr-fr",
+        title: "Kaikki FR→FR",
+        lang: Lang::Fr,
+        subtitle: "French monolingual · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/fr/fr/wty-fr-fr.zip?download=true",
+        match_tokens: &["wty-fr-fr", "kty-fr-fr"],
+    },
+    DefaultDict {
+        id: "wty-fr-ipa",
+        title: "Kaikki FR IPA",
+        lang: Lang::Fr,
+        subtitle: "French IPA pronunciations · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/all/fr/wty-fr-ipa.zip?download=true",
+        match_tokens: &["wty-fr-ipa", "kty-fr-ipa"],
+    },
 ];
 
 pub const DEFAULT_ZH: (&str, &str) = (ALL[0].title, ALL[0].url);
 pub const KO_DEFAULTS: [(&str, &str); 2] = [(ALL[1].title, ALL[1].url), (ALL[2].title, ALL[2].url)];
 pub const JA_DEFAULTS: [(&str, &str); 1] = [(ALL[3].title, ALL[3].url)];
+pub const EN_DEFAULTS: [(&str, &str); 2] = [(ALL[4].title, ALL[4].url), (ALL[5].title, ALL[5].url)];
+pub const DE_DEFAULTS: [(&str, &str); 3] = [
+    (ALL[6].title, ALL[6].url),
+    (ALL[7].title, ALL[7].url),
+    (ALL[8].title, ALL[8].url),
+];
+pub const FR_DEFAULTS: [(&str, &str); 3] = [
+    (ALL[9].title, ALL[9].url),
+    (ALL[10].title, ALL[10].url),
+    (ALL[11].title, ALL[11].url),
+];
 
 pub fn for_lang(lang: Lang) -> &'static [(&'static str, &'static str)] {
     match lang {
         Lang::Zh => std::slice::from_ref(&DEFAULT_ZH),
         Lang::Ko => &KO_DEFAULTS,
         Lang::Ja => &JA_DEFAULTS,
+        Lang::En => &EN_DEFAULTS,
+        Lang::De => &DE_DEFAULTS,
+        Lang::Fr => &FR_DEFAULTS,
     }
 }

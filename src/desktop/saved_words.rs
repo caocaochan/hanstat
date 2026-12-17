@@ -377,6 +377,7 @@ mod tests {
             forms: Vec::new(),
             pron: Vec::new(),
             pitch: Vec::new(),
+            gender: None,
             trace: Vec::new(),
             reading_tones: vec![("shū".into(), 1)],
             freqs_full: vec![crate::dict_popup::AnkiFreqEntry {

@@ -467,7 +467,7 @@ pub fn render_book(
                 ))
                 .child(item(
                     "bexp-mp3",
-                    "MP3 Audiobook (.mp3 + .srt/.vtt)…",
+                    "Audiobook (.mp3 / .opus + .srt/.vtt)…",
                     Icon::SpeakerHigh,
                     YeduApp::export_book_audiobook_mp3,
                 ))
@@ -845,6 +845,69 @@ fn render_full_overview(
             &segs,
             th,
         ));
+    }
+
+    // English / German / French: CEFR frequency bands & readability summary.
+    if let Some(c) = a.overview.cefr {
+        let segs: Vec<(String, u64, gpui::Hsla)> = vec![
+            ("A1".to_owned(), c[1], th.green),
+            ("A2".to_owned(), c[2], th.teal),
+            ("B1".to_owned(), c[3], th.blue),
+            ("B2".to_owned(), c[4], th.mauve),
+            ("C1".to_owned(), c[5], th.peach),
+            ("C2".to_owned(), c[6], th.red),
+            ("Rare / beyond C2".to_owned(), c[0], th.overlay0),
+        ];
+        let subtitle = if a.book.lang.is_fr() {
+            "Frequency-calibrated from Lexique 3.83 book corpus (CC BY-SA 4.0)"
+        } else {
+            "Frequency-calibrated from wordfreq + Wiktionary lemmas (CC BY-SA 4.0)"
+        };
+        out = out.child(level_card(
+            "CEFR BANDS (RUNNING WORDS, ≈ BY FREQUENCY)",
+            subtitle,
+            &segs,
+            th,
+        ));
+    }
+    if let Some(r) = &a.overview.readability {
+        out = out.child(
+            card(th)
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(kicker("READABILITY", th.subtext1))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap(px(16.0))
+                        .child(
+                            div()
+                                .text_size(gpui::rems(1.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .child(format!("{}: {:.1}", r.primary_name, r.primary_score)),
+                        )
+                        .child(
+                            div()
+                                .text_size(gpui::rems(13.0 / 16.0))
+                                .text_color(th.subtext1)
+                                .child(format!("{}: {:.1}", r.secondary_name, r.secondary_score)),
+                        )
+                        .child(
+                            div()
+                                .text_size(gpui::rems(13.0 / 16.0))
+                                .text_color(th.muted)
+                                .child(format!(
+                                    "LIX {:.1} · {:.1} words/sentence · {:.2} syllables/word",
+                                    r.lix, r.avg_sentence_len, r.avg_syllables_per_word
+                                )),
+                        ),
+                ),
+        );
     }
 
     // Precomputed coverage milestones (how many unique words reach 80 / 90 / 95 / 98 / 99%)

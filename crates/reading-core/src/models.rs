@@ -910,7 +910,207 @@ pub const ZEN_MARU_GOTHIC: FontDownloadSpec = FontDownloadSpec {
     sample: SAMPLE_JA,
 };
 
-/// All 19 downloadable reader fonts (5 Chinese + 6 Japanese + 8 Korean).
+const SAMPLE_LATIN: &str = "The quick fox — « Bonjour ! » — Übermaß & œuvre";
+
+pub const LITERATA: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "font-literata",
+        title: "Literata",
+        description: "Literary variable serif designed for long-form e-book reading (Regular + Italic).",
+        licence: "SIL Open Font License 1.1",
+        homepage: "https://fonts.google.com/specimen/Literata",
+        files: &[
+            ModelFile {
+                name: "Literata-Regular.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/literata/Literata%5Bopsz%2Cwght%5D.ttf",
+                sha256: "b41138c9373112f32abb589cc22e8674b06ed4048b0c513be922bdd26f274440",
+                size: 955_132,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "Literata-Italic.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/literata/Literata-Italic%5Bopsz%2Cwght%5D.ttf",
+                sha256: "d483dfaeba9cbf4ce71d32a52ee65df82f7e35b15fff8d1011cdb242d1fcd465",
+                size: 902_728,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Literata",
+    label: "Literata",
+    lang: crate::lang::Lang::En,
+    korean: false,
+    serif: true,
+    note: "Optical-size book serif with crisp italics (default Latin serif)",
+    sample: SAMPLE_LATIN,
+};
+
+pub const EB_GARAMOND: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "font-eb-garamond",
+        title: "EB Garamond",
+        description: "Classical Renaissance literary serif (Regular + Italic).",
+        licence: "SIL Open Font License 1.1",
+        homepage: "https://fonts.google.com/specimen/EB+Garamond",
+        files: &[
+            ModelFile {
+                name: "EBGaramond-Regular.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/ebgaramond/EBGaramond%5Bwght%5D.ttf",
+                sha256: "ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027",
+                size: 851_176,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "EBGaramond-Italic.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/ebgaramond/EBGaramond-Italic%5Bwght%5D.ttf",
+                sha256: "bba2c4499c93c9612b90b9825d32b07da52fce2fe57562a1eb6b833553f93c4e",
+                size: 754_468,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "EB Garamond",
+    label: "EB Garamond",
+    lang: crate::lang::Lang::En,
+    korean: false,
+    serif: true,
+    note: "Classical literary serif with true italics & small caps",
+    sample: SAMPLE_LATIN,
+};
+
+pub const SOURCE_SERIF_4: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "font-source-serif-4",
+        title: "Source Serif 4",
+        description: "Adobe transitional book serif with optical sizing (Regular + Italic).",
+        licence: "SIL Open Font License 1.1",
+        homepage: "https://fonts.google.com/specimen/Source+Serif+4",
+        files: &[
+            ModelFile {
+                name: "SourceSerif4-Regular.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/sourceserif4/SourceSerif4%5Bopsz%2Cwght%5D.ttf",
+                sha256: "97b2d4da6e3cb494b5a1e66ae176914d852ccabef49e0c02c0df25f3e39aca0b",
+                size: 1_209_508,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "SourceSerif4-Italic.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/sourceserif4/SourceSerif4-Italic%5Bopsz%2Cwght%5D.ttf",
+                sha256: "15fbc7e4679489a501998c3669272637a6646388ef7e4bd77eebb5bf967a1f42",
+                size: 855_432,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Source Serif 4",
+    label: "Source Serif 4",
+    lang: crate::lang::Lang::En,
+    korean: false,
+    serif: true,
+    note: "Adobe transitional serif built for editorial prose",
+    sample: SAMPLE_LATIN,
+};
+
+pub const LORA: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "font-lora",
+        title: "Lora",
+        description: "Well-balanced contemporary literary serif (Regular + Italic).",
+        licence: "SIL Open Font License 1.1",
+        homepage: "https://fonts.google.com/specimen/Lora",
+        files: &[
+            ModelFile {
+                name: "Lora-Regular.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/lora/Lora%5Bwght%5D.ttf",
+                sha256: "822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7",
+                size: 212_196,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "Lora-Italic.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/lora/Lora-Italic%5Bwght%5D.ttf",
+                sha256: "22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3",
+                size: 221_232,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Lora",
+    label: "Lora",
+    lang: crate::lang::Lang::En,
+    korean: false,
+    serif: true,
+    note: "Warm calligraphic contemporary serif",
+    sample: SAMPLE_LATIN,
+};
+
+pub const SOURCE_SANS_3: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "font-source-sans-3",
+        title: "Source Sans 3",
+        description: "Clean Adobe humanist sans serif for long reading (Regular + Italic).",
+        licence: "SIL Open Font License 1.1",
+        homepage: "https://fonts.google.com/specimen/Source+Sans+3",
+        files: &[
+            ModelFile {
+                name: "SourceSans3-Regular.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/sourcesans3/SourceSans3%5Bwght%5D.ttf",
+                sha256: "042fe2cc0b933e328410d7acbd0aa6a1873dca5aef81875f4bc214b08825c7b9",
+                size: 646_340,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "SourceSans3-Italic.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/sourcesans3/SourceSans3-Italic%5Bwght%5D.ttf",
+                sha256: "39e3ab05ccd7cb94907c31005bb5bec1d5432f0b096a2b782976e217a540eb6c",
+                size: 395_372,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Source Sans 3",
+    label: "Source Sans 3",
+    lang: crate::lang::Lang::En,
+    korean: false,
+    serif: false,
+    note: "Clean humanist sans serif for screen reading",
+    sample: SAMPLE_LATIN,
+};
+
+pub const ATKINSON_HYPERLEGIBLE_NEXT: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "font-atkinson-hyperlegible-next",
+        title: "Atkinson Hyperlegible Next",
+        description: "High-legibility sans serif from the Braille Institute (Regular + Italic).",
+        licence: "SIL Open Font License 1.1",
+        homepage: "https://fonts.google.com/specimen/Atkinson+Hyperlegible+Next",
+        files: &[
+            ModelFile {
+                name: "AtkinsonHyperlegibleNext-Regular.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext%5Bwght%5D.ttf",
+                sha256: "5a455d1cfa099b601ab70751bb9673e8fe1854dc4500c80e1a220d0d75e31745",
+                size: 114_552,
+                unpack: Unpack::Keep,
+            },
+            ModelFile {
+                name: "AtkinsonHyperlegibleNext-Italic.ttf",
+                url: "https://github.com/google/fonts/raw/main/ofl/atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext-Italic%5Bwght%5D.ttf",
+                sha256: "ce9cffed32742ad2d9238c561a93220385e5934cdc02b8eb4097a50efa957dc6",
+                size: 123_916,
+                unpack: Unpack::Keep,
+            },
+        ],
+    },
+    family: "Atkinson Hyperlegible Next",
+    label: "Atkinson Hyperlegible Next",
+    lang: crate::lang::Lang::En,
+    korean: false,
+    serif: false,
+    note: "Maximum character distinction for low-fatigue reading",
+    sample: SAMPLE_LATIN,
+};
+
+/// All 25 downloadable reader fonts (5 Chinese + 6 Japanese + 8 Korean + 6 Latin).
 pub const FONT_DOWNLOADS: &[FontDownloadSpec] = &[
     LXGW_WENKAI_SCREEN,
     LXGW_WENKAI_TC,
@@ -931,6 +1131,12 @@ pub const FONT_DOWNLOADS: &[FontDownloadSpec] = &[
     PRETENDARD,
     GOWUN_DODUM,
     NOTO_SANS_KR,
+    LITERATA,
+    EB_GARAMOND,
+    SOURCE_SERIF_4,
+    LORA,
+    SOURCE_SANS_3,
+    ATKINSON_HYPERLEGIBLE_NEXT,
 ];
 
 /// Ensure `GF` stays referenced even though `concat!` literals spell out URLs.
@@ -1071,10 +1277,14 @@ mod tests {
 
     #[test]
     fn catalog_invariants_hold() {
-        assert_eq!(FONT_DOWNLOADS.len(), 19);
+        assert_eq!(FONT_DOWNLOADS.len(), 25);
         assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_zh()).count(), 5);
         assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_ja()).count(), 6);
         assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_ko()).count(), 8);
+        assert_eq!(
+            FONT_DOWNLOADS.iter().filter(|f| f.lang.is_latin()).count(),
+            6
+        );
         for f in FONT_DOWNLOADS {
             assert!(!f.model.files.is_empty(), "{}", f.model.id);
             for file in f.model.files {

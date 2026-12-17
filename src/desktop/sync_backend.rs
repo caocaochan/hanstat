@@ -615,7 +615,10 @@ fn export_portable_reader_settings(
             font_size: reader.font_size.round().clamp(12.0, 48.0) as u16,
             line_spacing_hundredths: (reader.line_height * 100.0).round().clamp(110.0, 260.0)
                 as u16,
-            paragraph_spacing_hundredths: None,
+            paragraph_spacing_hundredths: reader
+                .prefs
+                .paragraph_spacing
+                .map(|p| (p * 100.0).round().clamp(0.0, 300.0) as u16),
             margins_hundredths: (reader.prefs.margins * 100.0).round().clamp(40.0, 200.0) as u16,
         });
     }

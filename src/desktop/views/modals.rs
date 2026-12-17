@@ -44,6 +44,9 @@ pub fn render_modal_overlay(
         }
         ActiveModal::GoalEditor => render_goal_modal(app, &th, cx),
         ActiveModal::BookReport => crate::views::extra_modals::render_report_modal(app, &th, cx),
+        ActiveModal::AudiobookExport => {
+            crate::views::extra_modals::render_audiobook_export_modal(app, &th, cx)
+        }
         ActiveModal::QuoteCard => {
             crate::views::extra_modals::render_quote_modal(app, &th, window, cx)
         }
@@ -2283,6 +2286,76 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     th,
                 ))
                 .child(setting_row(
+                    "Latin hyphenation",
+                    "Language-aware hyphenation for English, German, and French books",
+                    hanstat_reading_core::typeset::HyphenationMode::ALL
+                        .into_iter()
+                        .fold(segmented_track(th), |track, mode| {
+                            track.child(
+                                segmented_item(
+                                    gpui::SharedString::from(format!("sr-lhyph-{mode:?}")),
+                                    mode.title(),
+                                    app.reader_prefs.latin_hyphenation == mode,
+                                    th,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.reader_prefs.latin_hyphenation = mode;
+                                        this.reader_pages_cache_key = None;
+                                        this.save_reader_prefs();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                    th,
+                ))
+                .child(setting_row(
+                    "Optical margin alignment",
+                    "Hang opening/closing quotes, periods, commas, and hyphens slightly past the margin",
+                    toggle_switch("sr-opt-margins", app.reader_prefs.latin_optical_margins, th)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reader_prefs.latin_optical_margins =
+                                !this.reader_prefs.latin_optical_margins;
+                            this.reader_pages_cache_key = None;
+                            this.save_reader_prefs();
+                            cx.notify();
+                        })),
+                    th,
+                ))
+                .child(setting_block(
+                    "Inline translation target",
+                    "Target language for local Hy-MT3 reader translations (Auto translates non-English books into English)",
+                    div().w_full().flex().flex_wrap().items_center().gap(px(6.0)).children(
+                        hanstat::llm::TranslationTarget::ALL
+                            .into_iter()
+                            .map(|target| {
+                                let active = app.reader_prefs.translation_target == target;
+                                button(
+                                    gpui::SharedString::from(format!("sr-tr-{target:?}")),
+                                    target.label(),
+                                    None,
+                                    if active {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(10.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.reader_prefs.translation_target = target;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                }))
+                            }),
+                    ),
+                    th,
+                ))
+                .child(setting_row(
                     "Word-status underlines",
                     "Subtly underline unknown words or colour-code by Anki status while reading",
                     segmented_track(th)
@@ -2571,7 +2644,13 @@ fn render_settings_dictionary(
             dicts.iter().filter(|d| d.lang.is_ko()).cloned().collect();
         let ja_dicts: Vec<crate::dict_popup::DictMetaRow> =
             dicts.iter().filter(|d| d.lang.is_ja()).cloned().collect();
-        let groups: [(&str, &str, Vec<crate::dict_popup::DictMetaRow>); 3] = [
+        let en_dicts: Vec<crate::dict_popup::DictMetaRow> =
+            dicts.iter().filter(|d| d.lang.is_en()).cloned().collect();
+        let de_dicts: Vec<crate::dict_popup::DictMetaRow> =
+            dicts.iter().filter(|d| d.lang.is_de()).cloned().collect();
+        let fr_dicts: Vec<crate::dict_popup::DictMetaRow> =
+            dicts.iter().filter(|d| d.lang.is_fr()).cloned().collect();
+        let groups: [(&str, &str, Vec<crate::dict_popup::DictMetaRow>); 6] = [
             (
                 "CHINESE DICTIONARIES (中文)",
                 "Used when looking up Chinese text in the Reader and Book Analysis",
@@ -2586,6 +2665,21 @@ fn render_settings_dictionary(
                 "JAPANESE DICTIONARIES (日本語)",
                 "Used when looking up Japanese text in the Reader and Book Analysis",
                 ja_dicts,
+            ),
+            (
+                "ENGLISH DICTIONARIES",
+                "Used when looking up English text in the Reader and Book Analysis",
+                en_dicts,
+            ),
+            (
+                "GERMAN DICTIONARIES (Deutsch)",
+                "Used when looking up German text (including separable verbs and compound nouns)",
+                de_dicts,
+            ),
+            (
+                "FRENCH DICTIONARIES (Français)",
+                "Used when looking up French text (including elisions, enclitics, and literary tenses)",
+                fr_dicts,
             ),
         ];
 
@@ -3261,6 +3355,115 @@ fn render_settings_dictionary(
                     th,
                 ))
                 .child(setting_row(
+                    "Noun gender colours (German / French)",
+                    "Colour der/die/das & le/la badges or headwords by grammatical gender (masculine, feminine, neuter)",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            button(
+                                "dict-gender-badge",
+                                "Badge colour",
+                                if cfg.gender_colors { Some(Icon::Check) } else { None },
+                                if cfg.gender_colors {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(9.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dict_engine.config.gender_colors =
+                                    !this.dict_engine.config.gender_colors;
+                                this.dict_engine.save_config();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "dict-gender-word",
+                                "Headword colour",
+                                if cfg.gender_colors_word {
+                                    Some(Icon::Check)
+                                } else {
+                                    None
+                                },
+                                if cfg.gender_colors_word {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(9.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dict_engine.config.gender_colors_word =
+                                    !this.dict_engine.config.gender_colors_word;
+                                this.dict_engine.save_config();
+                                cx.notify();
+                            })),
+                        ),
+                    th,
+                ))
+                .when(cfg.gender_colors || cfg.gender_colors_word, |d| {
+                    d.child(setting_row(
+                        "Noun gender colour palette",
+                        "Palette for masculine, feminine, and neuter nouns",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .children(
+                                [
+                                    ("dict-gpal-def", "Theme", None),
+                                    (
+                                        "dict-gpal-pastel",
+                                        "Pastel",
+                                        Some([[116, 168, 232], [232, 128, 148], [122, 198, 144]]),
+                                    ),
+                                    (
+                                        "dict-gpal-bright",
+                                        "Bright",
+                                        Some([[37, 99, 235], [220, 38, 38], [22, 163, 74]]),
+                                    ),
+                                ]
+                                .into_iter()
+                                .map(|(id, label, val)| {
+                                    let active = cfg.custom_gender_colors == val;
+                                    button(
+                                        id,
+                                        label,
+                                        None,
+                                        if active {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Secondary
+                                        },
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(26.0))
+                                    .px(px(9.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dict_engine.config.custom_gender_colors = val;
+                                        this.dict_engine.save_config();
+                                        cx.notify();
+                                    }))
+                                }),
+                            ),
+                        th,
+                    ))
+                })
+                .child(setting_row(
                     "Show dictionary names",
                     "Label definition sections and frequency badges with their dictionary names",
                     toggle_switch("dict-show-names", cfg.show_dict_names, th).on_click(cx.listener(
@@ -3706,6 +3909,90 @@ fn render_settings_dictionary(
                 )),
         )
         .child(list_card)
+        .child({
+            let installed_titles: Vec<String> = dicts.iter().map(|d| d.title.to_lowercase()).collect();
+            let mut starter_card = card(th)
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(kicker("STARTER DICTIONARIES", th.muted))
+                .child(
+                    div()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.muted)
+                        .child("Install recommended open-source Yomitan dictionaries with one click."),
+                );
+            for (si, spec) in hanstat_dict::defaults::ALL.iter().enumerate() {
+                let installed = installed_titles.iter().any(|t| {
+                    spec.match_tokens.iter().any(|tok| t.contains(tok))
+                });
+                let title = spec.title;
+                let url = spec.url;
+                let action: gpui::AnyElement = if installed {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(th.sz(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.green_ink)
+                        .child(icon(Icon::Check, 12.0, false, th.green_ink))
+                        .child("Installed")
+                        .into_any_element()
+                } else {
+                    button(
+                        ("btn-starter-dict", si),
+                        if busy { "Busy…" } else { "Install" },
+                        Some(Icon::Download),
+                        ButtonVariant::Secondary,
+                        busy,
+                        th,
+                    )
+                    .h(th.sz(26.0))
+                    .px(px(10.0))
+                    .text_size(th.sz(11.5))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.install_starter_dict_bg(title, url, cx);
+                    }))
+                    .into_any_element()
+                };
+                starter_card = starter_card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(th.mantle)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(th.text)
+                                        .child(format!("{} · {}", spec.title, spec.lang.name())),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.muted)
+                                        .child(spec.subtitle),
+                                ),
+                        )
+                        .child(div().flex_none().child(action)),
+                );
+            }
+            starter_card
+        })
 }
 
 fn render_settings_anki(
@@ -3727,7 +4014,7 @@ fn render_settings_anki(
             let all_markers = app.dict_engine.all_anki_markers();
             let mapped_n = prof.fields.iter().filter(|(_, t)| !t.trim().is_empty()).count();
             let total_n = prof.fields.len();
-            let copy_source = [Lang::Zh, Lang::Ko, Lang::Ja]
+            let copy_source = Lang::ALL
                 .into_iter()
                 .find(|&l| l != lang && !anki.profile(l).model.trim().is_empty());
             let other_lang = copy_source.map(|l| l.spec().name).unwrap_or("");
@@ -3950,6 +4237,39 @@ fn render_settings_anki(
                                                 cx.listener(|this, _, _, cx| {
                                                     if this.anki_card_lang != Lang::Ja {
                                                         this.anki_card_lang = Lang::Ja;
+                                                        this.sync_anki_card_inputs(cx);
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            segmented_item("ac-en", "English", lang == Lang::En, th).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    if this.anki_card_lang != Lang::En {
+                                                        this.anki_card_lang = Lang::En;
+                                                        this.sync_anki_card_inputs(cx);
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            segmented_item("ac-de", "Deutsch", lang == Lang::De, th).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    if this.anki_card_lang != Lang::De {
+                                                        this.anki_card_lang = Lang::De;
+                                                        this.sync_anki_card_inputs(cx);
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            segmented_item("ac-fr", "Français", lang == Lang::Fr, th).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    if this.anki_card_lang != Lang::Fr {
+                                                        this.anki_card_lang = Lang::Fr;
                                                         this.sync_anki_card_inputs(cx);
                                                         cx.notify();
                                                     }

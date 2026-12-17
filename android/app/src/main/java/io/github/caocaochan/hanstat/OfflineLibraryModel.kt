@@ -1510,16 +1510,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         book: ImportedBook,
         uri: Uri,
         format: String,
+        selectedSpines: Set<Int>? = null,
     ): Result<io.github.caocaochan.hanstat.readerbridge.AudiobookExportResult> =
         withContext(Dispatchers.IO) {
             val ext = format.lowercase()
             val tempFile = File(appContext.cacheDir, "audiobook_${System.nanoTime()}.$ext")
             try {
+                val cfg = readAloudConfig
                 val res = audioStore.exportAudiobook(
                     book = book,
                     destMp3 = if (ext == "mp3") tempFile else null,
+                    destOpus = if (ext == "opus") tempFile else null,
                     destSrt = if (ext == "srt") tempFile else null,
                     destVtt = if (ext == "vtt") tempFile else null,
+                    selectedSpines = selectedSpines,
+                    fallbackAzureVoice = cfg.voiceFor(book.language).takeIf { it.isNotBlank() },
+                    fallbackAzureRate = cfg.rateFor(book.language),
                 )
                 val out = resolver.openOutputStream(uri)
                     ?: throw IOException("Could not write to the chosen destination.")
@@ -1643,6 +1649,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     emptyList(),
                     modeCode,
                 )
+            } else if (book?.language?.isLatin == true) {
+                val knownWords = anki.snapshot.matureWords + anki.snapshot.youngWords + vocabulary.markedKnownZh
+                io.github.caocaochan.hanstat.readerbridge.highlightEuropeanUtf16(
+                    book.language.dictCode,
+                    text,
+                    knownWords,
+                    emptyList(),
+                ).map { span ->
+                    HighlightSpan(span.startUtf16, span.endUtf16, span.status)
+                }
             } else {
                 val cutter = if (!korean && book != null) chineseCutterFor(book, matcher) else null
                 cutter?.highlight(matcher, text, modeCode) ?: matcher.highlightChapter(text, korean, modeCode)
@@ -2506,6 +2522,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 "Set up your ${when (effectiveLanguage) {
                     BookLanguage.Korean -> "Korean"
                     BookLanguage.Japanese -> "Japanese"
+                    BookLanguage.English -> "English"
+                    BookLanguage.German -> "German"
+                    BookLanguage.French -> "French"
                     else -> "Chinese"
                 }} deck and note type in Vocabulary → Anki → New cards first.",
             )
@@ -2550,6 +2569,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 "Set up your ${when (language) {
                     BookLanguage.Korean -> "Korean"
                     BookLanguage.Japanese -> "Japanese"
+                    BookLanguage.English -> "English"
+                    BookLanguage.German -> "German"
+                    BookLanguage.French -> "French"
                     else -> "Chinese"
                 }} deck and note type in Vocabulary → Anki → New cards first.",
             )
@@ -3052,7 +3074,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     suspend fun lookupWord(text: String, language: BookLanguage): List<DictionaryLookupGroup> =
         withContext(Dispatchers.IO) {
             dictStore.setBookLanguage(language.dictCode)
-            dictStore.lookup(text, matcherInstance)
+            if (language.isLatin) {
+                dictStore.lookupLatinInContext(text, 0, language)
+            } else {
+                dictStore.lookup(text, matcherInstance)
+            }
+        }
+
+    suspend fun lookupLatinContext(
+        paragraph: String,
+        utf16Offset: Int,
+        language: BookLanguage,
+    ): List<DictionaryLookupGroup> =
+        withContext(Dispatchers.IO) {
+            dictStore.setBookLanguage(language.dictCode)
+            dictStore.lookupLatinInContext(paragraph, utf16Offset, language)
         }
 
     fun recordSession(session: ReadingSessionRecord, sync: Boolean = false) {

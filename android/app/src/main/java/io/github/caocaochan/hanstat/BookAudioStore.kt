@@ -23,7 +23,7 @@ import io.github.caocaochan.hanstat.readerbridge.azureSsml
 import io.github.caocaochan.hanstat.readerbridge.chapterNativeNarration
 import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
 import io.github.caocaochan.hanstat.readerbridge.defaultAzureVoicesList
-import io.github.caocaochan.hanstat.readerbridge.exportAudiobookMp3
+import io.github.caocaochan.hanstat.readerbridge.exportAudiobookChapters
 import io.github.caocaochan.hanstat.readerbridge.exportHbook
 import io.github.caocaochan.hanstat.readerbridge.extractMp3Clip
 import io.github.caocaochan.hanstat.readerbridge.importHbook
@@ -72,6 +72,9 @@ internal data class ReadAloudConfig(
     val voiceZhTrad: String = "zh-TW-HsiaoChenNeural",
     val voiceKo: String = "ko-KR-SunHiNeural",
     val voiceJa: String = "ja-JP-NanamiNeural",
+    val voiceEn: String = "en-US-AndrewMultilingualNeural",
+    val voiceDe: String = "de-DE-KatjaNeural",
+    val voiceFr: String = "fr-FR-DeniseNeural",
     val azureRate: Int = 0,
     val azureRateKo: Int = 0,
     val playbackSpeed: Float = 1.0f,
@@ -87,6 +90,9 @@ internal data class ReadAloudConfig(
         BookLanguage.Traditional -> voiceZhTrad.ifBlank { "zh-TW-HsiaoChenNeural" }
         BookLanguage.Korean -> voiceKo.ifBlank { "ko-KR-SunHiNeural" }
         BookLanguage.Japanese -> voiceJa.ifBlank { "ja-JP-NanamiNeural" }
+        BookLanguage.English -> voiceEn.ifBlank { "en-US-AndrewMultilingualNeural" }
+        BookLanguage.German -> voiceDe.ifBlank { "de-DE-KatjaNeural" }
+        BookLanguage.French -> voiceFr.ifBlank { "fr-FR-DeniseNeural" }
     }
 
     fun rateFor(language: BookLanguage): Int =
@@ -231,6 +237,9 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             voiceZhTrad = prefs.getString("voice_zh_trad", "zh-TW-HsiaoChenNeural").orEmpty().ifBlank { "zh-TW-HsiaoChenNeural" },
             voiceKo = prefs.getString("voice_ko", "ko-KR-SunHiNeural").orEmpty().ifBlank { "ko-KR-SunHiNeural" },
             voiceJa = prefs.getString("voice_ja", "ja-JP-NanamiNeural").orEmpty().ifBlank { "ja-JP-NanamiNeural" },
+            voiceEn = prefs.getString("voice_en", "en-US-AndrewMultilingualNeural").orEmpty().ifBlank { "en-US-AndrewMultilingualNeural" },
+            voiceDe = prefs.getString("voice_de", "de-DE-KatjaNeural").orEmpty().ifBlank { "de-DE-KatjaNeural" },
+            voiceFr = prefs.getString("voice_fr", "fr-FR-DeniseNeural").orEmpty().ifBlank { "fr-FR-DeniseNeural" },
             azureRate = baseRate,
             azureRateKo = koRate,
             playbackSpeed = baseSpeed,
@@ -256,6 +265,9 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             putString("voice_zh_trad", config.voiceZhTrad.trim())
             putString("voice_ko", config.voiceKo.trim())
             putString("voice_ja", config.voiceJa.trim())
+            putString("voice_en", config.voiceEn.trim())
+            putString("voice_de", config.voiceDe.trim())
+            putString("voice_fr", config.voiceFr.trim())
             putInt("azure_rate", config.azureRate.coerceIn(-50, 100))
             putInt("azure_rate_ko", config.azureRateKo.coerceIn(-50, 100))
             putFloat("playback_speed", config.playbackSpeed.coerceIn(0.5f, 2.5f))
@@ -468,16 +480,35 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         destMp3: File?,
         destSrt: File?,
         destVtt: File?,
+        destOpus: File? = null,
+        selectedSpines: Set<Int>? = null,
+        fallbackAzureVoice: String? = null,
+        fallbackAzureRate: Int = 0,
     ): AudiobookExportResult {
         val dir = bookAudioDir(book.id)
         val preferred = preferredVoiceProfile(book.id)
+        val spines = selectedSpines
+            ?.filter { it in 0 until book.chapterCount }
+            ?.sorted()
+            ?.map { it.toUInt() }
+            ?: emptyList()
+        val format = when {
+            destOpus != null -> "opus"
+            destMp3 != null -> "mp3"
+            else -> ""
+        }
+        val destAudio = destOpus ?: destMp3
         return book.open().use { reader ->
-            exportAudiobookMp3(
+            exportAudiobookChapters(
                 book = reader,
                 title = book.title,
                 audioDir = dir.absolutePath,
                 preferredProfileId = preferred,
-                destMp3Path = destMp3?.absolutePath,
+                fallbackAzureVoice = fallbackAzureVoice,
+                fallbackAzureRate = fallbackAzureRate,
+                selectedSpines = spines,
+                format = format,
+                destAudioPath = destAudio?.absolutePath,
                 destSrtPath = destSrt?.absolutePath,
                 destVttPath = destVtt?.absolutePath,
             )

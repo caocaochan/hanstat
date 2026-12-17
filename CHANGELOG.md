@@ -1,5 +1,25 @@
 # Changelog
 
+## [2026.12.17.02] - 2026-12-17
+
+### Added
+
+- **English, German, and French reading, typography, dictionaries, and analysis across desktop and Android.**
+  - **Language detection, word counting & TXT/EPUB extraction:** Auto-detects English (`en`), German (`de`), and French (`fr`) books (with Windows-1252/Latin-1 TXT support, hard-wrap paragraph unwrapping, EN/DE/FR chapter heading detection, and preserved regional locales such as `en-GB`/`fr-CA`). Displays word counts and **WPM** reading speeds while keeping exact byte/character progress offsets.
+  - **Print-grade Latin typesetting & curated OFL fonts:** Shared Knuth–Plass inter-word justification with `hypher` hyphenation (`en`, compound-aware `de-1996`, `fr`), hyphen-ladder (`< 3`) & penultimate-line penalties, multi-run inline italic/bold/small-caps shaping, ligature-safe visual hyphenation, optical margin hanging, automatic French narrow no-break spacing before `; : ! ? »` and after `«` (skipped for `fr-CA`), German `„…“` and `»…«` quotation rules, widow/orphan control, and 6 one-click SIL `OFL-1.1` variable reader fonts (**Literata**, **EB Garamond**, **Source Serif 4**, **Lora**, **Source Sans 3**, **Atkinson Hyperlegible Next**).
+  - **Context-aware dictionaries, clean-room deinflectors, German separable verbs & compounds:** Case-aware and diacritic/US↔UK-tolerant Yomitan indexing, 8 live Kaikki/Wiktionary starter packs (`EN→EN`, `DE→EN`, `DE→DE`, `FR→EN`, `FR→FR`, plus IPA packs, `CC BY-SA 4.0`), bidirectional **German separable verb resolution** (`ruft … an` ↔ `anrufen` with multi-span highlighting and preposition-trap guards), German compound decomposition, French elision/enclitic/passé-simple & reflexive lookup, English phrasal verbs, `der`/`die`/`das` & `le`/`la` gender badges, and optional noun gender colouring (off by default).
+  - **Pure-Rust POS-guided analysis, CEFR bands, readability & lemma tools:** Bundled quantized UD-trained POS taggers (lazy-loaded on first European book, zero cost otherwise), German-aware proper-name discovery (rejecting compound nouns), `CC BY-SA 4.0` CEFR A1–C2 frequency bands (Book Overview, Vocabulary Manager, and popup `≈ CEFR` badges), fast readability formulas (Flesch–Kincaid, Flesch–Amstad, Wiener Sachtextformel WSTF 1, Kandel–Moles, LIX), Qwen3.5-4B EN/DE/FR writing-style rubrics, multi-span unknown/Anki word highlights, and lemma-aware **Ctrl+F** search.
+  - **Anki, Read Aloud & configurable translation:** Added `"English"`, `"Deutsch"`, and `"Français"` Anki profiles with `{gender}`, `{article}`, `{lemma}`, `{inflection-trace}`, and multi-span `{sentence}` bolding (`Er <b>ruft</b> seine Mutter <b>an</b>.`), abbreviation-safe Western TTS sentence splitting with Azure Neural and Android System TTS voices, and a configurable **Inline translation target** setting (never self-translating English→English).
+- **Audiobook chapter selection & Local Qwen3-TTS `.opus` audiobook export across desktop and Android.** Added an **Export Audiobook** dialog with per-chapter cached-audio indicators, audio source/voice selection, **With audio / All / None** chapter checkboxes, optional `.srt`/`.vtt` subtitle toggles, and pure-Rust lossless chaptered Ogg Opus (`.opus`) export with embedded chapters and cover art alongside `.mp3`.
+
+### Changed
+
+- **One-time Library re-analysis.** Because the shared analyzer and vocabulary tables were updated to add English, German, and French support, your Library will automatically re-analyse once after updating.
+
+### Fixed
+
+- **Audiobook export producing no files.** Fixed audiobook export skipping Local Qwen3-TTS (`.opus`) caches, failing on legacy caches without `profiles/*.json` or mismatched voice slots, splitting English/German/French sentences differently from Read Aloud, failing on book titles with characters invalid in filenames (`:`, `/`, `?`, `*`, etc.) or trailing dots, and dropping extra files in multi-file EPUB 3 SMIL overlays.
+
 ## [2026.12.17.01] - 2026-12-17
 
 ### Fixed

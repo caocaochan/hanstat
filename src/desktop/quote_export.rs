@@ -245,6 +245,7 @@ fn wrap_text_with<F: Fn(&str) -> f32>(
             Opts {
                 korean: None,
                 japanese: false,
+                latin: None,
                 squeeze_punct: false,
                 latin_gap: true,
                 justify: false,

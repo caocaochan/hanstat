@@ -19,8 +19,8 @@
 //!   frame-coherent paragraph layout cache.
 
 use gpui::{
-    App, Bounds, Font, FontId, GlyphId, Hsla, Pixels, Point, SharedString, TextRun, Window, point,
-    px, size,
+    App, Bounds, Font, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Hsla, Pixels, Point,
+    SharedString, TextRun, Window, point, px, size,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -47,19 +47,31 @@ pub struct TypographyOpts {
     pub japanese: bool,
     /// A Traditional Chinese book (or 繁 view): Traditional fonts first in the fallback chain.
     pub traditional: bool,
+    /// English/German/French Latin composition options (inter-word justification,
+    /// `hypher` hyphenation, optical margins, French punctuation spacing).
+    pub latin: Option<ts::LatinOpts>,
 }
 
 impl TypographyOpts {
-    fn bits(self) -> u16 {
-        (u16::from(self.korean))
-            | (u16::from(self.squeeze_punct) << 1)
-            | (u16::from(self.latin_gap) << 2)
-            | (u16::from(self.justify) << 3)
-            | ((self.ko_breaks as u16) << 4)
-            | (u16::from(self.centered) << 6)
-            | (u16::from(self.end_aligned) << 7)
-            | (u16::from(self.japanese) << 8)
-            | (u16::from(self.traditional) << 9)
+    fn bits(self) -> u32 {
+        let base = (u32::from(self.korean))
+            | (u32::from(self.squeeze_punct) << 1)
+            | (u32::from(self.latin_gap) << 2)
+            | (u32::from(self.justify) << 3)
+            | ((self.ko_breaks as u32) << 4)
+            | (u32::from(self.centered) << 6)
+            | (u32::from(self.end_aligned) << 7)
+            | (u32::from(self.japanese) << 8)
+            | (u32::from(self.traditional) << 9);
+        if let Some(l) = self.latin {
+            base | (1 << 10)
+                | ((l.lang.index() as u32) << 11)
+                | ((l.hyphenate as u32) << 15)
+                | (u32::from(l.optical_margins) << 17)
+                | (u32::from(l.fr_canadian) << 18)
+        } else {
+            base
+        }
     }
 }
 
@@ -88,6 +100,9 @@ pub struct PlacedAtom {
 #[derive(Clone, Debug)]
 pub struct TypesetLine {
     pub atoms: Vec<PlacedAtom>,
+    /// Visual line-end hyphen painted when automatic or soft-hyphen splitting occurred
+    /// (zero UTF-8 mutation, preserving exact offsets for search/selection/TTS/lookup).
+    pub trailing_hyphen: Option<(f32, PositionedGlyph)>,
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +115,7 @@ pub struct TypesetParagraph {
 }
 
 /// Inline CSS visual overrides for a byte slice of a typeset paragraph.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct StyledTextSpan {
     pub bytes: Range<usize>,
     pub color: Option<Hsla>,
@@ -108,6 +123,9 @@ pub struct StyledTextSpan {
     pub underline: bool,
     pub underline_wavy: bool,
     pub strike: bool,
+    pub italic: bool,
+    pub bold: bool,
+    pub small_caps: bool,
     pub opacity: f32,
     /// 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
@@ -162,6 +180,21 @@ impl TypesetParagraph {
                             color,
                         );
                     }
+                }
+            }
+            if let Some((hx, hg)) = line.trailing_hyphen {
+                let reveal_ok = reveal_bytes
+                    .is_none_or(|lim| line.atoms.last().is_some_and(|a| a.byte_range.end <= lim));
+                if reveal_ok {
+                    let gx = origin.x + px(hx + hg.rel_x);
+                    let gy = line_top + baseline_y + px(hg.rel_y);
+                    let _ = window.paint_glyph(
+                        point(gx, gy),
+                        hg.font_id,
+                        hg.glyph_id,
+                        self.font_size,
+                        color,
+                    );
                 }
             }
         }
@@ -253,6 +286,21 @@ impl TypesetParagraph {
                             glyph_color,
                         );
                     }
+                }
+            }
+            if let Some((hx, hg)) = line.trailing_hyphen {
+                let reveal_ok = reveal_bytes
+                    .is_none_or(|lim| line.atoms.last().is_some_and(|a| a.byte_range.end <= lim));
+                if reveal_ok {
+                    let gx = origin.x + px(hx + hg.rel_x);
+                    let gy = line_top + baseline_y + px(hg.rel_y);
+                    let _ = window.paint_glyph(
+                        point(gx, gy),
+                        hg.font_id,
+                        hg.glyph_id,
+                        self.font_size,
+                        default_color,
+                    );
                 }
             }
         }
@@ -409,8 +457,9 @@ struct ParaCacheKey {
     line_height_10: u32,
     wrap_w_10: u32,
     indent_10: i32,
-    opts_bits: u16,
+    opts_bits: u32,
     keep_hash: u64,
+    style_runs_hash: u64,
 }
 
 const PARA_CACHE_CAP: usize = 1024;
@@ -462,7 +511,7 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
-/// Measure or retrieve cached typeset layout for a paragraph.
+/// Measure or retrieve cached typeset layout for a paragraph (no inline face runs).
 #[allow(clippy::too_many_arguments)]
 pub fn typeset_paragraph_cached(
     text: &SharedString,
@@ -477,6 +526,52 @@ pub fn typeset_paragraph_cached(
     window: &mut Window,
     cx: &App,
 ) -> Arc<TypesetParagraph> {
+    typeset_paragraph_cached_styled(
+        text,
+        font_family,
+        font,
+        font_size,
+        line_height,
+        wrap_width,
+        first_line_indent,
+        opts,
+        keep,
+        &[],
+        window,
+        cx,
+    )
+}
+
+/// Measure or retrieve cached typeset layout for a paragraph with inline
+/// italic / bold / small-caps face shaping (`latinreq` §7.1).
+#[allow(clippy::too_many_arguments)]
+pub fn typeset_paragraph_cached_styled(
+    text: &SharedString,
+    font_family: &SharedString,
+    font: Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    wrap_width: f32,
+    first_line_indent: f32,
+    opts: TypographyOpts,
+    keep: &[Range<usize>],
+    spans: &[StyledTextSpan],
+    window: &mut Window,
+    cx: &App,
+) -> Arc<TypesetParagraph> {
+    let style_runs_hash = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for sp in spans {
+            if sp.italic || sp.bold || sp.small_caps {
+                sp.bytes.start.hash(&mut h);
+                sp.bytes.end.hash(&mut h);
+                sp.italic.hash(&mut h);
+                sp.bold.hash(&mut h);
+                sp.small_caps.hash(&mut h);
+            }
+        }
+        h.finish()
+    };
     let key = ParaCacheKey {
         text_hash: hash_str(text.as_ref()),
         text_len: text.len(),
@@ -492,6 +587,7 @@ pub fn typeset_paragraph_cached(
             keep.hash(&mut h);
             h.finish()
         },
+        style_runs_hash,
     };
 
     if let Some(hit) = PARA_CACHE.with(|c| c.borrow_mut().get(&key)) {
@@ -507,6 +603,7 @@ pub fn typeset_paragraph_cached(
         first_line_indent,
         opts,
         keep,
+        spans,
         window,
         cx,
     ));
@@ -528,6 +625,87 @@ pub fn measurement_text(text: &SharedString) -> SharedString {
     }
 }
 
+/// Partition `text_len` bytes into contiguous GPUI `TextRun`s reflecting inline
+/// italic, bold, and OpenType `smcp` (small-caps) styles while keeping a single
+/// fast-path run when no inline face changes exist.
+fn build_text_runs(text: &str, base_font: &Font, spans: &[StyledTextSpan]) -> Vec<TextRun> {
+    let has_face_change = spans.iter().any(|s| s.italic || s.bold || s.small_caps);
+    if !has_face_change || text.is_empty() {
+        return vec![TextRun {
+            len: text.len(),
+            font: base_font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+    }
+    let mut cuts: Vec<usize> = Vec::with_capacity(spans.len() * 2 + 2);
+    cuts.push(0);
+    cuts.push(text.len());
+    for sp in spans {
+        if sp.italic || sp.bold || sp.small_caps {
+            let s = sp.bytes.start.min(text.len());
+            let e = sp.bytes.end.min(text.len());
+            if s < e && text.is_char_boundary(s) && text.is_char_boundary(e) {
+                cuts.push(s);
+                cuts.push(e);
+            }
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    let any_small_caps = spans.iter().any(|s| s.small_caps);
+    let mut runs = Vec::with_capacity(cuts.len().saturating_sub(1));
+    for win in cuts.windows(2) {
+        let (a, b) = (win[0], win[1]);
+        if a >= b {
+            continue;
+        }
+        let mut italic = false;
+        let mut bold = false;
+        let mut small_caps = false;
+        for sp in spans {
+            if sp.bytes.start <= a && sp.bytes.end >= b {
+                italic |= sp.italic;
+                bold |= sp.bold;
+                small_caps |= sp.small_caps;
+            }
+        }
+        let mut f = base_font.clone();
+        if italic {
+            f.style = FontStyle::Italic;
+        }
+        if bold {
+            f.weight = FontWeight(f.weight.0.max(700.0));
+        }
+        if small_caps {
+            f.features = FontFeatures(Arc::new(vec![("smcp".to_owned(), 1)]));
+        } else if any_small_caps {
+            // Explicitly reset `smcp` so DirectWrite never carries run-0 small-caps forward.
+            f.features = FontFeatures(Arc::new(vec![("smcp".to_owned(), 0)]));
+        }
+        // Work around gpui 0.2.2 `WindowTextSystem::layout_line` merging adjacent `TextRun`s
+        // without calling `resolve_font` whenever `color`/`underline`/`strikethrough` match.
+        // (`typeset_paragraph` paints glyphs with its own theme color and ignores `TextRun.color`.)
+        let sentinel_rgba = ((u32::from(italic) * 0x40) << 24)
+            | ((u32::from(bold) * 0x40) << 16)
+            | ((u32::from(small_caps) * 0x40) << 8)
+            | 0xff;
+        let sentinel_color: Hsla = gpui::rgba(sentinel_rgba).into();
+        runs.push(TextRun {
+            len: b - a,
+            font: f,
+            color: sentinel_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    runs
+}
+
 #[allow(clippy::too_many_arguments)]
 fn typeset_paragraph(
     text: &SharedString,
@@ -538,6 +716,7 @@ fn typeset_paragraph(
     first_line_indent: f32,
     opts: TypographyOpts,
     keep: &[Range<usize>],
+    spans: &[StyledTextSpan],
     window: &mut Window,
     cx: &App,
 ) -> TypesetParagraph {
@@ -552,19 +731,45 @@ fn typeset_paragraph(
         };
     }
 
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
+    let measured_text = measurement_text(text);
+    let runs = build_text_runs(measured_text.as_ref(), &font, spans);
     let shaped = window
         .text_system()
-        .shape_line(measurement_text(text), font_size, &[run], None);
+        .shape_line(measured_text, font_size, &runs, None);
     let ascent = shaped.ascent;
     let descent = shaped.descent;
+
+    // Measure real hyphen glyph advance & glyph ID once for Latin hyphenation.
+    let hyphen_glyph: Option<(f32, PositionedGlyph)> = if opts.latin.is_some() {
+        let hyph_str = SharedString::from("-");
+        let hyph_run = TextRun {
+            len: 1,
+            font: font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let hs = window
+            .text_system()
+            .shape_line(hyph_str, font_size, &[hyph_run], None);
+        hs.runs.first().and_then(|sr| {
+            sr.glyphs.first().map(|g| {
+                (
+                    f32::from(hs.width).max(fp * 0.22),
+                    PositionedGlyph {
+                        font_id: sr.font_id,
+                        glyph_id: g.id,
+                        is_emoji: g.is_emoji,
+                        rel_x: f32::from(g.position.x),
+                        rel_y: f32::from(g.position.y),
+                    },
+                )
+            })
+        })
+    } else {
+        None
+    };
 
     // 1. One cell per character, with its GPU-shaped advance and glyphs, in
     // one linear pass over the shaped runs.
@@ -640,6 +845,12 @@ fn typeset_paragraph(
             bytes.partition_point(|b| b.start < r.start)..bytes.partition_point(|b| b.start < r.end)
         })
         .collect();
+    let latin_opts = opts.latin.map(|mut l| {
+        if let Some((hw, _)) = hyphen_glyph {
+            l.hyphen_w = hw;
+        }
+        l
+    });
     let composed = ts::compose(
         &cells,
         wrap_width.max(fp * 4.0),
@@ -648,6 +859,7 @@ fn typeset_paragraph(
         ts::Opts {
             korean: opts.korean.then_some(opts.ko_breaks),
             japanese: opts.japanese,
+            latin: latin_opts,
             squeeze_punct: opts.squeeze_punct,
             latin_gap: opts.latin_gap,
             justify: opts.justify,
@@ -662,12 +874,78 @@ fn typeset_paragraph(
         &keep,
     );
 
-    // 3. Place the glyphs; painting, highlights and hit testing share these coordinates.
+    // 3. Ligature-safe re-shaping when a Latin hyphenation break splits a
+    // merged ligature cluster (e.g. `dif-ficult` splitting `ffi` where the
+    // right-side char had empty `glyphs`).
+    if latin_opts.is_some() {
+        for line in &composed.lines {
+            if line.hyphenated
+                && line.end > line.start
+                && line.end < n
+                && glyphs[line.end].is_empty()
+            {
+                // Find the start of the ligature cluster on the left side.
+                let mut l_start = line.end - 1;
+                while l_start > line.start && glyphs[l_start].is_empty() {
+                    l_start -= 1;
+                }
+                let l_str: String = chars[l_start..line.end].iter().collect();
+                let r_end = (line.end + 1..n)
+                    .find(|&k| !glyphs[k].is_empty())
+                    .unwrap_or((line.end + 1).min(n));
+                let r_str: String = chars[line.end..r_end].iter().collect();
+                for (seg_str, cell_range) in [(l_str, l_start..line.end), (r_str, line.end..r_end)]
+                {
+                    if seg_str.is_empty() {
+                        continue;
+                    }
+                    let sh_run = TextRun {
+                        len: seg_str.len(),
+                        font: font.clone(),
+                        color: gpui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let sh = window.text_system().shape_line(
+                        SharedString::from(seg_str),
+                        font_size,
+                        &[sh_run],
+                        None,
+                    );
+                    for k in cell_range.clone() {
+                        glyphs[k].clear();
+                    }
+                    let base_byte = bytes[cell_range.start].start;
+                    for sr in &sh.runs {
+                        for g in &sr.glyphs {
+                            let target_byte = base_byte + g.index;
+                            let cell_i = bytes[cell_range.clone()]
+                                .partition_point(|r| r.end <= target_byte)
+                                .min(cell_range.len().saturating_sub(1))
+                                + cell_range.start;
+                            let origin_offset: f32 =
+                                (cell_range.start..cell_i).map(|k| cells[k].w).sum();
+                            glyphs[cell_i].push(PositionedGlyph {
+                                font_id: sr.font_id,
+                                glyph_id: g.id,
+                                is_emoji: g.is_emoji,
+                                rel_x: f32::from(g.position.x) - origin_offset,
+                                rel_y: f32::from(g.position.y),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Place the glyphs; painting, highlights and hit testing share these coordinates.
     let lines = composed
         .lines
         .iter()
-        .map(|line| TypesetLine {
-            atoms: (line.start..line.end)
+        .map(|line| {
+            let atoms: Vec<PlacedAtom> = (line.start..line.end)
                 .map(|i| {
                     let fit = &composed.fits[i];
                     let (hit_x, hit_w) = fit.visible(&cells[i]);
@@ -679,7 +957,17 @@ fn typeset_paragraph(
                         glyphs: std::mem::take(&mut glyphs[i]),
                     }
                 })
-                .collect(),
+                .collect();
+            let trailing_hyphen = if line.hyphenated {
+                hyphen_glyph
+                    .and_then(|(_, hg)| atoms.last().map(|last| (last.hit_x + last.hit_w, hg)))
+            } else {
+                None
+            };
+            TypesetLine {
+                atoms,
+                trailing_hyphen,
+            }
         })
         .collect();
 
@@ -785,5 +1073,61 @@ mod tests {
                 assert!(!paired_chars(chars[w[0].end - 1], chars[w[1].start]));
             }
         }
+    }
+
+    #[test]
+    fn build_text_runs_splits_italic_bold_and_small_caps_spans() {
+        let text = "Hello brave new world";
+        let base = Font {
+            family: "Georgia".into(),
+            features: FontFeatures::default(),
+            fallbacks: None,
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
+        };
+        let spans = vec![
+            StyledTextSpan {
+                bytes: 6..15, // "brave new"
+                italic: true,
+                ..Default::default()
+            },
+            StyledTextSpan {
+                bytes: 12..21, // "new world"
+                bold: true,
+                small_caps: true,
+                ..Default::default()
+            },
+        ];
+        let runs = build_text_runs(text, &base, &spans);
+        assert_eq!(runs.len(), 4);
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+        // "Hello "
+        assert_eq!(runs[0].len, 6);
+        assert_eq!(runs[0].font.style, FontStyle::Normal);
+        assert_eq!(runs[0].font.weight, FontWeight::NORMAL);
+        // "brave "
+        assert_eq!(runs[1].len, 6);
+        assert_eq!(runs[1].font.style, FontStyle::Italic);
+        assert_eq!(runs[1].font.weight, FontWeight::NORMAL);
+        // "new" (italic + bold + smcp)
+        assert_eq!(runs[2].len, 3);
+        assert_eq!(runs[2].font.style, FontStyle::Italic);
+        assert_eq!(runs[2].font.weight, FontWeight::BOLD);
+        assert_eq!(
+            runs[2].font.features.tag_value_list(),
+            &[("smcp".to_owned(), 1)]
+        );
+        // " world" (bold + smcp)
+        assert_eq!(runs[3].len, 6);
+        assert_eq!(runs[3].font.style, FontStyle::Normal);
+        assert_eq!(runs[3].font.weight, FontWeight::BOLD);
+        // Adjacent face changes must carry distinct sentinel colors so gpui 0.2.2 resolves each font.
+        assert_ne!(runs[0].color, runs[1].color);
+        assert_ne!(runs[1].color, runs[2].color);
+        assert_ne!(runs[2].color, runs[3].color);
+        assert_eq!(
+            runs[0].font.features.tag_value_list(),
+            &[("smcp".to_owned(), 0)]
+        );
     }
 }

@@ -1268,12 +1268,13 @@ internal class NativePageView(context: Context) : View(context) {
                 if (!line.vertical) {
                     if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f ||
                         line.colorArgb != null || line.underline || line.strike || line.emphasis.isNotEmpty() ||
-                        line.valign != 0 || line.family != 0
+                        line.valign != 0 || line.family != 0 || line.smallCaps
                     ) {
                         applyLineLook(line)
                         textPaint.textAlign = Paint.Align.LEFT
                         if (line.runs != null) drawStyledRuns(canvas, line, visEnd) else drawHorizontalWithDecorations(canvas, line, visEnd)
                         textPaint.letterSpacing = 0f
+                        textPaint.fontFeatureSettings = null
                         lastSize = -1f
                         lastBold = -1
                         lastMuted = -1
@@ -1294,6 +1295,9 @@ internal class NativePageView(context: Context) : View(context) {
                             lastMuted = mutedFlag
                         }
                         line.drawHorizontalRange(canvas, textPaint, 0, visEnd, line.baseline)
+                        if (line.hyphenated && visEnd == line.text.length) {
+                            canvas.drawText("-", line.x + line.charOffsets[visEnd], line.baseline, textPaint)
+                        }
                     }
                     if (line.ruby.isNotEmpty()) {
                         val gap = (line.height - line.fontSize).coerceAtLeast(line.fontSize * 0.55f)
@@ -1777,10 +1781,16 @@ internal class NativePageView(context: Context) : View(context) {
         }
         if (yShift == 0f) {
             line.drawHorizontalRange(canvas, textPaint, 0, visEnd, line.baseline)
+            if (line.hyphenated && visEnd == line.text.length) {
+                canvas.drawText("-", line.x + line.charOffsets[visEnd], line.baseline, textPaint)
+            }
         } else {
             canvas.save()
             canvas.translate(0f, yShift)
             line.drawHorizontalRange(canvas, textPaint, 0, visEnd, line.baseline)
+            if (line.hyphenated && visEnd == line.text.length) {
+                canvas.drawText("-", line.x + line.charOffsets[visEnd], line.baseline, textPaint)
+            }
             canvas.restore()
         }
         if (line.underline || line.strike || line.emphasis.isNotEmpty()) {
@@ -1797,6 +1807,7 @@ internal class NativePageView(context: Context) : View(context) {
         textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language, line.family)
         textPaint.color = resolveBookTextColor(line.colorArgb, line.muted, line.alpha)
         textPaint.letterSpacing = if (line.vertical) 0f else line.letterSpacing
+        textPaint.fontFeatureSettings = if (!line.vertical && line.smallCaps) "'smcp' 1" else null
     }
 
     /** A line with inline runs in other looks (the book's `<b>`, `<span style>`), each drawn in its own. */
@@ -1825,6 +1836,7 @@ internal class NativePageView(context: Context) : View(context) {
                 resolveBookTextColor(run.colorArgb, line.muted, run.alpha)
             }
             textPaint.letterSpacing = run.letterSpacing
+            textPaint.fontFeatureSettings = if (run.smallCaps) "'smcp' 1" else null
             val yShift = when (run.valign) {
                 1 -> -line.fontSize * 0.32f
                 2 -> line.fontSize * 0.22f
@@ -1840,6 +1852,9 @@ internal class NativePageView(context: Context) : View(context) {
                     adjUnderlineLeft = adjL, adjUnderlineRight = adjR,
                 )
             }
+        }
+        if (line.hyphenated && visEnd == line.text.length) {
+            canvas.drawText("-", line.x + line.charOffsets[visEnd], line.baseline, textPaint)
         }
         // Ruby and the next line expect the line's own look.
         applyLineLook(line)

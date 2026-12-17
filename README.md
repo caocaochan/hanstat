@@ -3,7 +3,7 @@
 [![CI](https://github.com/caocaochan/hanstat/actions/workflows/ci.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/caocaochan/hanstat)](https://github.com/caocaochan/hanstat/releases/latest)
 
-**夜读** (*Yedu*, "night reading") is an ebook reader and book-difficulty analyser for Chinese, Korean, and Japanese learners. Drop in `.epub` or `.txt` books to see how hard they are for you, read with pop-up dictionaries and Anki, and track your reading across devices.
+**夜读** (*Yedu*, "night reading") is an ebook reader and book-difficulty analyser for Chinese, Korean, Japanese, English, German, and French learners. Drop in `.epub` or `.txt` books to see how hard they are for you, read with pop-up dictionaries and Anki, and track your reading across devices.
 
 *(Formerly called **hanstat** — downloads and some files still use that name.)*
 
@@ -11,8 +11,8 @@
 
 ## What it does
 
-- **Know how hard a book is:** Measure your vocabulary coverage and estimated reading time using your Anki decks, HSK/TOCFL/NIKL/JLPT levels, or custom word lists, and get a personalised reading path ordered from easiest to hardest.
-- **Read comfortably:** Read horizontally, vertically, or in Visual Novel mode with Yomitan pop-up dictionaries (including pitch accent and kanji entries), generated furigana, unknown-word highlighting, one-click Anki cards, offline sentence translation, Simplified/Traditional switching, and optional read-aloud audio.
+- **Know how hard a book is:** Measure your vocabulary coverage, readability, and estimated reading time using your Anki decks, HSK/TOCFL/NIKL/JLPT/CEFR levels, or custom word lists, and get a personalised reading path ordered from easiest to hardest.
+- **Read comfortably:** Read horizontally, vertically, or in Visual Novel mode with print-grade East Asian and Latin typesetting (Knuth–Plass justification, hyphenation, optical margins), Yomitan pop-up dictionaries (including pitch accent, kanji entries, German separable verbs & compounds, and noun gender), generated furigana, unknown-word highlighting, one-click Anki cards, offline sentence translation, Simplified/Traditional switching, and optional read-aloud audio.
 - **Track your progress:** Automatically time your reading, set daily goals and streaks, save passages and bookmarks, and export shareable book reports.
 - **Built-in catalogues:** Browse and download graded readers and web novels from DuChinese, Slow Chinese, JJWXC, and 두루책방 (Duru).
 - **Sync across devices:** Keep your library, progress, known words, and dictionaries in sync between desktop, Android, and E-Ink devices over your local network or Dropbox.
