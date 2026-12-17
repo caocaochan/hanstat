@@ -13,6 +13,7 @@ use crate::{ReaderBook, ReaderError};
 use hanstat_analysis::analyze;
 use hanstat_analysis::segment::{self, SegmenterKind};
 use hanstat_reading_core::extract::{self, LanguageChoice, SectionKind};
+use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::script;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -109,70 +110,75 @@ pub(crate) struct BookSections {
 /// screens and the shelf profile.
 pub(crate) fn book_sections_full(
     book: &ReaderBook,
-    korean: bool,
+    lang: Lang,
     matcher: &VocabMatcher,
 ) -> BookSections {
-    book_sections_full_with_segmenter(book, korean, matcher, None)
+    book_sections_full_with_segmenter(book, lang, matcher, None)
 }
 
 pub(crate) fn book_sections_full_with_segmenter(
     book: &ReaderBook,
-    korean: bool,
+    lang: Lang,
     matcher: &VocabMatcher,
     segmenter_override: Option<&str>,
 ) -> BookSections {
-    if !korean
-        && book.epub_ref().lang.is_ja()
-        && let Some(an) = crate::japanese::analyzer()
-        && let Ok(full) = japanese_sections(book, &an)
-    {
-        return full;
-    }
-    if !korean
-        && book.epub_ref().lang.is_latin()
-        && let Ok(full) = european_sections(book)
-    {
-        return full;
-    }
-    if !korean && let Ok(full) = chinese_sections(book, matcher, segmenter_override) {
-        return full;
-    }
-    if korean
-        && let Some(morphology) = crate::korean::morphology()
-        && let Ok(full) = korean_sections(book, matcher, morphology)
-    {
-        return full;
-    }
-    let (path, encoding, _) = &book.source;
-    if korean
-        && book.epub_ref().text_encoding.is_some()
-        && let Ok(parsed) = extract::load_for_language(path, *encoding, LanguageChoice::Korean)
-    {
-        return BookSections {
-            sections: parsed
-                .sections
-                .into_par_iter()
-                .enumerate()
-                .map(|(i, section)| {
-                    analyze_section(
-                        i as u32,
-                        section.label,
-                        &section.paragraphs.join("\n"),
-                        true,
-                        matcher,
-                    )
-                })
-                .collect(),
-            parsed: None,
-            auto_names: Vec::new(),
-            notes: parsed.notes,
-        };
+    match lang {
+        Lang::Ja => {
+            if let Some(an) = crate::japanese::analyzer_with_names(matcher.user_names(Lang::Ja))
+                .or_else(crate::japanese::analyzer)
+                && let Ok(full) = japanese_sections(book, &an)
+            {
+                return full;
+            }
+        }
+        Lang::En | Lang::De | Lang::Fr => {
+            if let Ok(full) = european_sections(book, lang, matcher) {
+                return full;
+            }
+        }
+        Lang::Zh => {
+            if let Ok(full) = chinese_sections(book, matcher, segmenter_override) {
+                return full;
+            }
+        }
+        Lang::Ko => {
+            if let Some(morphology) = crate::korean::morphology()
+                && let Ok(full) = korean_sections(book, matcher, morphology)
+            {
+                return full;
+            }
+            let (path, encoding, _) = &book.source;
+            if book.epub_ref().text_encoding.is_some()
+                && let Ok(parsed) =
+                    extract::load_for_language(path, *encoding, LanguageChoice::Korean)
+            {
+                return BookSections {
+                    sections: parsed
+                        .sections
+                        .into_par_iter()
+                        .enumerate()
+                        .map(|(i, section)| {
+                            analyze_section(
+                                i as u32,
+                                section.label,
+                                &section.paragraphs.join("\n"),
+                                Lang::Ko,
+                                matcher,
+                            )
+                        })
+                        .collect(),
+                    parsed: None,
+                    auto_names: Vec::new(),
+                    notes: parsed.notes,
+                };
+            }
+        }
     }
     BookSections {
         sections: book
             .extract_all_chapters_for_analysis()
             .into_par_iter()
-            .map(|(spine, title, text)| analyze_section(spine, title, &text, korean, matcher))
+            .map(|(spine, title, text)| analyze_section(spine, title, &text, lang, matcher))
             .collect(),
         parsed: None,
         auto_names: Vec::new(),
@@ -181,19 +187,28 @@ pub(crate) fn book_sections_full_with_segmenter(
 }
 
 /// The desktop's English/German/French analysis of the book's file.
-fn european_sections(book: &ReaderBook) -> Result<BookSections, String> {
+fn european_sections(
+    book: &ReaderBook,
+    lang: Lang,
+    matcher: &VocabMatcher,
+) -> Result<BookSections, String> {
     let (path, encoding, _) = &book.source;
-    let choice = match book.epub_ref().lang {
-        hanstat_reading_core::lang::Lang::En => LanguageChoice::English,
-        hanstat_reading_core::lang::Lang::De => LanguageChoice::German,
-        hanstat_reading_core::lang::Lang::Fr => LanguageChoice::French,
+    let choice = match lang {
+        Lang::En => LanguageChoice::English,
+        Lang::De => LanguageChoice::German,
+        Lang::Fr => LanguageChoice::French,
         _ => LanguageChoice::Auto,
     };
     let parsed = extract::load_for_language(path, *encoding, choice)?;
-    let (stats, auto_names) =
-        hanstat_analysis::european::analyze_european(&parsed, &[], &[], &|_, _| {}, &|| false)?
-            .ok_or_else(|| "European analysis cancelled".to_owned())?;
-    let notes = parsed.notes.clone();
+    let (stats, auto_names) = hanstat_analysis::european::analyze_european(
+        &parsed,
+        matcher.user_names(lang),
+        &[],
+        &|_, _| {},
+        &|| false,
+    )?
+    .ok_or_else(|| "European analysis cancelled".to_owned())?;
+    let notes = report_notes(&parsed, &stats, lang, None);
     let sections = sections_for_reader(book, &parsed, stats);
     Ok(BookSections {
         sections,
@@ -215,7 +230,7 @@ fn japanese_sections(
             false
         })?
         .ok_or_else(|| "Japanese analysis cancelled".to_owned())?;
-    let notes = parsed.notes.clone();
+    let notes = report_notes(&parsed, &stats, Lang::Ja, None);
     let sections = sections_for_reader(book, &parsed, stats);
     Ok(BookSections {
         sections,
@@ -244,12 +259,17 @@ fn chinese_sections(
         &parsed,
         kind,
         variant,
-        &matcher.seg_user_zh,
+        matcher.user_names(Lang::Zh),
         &matcher.seg_known_zh,
         &|_, _| {},
         &never,
     )?;
-    let notes = report_notes(&parsed, &stats, false, segment::folding_note(kind, variant));
+    let notes = report_notes(
+        &parsed,
+        &stats,
+        Lang::Zh,
+        segment::folding_note(kind, variant),
+    );
     let sections = sections_for_reader(book, &parsed, stats);
     Ok(BookSections {
         sections,
@@ -267,7 +287,7 @@ fn korean_sections(
 ) -> Result<BookSections, String> {
     let (path, encoding, _) = &book.source;
     let parsed = extract::load_for_language(path, *encoding, LanguageChoice::Korean)?;
-    let names = analyze::normalize_words(&matcher.seg_user_ko);
+    let names = analyze::normalize_words(matcher.user_names(Lang::Ko));
     let analyze = crate::korean::analyzer(morphology, &names);
     let mut stats = Vec::with_capacity(parsed.sections.len());
     for section in &parsed.sections {
@@ -278,7 +298,7 @@ fn korean_sections(
         }
         stats.push(section_stats);
     }
-    let notes = report_notes(&parsed, &stats, true, None);
+    let notes = report_notes(&parsed, &stats, Lang::Ko, None);
     let sections = sections_for_reader(book, &parsed, stats);
     Ok(BookSections {
         sections,
@@ -293,7 +313,7 @@ fn korean_sections(
 fn report_notes(
     parsed: &extract::Book,
     stats: &[analyze::SectionStats],
-    korean: bool,
+    lang: Lang,
     folding: Option<&str>,
 ) -> Vec<String> {
     let mut total = analyze::SectionStats::default();
@@ -305,7 +325,7 @@ fn report_notes(
     analyze::build_report_notes(
         &parsed.notes,
         total.class_counts[6],
-        korean,
+        lang,
         folding,
         None,
         &total.norm,

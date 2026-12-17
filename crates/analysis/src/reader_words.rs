@@ -648,6 +648,8 @@ pub fn highlight_european(
     let toks = crate::european::analyze_paragraph(lang, text, &forced, None);
     let mut out = Vec::new();
     for tok in toks {
+        let surface_norm =
+            hanstat_reading_core::vocab::normalize_european_list_entry(lang, &tok.surface);
         if tok.is_proper_name
             || matches!(
                 tok.upos,
@@ -657,10 +659,14 @@ pub fn highlight_european(
             )
             || names.is_name(&tok.lemma)
             || names.is_name(&tok.surface)
+            || (!surface_norm.is_empty() && names.is_name(&surface_norm))
         {
             continue;
         }
         let mut st = knowledge.word(&tok.lemma);
+        if !surface_norm.is_empty() && surface_norm != tok.lemma {
+            st = st.max(knowledge.word(&surface_norm));
+        }
         if lang == hanstat_reading_core::lang::Lang::En {
             let folded = hanstat_reading_core::en::canonical_spelling_key(&tok.lemma);
             if folded != tok.lemma {
@@ -904,6 +910,49 @@ mod tests {
         assert!(
             !we.contains(&"colour"),
             "colour should be credited via color: {we:?}"
+        );
+    }
+
+    #[test]
+    fn european_highlights_match_surface_form_lemma_and_saved_names() {
+        use hanstat_reading_core::lang::Lang;
+        let text = "Sherlock likes reading books.";
+        let names = Names::new(["Sherlock"], false);
+
+        // Surface form ("reading") marked known suppresses highlight even when lemmatized to "read".
+        let mut by_surface = Knowledge::new(false);
+        by_surface.add_listed(["reading"]);
+        let m_surface = highlight_european(Lang::En, text, &by_surface, &names, |s| !s.is_known());
+        let w_surface: Vec<&str> = m_surface.iter().map(|m| &text[m.start..m.end]).collect();
+        assert!(
+            !w_surface.contains(&"reading"),
+            "surface form should be known: {w_surface:?}"
+        );
+        assert!(
+            !w_surface.contains(&"Sherlock"),
+            "saved name should be skipped: {w_surface:?}"
+        );
+        assert!(
+            w_surface.contains(&"books"),
+            "unknown word should be highlighted: {w_surface:?}"
+        );
+
+        // Lemma ("read") marked known also suppresses highlight for inflected surface ("reading").
+        let mut by_lemma = Knowledge::new(false);
+        by_lemma.add_listed(["read"]);
+        let m_lemma = highlight_european(Lang::En, text, &by_lemma, &names, |s| !s.is_known());
+        let w_lemma: Vec<&str> = m_lemma.iter().map(|m| &text[m.start..m.end]).collect();
+        assert!(
+            !w_lemma.contains(&"reading"),
+            "lemma should credit surface form: {w_lemma:?}"
+        );
+        assert!(
+            !w_lemma.contains(&"Sherlock"),
+            "saved name should be skipped: {w_lemma:?}"
+        );
+        assert!(
+            w_lemma.contains(&"books"),
+            "unknown word should be highlighted: {w_lemma:?}"
         );
     }
 }

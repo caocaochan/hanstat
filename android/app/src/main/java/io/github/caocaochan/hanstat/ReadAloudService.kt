@@ -59,9 +59,7 @@ internal data class CompletedSpokenSentence(
     val language: BookLanguage,
     val chars: Int,
     val audioSecondsAtSpeed: Double,
-) {
-    val korean: Boolean get() = language == BookLanguage.Korean
-}
+)
 
 internal data class ReadAloudState(
     val active: Boolean = false,

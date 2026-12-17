@@ -108,9 +108,8 @@ pub struct FontDownload {
     pub family: String,
     /// The name shown, with its Chinese, Japanese, or Korean name.
     pub label: String,
-    /// Language code: `"zh"`, `"ko"`, or `"ja"`.
+    /// Language code: `"zh"`, `"ko"`, `"ja"`, `"en"`, `"de"`, or `"fr"`.
     pub lang: String,
-    pub korean: bool,
     pub serif: bool,
     /// One line on what it is.
     pub note: String,
@@ -132,7 +131,6 @@ pub fn font_downloads() -> Vec<FontDownload> {
             family: spec.family.into(),
             label: spec.label.into(),
             lang: spec.lang.spec().tag.into(),
-            korean: spec.korean,
             serif: spec.serif,
             note: spec.note.into(),
             sample: spec.sample.into(),
@@ -170,11 +168,12 @@ pub fn font_fits_language_family(
     chinese: bool,
     hangul: bool,
     japanese: bool,
+    latin: bool,
     lang: String,
 ) -> bool {
     let lang = hanstat_reading_core::lang::Lang::from_code(&lang)
         .unwrap_or(hanstat_reading_core::lang::Lang::Zh);
-    core_fonts::fits_language_family(&name, chinese, hangul, japanese, lang)
+    core_fonts::fits_language_family_full(&name, chinese, hangul, japanese, latin, lang)
 }
 
 #[cfg(test)]
@@ -328,19 +327,14 @@ mod preview {
             };
             // The family the app looks for after the download is the one the file carries.
             let found = scan_font_files(vec![path.to_string_lossy().into_owned()]);
-            let is_latin = matches!(d.lang.as_str(), "en" | "de" | "fr");
-            let is_ja = d.lang == "ja";
             assert!(
                 found.iter().any(|f| {
                     f.name == d.family
-                        && if d.korean {
-                            f.hangul
-                        } else if is_ja {
-                            f.japanese
-                        } else if is_latin {
-                            f.latin
-                        } else {
-                            f.chinese
+                        && match d.lang.as_str() {
+                            "ko" => f.hangul,
+                            "ja" => f.japanese,
+                            "en" | "de" | "fr" => f.latin,
+                            _ => f.chinese,
                         }
                 }),
                 "{}: scan found {:?}",

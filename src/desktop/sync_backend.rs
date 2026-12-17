@@ -1176,14 +1176,15 @@ fn apply_lan_transfer(
                     && store.known.read_book(&id).is_none()
                     && !tombstones.synced.unmarked_read.contains_key(&id)
                 {
-                    store.known.set_read(hanstat::known::ReadBook {
+                    let mut rb = hanstat::known::ReadBook {
                         id: id.clone(),
-                        korean: entry.stats.language.is_korean(),
                         title: entry.title.clone(),
                         read: now_secs,
                         no_words: true,
                         ..Default::default()
-                    });
+                    };
+                    rb.set_lang(entry.stats.language.lang());
+                    store.known.set_read(rb);
                     known_dirty = true;
                     applied_any = true;
                 } else if !read && store.known.unset_read(&id) {
@@ -1732,10 +1733,22 @@ pub fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSyn
 }
 
 fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::VocabularyConfig> {
+    export_vocabulary_config_with(
+        known,
+        hanstat::load_user_dict().0,
+        reading_stats::all_lookups(),
+    )
+}
+
+fn export_vocabulary_config_with(
+    known: &hanstat::known::Settings,
+    names_zh: Vec<String>,
+    all_lookups: Vec<(hanstat_reading_core::lang::Lang, reading_stats::LookedUp)>,
+) -> Option<lan::VocabularyConfig> {
     let mut lists = Vec::new();
     for list in &known.lists {
         lists.push(lan::VocabularyListSync {
-            lang: None,
+            lang: Some(hanstat_reading_core::lang::Lang::Zh),
             name: list.name.clone(),
             korean: false,
             words: list.words.clone(),
@@ -1743,11 +1756,37 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
     }
     for list in &known.korean.lists {
         lists.push(lan::VocabularyListSync {
-            lang: None,
+            lang: Some(hanstat_reading_core::lang::Lang::Ko),
             name: list.name.clone(),
             korean: true,
             words: list.words.clone(),
         });
+    }
+    let mut langs = std::collections::BTreeMap::new();
+    for (tag, bucket) in &known.langs {
+        let Some(lang) =
+            hanstat_reading_core::lang::Lang::from_code(tag).filter(|l| !l.is_zh() && !l.is_ko())
+        else {
+            continue;
+        };
+        for list in &bucket.lists {
+            lists.push(lan::VocabularyListSync {
+                lang: Some(lang),
+                name: list.name.clone(),
+                korean: false,
+                words: list.words.clone(),
+            });
+        }
+        let sync_bucket = lan::VocabLangSync {
+            levels: bucket.levels.clone(),
+            marked: bucket.marked.clone(),
+            unknown: bucket.unknown.clone(),
+            names: bucket.names.clone(),
+            taken_back: bucket.taken_back.clone(),
+        };
+        if !sync_bucket.is_empty() {
+            langs.insert(lang.tag().to_owned(), sync_bucket);
+        }
     }
     lists.truncate(lan::MAX_VOCAB_LISTS);
     let cfg = lan::VocabularyConfig {
@@ -1758,16 +1797,17 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
         korean_levels: known.korean.levels.clone(),
         marked_zh: known.marked.clone(),
         unknown_zh: known.unknown.clone(),
-        names_zh: hanstat::load_user_dict().0,
+        names_zh,
         marked_ko: known.korean.marked.clone(),
         unknown_ko: known.korean.unknown.clone(),
         names_ko: known.korean.names.clone(),
+        langs,
         lists,
         read_books: known
             .read
             .iter()
             .map(|b| lan::ReadBookSync {
-                lang: b.lang,
+                lang: Some(b.lang()),
                 id: b.id.clone(),
                 korean: b.korean,
                 title: b.title.clone(),
@@ -1783,7 +1823,7 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
             .collect(),
         taken_back_zh: known.taken_back.clone(),
         taken_back_ko: known.korean.taken_back.clone(),
-        lookups: reading_stats::all_lookups()
+        lookups: all_lookups
             .into_iter()
             .take(lan::MAX_LOOKUPS)
             .map(|(lang, l)| lan::LookupSync {
@@ -1805,11 +1845,23 @@ pub fn merge_vocabulary_config(
     incoming: &lan::VocabularyConfig,
 ) {
     let (mut names_zh, _) = hanstat::load_user_dict();
-    let names_zh_before = names_zh.len();
-    let mut current = export_vocabulary_config(known).unwrap_or_default();
+    let names_zh_before = names_zh.clone();
+    if merge_vocabulary_config_with(known, &mut names_zh, incoming) && names_zh != names_zh_before {
+        let _ = hanstat::save_user_dict(&names_zh);
+        crate::views::vocab_modal::invalidate_user_dict_cache();
+    }
+}
+
+fn merge_vocabulary_config_with(
+    known: &mut hanstat::known::Settings,
+    names_zh: &mut Vec<String>,
+    incoming: &lan::VocabularyConfig,
+) -> bool {
+    let mut current =
+        export_vocabulary_config_with(known, names_zh.clone(), Vec::new()).unwrap_or_default();
     current.names_zh = names_zh.clone();
     if !current.merge(incoming) {
-        return;
+        return false;
     }
     known.levels = current.hsk2025;
     known.hsk2021 = current.hsk2021;
@@ -1824,39 +1876,58 @@ pub fn merge_vocabulary_config(
     known.taken_back = current.taken_back_zh;
     known.korean.taken_back = current.taken_back_ko;
 
-    if current.names_zh.len() != names_zh_before || current.names_zh != names_zh {
-        names_zh = current.names_zh;
-        let _ = hanstat::save_user_dict(&names_zh);
-        crate::views::vocab_modal::invalidate_user_dict_cache();
+    for (tag, bucket) in current.langs {
+        let Some(lang) =
+            hanstat_reading_core::lang::Lang::from_code(&tag).filter(|l| !l.is_zh() && !l.is_ko())
+        else {
+            continue;
+        };
+        if let Some(dst) = known.lang_words_mut(lang) {
+            dst.levels = bucket.levels;
+            dst.unknown = bucket.unknown;
+            dst.marked = bucket.marked;
+            dst.names = bucket.names;
+            dst.taken_back = bucket.taken_back;
+        }
     }
+
+    *names_zh = current.names_zh;
 
     let added: HashMap<String, usize> =
         known.read.iter().map(|b| (b.id.clone(), b.added)).collect();
     known.read = current
         .read_books
         .into_iter()
-        .map(|b| hanstat::known::ReadBook {
-            lang: b.lang,
-            added: added.get(&b.id).copied().unwrap_or(0),
-            id: b.id,
-            korean: b.korean,
-            title: b.title,
-            read: b.read,
-            percent: b.percent,
-            min_count: b.min_count,
-            words: b.words,
-            no_words: b.no_words,
-            started: b.started,
-            finished: b.finished,
-            han: b.han,
+        .map(|b| {
+            let lang = b.lang();
+            let mut rb = hanstat::known::ReadBook {
+                added: added.get(&b.id).copied().unwrap_or(0),
+                id: b.id,
+                title: b.title,
+                read: b.read,
+                percent: b.percent,
+                min_count: b.min_count,
+                words: b.words,
+                no_words: b.no_words,
+                started: b.started,
+                finished: b.finished,
+                han: b.han,
+                ..Default::default()
+            };
+            rb.set_lang(lang);
+            rb
         })
         .collect();
 
     for list in current.lists {
-        let target = if list.korean {
-            &mut known.korean.lists
-        } else {
-            &mut known.lists
+        let list_lang = list.lang();
+        let target = match list_lang {
+            hanstat_reading_core::lang::Lang::Zh => &mut known.lists,
+            hanstat_reading_core::lang::Lang::Ko => &mut known.korean.lists,
+            other => match known.lang_words_mut(other) {
+                Some(w) => &mut w.lists,
+                None => continue,
+            },
         };
         if let Some(existing) = target.iter_mut().find(|l| l.name == list.name) {
             existing.words = list.words;
@@ -1868,6 +1939,7 @@ pub fn merge_vocabulary_config(
             });
         }
     }
+    true
 }
 
 #[cfg(feature = "lastingtales")]
@@ -4189,5 +4261,70 @@ mod tests {
         assert!(!merge_custom_columns_sync(&mut desk_b, &initial_sync));
         assert_eq!(desk_b.fields.len(), 1);
         assert_eq!(desk_b.value(&book_id, b_rating_id), None);
+    }
+
+    #[test]
+    fn vocabulary_sync_preserves_six_languages_and_lists() {
+        use hanstat_reading_core::lang::Lang;
+
+        let mut source = hanstat::known::Settings::default();
+        for (lang, word, name, list_name, list_word) in [
+            (Lang::Ja, "読む", "田中", "JLPT Extra", "図書館"),
+            (Lang::En, "reading", "Sherlock", "Core EN", "ephemeral"),
+            (Lang::De, "lesen", "Faust", "Core DE", "Fernweh"),
+            (Lang::Fr, "lire", "Valjean", "Core FR", "flâner"),
+        ] {
+            let bucket = source.lang_words_mut(lang).unwrap();
+            bucket.levels = vec![1, 2];
+            bucket.marked = vec![word.to_owned()];
+            bucket.names = vec![name.to_owned()];
+            bucket.lists.push(hanstat::known::WordList {
+                name: list_name.to_owned(),
+                path: PathBuf::new(),
+                words: vec![list_word.to_owned()],
+            });
+        }
+        let mut de_read = hanstat::known::ReadBook {
+            id: "d".repeat(64),
+            title: "Faust".into(),
+            read: 1_700_000_000,
+            ..Default::default()
+        };
+        de_read.set_lang(Lang::De);
+        source.read.push(de_read);
+
+        let exported = export_vocabulary_config_with(&source, Vec::new(), Vec::new()).unwrap();
+        let mut dest = hanstat::known::Settings::default();
+        let mut names_zh = Vec::new();
+        assert!(merge_vocabulary_config_with(
+            &mut dest,
+            &mut names_zh,
+            &exported
+        ));
+
+        assert!(
+            dest.marked.is_empty(),
+            "non-Chinese words must not leak into zh"
+        );
+        assert!(
+            dest.lists.is_empty(),
+            "non-Chinese lists must not leak into zh"
+        );
+        for (lang, word, name, list_name, list_word) in [
+            (Lang::Ja, "読む", "田中", "JLPT Extra", "図書館"),
+            (Lang::En, "reading", "Sherlock", "Core EN", "ephemeral"),
+            (Lang::De, "lesen", "Faust", "Core DE", "Fernweh"),
+            (Lang::Fr, "lire", "Valjean", "Core FR", "flâner"),
+        ] {
+            let bucket = dest.lang_words(lang).expect("bucket should be merged");
+            assert_eq!(bucket.levels, vec![1, 2]);
+            assert_eq!(bucket.marked, vec![word.to_owned()]);
+            assert_eq!(bucket.names, vec![name.to_owned()]);
+            assert_eq!(bucket.lists.len(), 1);
+            assert_eq!(bucket.lists[0].name, list_name);
+            assert_eq!(bucket.lists[0].words, vec![list_word.to_owned()]);
+        }
+        assert_eq!(dest.read.len(), 1);
+        assert_eq!(dest.read[0].lang(), Lang::De);
     }
 }

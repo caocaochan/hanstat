@@ -1058,6 +1058,9 @@ impl Collection {
                         }
                         continue;
                     }
+                    if !seg.kind.lang().is_zh() {
+                        continue;
+                    }
                     // Words as they are; sentences and idioms (睁一只眼闭一只眼,
                     // known whole) also cut as the book's segmenter cuts them.
                     let Some(parts) = hanstat_reading_core::knowledge::chinese_field(&text) else {

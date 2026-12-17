@@ -662,7 +662,7 @@ pub fn active_reader_weight(prefs: &ReaderPrefs, families: &[ReaderFontFamily], 
 ///     so Chinese titles render directly instead of hitting CoreText's
 ///     `Inter` -> `.ttc` fallback glyph mismatch.
 ///   - On Windows/Linux, returns `None` so elements inherit `FONT_UI` +
-///     `cjk_sans_fallbacks` (preserving current look for non-Chinese text).
+///     `cjk_fallbacks` (preserving current look for non-Chinese text).
 pub fn resolve_chinese_ui_font(
     chosen: Option<&str>,
     families: &[ReaderFontFamily],

@@ -843,13 +843,7 @@ impl Page {
         for (i, line) in lines.iter().enumerate() {
             self.text(x, y + i as f32 * 54., size, Bold, p.text, line);
         }
-        let lang = if r.segmenter.is_korean() {
-            "Korean".to_owned()
-        } else if r.variant == hanstat::script::Variant::Unknown {
-            "Chinese".to_owned()
-        } else {
-            format!("{:?} Chinese", r.variant)
-        };
+        let lang = header_language_label(r);
         let sections = r.sections.iter().filter(|s| s.included).count();
         let scope = if sections == r.sections.len() {
             fmt_int(sections as u64)
@@ -877,15 +871,15 @@ impl Page {
 
     fn totals(&mut self, r: &Report) {
         let p = self.ink;
-        let korean = r.segmenter.is_korean();
-        let unit = if korean { "syllables" } else { "chars" };
+        let unit = match r.lang.spec().count_unit {
+            hanstat_reading_core::lang::CountUnit::Syllables => "syllables",
+            hanstat_reading_core::lang::CountUnit::Words => "letters",
+            _ => "chars",
+        };
+        let char_heading = char_heading_label(r.lang);
         let stats = [
             (
-                if korean {
-                    "HANGUL SYLLABLES"
-                } else {
-                    "HAN CHARACTERS"
-                },
+                char_heading,
                 r.han_total,
                 format!("{} unique", fmt_int(r.han_unique as u64)),
                 p.mint,
@@ -932,12 +926,13 @@ impl Page {
     fn reader(&mut self, d: &BookReportData, personal: &Personal) {
         let p = self.ink;
         let r = &d.report;
-        let time = fmt_duration(r.han_total as f64 * 60. / personal.cpm);
-        let unit = if r.segmenter.is_korean() {
-            "syllables"
+        let unit_total = if r.lang.is_latin() {
+            r.words_total
         } else {
-            "chars"
+            r.han_total
         };
+        let time = fmt_duration(unit_total as f64 * 60. / personal.cpm);
+        let unit = r.lang.spec().count_unit.plural();
         let pace = format!("{:.0} {unit}/min", personal.cpm);
         let Some(k) = d.coverage() else {
             self.text(60., 525., 32., Bold, p.text, "Estimated reading time");
@@ -959,10 +954,10 @@ impl Page {
                 p.mint,
             ),
             (
-                if r.segmenter.is_korean() {
-                    "SYLLABLES KNOWN"
-                } else {
-                    "CHARS KNOWN"
+                match r.lang.spec().count_unit {
+                    hanstat_reading_core::lang::CountUnit::Syllables => "SYLLABLES KNOWN",
+                    hanstat_reading_core::lang::CountUnit::Words => "LETTERS KNOWN",
+                    _ => "CHARS KNOWN",
                 },
                 format!("{:.1}%", k.running_chars.percent()),
                 known(k.unique_chars),
@@ -1146,10 +1141,10 @@ impl Page {
             (955., "WORDS"),
             (
                 1140.,
-                if r.segmenter.is_korean() {
-                    "SYLLABLES"
-                } else {
-                    "CHARS"
+                match r.lang.spec().count_unit {
+                    hanstat_reading_core::lang::CountUnit::Syllables => "SYLLABLES",
+                    hanstat_reading_core::lang::CountUnit::Words => "LETTERS",
+                    _ => "CHARS",
                 },
             ),
         ] {
@@ -1215,10 +1210,10 @@ impl Page {
         let avg = format!(
             "{:.2} {} per word",
             r.avg_word_len,
-            if r.segmenter.is_korean() {
-                "syllables"
-            } else {
-                "characters"
+            match r.lang.spec().count_unit {
+                hanstat_reading_core::lang::CountUnit::Syllables => "syllables",
+                hanstat_reading_core::lang::CountUnit::Words => "letters",
+                _ => "characters",
             }
         );
         self.text(60., y + 91., 22., Regular, p.sub, &avg);
@@ -1306,8 +1301,11 @@ impl Page {
     fn footer(&mut self, d: &BookReportData, mut y: f32) {
         let r = &d.report;
         let p = self.ink;
-        let ko = r.segmenter.is_korean();
-        let unit = if ko { "syllables" } else { "chars" };
+        let unit = match r.lang.spec().count_unit {
+            hanstat_reading_core::lang::CountUnit::Syllables => "syllables",
+            hanstat_reading_core::lang::CountUnit::Words => "letters",
+            _ => "chars",
+        };
         let once = format!(
             "{} words ({:.1}%)    ·    {} {unit} ({:.1}%)",
             fmt_int(r.words_hapax as u64),
@@ -1326,30 +1324,15 @@ impl Page {
             p.mint,
             &format!("{diversity:.1}% lexical diversity"),
         );
-        let share = percent(r.han_total, r.nonspace_total);
-        let script = if ko {
-            format!(
-                "{share:.1}% Hangul    ·    {} Hanja    ·    {} eojeol",
-                fmt_int(r.hanja.unwrap_or(0)),
-                fmt_int(r.eojeol.unwrap_or(0))
-            )
-        } else {
-            format!(
-                "{share:.1}% Han characters{}",
-                if r.chars_folded {
-                    "    ·    Scripts folded"
-                } else {
-                    ""
-                }
-            )
-        };
+        let script = script_summary_label(r);
         self.text(60., y + 78., 22., Bold, p.text, "Text");
         self.text(203., y + 78., 22., Regular, p.sub, &script);
         if let Some(score) = d.style {
-            let label = if ko {
-                "Korean prose"
-            } else {
-                hanstat::style::label(score)
+            let label = match r.lang {
+                hanstat_reading_core::lang::Lang::Ko => "Korean prose",
+                hanstat_reading_core::lang::Lang::Ja => "Japanese prose",
+                hanstat_reading_core::lang::Lang::Zh => hanstat::style::label(score),
+                _ => "Prose style",
             };
             self.right(
                 1140.,
@@ -1397,6 +1380,48 @@ impl Page {
             p.sub,
             &format!("{}    /    {}", r.segmenter.label(), d.date),
         );
+    }
+}
+
+fn header_language_label(r: &Report) -> String {
+    if r.lang.is_zh() {
+        if r.variant == hanstat::script::Variant::Unknown {
+            "Chinese".to_owned()
+        } else {
+            format!("{:?} Chinese", r.variant)
+        }
+    } else {
+        r.lang.name().to_owned()
+    }
+}
+
+fn char_heading_label(lang: hanstat_reading_core::lang::Lang) -> &'static str {
+    match lang {
+        hanstat_reading_core::lang::Lang::Ko => "HANGUL SYLLABLES",
+        hanstat_reading_core::lang::Lang::Ja => "KANA & KANJI",
+        hanstat_reading_core::lang::Lang::Zh => "HAN CHARACTERS",
+        _ => "LETTERS",
+    }
+}
+
+fn script_summary_label(r: &Report) -> String {
+    let share = percent(r.han_total, r.nonspace_total);
+    match r.lang {
+        hanstat_reading_core::lang::Lang::Ko => format!(
+            "{share:.1}% Hangul    ·    {} Hanja    ·    {} eojeol",
+            fmt_int(r.hanja.unwrap_or(0)),
+            fmt_int(r.eojeol.unwrap_or(0))
+        ),
+        hanstat_reading_core::lang::Lang::Ja => format!("{share:.1}% Kana & Kanji"),
+        hanstat_reading_core::lang::Lang::Zh => format!(
+            "{share:.1}% Han characters{}",
+            if r.chars_folded {
+                "    ·    Scripts folded"
+            } else {
+                ""
+            }
+        ),
+        _ => format!("{share:.1}% {} letters", r.lang.name()),
     }
 }
 
@@ -1968,5 +1993,37 @@ mod tests {
         assert_eq!(dark.width(), 1024);
         assert!(dark.height() >= 480);
         assert_ne!(dark.get_pixel(0, 0), light.get_pixel(0, 0));
+    }
+
+    #[test]
+    fn report_labels_and_render_support_ja_en_de_fr() {
+        use hanstat_reading_core::lang::Lang;
+        for (lang, expected_header, expected_char_heading, expected_script_fragment) in [
+            (Lang::Ja, "Japanese", "KANA & KANJI", "Kana & Kanji"),
+            (Lang::En, "English", "LETTERS", "English letters"),
+            (Lang::De, "German", "LETTERS", "German letters"),
+            (Lang::Fr, "French", "LETTERS", "French letters"),
+        ] {
+            let mut d = sample();
+            let r = Arc::make_mut(&mut d.report);
+            r.lang = lang;
+            r.language = lang.name();
+            r.segmenter = match lang {
+                Lang::Ja => SegmenterKind::Sudachi,
+                _ => SegmenterKind::European,
+            };
+            assert_eq!(header_language_label(r), expected_header);
+            assert_ne!(header_language_label(r), "Chinese");
+            assert_eq!(char_heading_label(r.lang), expected_char_heading);
+            assert_ne!(char_heading_label(r.lang), "HAN CHARACTERS");
+            let summary = script_summary_label(r);
+            assert!(
+                summary.contains(expected_script_fragment),
+                "unexpected summary for {lang:?}: {summary}"
+            );
+            assert!(!summary.contains("Han characters"));
+            let img = render(&d, THEMES[0], 1);
+            assert_eq!(img.width(), WIDTH);
+        }
     }
 }

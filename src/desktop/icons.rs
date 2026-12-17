@@ -19,62 +19,57 @@ pub const FONT_LITERARY: &str = "LXGW WenKai";
 pub const FONT_PHOSPHOR: &str = "Phosphor";
 pub const FONT_PHOSPHOR_FILL: &str = "Phosphor-Fill";
 
-/// Proper CJK sans-serif fallback chain so Windows DirectWrite uses Microsoft YaHei /
-/// Malgun Gothic instead of falling back to thin Japanese Yu Gothic UI.
+/// Proper CJK sans-serif fallback chain for `script` so Windows DirectWrite uses
+/// script-appropriate fonts instead of falling back to thin Japanese Yu Gothic UI.
+/// Puts Traditional Chinese fonts first for `ZhHant`, Japanese fonts first for `Ja`,
+/// Korean fonts first for `Ko`, and Simplified Chinese fonts first for `ZhHans` / `Latin`.
 /// Cached in `OnceLock` so per-frame / per-paragraph calls allocate zero `String`s.
-pub fn cjk_sans_fallbacks(korean: bool) -> gpui::FontFallbacks {
-    use std::sync::OnceLock;
-    static ZH: OnceLock<gpui::FontFallbacks> = OnceLock::new();
-    static KO: OnceLock<gpui::FontFallbacks> = OnceLock::new();
-    let slot = if korean { &KO } else { &ZH };
-    slot.get_or_init(|| {
-        #[cfg(windows)]
-        let list: &[&str] = if korean {
-            &[
-                "Malgun Gothic",
-                "Microsoft YaHei",
-                "Microsoft JhengHei",
-                "Segoe UI Symbol",
-            ]
-        } else {
-            &[
-                "Microsoft YaHei",
-                "Microsoft JhengHei",
-                "Malgun Gothic",
-                "Segoe UI Symbol",
-            ]
-        };
-        #[cfg(target_os = "macos")]
-        let list: &[&str] = {
-            // GPUI 0.2.2's macOS `open_type.rs` passes `FontFallbacks` entries into
-            // `CTFontDescriptorCreateWithNameAndSize` (which expects PostScript names rather
-            // than family names like "PingFang SC") and its `append_system_fallbacks` uses
-            // an unconsumed `.map(...)`, dropping all OS fallbacks. Leaving the fallback list
-            // empty skips `kCTFontCascadeListAttribute` so CoreText uses its intact native
-            // cascade list, and `warm_macos_cjk_fonts` pre-registers genuine CJK CTFonts.
-            let _ = korean;
-            &[]
-        };
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let list: &[&str] = if korean {
-            &["Noto Sans CJK KR", "Noto Sans CJK SC", "Noto Sans CJK TC"]
-        } else {
-            &["Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR"]
-        };
-        gpui::FontFallbacks::from_fonts(list.iter().map(|s| (*s).to_owned()).collect())
-    })
-    .clone()
-}
-
-/// The fallback chain for text in `script`: puts Traditional Chinese fonts first for
-/// `ZhHant`, Japanese fonts first for `Ja`, Korean fonts first for `Ko`, and Simplified
-/// Chinese fonts first for `ZhHans`.
 pub fn cjk_fallbacks_for(script: hanstat_reading_core::typeset::ScriptLang) -> gpui::FontFallbacks {
     use hanstat_reading_core::typeset::ScriptLang;
     use std::sync::OnceLock;
+    // Note on macOS: GPUI 0.2.2's `open_type.rs` passes `FontFallbacks` entries into
+    // `CTFontDescriptorCreateWithNameAndSize` (which expects PostScript names rather
+    // than family names like "PingFang SC") and its `append_system_fallbacks` uses
+    // an unconsumed `.map(...)`, dropping all OS fallbacks. Leaving the fallback list
+    // empty skips `kCTFontCascadeListAttribute` so CoreText uses its intact native
+    // cascade list, and `warm_macos_cjk_fonts` pre-registers genuine CJK CTFonts.
     match script {
-        ScriptLang::ZhHans | ScriptLang::Latin => cjk_sans_fallbacks(false),
-        ScriptLang::Ko => cjk_sans_fallbacks(true),
+        ScriptLang::ZhHans | ScriptLang::Latin => {
+            static ZH: OnceLock<gpui::FontFallbacks> = OnceLock::new();
+            ZH.get_or_init(|| {
+                #[cfg(windows)]
+                let list: &[&str] = &[
+                    "Microsoft YaHei",
+                    "Microsoft JhengHei",
+                    "Malgun Gothic",
+                    "Segoe UI Symbol",
+                ];
+                #[cfg(target_os = "macos")]
+                let list: &[&str] = &[];
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let list: &[&str] = &["Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR"];
+                gpui::FontFallbacks::from_fonts(list.iter().map(|s| (*s).to_owned()).collect())
+            })
+            .clone()
+        }
+        ScriptLang::Ko => {
+            static KO: OnceLock<gpui::FontFallbacks> = OnceLock::new();
+            KO.get_or_init(|| {
+                #[cfg(windows)]
+                let list: &[&str] = &[
+                    "Malgun Gothic",
+                    "Microsoft YaHei",
+                    "Microsoft JhengHei",
+                    "Segoe UI Symbol",
+                ];
+                #[cfg(target_os = "macos")]
+                let list: &[&str] = &[];
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let list: &[&str] = &["Noto Sans CJK KR", "Noto Sans CJK SC", "Noto Sans CJK TC"];
+                gpui::FontFallbacks::from_fonts(list.iter().map(|s| (*s).to_owned()).collect())
+            })
+            .clone()
+        }
         ScriptLang::ZhHant => {
             static ZH_HANT: OnceLock<gpui::FontFallbacks> = OnceLock::new();
             ZH_HANT
@@ -106,7 +101,6 @@ pub fn cjk_fallbacks_for(script: hanstat_reading_core::typeset::ScriptLang) -> g
                     "Microsoft YaHei",
                     "Segoe UI Symbol",
                 ];
-                // See `cjk_sans_fallbacks`: macOS uses CoreText's own cascade.
                 #[cfg(target_os = "macos")]
                 let list: &[&str] = &[];
                 #[cfg(not(any(windows, target_os = "macos")))]
@@ -118,9 +112,9 @@ pub fn cjk_fallbacks_for(script: hanstat_reading_core::typeset::ScriptLang) -> g
     }
 }
 
-/// The fallback chain for text in `lang`: as [`cjk_sans_fallbacks`], but a
-/// Japanese book gets Japanese fonts first, so a character its font lacks is
-/// never drawn in a Chinese face's shape.
+/// The fallback chain for text in `lang`, delegating to [`cjk_fallbacks_for`] so
+/// Japanese books get Japanese fonts first, Korean books get Korean fonts first,
+/// and Chinese/Latin books get Simplified Chinese fallbacks first.
 pub fn cjk_fallbacks(lang: hanstat_reading_core::lang::Lang) -> gpui::FontFallbacks {
     use hanstat_reading_core::typeset::ScriptLang;
     cjk_fallbacks_for(match lang {
@@ -133,40 +127,43 @@ pub fn cjk_fallbacks(lang: hanstat_reading_core::lang::Lang) -> gpui::FontFallba
     })
 }
 
-/// Fast CJK-capable primary UI font for the Reader dictionary popup so Windows
-/// DirectWrite doesn't walk a custom `IDWriteFontFallback` table on every CJK line
+/// Fast CJK/Latin-capable primary UI font for the Reader dictionary popup so Windows
+/// DirectWrite doesn't walk a custom `IDWriteFontFallback` table on every line
 /// (~4.6× faster than using Latin-only `Inter` with fallbacks).
-pub fn popup_body_font(korean: bool) -> &'static str {
+pub fn popup_body_font(lang: hanstat_reading_core::lang::Lang) -> &'static str {
+    use hanstat_reading_core::lang::Lang;
     #[cfg(windows)]
     {
-        if korean {
-            "Malgun Gothic"
-        } else {
-            "Microsoft YaHei"
+        match lang {
+            Lang::Ko => "Malgun Gothic",
+            Lang::Ja => "Yu Gothic",
+            Lang::En | Lang::De | Lang::Fr => FONT_UI,
+            Lang::Zh => "Microsoft YaHei",
         }
     }
     #[cfg(target_os = "macos")]
     {
-        if korean {
-            "Apple SD Gothic Neo"
-        } else {
-            "PingFang SC"
+        match lang {
+            Lang::Ko => "Apple SD Gothic Neo",
+            Lang::Ja => "Hiragino Sans",
+            Lang::En | Lang::De | Lang::Fr => FONT_UI,
+            Lang::Zh => "PingFang SC",
         }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = korean;
+        let _ = lang;
         FONT_UI
     }
 }
 
-/// Override inherited root `cjk_sans_fallbacks` on Windows/macOS so DirectWrite /
+/// Override inherited root fallbacks on Windows/macOS so DirectWrite /
 /// CoreText use their fast built-in OS fallback only for rare glyphs missing from
 /// `popup_body_font` (e.g. CJK Extension B or symbols).
-pub fn popup_body_fallbacks(korean: bool) -> gpui::FontFallbacks {
+pub fn popup_body_fallbacks(lang: hanstat_reading_core::lang::Lang) -> gpui::FontFallbacks {
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let _ = korean;
+        let _ = lang;
         use std::sync::OnceLock;
         static EMPTY: OnceLock<gpui::FontFallbacks> = OnceLock::new();
         EMPTY
@@ -175,7 +172,7 @@ pub fn popup_body_fallbacks(korean: bool) -> gpui::FontFallbacks {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        cjk_sans_fallbacks(korean)
+        cjk_fallbacks(lang)
     }
 }
 

@@ -104,8 +104,7 @@ internal fun HomeScreen(
     places: Map<String, ImportedPlace> = emptyMap(),
     hiddenRecentIds: Set<String> = emptySet(),
     shelfSummaries: Map<String, ShelfBookSummary> = emptyMap(),
-    measuredCpmZh: Int? = null,
-    measuredCpmKo: Int? = null,
+    measuredCpmByLang: Map<String, Int?> = emptyMap(),
     statsVersion: Int = 0,
     loadCombinedDailyTotals: (suspend (Long, Long) -> Map<Long, DailyReading>)? = null,
     onToggleRead: ((ImportedBook) -> Unit)? = null,
@@ -127,10 +126,9 @@ internal fun HomeScreen(
         value = withDatedBooks(timed, readBooks, trackerSettings.dayStartHour, trackerSettings.goalListening, todayDate.toEpochDay())
     }
     fun effectiveCpmFor(book: LibraryBook): Int {
-        val isKo = book.language == BookLanguage.Korean
-        val manual = trackerSettings.manualCpm(isKo)
-        val measured = if (isKo) measuredCpmKo else measuredCpmZh
-        return (manual.takeIf { it > 0 } ?: measured ?: if (isKo) 250 else 200).coerceAtLeast(30)
+        val manual = trackerSettings.manualCpm(book.language)
+        val measured = measuredCpmByLang[book.language.dictCode]
+        return (manual.takeIf { it > 0 } ?: measured ?: trackerSettings.fallbackSpeed(book.language)).coerceAtLeast(30)
     }
     fun timeLeftFor(book: LibraryBook): String? {
         if (book.imported?.read == true) return null
@@ -851,8 +849,7 @@ internal fun LibraryScreen(
     onImportAudio: (() -> Unit)? = null,
     selectedBookId: String? = null,
     trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
-    measuredCpmZh: Int? = null,
-    measuredCpmKo: Int? = null,
+    measuredCpmByLang: Map<String, Int?> = emptyMap(),
     readingPathContent: (@Composable () -> Unit)? = null,
     cataloguesContent: (@Composable () -> Unit)? = null,
 ) {
@@ -1274,10 +1271,9 @@ internal fun LibraryScreen(
                                         null
                                     } else {
                                         summary?.totalCharacters?.toInt()?.let { totalChars ->
-                                            val isKo = book.language == BookLanguage.Korean
-                                            val manual = trackerSettings.manualCpm(isKo)
-                                            val measured = if (isKo) measuredCpmKo else measuredCpmZh
-                                            val cpm = (manual.takeIf { it > 0 } ?: measured ?: if (isKo) 250 else 200).coerceAtLeast(30)
+                                            val manual = trackerSettings.manualCpm(book.language)
+                                            val measured = measuredCpmByLang[book.language.dictCode]
+                                            val cpm = (manual.takeIf { it > 0 } ?: measured ?: trackerSettings.fallbackSpeed(book.language)).coerceAtLeast(30)
                                             estimateBookTimeLeftLabel(totalChars, book.progress, cpm)
                                         }
                                     }

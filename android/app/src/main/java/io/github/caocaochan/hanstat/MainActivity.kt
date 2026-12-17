@@ -552,8 +552,8 @@ private fun YeduApp(
                     ankiState = offlineLibrary.anki,
                     onRefreshAnki = offlineLibrary::refreshAnkiConnection,
                     onCheckAnkiDuplicate = { word, lang -> offlineLibrary.hasAnkiDuplicate(word, lang) },
-                    onAddAnkiNoteFields = { k, f, h, ctx, lang, force ->
-                        offlineLibrary.addAnkiNoteFields(k, f, h, ctx, lang, force)
+                    onAddAnkiNoteFields = { lang, f, h, ctx, force ->
+                        offlineLibrary.addAnkiNoteFields(lang, f, h, ctx, force)
                     },
                     onQuickAddAnkiCard = offlineLibrary::quickAddAnkiCard,
                     wordKnowledgeStatus = offlineLibrary::wordStatus,
@@ -569,10 +569,10 @@ private fun YeduApp(
                     onUpdateBottomBarSettings = offlineLibrary::updateBottomBarSettings,
                     onDiscardSession = offlineLibrary::discardSession,
                     loadLanguageTotals = offlineLibrary::loadLanguageTotals,
-                    wordInfo = { word, korean -> offlineLibrary.wordInfoLine(word, korean, selectedBook.id) },
+                    wordInfo = { word, lang -> offlineLibrary.wordInfoLine(word, lang, selectedBook.id) },
                     wordInfoVersion = offlineLibrary.lookupsVersion * 31 + offlineLibrary.wordCountsVersion,
-                    onLookedUp = { word, korean -> offlineLibrary.recordLookup(word, korean, selectedBook.id) },
-                    highlightChapter = { text, korean, mode -> offlineLibrary.highlightChapter(text, korean, mode, selectedBook.id) },
+                    onLookedUp = { word, lang -> offlineLibrary.recordLookup(word, lang, selectedBook.id) },
+                    highlightChapter = { text, lang, mode -> offlineLibrary.highlightChapter(text, lang, mode, selectedBook.id) },
                     bookWordAt = { text, offset -> offlineLibrary.bookWordAt(selectedBook.id, text, offset) },
                     onFullscreen = { fullscreen = it },
                     onTapToToggle = onTapToToggle,
@@ -862,8 +862,7 @@ private fun YeduApp(
                     },
                     selectedBookId = if (inTwoPane) selectedBook?.id else null,
                     trackerSettings = offlineLibrary.trackerSettings,
-                    measuredCpmZh = offlineLibrary.measuredCpmZh,
-                    measuredCpmKo = offlineLibrary.measuredCpmKo,
+                    measuredCpmByLang = offlineLibrary.measuredCpmByLang,
                     readingPathContent = {
                         ReadingPathPreview(
                             books = visibleLibrary.books,
@@ -1241,8 +1240,7 @@ private fun YeduApp(
                                         places = offlineLibrary.places,
                                         hiddenRecentIds = offlineLibrary.hiddenRecentIds,
                                         shelfSummaries = offlineLibrary.shelfSummaries,
-                                        measuredCpmZh = offlineLibrary.measuredCpmZh,
-                                        measuredCpmKo = offlineLibrary.measuredCpmKo,
+                                        measuredCpmByLang = offlineLibrary.measuredCpmByLang,
                                         statsVersion = offlineLibrary.statsVersion,
                                         loadCombinedDailyTotals = offlineLibrary::loadCombinedDailyTotals,
                                         onToggleRead = { book ->

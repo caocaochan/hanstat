@@ -41,7 +41,7 @@ private data class RunBook(val id: String, val title: String, val chars: Long, v
 internal fun CharactersOverTime(
     all: Map<Long, DailyReading>,
     goalListening: Boolean,
-    korean: Boolean,
+    language: BookLanguage,
     today: LocalDate,
     locale: Locale,
     onOpenBookById: ((String) -> Boolean)?,
@@ -60,7 +60,7 @@ internal fun CharactersOverTime(
         var sum = 0L
         LongArray((end - first + 1).toInt()) { i -> sum += read[first + i]?.chars ?: 0; sum }
     }
-    val books = remember(read) {
+    val books = remember(read, language) {
         val perBook = LinkedHashMap<String, MutableList<Pair<Long, Int>>>()
         val titles = HashMap<String, String>()
         read.toSortedMap().forEach { (day, rec) ->
@@ -74,7 +74,7 @@ internal fun CharactersOverTime(
             var cum = 0L
             val half = days.first { cum += it.second; cum * 2 >= total }.first
             val raw = titles[id].orEmpty()
-            val label = io.github.caocaochan.hanstat.readerbridge.statsShortBookTitle(raw, korean)
+            val label = io.github.caocaochan.hanstat.readerbridge.statsShortBookTitle(raw, language.dictCode)
             RunBook(id, label, total, half, days.first().first, days.last().first)
         }.sortedByDescending { it.chars }
     }
@@ -86,8 +86,13 @@ internal fun CharactersOverTime(
     // Title boxes of the last drawing, for taps.
     val hits = remember { ArrayList<Pair<Rect, String>>() }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        val unit = if (korean) "syllables" else "characters"
-        SectionHeading(if (korean) "Syllables read over time" else "Characters read over time")
+        val unit = language.countUnitPlural
+        val heading = when {
+            language == BookLanguage.Korean -> "Syllables read over time"
+            language.isLatin -> "Words read over time"
+            else -> "Characters read over time"
+        }
+        SectionHeading(heading)
         Text(
             "All time · ${number.format(total)} $unit since ${LocalDate.ofEpochDay(read.keys.min()).format(DateTimeFormatter.ofPattern("d MMM yyyy", locale))}",
             color = p.muted,

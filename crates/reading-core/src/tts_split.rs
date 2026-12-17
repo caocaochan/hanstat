@@ -142,13 +142,8 @@ fn sentence_end(chars: &[char], at: usize, lang: Lang) -> Option<usize> {
 
 /// Split a chapter `chars` slice (with `\0` paragraph breaks) into sentence
 /// character ranges with soft/hard length splits for TTS clip synthesis.
-pub fn split_sentences_chars(chars: &[char], korean: bool) -> Vec<Range<u32>> {
-    split_sentences_chars_for_lang(chars, Lang::from_korean(korean))
-}
-
-/// Language-aware variant of [`split_sentences_chars`]: keeps East Asian
-/// behavior byte-identical while adding abbreviation-safe, word-boundary
-/// splitting for English, German, and French.
+/// Keeps East Asian behavior byte-identical while adding abbreviation-safe,
+/// word-boundary splitting for English, German, and French.
 pub fn split_sentences_chars_for_lang(chars: &[char], lang: Lang) -> Vec<Range<u32>> {
     let mut out = Vec::new();
     let push = |out: &mut Vec<Range<u32>>, mut a: usize, mut b: usize| {
@@ -270,7 +265,7 @@ mod tests {
     #[test]
     fn splits_char_slices_with_korean_western_periods() {
         let chars: Vec<char> = "안녕하세요. 반갑습니다!".chars().collect();
-        let ranges = split_sentences_chars(&chars, true);
+        let ranges = split_sentences_chars_for_lang(&chars, Lang::Ko);
         assert_eq!(ranges.len(), 2);
         let s0: String = chars[ranges[0].start as usize..ranges[0].end as usize]
             .iter()
@@ -305,7 +300,7 @@ mod tests {
                 .map(|(_, s)| s)
                 .collect();
             let chars: Vec<char> = text.chars().collect();
-            let android: Vec<String> = split_sentences_chars(&chars, lang.is_ko())
+            let android: Vec<String> = split_sentences_chars_for_lang(&chars, lang)
                 .into_iter()
                 .filter(|r| {
                     chars[r.start as usize..r.end as usize]

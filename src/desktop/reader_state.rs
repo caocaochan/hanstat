@@ -576,14 +576,21 @@ pub fn prewarm_reader_jieba() {
 /// Return the character length of the segmented book word starting at `byte_start` in `para`
 /// (0 if `byte_start` is not at the start of a real word). Used to offer unlisted/custom
 /// entries when a word in the book is not present in any installed dictionary.
-pub fn segmented_word_len_at(para: &str, byte_start: usize, korean: bool) -> usize {
+pub fn segmented_word_len_at(
+    para: &str,
+    byte_start: usize,
+    lang: hanstat_reading_core::lang::Lang,
+) -> usize {
+    if lang.is_ja() || lang.is_latin() {
+        return 0;
+    }
     let Some(slice) = para.get(byte_start..) else {
         return 0;
     };
     let Some(first) = slice.chars().next() else {
         return 0;
     };
-    if korean {
+    if lang.is_ko() {
         let is_w = |c: char| hanstat::korean::is_syllable(c) || hanstat::chars::is_han(c);
         if !is_w(first) {
             return 0;

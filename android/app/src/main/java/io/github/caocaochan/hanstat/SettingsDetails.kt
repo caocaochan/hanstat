@@ -112,7 +112,7 @@ internal fun SettingsDetail(
     onGoal: (Int) -> Unit,
     trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(dailyGoalMinutes = goal),
     onUpdateTrackerSettings: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit = {},
-    loadLanguageTotals: suspend (Boolean) -> LanguageReadingTotals = { LanguageReadingTotals() },
+    loadLanguageTotals: suspend (BookLanguage) -> LanguageReadingTotals = { LanguageReadingTotals() },
     onResetAllStats: () -> Unit = {},
     syncActive: Boolean = false,
     shortcuts: ReaderKeymap,
@@ -364,7 +364,7 @@ private fun ReadingGoalAndSpeedSettings(
     onGoal: (Int) -> Unit,
     settings: ReadingTrackerSettings,
     onUpdate: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit,
-    loadLanguageTotals: suspend (Boolean) -> LanguageReadingTotals,
+    loadLanguageTotals: suspend (BookLanguage) -> LanguageReadingTotals,
     onResetAllStats: () -> Unit,
     syncActive: Boolean = false,
 ) {
@@ -375,13 +375,17 @@ private fun ReadingGoalAndSpeedSettings(
     var customCharText by rememberSaveable(settings.dailyGoalChars) { mutableStateOf(settings.dailyGoalChars.toString()) }
     var zhCpmText by rememberSaveable(settings.manualChineseCpm) { mutableStateOf(if (settings.manualChineseCpm > 0) settings.manualChineseCpm.toString() else "") }
     var koCpmText by rememberSaveable(settings.manualKoreanCpm) { mutableStateOf(if (settings.manualKoreanCpm > 0) settings.manualKoreanCpm.toString() else "") }
+    var jaCpmText by rememberSaveable(settings.manualJapaneseCpm) { mutableStateOf(if (settings.manualJapaneseCpm > 0) settings.manualJapaneseCpm.toString() else "") }
+    var enWpmText by rememberSaveable(settings.manualEnglishWpm) { mutableStateOf(if (settings.manualEnglishWpm > 0) settings.manualEnglishWpm.toString() else "") }
+    var deWpmText by rememberSaveable(settings.manualGermanWpm) { mutableStateOf(if (settings.manualGermanWpm > 0) settings.manualGermanWpm.toString() else "") }
+    var frWpmText by rememberSaveable(settings.manualFrenchWpm) { mutableStateOf(if (settings.manualFrenchWpm > 0) settings.manualFrenchWpm.toString() else "") }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
 
-    var measuredZh by remember { mutableStateOf<Int?>(null) }
-    var measuredKo by remember { mutableStateOf<Int?>(null) }
+    var measuredByLang by remember { mutableStateOf<Map<String, Int?>>(emptyMap()) }
     LaunchedEffect(settings.speedAudio, settings.dayStartHour) {
-        measuredZh = loadLanguageTotals(false).measuredCpm30d
-        measuredKo = loadLanguageTotals(true).measuredCpm30d
+        measuredByLang = BookLanguage.languageGroups.associate { lang ->
+            lang.dictCode to loadLanguageTotals(lang).measuredCpm30d
+        }
     }
 
     SectionHeading("Daily reading goal")
@@ -461,8 +465,12 @@ private fun ReadingGoalAndSpeedSettings(
         settings.goalListening,
     ) { on -> onUpdate { it.copy(goalListening = on) } }
 
+    val measuredSummary = BookLanguage.languageGroups.mapNotNull { lang ->
+        val speed = measuredByLang[lang.dictCode]
+        if (speed != null) "${lang.groupLabel}: ${nf.format(speed)} ${lang.speedUnitShort}" else null
+    }.ifEmpty { listOf("not enough data yet") }.joinToString(" · ")
     Text(
-        "30-day measured speed · Chinese: ${measuredZh?.let { "${nf.format(it)} ch/min" } ?: "not enough data"} · Korean: ${measuredKo?.let { "${nf.format(it)} syl/min" } ?: "not enough data"}",
+        "30-day measured speed · $measuredSummary",
         style = MaterialTheme.typography.bodySmall,
         color = p.muted,
     )
@@ -486,6 +494,54 @@ private fun ReadingGoalAndSpeedSettings(
                 onUpdate { it.copy(manualKoreanCpm = parsed) }
             },
             label = { Text("Korean syl/min (auto)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = jaCpmText,
+            onValueChange = { raw ->
+                jaCpmText = raw.filter(Char::isDigit).take(4)
+                val parsed = jaCpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
+                onUpdate { it.copy(manualJapaneseCpm = parsed) }
+            },
+            label = { Text("Japanese ch/min (auto)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedTextField(
+            value = enWpmText,
+            onValueChange = { raw ->
+                enWpmText = raw.filter(Char::isDigit).take(4)
+                val parsed = enWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
+                onUpdate { it.copy(manualEnglishWpm = parsed) }
+            },
+            label = { Text("English wpm (auto)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = deWpmText,
+            onValueChange = { raw ->
+                deWpmText = raw.filter(Char::isDigit).take(4)
+                val parsed = deWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
+                onUpdate { it.copy(manualGermanWpm = parsed) }
+            },
+            label = { Text("German wpm (auto)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedTextField(
+            value = frWpmText,
+            onValueChange = { raw ->
+                frWpmText = raw.filter(Char::isDigit).take(4)
+                val parsed = frWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
+                onUpdate { it.copy(manualFrenchWpm = parsed) }
+            },
+            label = { Text("French wpm (auto)") },
             singleLine = true,
             modifier = Modifier.weight(1f),
         )

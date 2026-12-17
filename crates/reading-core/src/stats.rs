@@ -706,8 +706,8 @@ pub fn pack_inclusive_spans(spans: &[(i32, i32)]) -> Vec<Vec<usize>> {
     rows
 }
 
-/// Short book title for chart callouts: 16-char cap with `…`, wrapped in `《…》` for non-Korean.
-pub fn short_book_title(title: &str, korean: bool) -> String {
+/// Short book title for chart callouts: 16-char cap with `…`, wrapped in `《…》` for Chinese.
+pub fn short_book_title(title: &str, lang: Lang) -> String {
     let raw = title.trim();
     let base = if raw.is_empty() { "?" } else { raw };
     let chars: Vec<char> = base.chars().collect();
@@ -717,10 +717,10 @@ pub fn short_book_title(title: &str, korean: bool) -> String {
     } else {
         base.to_owned()
     };
-    if korean {
-        short
-    } else {
+    if lang.is_zh() {
         format!("《{short}》")
+    } else {
+        short
     }
 }
 
@@ -889,8 +889,13 @@ mod tests {
             pack_inclusive_spans(&[(1, 3), (3, 3), (4, 5)]),
             vec![vec![0, 2], vec![1]]
         );
-        assert_eq!(short_book_title("红楼梦", false), "《红楼梦》");
-        assert_eq!(short_book_title("소설", true), "소설");
+        assert_eq!(short_book_title("红楼梦", Lang::Zh), "《红楼梦》");
+        assert_eq!(short_book_title("소설", Lang::Ko), "소설");
+        assert_eq!(
+            short_book_title("吾輩は猫である", Lang::Ja),
+            "吾輩は猫である"
+        );
+        assert_eq!(short_book_title("Moby-Dick", Lang::En), "Moby-Dick");
         assert_eq!(dated_book_through(10, 12, 10, 11), 4);
         assert_eq!(dated_book_through(10, 12, 10, 12), 7);
         assert_eq!(dated_book_through(10, 12, 10, 13), 10);

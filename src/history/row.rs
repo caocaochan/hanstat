@@ -113,7 +113,7 @@ impl Stats {
     /// From the report the Overview shows.
     pub fn from_report(r: &Report) -> Stats {
         let known = r.anki.as_ref().map(Known::from_coverage);
-        let lang = r.segmenter.lang();
+        let lang = r.lang;
         Stats {
             format: r.format.to_owned(),
             language: RowLanguage::of(lang),

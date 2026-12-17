@@ -51,17 +51,30 @@ internal data class ReadingTrackerSettings(
     val manualKoreanCpm: Int = 0,
     /** Optional manual Japanese reading speed in chars/min (0 = use 30-day measured speed). */
     val manualJapaneseCpm: Int = 0,
+    /** Optional manual English reading speed in words/min (0 = use 30-day measured speed). */
+    val manualEnglishWpm: Int = 0,
+    /** Optional manual German reading speed in words/min (0 = use 30-day measured speed). */
+    val manualGermanWpm: Int = 0,
+    /** Optional manual French reading speed in words/min (0 = use 30-day measured speed). */
+    val manualFrenchWpm: Int = 0,
     /** Historical dated goal changes (`fromDay` epoch day ascending). */
     val goalHistory: List<GoalHistoryEntry> = emptyList(),
 ) {
-    fun manualCpm(korean: Boolean): Int = if (korean) manualKoreanCpm else manualChineseCpm
     fun manualCpm(language: BookLanguage): Int = when (language) {
         BookLanguage.Korean -> manualKoreanCpm
         BookLanguage.Japanese -> manualJapaneseCpm
+        BookLanguage.English -> manualEnglishWpm
+        BookLanguage.German -> manualGermanWpm
+        BookLanguage.French -> manualFrenchWpm
+        BookLanguage.Simplified, BookLanguage.Traditional -> manualChineseCpm
+    }
+
+    fun fallbackSpeed(language: BookLanguage): Int = when (language) {
+        BookLanguage.Korean -> 250
         BookLanguage.English -> 220
         BookLanguage.German -> 200
         BookLanguage.French -> 210
-        else -> manualChineseCpm
+        BookLanguage.Japanese, BookLanguage.Simplified, BookLanguage.Traditional -> 200
     }
 
     /** Returns `(goalMinutes, goalChars)` active on [dayEpoch], respecting historical goal changes. */
@@ -138,6 +151,9 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             manualChineseCpm = prefs.getInt("manual_cpm_zh", 0).coerceIn(0, 5_000),
             manualKoreanCpm = prefs.getInt("manual_cpm_ko", 0).coerceIn(0, 5_000),
             manualJapaneseCpm = prefs.getInt("manual_cpm_ja", 0).coerceIn(0, 5_000),
+            manualEnglishWpm = prefs.getInt("manual_wpm_en", 0).coerceIn(0, 5_000),
+            manualGermanWpm = prefs.getInt("manual_wpm_de", 0).coerceIn(0, 5_000),
+            manualFrenchWpm = prefs.getInt("manual_wpm_fr", 0).coerceIn(0, 5_000),
             goalHistory = history,
         )
     }
@@ -164,6 +180,9 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             putInt("manual_cpm_zh", settings.manualChineseCpm.coerceIn(0, 5_000))
             putInt("manual_cpm_ko", settings.manualKoreanCpm.coerceIn(0, 5_000))
             putInt("manual_cpm_ja", settings.manualJapaneseCpm.coerceIn(0, 5_000))
+            putInt("manual_wpm_en", settings.manualEnglishWpm.coerceIn(0, 5_000))
+            putInt("manual_wpm_de", settings.manualGermanWpm.coerceIn(0, 5_000))
+            putInt("manual_wpm_fr", settings.manualFrenchWpm.coerceIn(0, 5_000))
             putString("tracker_goal_history", histJson)
         }
     }

@@ -43,10 +43,10 @@ fn http_agent() -> ureq::Agent {
 
 #[derive(Clone, Debug)]
 pub struct DuEntry {
-    #[allow(dead_code)]
     pub course: du_data::Course,
     pub title: String,
     pub level: String,
+    pub level_rank: u8,
     pub kind: String,
     pub chapters: usize,
     pub free: bool,
@@ -54,10 +54,31 @@ pub struct DuEntry {
 
 static DU_SESSION_CACHE: std::sync::Mutex<Option<(std::time::Instant, du_api::Session)>> =
     std::sync::Mutex::new(None);
+static DU_SHARED_CLIENT: std::sync::OnceLock<du_api::Client> = std::sync::OnceLock::new();
 
 fn invalidate_du_session_cache() {
     if let Ok(mut g) = DU_SESSION_CACHE.lock() {
         *g = None;
+    }
+    if let Some(client) = DU_SHARED_CLIENT.get() {
+        client.set_session(load_du_session());
+    }
+}
+
+fn du_client(background: bool) -> du_api::Client {
+    let sess = load_du_session();
+    let base = DU_SHARED_CLIENT.get_or_init(|| du_api::Client::new(sess.clone()));
+    base.set_session(sess);
+    if background {
+        base.background()
+    } else {
+        base.clone()
+    }
+}
+
+pub fn release_duchinese_hold() {
+    if let Some(client) = DU_SHARED_CLIENT.get() {
+        client.release();
     }
 }
 
@@ -138,11 +159,17 @@ fn course_to_entry(course: du_data::Course) -> DuEntry {
         _ => "Story",
     }
     .to_owned();
-    let level = course
-        .levels
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "All".to_owned());
+    let lv = course.level();
+    let level = if lv == du_data::Level::Unknown {
+        course
+            .levels
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "All".to_owned())
+    } else {
+        lv.label().to_owned()
+    };
+    let level_rank = lv as u8;
     let chapters = course.lesson_count.max(1) as usize;
     let free = course.article.as_ref().is_some_and(|a| a.free);
     let title = course.title.clone();
@@ -150,6 +177,7 @@ fn course_to_entry(course: du_data::Course) -> DuEntry {
         course,
         title,
         level,
+        level_rank,
         kind,
         chapters,
         free,
@@ -157,7 +185,7 @@ fn course_to_entry(course: du_data::Course) -> DuEntry {
 }
 
 pub fn fetch_duchinese_catalogue() -> Result<Vec<DuEntry>, String> {
-    let client = du_api::Client::new(load_du_session());
+    let client = du_client(false);
     let root = du_store::cache_root();
     let courses = match client.published_catalogue() {
         Ok((_ts, list)) => {
@@ -219,13 +247,18 @@ pub fn import_duchinese_course(
     translations: bool,
     with_audio: bool,
 ) -> Result<PathBuf, String> {
-    let client = du_api::Client::new(load_du_session());
+    let client = du_client(false);
     let root = du_store::cache_root();
     let lessons = du_data::in_order(
         client
             .lessons(course)
             .map_err(|e| format!("Failed to fetch chapters: {e:?}"))?,
     );
+    let _ = du_store::Chapters {
+        fetched: crate::store::now_unix(),
+        lessons: lessons.clone(),
+    }
+    .save(&root, course.id);
     let mut chapters_for_epub = Vec::new();
     for lesson in &lessons {
         let Some(crd_url) = lesson.crd_url.as_deref() else {
@@ -360,7 +393,7 @@ pub fn fetch_duchinese_cover_bytes(course: &du_data::Course) -> Option<Vec<u8>> 
     if let Some(cached) = du_store::read_cached(&p) {
         return Some(cached);
     }
-    let client = du_api::Client::new(load_du_session());
+    let client = du_client(false);
     let bytes = client.file(url).ok()?;
     let _ = du_store::write_cached(&p, &bytes);
     Some(bytes)
@@ -372,7 +405,7 @@ pub fn download_duchinese_missing_audio(
     course: &du_data::Course,
     traditional: bool,
 ) -> Result<usize, String> {
-    let client = du_api::Client::new(load_du_session());
+    let client = du_client(false);
     let root = du_store::cache_root();
     let lessons = du_data::in_order(
         client
@@ -423,6 +456,245 @@ pub fn download_duchinese_missing_audio(
         }
     }
     Ok(downloaded)
+}
+
+/// Cached chapter list freshness window for DuChinese fit estimates (7 days).
+const DU_ESTIMATE_LESSONS_FOR: u64 = 7 * 24 * 3600;
+
+/// Inputs needed to estimate how much of a DuChinese story/article the user knows.
+#[derive(Clone)]
+pub struct DuEstimateInputs {
+    pub key: String,
+    pub knowledge: std::sync::Arc<hanstat::anki::Knowledge>,
+    pub kind: hanstat::segment::SegmenterKind,
+    pub user_words: Vec<String>,
+    pub known_words: Vec<String>,
+    pub skip_hapax: bool,
+    pub fold_chars: bool,
+    pub traditional: bool,
+}
+
+/// Result of attempting to estimate a single DuChinese title.
+#[derive(Clone, Debug)]
+pub enum DuEstimateResult {
+    /// Estimate computed or confirmed up-to-date.
+    Ready(du_store::Estimate),
+    /// No readable chapter text available without fetching (or requires subscription).
+    Unavailable,
+}
+
+pub fn duchinese_estimate_matches(est: &du_store::Estimate, inputs_key: &str) -> bool {
+    !inputs_key.is_empty()
+        && est
+            .key
+            .strip_prefix(inputs_key)
+            .is_some_and(|rest| rest.starts_with('|'))
+}
+
+pub fn load_cached_duchinese_estimates() -> std::collections::BTreeMap<u64, du_store::Estimate> {
+    du_store::load_estimates(&du_store::cache_root())
+}
+
+pub fn save_cached_duchinese_estimates(
+    estimates: &std::collections::BTreeMap<u64, du_store::Estimate>,
+) {
+    let _ = du_store::save_estimates(&du_store::cache_root(), estimates);
+}
+
+/// Build the snapshot of Chinese vocabulary knowledge and segmentation settings
+/// used to compute DuChinese fit estimates. Returns `(inputs, has_knowledge)`.
+pub fn build_duchinese_estimate_inputs(
+    known: &hanstat::known::Settings,
+    settings: &hanstat::settings::Settings,
+    preferred_segmenter: hanstat::segment::SegmenterKind,
+    traditional: bool,
+) -> (DuEstimateInputs, bool) {
+    use hanstat::segment::{self, SegmenterKind};
+    use hanstat_reading_core::lang::Lang;
+
+    let (knowledge, summary) = crate::stats_engine::load_combined_knowledge(known, Lang::Zh);
+    let has_knowledge = summary.total_words > 0 || summary.total_chars > 0;
+    let fold_chars = knowledge.fold;
+    // Never block background estimates downloading the LTP model; use LTP if cached, else Jieba.
+    let kind = match preferred_segmenter {
+        SegmenterKind::Jieba => SegmenterKind::Jieba,
+        _ if segment::model_for(SegmenterKind::Ltp).is_some_and(|m| m.is_cached()) => {
+            SegmenterKind::Ltp
+        }
+        _ => SegmenterKind::Jieba,
+    };
+    let dig = crate::stats_engine::lang_inputs_digest(Lang::Zh, settings, known, &knowledge);
+    let script_flag = u8::from(!fold_chars && traditional);
+    let key = format!(
+        "{}:{}:{}:{script_flag}",
+        dig.analysis,
+        dig.coverage,
+        kind.label()
+    );
+    let user_words = crate::stats_engine::user_words_for(Lang::Zh, known);
+    let known_words = known.segmenter_words();
+    (
+        DuEstimateInputs {
+            key,
+            knowledge,
+            kind,
+            user_words,
+            known_words,
+            skip_hapax: settings.skip_hapax,
+            fold_chars,
+            traditional,
+        },
+        has_knowledge,
+    )
+}
+
+/// Percent of running words of a DuChinese chapter/article known, matching Library
+/// coverage (excluding discovered/user names and applying `skip_hapax`).
+pub fn duchinese_known_share(
+    text: &du_data::Text,
+    inputs: &DuEstimateInputs,
+) -> Result<f64, String> {
+    use hanstat::anki::BookCoverage;
+    use hanstat::extract::{Book, Section, SectionKind};
+    use hanstat::{analyze, discover};
+    use hanstat_reading_core::lang::Lang;
+
+    let mut paragraphs: Vec<String> = text.heading.iter().cloned().collect();
+    paragraphs.extend(text.paragraphs.iter().map(|p| p.text.clone()));
+    if paragraphs.is_empty() {
+        return Err("Chapter contains no readable Chinese text".to_owned());
+    }
+    let book = Book {
+        title: None,
+        format: "EPUB",
+        lang: Lang::Zh,
+        locale: None,
+        sections: vec![Section {
+            label: "1".into(),
+            href: None,
+            kind: SectionKind::Body,
+            paragraphs,
+        }],
+        notes: Vec::new(),
+        cover: None,
+    };
+    let prep = analyze::analyze_book(
+        &book,
+        inputs.kind,
+        &inputs.user_words,
+        &inputs.known_words,
+        &|_, _| {},
+    )?;
+    let report = analyze::build_report(&book, &prep, &[true], inputs.fold_chars);
+    let mut have: std::collections::HashSet<String> = inputs.user_words.iter().cloned().collect();
+    have.extend(report.auto_names.iter().cloned());
+    let mut names: std::collections::HashSet<String> = have.clone();
+    names.extend(
+        discover::discover(
+            &book,
+            &[true],
+            &report.word_freq,
+            &have,
+            &hanstat::analyze::discover_options(&report),
+        )
+        .into_iter()
+        .filter(|c| c.recommended)
+        .map(|c| c.word),
+    );
+    let cov = BookCoverage::compute(
+        &inputs.knowledge,
+        &report.char_freq,
+        &report.word_freq,
+        &names,
+        inputs.skip_hapax,
+    );
+    Ok(cov.running_words.percent())
+}
+
+/// Estimate vocabulary coverage for a single DuChinese title using its first
+/// readable chapter (or the full article). When `allow_fetch` is false, only
+/// cached chapter lists and `.crd` files on disk are consulted.
+pub fn estimate_duchinese_course(
+    course: &du_data::Course,
+    inputs: &DuEstimateInputs,
+    existing: Option<&du_store::Estimate>,
+    allow_fetch: bool,
+    background: bool,
+) -> Result<DuEstimateResult, du_api::Error> {
+    let root = du_store::cache_root();
+    let now = crate::store::now_unix();
+    let kept = du_store::Chapters::load(&root, course.id);
+    let signed_in = duchinese_signed_in();
+
+    let kept_is_fresh = |ch: &du_store::Chapters| match ch.lessons.iter().find(|l| l.readable()) {
+        Some(l) if du_store::crd_path(&root, &l.id, l.crd_hash()).is_file() => true,
+        Some(_) => now.saturating_sub(ch.fetched) < DU_ESTIMATE_LESSONS_FOR,
+        None => !signed_in && now.saturating_sub(ch.fetched) < DU_ESTIMATE_LESSONS_FOR,
+    };
+
+    let client = if allow_fetch {
+        Some(du_client(background))
+    } else {
+        None
+    };
+
+    let lessons = match kept {
+        Some(ch) if !allow_fetch || kept_is_fresh(&ch) => ch.lessons,
+        None if !allow_fetch => return Ok(DuEstimateResult::Unavailable),
+        _ => {
+            let fetched = client.as_ref().expect("allow_fetch").lessons(course)?;
+            let _ = du_store::Chapters {
+                fetched: now,
+                lessons: fetched.clone(),
+            }
+            .save(&root, course.id);
+            fetched
+        }
+    };
+
+    let Some((idx, first)) = lessons.iter().enumerate().find(|(_, l)| l.readable()) else {
+        return Ok(DuEstimateResult::Unavailable);
+    };
+    let hash = first.crd_hash();
+    let full_key = format!("{}|{}", inputs.key, hash);
+    if let Some(prev) = existing
+        && prev.key == full_key
+    {
+        return Ok(DuEstimateResult::Ready(prev.clone()));
+    }
+
+    let crd_path = du_store::crd_path(&root, &first.id, hash);
+    let crd_bytes = if let Some(b) = du_store::read_cached(&crd_path) {
+        b
+    } else if allow_fetch {
+        let Some(url) = first.crd_url.as_deref() else {
+            return Ok(DuEstimateResult::Unavailable);
+        };
+        let b = client.as_ref().expect("allow_fetch").file(url)?;
+        let _ = du_store::write_cached(&crd_path, &b);
+        b
+    } else {
+        return Ok(DuEstimateResult::Unavailable);
+    };
+
+    let crd = du_data::Crd::parse(&crd_bytes).map_err(du_api::Error::Other)?;
+    let text = du_data::text(&crd, inputs.traditional);
+    let percent = duchinese_known_share(&text, inputs).map_err(du_api::Error::Other)?;
+    Ok(DuEstimateResult::Ready(du_store::Estimate {
+        key: full_key,
+        percent,
+        chapter: idx as u32 + 1,
+    }))
+}
+
+pub fn duchinese_error_pauses_background(err: &du_api::Error) -> bool {
+    matches!(
+        err,
+        du_api::Error::Blocked { .. }
+            | du_api::Error::Offline(_)
+            | du_api::Error::SignedOut
+            | du_api::Error::Stopped
+    )
 }
 
 /// Estimated Korean vocabulary coverage for a 두루책방 book before importing.
@@ -1514,5 +1786,86 @@ pub fn download_jjwxc_chapters(
         book_id: built_id,
         before: built_before,
         message: lines.join(" "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn course_to_entry_normalizes_level_label_and_rank() {
+        let course = du_data::Course {
+            id: 42,
+            title: "Test Story".into(),
+            group: "short_stories".into(),
+            levels: vec!["upper_intermediate".into()],
+            lesson_count: 8,
+            ..Default::default()
+        };
+        let entry = course_to_entry(course);
+        assert_eq!(entry.level, "Upper intermediate");
+        assert_eq!(entry.level_rank, du_data::Level::UpperIntermediate as u8);
+        assert_eq!(entry.kind, "Story");
+        assert_eq!(entry.chapters, 8);
+    }
+
+    #[test]
+    fn duchinese_estimate_key_matching_requires_delimiter() {
+        let est = du_store::Estimate {
+            key: "abc123|deadbeef".into(),
+            percent: 94.5,
+            chapter: 1,
+        };
+        assert!(duchinese_estimate_matches(&est, "abc123"));
+        assert!(!duchinese_estimate_matches(&est, "abc12"));
+        assert!(!duchinese_estimate_matches(&est, ""));
+    }
+
+    #[test]
+    fn duchinese_known_share_computes_running_word_coverage() {
+        let crd = du_data::Crd::parse(
+            r#"{"version":"2","words":[
+                {"hanzi":"我们"},
+                {"hanzi":"喜欢"},
+                {"hanzi":"学习"},
+                {"hanzi":"中文。"},
+                {"hanzi":"\n"},
+                {"hanzi":"朋友"},
+                {"hanzi":"喜欢"},
+                {"hanzi":"电影。"}
+            ]}"#
+            .as_bytes(),
+        )
+        .unwrap();
+        let text = du_data::text(&crd, false);
+        let mut knowledge = hanstat::anki::Knowledge::empty(true);
+        knowledge.add_listed(["我们", "喜欢", "学习", "中文"], "Test".to_owned());
+        let inputs = DuEstimateInputs {
+            key: "k".into(),
+            knowledge: std::sync::Arc::new(knowledge),
+            kind: hanstat::segment::SegmenterKind::Jieba,
+            user_words: Vec::new(),
+            known_words: Vec::new(),
+            skip_hapax: false,
+            fold_chars: true,
+            traditional: false,
+        };
+        let pct = duchinese_known_share(&text, &inputs).unwrap();
+        assert!(pct > 50.0 && pct < 100.0, "unexpected coverage: {pct}");
+        let mut all_known = hanstat::anki::Knowledge::empty(true);
+        all_known.add_listed(
+            ["我们", "喜欢", "学习", "中文", "朋友", "电影"],
+            "Test".to_owned(),
+        );
+        let inputs_all = DuEstimateInputs {
+            knowledge: std::sync::Arc::new(all_known),
+            ..inputs
+        };
+        let pct_all = duchinese_known_share(&text, &inputs_all).unwrap();
+        assert!(
+            (pct_all - 100.0).abs() < 0.01,
+            "expected 100%, got {pct_all}"
+        );
     }
 }

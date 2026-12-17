@@ -12,6 +12,10 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     German("German", "de"),
     French("French", "fr");
 
+    /** True for Chinese books (Simplified or Traditional). */
+    val isChinese: Boolean
+        get() = this == Simplified || this == Traditional
+
     /** True for Latin-script European books (English, German, French). */
     val isLatin: Boolean
         get() = this == English || this == German || this == French
@@ -19,6 +23,41 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     /** Speed unit label (`WPM` for word-counted European languages, `CPM` for CJK). */
     val speedUnit: String
         get() = if (isLatin) "WPM" else "CPM"
+
+    /** Plural unit name for reading counts ("syllables", "words", or "characters"). */
+    val countUnitPlural: String
+        get() = when {
+            this == Korean -> "syllables"
+            isLatin -> "words"
+            else -> "characters"
+        }
+
+    /** Short unit label for compact displays ("syllables", "words", or "chars"). */
+    val countUnitShort: String
+        get() = when {
+            this == Korean -> "syllables"
+            isLatin -> "words"
+            else -> "chars"
+        }
+
+    /** Short speed suffix ("syl/m", "wpm", or "ch/m"). */
+    val speedUnitShort: String
+        get() = when {
+            this == Korean -> "syl/m"
+            isLatin -> "wpm"
+            else -> "ch/m"
+        }
+
+    /** Group label shown in Stats / Reading Path / Vocabulary selectors. */
+    val groupLabel: String
+        get() = when (this) {
+            Simplified, Traditional -> "Chinese"
+            Korean -> "Korean"
+            Japanese -> "Japanese"
+            English -> "English"
+            German -> "German"
+            French -> "French"
+        }
 
     /** The dictionary engine's language code for books in this language. */
     val dictCode: String
@@ -32,6 +71,11 @@ internal enum class BookLanguage(val label: String, val tag: String) {
         }
 
     companion object {
+        /** Canonical 6-language shelf/tool groups (Simplified + Traditional share Chinese). */
+        val languageGroups: List<BookLanguage> = listOf(
+            Simplified, Korean, Japanese, English, German, French,
+        )
+
         fun fromTag(tag: String?): BookLanguage = when (tag?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
             "ko", "kor" -> Korean
             "ja", "jpn" -> Japanese
@@ -43,6 +87,15 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             } else {
                 Simplified
             }
+            else -> Simplified
+        }
+
+        fun fromGroupLabel(label: String): BookLanguage = when (label) {
+            "Korean" -> Korean
+            "Japanese" -> Japanese
+            "English" -> English
+            "German" -> German
+            "French" -> French
             else -> Simplified
         }
     }

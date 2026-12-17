@@ -118,7 +118,7 @@ internal fun computeDailySpeedPoints(
 internal fun ActivityPreview(
     goal: Int,
     statsVersion: Int,
-    loadDailyTotals: suspend (Boolean, Long, Long) -> Map<Long, DailyReading>,
+    loadDailyTotals: suspend (String, Long, Long) -> Map<Long, DailyReading>,
     onOpenBookById: ((String) -> Boolean)? = null,
     onOpenBookInReaderById: ((String) -> Boolean)? = null,
     readBooks: List<ReadBookRecord> = emptyList(),
@@ -130,8 +130,6 @@ internal fun ActivityPreview(
     libraryBookIds: Set<String>? = null,
     syncActive: Boolean = false,
     onDeleteBookStats: ((String) -> Unit)? = null,
-    loadDailyTotalsForLang: (suspend (String, Long, Long) -> Map<Long, DailyReading>)? = null,
-    japaneseBookIds: Set<String> = emptySet(),
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
@@ -163,31 +161,14 @@ internal fun ActivityPreview(
         }
         selectedDay = minOf(next, today).toEpochDay()
     }
-    val korean = group == "Korean"
-    val japanese = group == "Japanese"
-    val langCode = when (group) {
-        "Korean" -> "ko"
-        "Japanese" -> "ja"
-        else -> "zh"
-    }
+    val language = BookLanguage.languageGroups.firstOrNull { it.groupLabel == group } ?: BookLanguage.Simplified
+    val langCode = language.dictCode
     val allTime by produceState(emptyMap<Long, DailyReading>(), langCode, statsVersion, today) {
-        value = if (loadDailyTotalsForLang != null) {
-            loadDailyTotalsForLang(langCode, 0L, today.toEpochDay())
-        } else if (japanese) {
-            emptyMap()
-        } else {
-            loadDailyTotals(korean, 0L, today.toEpochDay())
-        }
+        value = loadDailyTotals(langCode, 0L, today.toEpochDay())
     }
     // Subtract the entire book's timed history before selecting a period.
-    val totals = remember(allTime, readBooks, langCode, japaneseBookIds, dayStartHour, goalListening, today) {
-        val matchingBooks = readBooks.filter { rb ->
-            when (langCode) {
-                "ja" -> rb.bookId in japaneseBookIds
-                "ko" -> rb.korean && rb.bookId !in japaneseBookIds
-                else -> !rb.korean && rb.bookId !in japaneseBookIds
-            }
-        }
+    val totals = remember(allTime, readBooks, langCode, dayStartHour, goalListening, today) {
+        val matchingBooks = readBooks.filter { it.lang == langCode }
         withDatedBooks(allTime, matchingBooks, dayStartHour, goalListening, today.toEpochDay())
     }
     val days = when (period) {
@@ -231,11 +212,18 @@ internal fun ActivityPreview(
     PreviewPanel {
         // Language, metric, and period on tidy rows so nothing wraps awkwardly.
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Chinese", "Korean", "Japanese").forEach { option ->
-                FilterChip(group == option, { group = option }, { Text(option) })
+            BookLanguage.languageGroups.forEach { option ->
+                FilterChip(group == option.groupLabel, { group = option.groupLabel }, { Text(option.groupLabel) })
             }
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActivityChartMetric.entries.forEach { option ->
-                FilterChip(metric == option, { metric = option }, { Text(option.label) })
+                val label = if (option == ActivityChartMetric.Characters) {
+                    language.countUnitPlural.replaceFirstChar { it.uppercase() }
+                } else {
+                    option.label
+                }
+                FilterChip(metric == option, { metric = option }, { Text(label) })
             }
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -263,7 +251,7 @@ internal fun ActivityPreview(
         val hasGoal = goal > 0 || charGoal > 0
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Metric(timeLabel, "Time reading", Modifier.weight(1f))
-            Metric(numberFormat.format(totalChars), "Characters", Modifier.weight(1f))
+            Metric(numberFormat.format(totalChars), language.countUnitPlural.replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
             if (periodSpeed != null && (period == ActivityPeriod.AllTime || period == ActivityPeriod.Day)) {
                 Metric("$periodSpeed/m", "Reading speed", Modifier.weight(1f))
             } else if (hasGoal) {
@@ -299,8 +287,8 @@ internal fun ActivityPreview(
         }
         when (period) {
             ActivityPeriod.Day -> Unit
-            ActivityPeriod.Week -> ActivityWeek(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, korean, locale) { selectedDay = it.toEpochDay() }
-            ActivityPeriod.Month -> ActivityMonth(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, korean, locale) { selectedDay = it.toEpochDay() }
+            ActivityPeriod.Week -> ActivityWeek(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, language, locale) { selectedDay = it.toEpochDay() }
+            ActivityPeriod.Month -> ActivityMonth(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, language, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Year -> {
                 ActivityYearHeatmap(days, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle, goalListening, goalForDay) {
                     selectedDay = it.toEpochDay()
@@ -312,7 +300,7 @@ internal fun ActivityPreview(
                         row.forEach { (name, dates) ->
                             val future = dates.first().isAfter(today)
                             val sub = if (metric == ActivityChartMetric.Characters) {
-                                formatCompactCount(dates.sumOf(charsOf).toLong()) + " ch"
+                                formatCompactCount(dates.sumOf(charsOf).toLong()) + if (language.isLatin) " w" else " ch"
                             } else {
                                 val minutes = dates.sumOf(minutesOf)
                                 if (minutes < 60) "$minutes min" else "${minutes / 60} h ${minutes % 60} min"
@@ -363,10 +351,11 @@ internal fun ActivityPreview(
                     seconds < 60 -> "$seconds s"
                     else -> "$minutes min"
                 }
+                val unit = language.countUnitPlural
                 val charPart = if (dayCharGoal > 0) {
-                    "${numberFormat.format(chars)} of ${numberFormat.format(dayCharGoal)} characters"
+                    "${numberFormat.format(chars)} of ${numberFormat.format(dayCharGoal)} $unit"
                 } else {
-                    "${numberFormat.format(chars)} characters"
+                    "${numberFormat.format(chars)} $unit"
                 }
                 "$timePart · $charPart"
             }
@@ -378,7 +367,7 @@ internal fun ActivityPreview(
                 val secs = entry.seconds + if (goalListening) entry.listenSeconds else 0
                 val count = entry.chars + if (goalListening) entry.listenChars else 0
                 val entryTime = if (secs < 60) "$secs s" else "${secs / 60} min"
-                val detail = "$entryTime · ${numberFormat.format(count)} characters"
+                val detail = "$entryTime · ${numberFormat.format(count)} ${language.countUnitPlural}"
                 val inLibrary = libraryBookIds == null || entry.bookId in libraryBookIds
                 val canOpen = onOpenBookById != null && inLibrary
                 ActionRow(
@@ -389,7 +378,7 @@ internal fun ActivityPreview(
                 )
             }
         }
-        CharactersOverTime(totals, goalListening, korean, today, locale, onOpenBookById)
+        CharactersOverTime(totals, goalListening, language, today, locale, onOpenBookById)
         val speedPoints = remember(allTime, speedAudio) { computeDailySpeedPoints(allTime, speedAudio) }
         if (speedPoints.isNotEmpty()) {
             ReadingSpeedOverTime(speedPoints, locale)
@@ -403,7 +392,7 @@ internal fun ActivityPreview(
             val compact = BuildConfig.EREADER_BUILD
             booksRead.take(25).forEach { b ->
                 val speedPart = if (b.seconds >= 60 && b.chars > 0) " · ${((b.chars * 60.0) / b.seconds).toInt()}/m" else ""
-                val detail = "${formatReadingDuration(b.seconds)} · ${numberFormat.format(b.chars)} chars$speedPart"
+                val detail = "${formatReadingDuration(b.seconds)} · ${numberFormat.format(b.chars)} ${language.countUnitShort}$speedPart"
                 val inLibrary = libraryBookIds == null || b.bookId in libraryBookIds
                 val canOpen = onOpenBookById != null && inLibrary
                 var menuOpen by remember(b.bookId) { mutableStateOf(false) }
@@ -434,7 +423,7 @@ internal fun ActivityPreview(
                         Text(
                             b.bookTitle,
                             style = MaterialTheme.typography.titleSmall,
-                            fontFamily = if (!korean) LocalChineseUiFont.current else null,
+                            fontFamily = if (language.isChinese) LocalChineseUiFont.current else null,
                         )
                         Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     }
@@ -774,7 +763,7 @@ private fun ActivityWeek(
     today: LocalDate,
     valueOf: (LocalDate) -> Int,
     asChars: Boolean,
-    korean: Boolean,
+    language: BookLanguage,
     locale: Locale,
     onDay: (LocalDate) -> Unit,
 ) {
@@ -786,7 +775,7 @@ private fun ActivityWeek(
             val v = valueOf(day)
             val heightDp = if (v <= 0) 4 else ((v.toFloat() / maxVal) * 116f).toInt().coerceIn(8, 120)
             Column(
-                Modifier.weight(1f).activityDay(day, selected, today, v, asChars, korean, locale, onDay),
+                Modifier.weight(1f).activityDay(day, selected, today, v, asChars, language, locale, onDay),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -809,7 +798,7 @@ private fun ActivityMonth(
     today: LocalDate,
     valueOf: (LocalDate) -> Int,
     asChars: Boolean,
-    korean: Boolean,
+    language: BookLanguage,
     locale: Locale,
     onDay: (LocalDate) -> Unit,
 ) {
@@ -834,7 +823,7 @@ private fun ActivityMonth(
                 }
                 Box(
                     Modifier.weight(1f).height(42.dp).background(background, RoundedCornerShape(7.dp))
-                        .then(if (day == null) Modifier else Modifier.activityDay(day, selected, today, value, asChars, korean, locale, onDay)),
+                        .then(if (day == null) Modifier else Modifier.activityDay(day, selected, today, value, asChars, language, locale, onDay)),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (day != null) Text(day.dayOfMonth.toString(), color = if (day > today) p.muted else p.text)
@@ -850,15 +839,11 @@ private fun Modifier.activityDay(
     today: LocalDate,
     value: Int,
     asChars: Boolean,
-    korean: Boolean,
+    language: BookLanguage,
     locale: Locale,
     onDay: (LocalDate) -> Unit,
 ) = clickable(enabled = day <= today, role = Role.Button) { onDay(day) }.semantics {
-    val unit = when {
-        !asChars -> "minutes"
-        korean -> "syllables"
-        else -> "characters"
-    }
+    val unit = if (!asChars) "minutes" else language.countUnitPlural
     contentDescription = "${day.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", locale))}, $value $unit"
     selected = day == current
 }

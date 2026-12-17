@@ -105,9 +105,9 @@ pub fn anki_freq_marker_name(title: String) -> String {
 }
 
 #[uniffi::export]
-pub fn anki_resolve_scripts(word: String, forms: Vec<String>, korean: bool) -> AnkiScriptForms {
-    let (simplified, traditional) =
-        anki_template::resolve_scripts(&word, &forms, Lang::from_korean(korean));
+pub fn anki_resolve_scripts(word: String, forms: Vec<String>, lang: String) -> AnkiScriptForms {
+    let l = Lang::from_code(&lang).unwrap_or(Lang::Zh);
+    let (simplified, traditional) = anki_template::resolve_scripts(&word, &forms, l);
     AnkiScriptForms {
         simplified,
         traditional,
@@ -120,14 +120,15 @@ pub fn anki_extract_sentence_cloze_utf16(
     utf16_offset: u32,
     match_chars: u32,
     fallback_word: String,
-    korean: bool,
+    lang: String,
 ) -> AnkiClozeSplit {
-    let c = anki_template::extract_surrounding_cloze_utf16(
+    let l = Lang::from_code(&lang).unwrap_or(Lang::Zh);
+    let c = anki_template::extract_surrounding_cloze_utf16_for_lang(
         &text,
         utf16_offset as usize,
         match_chars as usize,
         &fallback_word,
-        korean,
+        l,
     );
     AnkiClozeSplit {
         prefix: c.prefix,

@@ -547,26 +547,6 @@ fn azure_locale_rank(v: &AzureVoice) -> u8 {
     }
 }
 
-/// Filter Azure voices for Chinese (and optionally Korean), neural GA only.
-pub fn available_azure_voices(all: Vec<AzureVoice>, include_korean: bool) -> Vec<AzureVoice> {
-    let mut v: Vec<AzureVoice> = all
-        .into_iter()
-        .filter(|v| {
-            (v.locale_name.starts_with("Chinese") || (include_korean && v.is_korean()))
-                && v.voice_type.contains("Neural")
-                && v.status.eq_ignore_ascii_case("GA")
-        })
-        .collect();
-    v.sort_by(|a, b| {
-        (azure_locale_rank(a), &a.locale_name, &a.short_name).cmp(&(
-            azure_locale_rank(b),
-            &b.locale_name,
-            &b.short_name,
-        ))
-    });
-    v
-}
-
 /// Filter Azure voices for a single language, neural GA only.
 pub fn available_azure_voices_for(all: Vec<AzureVoice>, lang: Lang) -> Vec<AzureVoice> {
     let mut v: Vec<AzureVoice> = all

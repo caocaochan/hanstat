@@ -424,8 +424,6 @@ pub struct DictInfo {
     pub title: String,
     pub styles: String,
     pub has_freq: bool,
-    /// Korean: it serves Korean lookups only (`lang` is [`Lang::Ko`]).
-    pub korean: bool,
     /// The language whose lookups it serves ([`Store::lang`]).
     pub lang: Lang,
     /// A pronunciation dictionary ([`super::format::Meta::pron`]).
@@ -492,7 +490,6 @@ impl Engine {
                         title: s.meta.title.clone(),
                         styles: s.meta.styles.clone(),
                         has_freq: s.meta.has_freq(),
-                        korean: s.lang == Lang::Ko,
                         lang: s.lang,
                         pron: s.meta.has_pron(),
                         pitch: s.meta.has_pitch(),

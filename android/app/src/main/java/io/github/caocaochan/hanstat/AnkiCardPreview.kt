@@ -33,7 +33,7 @@ internal fun AnkiDroidCardSheet(
     anki: AnkiDroidState,
     onRefreshAnki: () -> Unit,
     onCheckDuplicate: suspend (String, BookLanguage) -> Boolean,
-    onAddNoteFields: suspend (korean: Boolean, fields: List<String>, headword: String, ctx: AnkiCardContext?, forceDuplicate: Boolean) -> AnkiAddResult,
+    onAddNoteFields: suspend (language: BookLanguage, fields: List<String>, headword: String, ctx: AnkiCardContext?, forceDuplicate: Boolean) -> AnkiAddResult,
     onBack: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -42,12 +42,7 @@ internal fun AnkiDroidCardSheet(
         onRefreshAnki()
     }
 
-    val korean = cardContext.korean
-    val cardLanguage = when {
-        cardContext.japanese -> BookLanguage.Japanese
-        cardContext.korean -> BookLanguage.Korean
-        else -> BookLanguage.Simplified
-    }
+    val cardLanguage = cardContext.language
     val destination = remember(anki, cardLanguage) { anki.resolveCardDestination(cardLanguage) }
     val profile = destination?.profile ?: anki.config.profile(cardLanguage)
     val activeModel = destination?.model
@@ -94,11 +89,7 @@ internal fun AnkiDroidCardSheet(
         }
         AnkiConnectionState.Ready -> {
             val activeDeck = destination?.deck?.name.orEmpty()
-            val langName = when (cardLanguage) {
-                BookLanguage.Korean -> "Korean"
-                BookLanguage.Japanese -> "Japanese"
-                else -> "Chinese"
-            }
+            val langName = cardLanguage.groupLabel
             if (activeModel == null || activeDeck.isBlank()) {
                 Text(
                     "Set up your $langName deck and note type in Vocabulary → Anki → New cards first.",
@@ -159,7 +150,7 @@ internal fun AnkiDroidCardSheet(
                         scope.launch {
                             val fieldsToSave = fieldValues.toList()
                             val forceDup = duplicate || profile.allowDuplicates
-                            when (val res = onAddNoteFields(korean, fieldsToSave, cardContext.word, cardContext, forceDup)) {
+                            when (val res = onAddNoteFields(cardLanguage, fieldsToSave, cardContext.word, cardContext, forceDup)) {
                                 AnkiAddResult.Added -> {
                                     duplicate = true
                                     resultFailed = false

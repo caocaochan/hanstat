@@ -8,9 +8,8 @@ use std::time::Duration;
 
 pub use hanstat_reading_core::audio::{
     AZURE_FORMAT as FORMAT, AzureFail as Fail, AzureVoice as Voice, AzureVoiceTag as VoiceTag,
-    available_azure_voices as available_voices, available_azure_voices_for as available_voices_for,
-    azure_billed as billed, azure_ssml as ssml, classify_azure_status,
-    valid_azure_region as valid_region,
+    available_azure_voices_for as available_voices_for, azure_billed as billed, azure_ssml as ssml,
+    classify_azure_status, valid_azure_region as valid_region,
 };
 
 pub struct Azure {
@@ -217,7 +216,7 @@ mod tests {
                 "GA",
             ),
         ];
-        let names: Vec<String> = available_voices(all, false)
+        let names: Vec<String> = available_voices_for(all, hanstat_reading_core::lang::Lang::Zh)
             .into_iter()
             .map(|v| v.short_name)
             .collect();

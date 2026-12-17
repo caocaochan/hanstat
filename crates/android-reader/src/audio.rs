@@ -690,8 +690,9 @@ mod tests {
     use super::*;
     use crate::{TextEncoding, TextLanguage};
     use hanstat_reading_core::audio::{AZURE_FORMAT, scan_mp3_frames};
+    use hanstat_reading_core::lang::Lang;
     use hanstat_reading_core::models::sha256_file;
-    use hanstat_reading_core::tts_split::split_sentences_chars;
+    use hanstat_reading_core::tts_split::split_sentences_chars_for_lang;
     use std::fs::File;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
@@ -702,7 +703,7 @@ mod tests {
         let chars: Vec<char> = "江面起雾时，渡口就只剩下那盏灯了。「快上船！」他说。"
             .chars()
             .collect();
-        let spans = split_sentences_chars(&chars, false);
+        let spans = split_sentences_chars_for_lang(&chars, Lang::Zh);
         let texts: Vec<String> = spans.iter().map(|r| sentence_text(&chars, r)).collect();
         assert_eq!(
             texts,

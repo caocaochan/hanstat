@@ -152,7 +152,7 @@ internal fun vocabularyOverlay(
     mode: VocabularyHighlightMode,
     decoration: VocabularyDecoration,
     vocabVersion: Int,
-    highlightChapter: (suspend (String, Boolean, VocabularyHighlightMode) -> List<HighlightSpan>)?,
+    highlightChapter: (suspend (String, BookLanguage, VocabularyHighlightMode) -> List<HighlightSpan>)?,
     known: Set<String>,
     cards: List<PreviewAnkiCard>,
     page: ReaderPage?,
@@ -191,7 +191,7 @@ internal fun vocabularyOverlay(
             if (rawText.isEmpty()) {
                 null
             } else {
-                val spans = highlightChapter.invoke(rawText, language == BookLanguage.Korean, mode)
+                val spans = highlightChapter.invoke(rawText, language, mode)
                 ChapterMarks(key, groupHighlightSpans(spans))
             }
         } else if (fallbackWords.isEmpty()) {

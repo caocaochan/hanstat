@@ -199,7 +199,6 @@ private fun RealBookAnalysisScreen(
         )
     }
 
-    val koreanOverride = override?.let { it == BookLanguage.Korean }
     val ltpState = offlineLibrary.ltpState
     val ltpReady = ltpState == LtpModelState.Ready
     val kiwiState = offlineLibrary.kiwiState
@@ -209,7 +208,7 @@ private fun RealBookAnalysisScreen(
     val session by produceState<BookAnalysisSession?>(
         null,
         imported.positionKey,
-        koreanOverride,
+        override,
         segmenterOverride,
         encodingOverride,
         offlineLibrary.preferJieba,
@@ -218,7 +217,7 @@ private fun RealBookAnalysisScreen(
         segmentationDigest,
         reanalyzeNonce,
     ) {
-        value = offlineLibrary.openBookAnalysis(imported, koreanOverride, segmenterOverride, encodingOverride)
+        value = offlineLibrary.openBookAnalysis(imported, override, segmenterOverride, encodingOverride)
     }
     // Word discovery: seconds on a novel, so separate from the report.
     val suggestions by produceState<List<SuggestedWord>?>(null, session, excluded) {
@@ -252,9 +251,10 @@ private fun RealBookAnalysisScreen(
             }
         }
     }
-    val europeanReadability by produceState<EuropeanReadability?>(null, session, excluded, book.language) {
+    val effectiveBookLang = report?.let { BookLanguage.fromTag(it.lang) } ?: override ?: book.language
+    val europeanReadability by produceState<EuropeanReadability?>(null, session, excluded, effectiveBookLang) {
         val activeSession = session
-        value = if (activeSession == null || !book.language.isLatin) {
+        value = if (activeSession == null || !effectiveBookLang.isLatin) {
             null
         } else {
             withContext(Dispatchers.Default) {
@@ -262,9 +262,9 @@ private fun RealBookAnalysisScreen(
             }
         }
     }
-    val languageTotals by produceState<LanguageReadingTotals?>(null, report?.korean, offlineLibrary.statsVersion) {
-        val isKo = report?.korean ?: return@produceState
-        value = offlineLibrary.loadLanguageTotals(isKo)
+    val languageTotals by produceState<LanguageReadingTotals?>(null, report?.lang, offlineLibrary.statsVersion) {
+        val langTag = report?.lang ?: return@produceState
+        value = offlineLibrary.loadLanguageTotals(BookLanguage.fromTag(langTag))
     }
     val bookTotals by produceState(BookReadingTotals(), imported.id, offlineLibrary.statsVersion) {
         value = offlineLibrary.loadBookTotals(imported.id)
@@ -293,10 +293,11 @@ private fun RealBookAnalysisScreen(
                     val excl = excluded.map(Int::toUInt)
                     if (kind == AnalysisExportKind.OverviewPng) {
                         val rep = report ?: throw IOException("Analysis report is not ready yet.")
+                        val repLang = BookLanguage.fromTag(rep.lang)
                         val ts = offlineLibrary.trackerSettings
-                        val manualCpm = ts.manualCpm(rep.korean)
+                        val manualCpm = ts.manualCpm(repLang)
                         val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
-                        val cpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: if (rep.korean) 250 else 200).coerceAtLeast(30)
+                        val cpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: ts.fallbackSpeed(repLang)).coerceAtLeast(30)
                         val bmp = withContext(Dispatchers.Default) {
                             renderBookOverviewImage(book, rep, cpm, p)
                         }
@@ -416,7 +417,7 @@ private fun RealBookAnalysisScreen(
     ) {
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                AnalysisTab.entries.filter { it != AnalysisTab.Grammar || report?.korean == true }.forEach { option ->
+                AnalysisTab.entries.filter { it != AnalysisTab.Grammar || report?.lang == "ko" }.forEach { option ->
                     FilterChip(tab == option, { tab = option; query = "" }, { Text(option.title) })
                 }
             }
@@ -425,9 +426,10 @@ private fun RealBookAnalysisScreen(
             item { Text("Analyzing ${book.title}…", color = p.muted) }
             return@LazyColumn
         }
-        val isKorean = current.korean
-        val isChinese = !isKorean && !book.language.isLatin && book.language != BookLanguage.Japanese
-        val activeNames = (if (isKorean) vocabState.namesKo else vocabState.namesZh).toSet()
+        val reportLang = BookLanguage.fromTag(current.lang)
+        val isKorean = reportLang == BookLanguage.Korean
+        val isChinese = reportLang.isChinese
+        val activeNames = vocabState.names(reportLang.dictCode).toSet()
 
         when (tab) {
             AnalysisTab.Overview -> {
@@ -483,7 +485,13 @@ private fun RealBookAnalysisScreen(
                         3 -> p.peach
                         else -> p.red
                     }
-                    val langLabel = if (isKorean) "Korean" else book.language.label
+                    val langLabel = if (override != null) {
+                        override!!.label
+                    } else if (reportLang.isChinese && book.language.isChinese) {
+                        book.language.label
+                    } else {
+                        reportLang.label
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -508,9 +516,9 @@ private fun RealBookAnalysisScreen(
                 }
                 item {
                     val ts = offlineLibrary.trackerSettings
-                    val manualCpm = ts.manualCpm(isKorean)
+                    val manualCpm = ts.manualCpm(reportLang)
                     val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
-                    val defaultCpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: if (isKorean) 250 else 200).coerceIn(50, 800)
+                    val defaultCpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: ts.fallbackSpeed(reportLang)).coerceIn(50, 800)
                     val cpm = (customSimCpm ?: defaultCpm).coerceIn(50, 800)
                     val estSeconds = ((current.totalCharacters.toDouble() / cpm.toDouble()) * 60.0).roundToInt()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -549,9 +557,9 @@ private fun RealBookAnalysisScreen(
                 }
                 item {
                     val ts = offlineLibrary.trackerSettings
-                    val manualCpm = ts.manualCpm(isKorean)
+                    val manualCpm = ts.manualCpm(reportLang)
                     val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
-                    val defaultCpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: if (isKorean) 250 else 200).coerceIn(50, 800)
+                    val defaultCpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: ts.fallbackSpeed(reportLang)).coerceIn(50, 800)
                     val activeCpm = (customSimCpm ?: defaultCpm).coerceIn(50, 800)
                     ReadingSpeedAndProgressCard(
                         totalCharacters = current.totalCharacters.toLong(),
@@ -577,7 +585,7 @@ private fun RealBookAnalysisScreen(
                         totalCharacters = current.totalCharacters.toLong(),
                         totalWords = current.totalWords.toLong(),
                         uniqueWords = current.uniqueWords.toLong(),
-                        isKorean = isKorean,
+                        language = reportLang,
                     )
                 }
                 val ankiTotal = current.ankiBreakdown.matureUnique + current.ankiBreakdown.youngUnique +
@@ -708,11 +716,11 @@ private fun RealBookAnalysisScreen(
                             Text(subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
                         }
                         if (!isKnown && row.word !in activeNames) {
-                            TextButton(onClick = { offlineLibrary.addNames(listOf(row.word), isKorean) }) {
+                            TextButton(onClick = { offlineLibrary.addNames(listOf(row.word), reportLang) }) {
                                 Text("+ Name")
                             }
                         }
-                        TextButton(onClick = { offlineLibrary.setWordKnown(row.word, isKorean, !isKnown) }) {
+                        TextButton(onClick = { offlineLibrary.setWordKnown(row.word, reportLang, !isKnown) }) {
                             Text(if (isKnown) "✓ Known" else "Mark known")
                         }
                     }
@@ -740,10 +748,11 @@ private fun RealBookAnalysisScreen(
                 item { SectionHeading("Name suggestions") }
                 item {
                     Text(
-                        if (isKorean) {
-                            "Proper nouns Kiwi found in the included sections. Saved names count as one word and are left out of difficulty in every book."
-                        } else {
-                            "Words the analyser seems to cut wrongly in this book, mostly names. Saved names count as one word and are left out of difficulty in every book."
+                        when {
+                            isKorean -> "Proper nouns Kiwi found in the included sections. Saved names count as one word and are left out of difficulty in every book."
+                            reportLang == BookLanguage.Japanese -> "Proper nouns Sudachi found in the included sections. Saved names count as one word and are left out of difficulty in every book."
+                            reportLang.isLatin -> "Proper nouns found in the included sections. Saved names count as one word and are left out of difficulty in every book."
+                            else -> "Words the analyser seems to cut wrongly in this book, mostly names. Saved names count as one word and are left out of difficulty in every book."
                         },
                         color = p.muted,
                     )
@@ -759,7 +768,7 @@ private fun RealBookAnalysisScreen(
                     item {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Button(
-                                onClick = { offlineLibrary.addNames(selected, isKorean) },
+                                onClick = { offlineLibrary.addNames(selected, reportLang) },
                                 enabled = selected.isNotEmpty(),
                             ) { Text("Add to names (${selected.size})") }
                             if (guesses > 0) {
@@ -784,7 +793,7 @@ private fun RealBookAnalysisScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 "${formatCount(rows.size)} suggestion${if (rows.size == 1) "" else "s"}" +
-                                    (if (isKorean) "" else " · ${formatCount(guesses)} best guess${if (guesses == 1) "" else "es"}") +
+                                    (if (isChinese) " · ${formatCount(guesses)} best guess${if (guesses == 1) "" else "es"}" else "") +
                                     (if (activeNames.isEmpty()) "" else " · ${formatCount(activeNames.size)} saved"),
                                 color = p.muted,
                                 style = MaterialTheme.typography.bodySmall,
@@ -804,7 +813,7 @@ private fun RealBookAnalysisScreen(
                         item { Text("No new name suggestions in these sections", color = p.muted) }
                     }
                     items(visible, key = { it.word }) { row ->
-                        AnalysisCheckRow(row.word, suggestionDetail(row, isKorean), row.word in ticked) { checked ->
+                        AnalysisCheckRow(row.word, suggestionDetail(row, reportLang), row.word in ticked) { checked ->
                             ticked = if (checked) ticked + row.word else ticked - row.word
                         }
                     }
@@ -817,6 +826,8 @@ private fun RealBookAnalysisScreen(
                     val segmenter = when {
                         isKorean && kiwiReady -> "Kiwi"
                         isKorean -> "eojeol count (Kiwi not downloaded)"
+                        reportLang == BookLanguage.Japanese -> if (offlineLibrary.sudachiState == LtpModelState.Ready) "Sudachi" else "Sudachi (not downloaded)"
+                        reportLang.isLatin -> "Latin tokenizer"
                         segmenterOverride == "jieba" -> "Jieba (book override)"
                         segmenterOverride == "ltp" && ltpReady -> "LTP (book override)"
                         !offlineLibrary.preferJieba && ltpReady -> "LTP"
@@ -873,7 +884,7 @@ private fun RealBookAnalysisScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            TextButton(onClick = { offlineLibrary.setLearnedWordTakenBack(row.word, isKorean, !row.takenBack) }) {
+                            TextButton(onClick = { offlineLibrary.setLearnedWordTakenBack(row.word, reportLang, !row.takenBack) }) {
                                 Text(if (row.takenBack) "Restore" else "Take back")
                             }
                         }
@@ -917,8 +928,9 @@ private fun RealBookAnalysisScreen(
                         FilterChip(override == choice, { override = choice; persistOverrides(nextLang = choice) }, { Text(choice.label) })
                     }
                 }
-                val bookIsKorean = report?.korean ?: (override == BookLanguage.Korean || (override == null && book.language == BookLanguage.Korean))
-                if (!bookIsKorean) {
+                val bookIsChinese = report?.let { BookLanguage.fromTag(it.lang).isChinese }
+                    ?: (override ?: book.language).isChinese
+                if (bookIsChinese) {
                     Text("Chinese segmenter (this book)", style = MaterialTheme.typography.titleSmall)
                     val segChoices = listOf(null to "Auto", "ltp" to "LTP", "jieba" to "Jieba")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -1182,13 +1194,16 @@ private fun BookCompositionCard(
     totalCharacters: Long,
     totalWords: Long,
     uniqueWords: Long,
-    isKorean: Boolean,
+    language: BookLanguage,
 ) {
     val p = LocalYedu.current
     val avgCharsPerSection = if (includedSections > 0) (totalCharacters / includedSections).toInt() else 0
     val avgWordLen = if (totalWords > 0L) totalCharacters.toDouble() / totalWords.toDouble() else 0.0
     val avgRepeats = if (uniqueWords > 0L) totalWords.toDouble() / uniqueWords.toDouble() else 0.0
-    val unitLabel = if (isKorean) "syllables" else "chars"
+    val unitLabel = when (language) {
+        BookLanguage.Korean -> "syllables"
+        else -> "chars"
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -1489,7 +1504,7 @@ private fun SampleBookAnalysisScreen(
                         FilterChip(override == choice, { override = choice }, { Text(choice.label) })
                     }
                 }
-                if (language != BookLanguage.Korean) {
+                if (language.isChinese) {
                     AnalysisChoices("Segmenter", listOf("Auto", "LTP", "jieba"), segmenter) { segmenter = it }
                 }
                 if (book.format == "TXT") {
@@ -1502,16 +1517,16 @@ private fun SampleBookAnalysisScreen(
 }
 
 /** Occurrences, how often the cut got it wrong, and the desktop's note. */
-private fun suggestionDetail(row: SuggestedWord, korean: Boolean): String = buildList {
+private fun suggestionDetail(row: SuggestedWord, language: BookLanguage): String = buildList {
     add("${formatCount(row.occurrences.toInt())}×")
-    if (!korean && row.occurrences > 0u) {
+    if (language.isChinese && row.occurrences > 0u) {
         val pct = (row.splitOccurrences.toDouble() * 100.0 / row.occurrences.toDouble()).roundToInt()
         add("cut wrongly ${formatCount(row.splitOccurrences.toInt())} ($pct%)")
     }
     when {
         row.recommended -> add("best guess")
         row.inDictionary -> add("common word")
-        !korean && row.splitOccurrences == row.occurrences -> add("always cut apart")
+        language.isChinese && row.splitOccurrences == row.occurrences -> add("always cut apart")
     }
 }.joinToString(" · ")
 

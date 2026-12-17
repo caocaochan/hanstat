@@ -459,16 +459,23 @@ pub fn detect_chapters(epub: &Epub) -> DetectedChapters {
     from_spine
 }
 
-/// Suggest a LastingTales written language code (`"zh-Hans"`, `"zh-Hant"`, `"ko"`, `"en"`)
-/// from an EPUB's `<dc:language>`, detected Korean flag, and optional analysis script variant.
+/// Suggest a LastingTales written language code (`"zh-Hans"`, `"zh-Hant"`, `"ko"`, `"ja"`, `"en"`,
+/// `"de"`, `"fr"`) from an EPUB's `<dc:language>`, detected [`crate::lang::Lang`], and optional
+/// analysis script variant.
 pub fn guess_suggestion_language(
     epub_lang: Option<&str>,
-    is_korean: bool,
+    lang: crate::lang::Lang,
     script_variant: Option<&str>,
     epub_traditional: bool,
 ) -> &'static str {
-    if is_korean {
-        return "ko";
+    use crate::lang::Lang;
+    match lang {
+        Lang::Ko => return "ko",
+        Lang::Ja => return "ja",
+        Lang::En => return "en",
+        Lang::De => return "de",
+        Lang::Fr => return "fr",
+        Lang::Zh => {}
     }
     if let Some(v) = script_variant {
         if v.eq_ignore_ascii_case("traditional") {
@@ -478,13 +485,22 @@ pub fn guess_suggestion_language(
             return "zh-Hans";
         }
     }
-    if let Some(lang) = epub_lang {
-        let lower = lang.to_ascii_lowercase();
+    if let Some(code) = epub_lang {
+        let lower = code.to_ascii_lowercase();
         if lower.starts_with("ko") {
             return "ko";
         }
+        if lower.starts_with("ja") {
+            return "ja";
+        }
         if lower.starts_with("en") {
             return "en";
+        }
+        if lower.starts_with("de") {
+            return "de";
+        }
+        if lower.starts_with("fr") {
+            return "fr";
         }
         if lower.contains("hant") || lower.contains("tw") || lower.contains("hk") {
             return "zh-Hant";
@@ -522,7 +538,7 @@ pub fn read_book_metadata_from_epub(
     });
     let language = guess_suggestion_language(
         epub.language.as_deref(),
-        epub.lang.is_ko(),
+        epub.lang,
         script_variant,
         epub.duchinese_course.is_some_and(|(_, trad)| trad),
     );
@@ -551,13 +567,28 @@ mod tests {
         assert_eq!(format_half_star_rating(7), "3.5");
         assert_eq!(format_half_star_rating(10), "5.0");
         assert_eq!(
-            guess_suggestion_language(Some("en-US"), false, None, false),
+            guess_suggestion_language(Some("en-US"), crate::lang::Lang::Zh, None, false),
             "en"
         );
         assert_eq!(
-            guess_suggestion_language(Some("zh-TW"), false, None, false),
+            guess_suggestion_language(Some("zh-TW"), crate::lang::Lang::Zh, None, false),
             "zh-Hant"
         );
-        assert_eq!(guess_suggestion_language(None, true, None, false), "ko");
+        assert_eq!(
+            guess_suggestion_language(None, crate::lang::Lang::Ko, None, false),
+            "ko"
+        );
+        assert_eq!(
+            guess_suggestion_language(None, crate::lang::Lang::Ja, None, false),
+            "ja"
+        );
+        assert_eq!(
+            guess_suggestion_language(None, crate::lang::Lang::De, None, false),
+            "de"
+        );
+        assert_eq!(
+            guess_suggestion_language(None, crate::lang::Lang::Fr, None, false),
+            "fr"
+        );
     }
 }

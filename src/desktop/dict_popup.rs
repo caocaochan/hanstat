@@ -561,12 +561,12 @@ pub struct PopupGroupMeta {
     pub lookup_stats: Option<(u32, u64, u64)>,
 }
 
+#[cfg(test)]
+use hanstat_reading_core::anki_template::harmonic_rank;
 pub use hanstat_reading_core::anki_template::{
     AnkiCardAudio, AnkiFreqEntry, AnkiSentenceCloze, extract_surrounding_cloze_for_lang,
     resolve_anki_marker,
 };
-#[cfg(test)]
-use hanstat_reading_core::anki_template::{extract_surrounding_cloze, harmonic_rank};
 
 /// One rendered headword group inside the Yomitan popup.
 #[derive(Clone, Debug)]
@@ -631,7 +631,6 @@ pub struct DictMetaRow {
     pub count: usize,
     pub kind: &'static str,
     pub rev: String,
-    pub is_korean: bool,
     pub lang: Lang,
     pub description: Option<String>,
     pub has_update_url: bool,
@@ -713,7 +712,6 @@ fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String
                     count: m.terms.max(m.freqs).max(m.kanji) as usize,
                     kind,
                     rev: m.revision.clone(),
-                    is_korean: lang.is_ko(),
                     lang,
                     description: (!tip_parts.is_empty()).then(|| tip_parts.join("\n")),
                     has_update_url: m.update.is_some(),
@@ -728,7 +726,6 @@ fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String
                 count: 0,
                 kind: "Terms",
                 rev: String::new(),
-                is_korean: false,
                 lang: Lang::Zh,
                 description: None,
                 has_update_url: false,
@@ -2899,7 +2896,7 @@ mod lookup_key_close_tests {
         // Repeated word "吃": hovering the second occurrence picks the second sentence.
         let para = "我喜欢吃苹果。他也爱吃辣！";
         let second_chi = para.rfind("吃").unwrap();
-        let c = extract_surrounding_cloze(para, Some(second_chi), "吃", false);
+        let c = extract_surrounding_cloze_for_lang(para, Some(second_chi), "吃", Lang::Zh, &[]);
         assert_eq!(c.prefix, "他也爱");
         assert_eq!(c.body, "吃");
         assert_eq!(c.suffix, "辣！");
@@ -2910,13 +2907,14 @@ mod lookup_key_close_tests {
         // Closing quote stays attached to its sentence and doesn't leak into the next.
         let quoted = "他说：“很好吃。”我也觉得好吃。";
         let second_hao = quoted.rfind("好吃").unwrap();
-        let c2 = extract_surrounding_cloze(quoted, Some(second_hao), "好吃", false);
+        let c2 =
+            extract_surrounding_cloze_for_lang(quoted, Some(second_hao), "好吃", Lang::Zh, &[]);
         assert_eq!(c2.full(), "我也觉得好吃。");
 
         // Korean Western periods split sentences cleanly.
         let ko = "밥을 먹었어요. 정말 맛있었어요.";
         let pos = ko.find("먹었어요").unwrap();
-        let c3 = extract_surrounding_cloze(ko, Some(pos), "먹었어요", true);
+        let c3 = extract_surrounding_cloze_for_lang(ko, Some(pos), "먹었어요", Lang::Ko, &[]);
         assert_eq!(c3.prefix, "밥을 ");
         assert_eq!(c3.body, "먹었어요");
         assert_eq!(c3.suffix, ".");

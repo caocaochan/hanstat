@@ -698,12 +698,18 @@ internal class LibraryMetadataStore(context: Context) {
         .put("keep_series", p.keepSeries)
         .put("min_meetings", p.minMeetings)
         .put("retention_percent", p.retentionPercent)
-        .put("excluded_zh", JSONArray(p.excludedZh.toList()))
-        .put("excluded_ko", JSONArray(p.excludedKo.toList()))
-        .put("excluded_ja", JSONArray(p.excludedJa.toList()))
-        .put("manual_order_zh", JSONArray(p.manualOrderZh))
-        .put("manual_order_ko", JSONArray(p.manualOrderKo))
-        .put("manual_order_ja", JSONArray(p.manualOrderJa))
+        .put("excluded_zh", JSONArray(p.excludedByLang["zh"].orEmpty().toList()))
+        .put("excluded_ko", JSONArray(p.excludedByLang["ko"].orEmpty().toList()))
+        .put("excluded_ja", JSONArray(p.excludedByLang["ja"].orEmpty().toList()))
+        .put("manual_order_zh", JSONArray(p.manualOrderByLang["zh"].orEmpty()))
+        .put("manual_order_ko", JSONArray(p.manualOrderByLang["ko"].orEmpty()))
+        .put("manual_order_ja", JSONArray(p.manualOrderByLang["ja"].orEmpty()))
+        .put("excluded_by_lang", JSONObject().apply {
+            p.excludedByLang.forEach { (k, v) -> if (v.isNotEmpty()) put(k, JSONArray(v.toList())) }
+        })
+        .put("manual_order_by_lang", JSONObject().apply {
+            p.manualOrderByLang.forEach { (k, v) -> if (v.isNotEmpty()) put(k, JSONArray(v)) }
+        })
         .put("duchinese_out", p.duchineseOut)
 
     private fun parseReadingPathPlan(
@@ -711,9 +717,31 @@ internal class LibraryMetadataStore(context: Context) {
         defaultMin: Int,
         defaultPct: Int,
     ): ReadingPathPlanPrefs {
-        fun strList(key: String): List<String> {
-            val arr = obj.optJSONArray(key) ?: return emptyList()
+        fun strList(arr: JSONArray?): List<String> {
+            if (arr == null) return emptyList()
             return List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+        }
+        val excludedByLang = LinkedHashMap<String, Set<String>>()
+        for (code in listOf("zh", "ko", "ja")) {
+            val s = strList(obj.optJSONArray("excluded_$code")).toSet()
+            if (s.isNotEmpty()) excludedByLang[code] = s
+        }
+        obj.optJSONObject("excluded_by_lang")?.let { map ->
+            map.keys().forEach { k ->
+                val s = strList(map.optJSONArray(k)).toSet()
+                if (s.isNotEmpty()) excludedByLang[k] = s
+            }
+        }
+        val manualOrderByLang = LinkedHashMap<String, List<String>>()
+        for (code in listOf("zh", "ko", "ja")) {
+            val l = strList(obj.optJSONArray("manual_order_$code"))
+            if (l.isNotEmpty()) manualOrderByLang[code] = l
+        }
+        obj.optJSONObject("manual_order_by_lang")?.let { map ->
+            map.keys().forEach { k ->
+                val l = strList(map.optJSONArray(k))
+                if (l.isNotEmpty()) manualOrderByLang[k] = l
+            }
         }
         return ReadingPathPlanPrefs(
             studyBeforeBook = obj.optBoolean("study_before_book", false),
@@ -726,12 +754,8 @@ internal class LibraryMetadataStore(context: Context) {
             keepSeries = obj.optBoolean("keep_series", false),
             minMeetings = obj.optInt("min_meetings", defaultMin).coerceIn(1, 50),
             retentionPercent = obj.optInt("retention_percent", defaultPct).coerceIn(10, 100),
-            excludedZh = strList("excluded_zh").toSet(),
-            excludedKo = strList("excluded_ko").toSet(),
-            excludedJa = strList("excluded_ja").toSet(),
-            manualOrderZh = strList("manual_order_zh"),
-            manualOrderKo = strList("manual_order_ko"),
-            manualOrderJa = strList("manual_order_ja"),
+            excludedByLang = excludedByLang,
+            manualOrderByLang = manualOrderByLang,
             duchineseOut = obj.optString("duchinese_out", "articles"),
         )
     }
@@ -749,40 +773,16 @@ internal data class ReadingPathPlanPrefs(
     val keepSeries: Boolean = false,
     val minMeetings: Int = 10,
     val retentionPercent: Int = 90,
-    val excludedZh: Set<String> = emptySet(),
-    val excludedKo: Set<String> = emptySet(),
-    val excludedJa: Set<String> = emptySet(),
-    val manualOrderZh: List<String> = emptyList(),
-    val manualOrderKo: List<String> = emptyList(),
-    val manualOrderJa: List<String> = emptyList(),
+    val excludedByLang: Map<String, Set<String>> = emptyMap(),
+    val manualOrderByLang: Map<String, List<String>> = emptyMap(),
     val duchineseOut: String = "articles",
 ) {
-    fun excluded(korean: Boolean): Set<String> = if (korean) excludedKo else excludedZh
-    fun excluded(language: BookLanguage): Set<String> = when (language) {
-        BookLanguage.Korean -> excludedKo
-        BookLanguage.Japanese -> excludedJa
-        else -> excludedZh
-    }
-    fun manualOrder(korean: Boolean): List<String> = if (korean) manualOrderKo else manualOrderZh
-    fun manualOrder(language: BookLanguage): List<String> = when (language) {
-        BookLanguage.Korean -> manualOrderKo
-        BookLanguage.Japanese -> manualOrderJa
-        else -> manualOrderZh
-    }
-    fun withExcluded(korean: Boolean, next: Set<String>): ReadingPathPlanPrefs =
-        if (korean) copy(excludedKo = next) else copy(excludedZh = next)
-    fun withExcluded(language: BookLanguage, next: Set<String>): ReadingPathPlanPrefs = when (language) {
-        BookLanguage.Korean -> copy(excludedKo = next)
-        BookLanguage.Japanese -> copy(excludedJa = next)
-        else -> copy(excludedZh = next)
-    }
-    fun withManualOrder(korean: Boolean, next: List<String>): ReadingPathPlanPrefs =
-        if (korean) copy(manualOrderKo = next) else copy(manualOrderZh = next)
-    fun withManualOrder(language: BookLanguage, next: List<String>): ReadingPathPlanPrefs = when (language) {
-        BookLanguage.Korean -> copy(manualOrderKo = next)
-        BookLanguage.Japanese -> copy(manualOrderJa = next)
-        else -> copy(manualOrderZh = next)
-    }
+    fun excluded(language: BookLanguage): Set<String> = excludedByLang[language.dictCode].orEmpty()
+    fun manualOrder(language: BookLanguage): List<String> = manualOrderByLang[language.dictCode].orEmpty()
+    fun withExcluded(language: BookLanguage, next: Set<String>): ReadingPathPlanPrefs =
+        copy(excludedByLang = excludedByLang + (language.dictCode to next))
+    fun withManualOrder(language: BookLanguage, next: List<String>): ReadingPathPlanPrefs =
+        copy(manualOrderByLang = manualOrderByLang + (language.dictCode to next))
 }
 
 internal fun formatCompactCount(count: Long): String = when {

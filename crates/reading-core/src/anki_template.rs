@@ -293,9 +293,9 @@ fn matching_closer(open: char) -> Option<char> {
     })
 }
 
-fn sentence_end_char_idx(chars: &[char], at: usize, korean: bool) -> Option<usize> {
+fn sentence_end_char_idx(chars: &[char], at: usize, western_punct: bool) -> Option<usize> {
     let c = chars[at];
-    let western = korean && matches!(c, '.' | '?' | '!');
+    let western = western_punct && matches!(c, '.' | '?' | '!');
     if !is_sentence_end_punct(c) && !western {
         return None;
     }
@@ -304,7 +304,7 @@ fn sentence_end_char_idx(chars: &[char], at: usize, korean: bool) -> Option<usiz
         + chars[at + 1..]
             .iter()
             .take_while(|&&ch| {
-                is_sentence_end_punct(ch) || is_sentence_closer(ch) || (korean && ch == '.')
+                is_sentence_end_punct(ch) || is_sentence_closer(ch) || (western_punct && ch == '.')
             })
             .count();
     (!western
@@ -315,13 +315,13 @@ fn sentence_end_char_idx(chars: &[char], at: usize, korean: bool) -> Option<usiz
 }
 
 /// Extract the exact sentence and `(prefix, body, suffix)` cloze around `word` at `byte_start`
-/// inside `paragraph`, matching CJK & Korean sentence boundaries, closing quotes, and
-/// trimming unmatched opening/closing quotes.
-pub fn extract_surrounding_cloze(
+/// inside `paragraph`, matching CJK, Korean, and Latin sentence boundaries, closing quotes,
+/// and trimming unmatched opening/closing quotes.
+fn extract_surrounding_cloze_inner(
     paragraph: &str,
     byte_start: Option<usize>,
     word: &str,
-    korean: bool,
+    western_punct: bool,
 ) -> AnkiSentenceCloze {
     if paragraph.trim().is_empty() {
         return AnkiSentenceCloze {
@@ -377,7 +377,7 @@ pub fn extract_surrounding_cloze(
     while start > 0 && src - start < side {
         let c = chars[start - 1];
         if is_block(c)
-            || if korean {
+            || if western_punct {
                 sentence_end_char_idx(&chars, start - 1, true).is_some_and(|e| e <= src)
             } else {
                 is_sentence_end_punct(c)
@@ -397,7 +397,7 @@ pub fn extract_surrounding_cloze(
         if is_block(c) {
             break;
         }
-        if let Some(boundary) = sentence_end_char_idx(&chars, end, korean) {
+        if let Some(boundary) = sentence_end_char_idx(&chars, end, western_punct) {
             end = boundary;
             break;
         }
@@ -503,7 +503,7 @@ pub fn extract_surrounding_cloze_for_lang(
     extra_spans: &[Range<usize>],
 ) -> AnkiSentenceCloze {
     let western = lang.is_ko() || lang.is_latin();
-    let mut cloze = extract_surrounding_cloze(paragraph, byte_start, word, western);
+    let mut cloze = extract_surrounding_cloze_inner(paragraph, byte_start, word, western);
     if let Some(srange) = cloze.sentence_byte_range.clone()
         && extra_spans.len() >= 2
     {
@@ -512,15 +512,15 @@ pub fn extract_surrounding_cloze_for_lang(
     cloze
 }
 
-/// UTF-16 offset + Unicode scalar `match_chars` version of [`extract_surrounding_cloze`]
+/// UTF-16 offset + Unicode scalar `match_chars` version of [`extract_surrounding_cloze_for_lang`]
 /// (used by Android/Kotlin callers so surrogate pairs and `matched_length` in Unicode chars
 /// are never mixed with UTF-16 code units).
-pub fn extract_surrounding_cloze_utf16(
+pub fn extract_surrounding_cloze_utf16_for_lang(
     paragraph: &str,
     utf16_offset: usize,
     match_chars: usize,
     fallback_word: &str,
-    korean: bool,
+    lang: Lang,
 ) -> AnkiSentenceCloze {
     if paragraph.trim().is_empty() {
         return AnkiSentenceCloze {
@@ -544,7 +544,8 @@ pub fn extract_surrounding_cloze_utf16(
     } else {
         String::new()
     };
-    let mut cloze = extract_surrounding_cloze(paragraph, Some(byte_pos), &target_word, korean);
+    let mut cloze =
+        extract_surrounding_cloze_for_lang(paragraph, Some(byte_pos), &target_word, lang, &[]);
     if cloze.body.is_empty() && !fallback_word.is_empty() {
         cloze.body = fallback_word.to_owned();
     }
@@ -1004,8 +1005,13 @@ mod tests {
 
     #[test]
     fn cloze_and_harmonic_and_template_expansion() {
-        let cloze =
-            extract_surrounding_cloze("第一句。「第二句的词语。」第三句。", None, "词语", false);
+        let cloze = extract_surrounding_cloze_for_lang(
+            "第一句。「第二句的词语。」第三句。",
+            None,
+            "词语",
+            Lang::Zh,
+            &[],
+        );
         assert_eq!(cloze.prefix, "「第二句的");
         assert_eq!(cloze.body, "词语");
         assert_eq!(cloze.suffix, "。」");
@@ -1013,9 +1019,17 @@ mod tests {
         // UTF-16 offset with supplementary emoji before target word.
         let p = "𠀀第一句。词语在这里。";
         let u16_off: usize = "𠀀第一句。".encode_utf16().count();
-        let u16_cloze = extract_surrounding_cloze_utf16(p, u16_off, 2, "词语", false);
+        let u16_cloze = extract_surrounding_cloze_utf16_for_lang(p, u16_off, 2, "词语", Lang::Zh);
         assert_eq!(u16_cloze.body, "词语");
         assert_eq!(u16_cloze.suffix, "在这里。");
+
+        // Latin sentence boundary splitting via UTF-16 helper.
+        let en = "First sentence. The quick fox jumps. Third sentence.";
+        let en_off = "First sentence. The ".encode_utf16().count();
+        let en_cloze = extract_surrounding_cloze_utf16_for_lang(en, en_off, 5, "quick", Lang::En);
+        assert_eq!(en_cloze.prefix, "The ");
+        assert_eq!(en_cloze.body, "quick");
+        assert_eq!(en_cloze.suffix, " fox jumps.");
 
         // Harmonic rank picks first positive > 0 per dictionary.
         let freqs = vec![

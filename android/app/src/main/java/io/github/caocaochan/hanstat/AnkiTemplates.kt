@@ -41,7 +41,7 @@ internal data class AnkiSentenceCloze(
 
 internal data class AnkiCardContext(
     val word: String,
-    val korean: Boolean,
+    val language: BookLanguage,
     val bookTitle: String,
     val cloze: AnkiSentenceCloze = AnkiSentenceCloze(),
     val group: DictionaryLookupGroup? = null,
@@ -53,15 +53,7 @@ internal data class AnkiCardContext(
     val sentenceAudioTag: String = "",
     val bookId: String? = null,
     val chapterSpine: Int? = null,
-    val japanese: Boolean = false,
-) {
-    val language: BookLanguage
-        get() = when {
-            japanese -> BookLanguage.Japanese
-            korean -> BookLanguage.Korean
-            else -> BookLanguage.Simplified
-        }
-}
+)
 
 /** Expand a Yomitan template via shared `hanstat_reading_core::anki_template::expand_template_for_card`. */
 internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
@@ -69,11 +61,7 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
     val group = ctx.group
     val word = group?.term?.ifBlank { ctx.word } ?: ctx.word
     val unlisted = group?.unlisted == true
-    val langCode = when {
-        ctx.japanese -> "ja"
-        ctx.korean -> "ko"
-        else -> "zh"
-    }
+    val langCode = ctx.language.dictCode
     val glossaries = if (group == null || unlisted) {
         emptyList()
     } else {
@@ -209,7 +197,7 @@ internal fun extractSentenceCloze(
     offset: Int,
     matchLength: Int,
     fallbackWord: String,
-    korean: Boolean = false,
+    language: BookLanguage = BookLanguage.Simplified,
 ): AnkiSentenceCloze {
     if (text.isEmpty()) return AnkiSentenceCloze(body = fallbackWord)
     val split = ankiExtractSentenceClozeUtf16(
@@ -217,7 +205,7 @@ internal fun extractSentenceCloze(
         utf16Offset = offset.coerceAtLeast(0).toUInt(),
         matchChars = matchLength.coerceAtLeast(0).toUInt(),
         fallbackWord = fallbackWord,
-        korean = korean,
+        lang = language.dictCode,
     )
     return AnkiSentenceCloze(
         prefix = split.prefix,

@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026.12.17.04] - 2026-12-17
+
+### Added
+
+- **DuChinese reading-fit (known-word coverage) estimates across desktop and Android.** Estimates known-word percentage for DuChinese courses and articles using the same segmentation, name exclusion, and `skip_hapax` rules as Book Analysis, with `Stories`/`Courses`/`Articles` kind filters, **Best fit** sorting, coverage badges, zero-network recomputation over cached chapters, and rate-limit-aware background estimation with pause/resume.
+
+### Changed
+
+- **Unified 6-language architecture (`zh`, `ko`, `ja`, `en`, `de`, `fr`) replacing legacy binary `isKorean` paths across desktop and Android.** Migrated core Rust (`hanstat-reading-core`, `hanstat-analysis`, `hanstat-dict`), desktop (`Report`, `Stats`, report/collection exports, LAN/Dropbox vocabulary sync, reading stats, font fallbacks, and LastingTales language suggestions), the Android UniFFI bridge, and Android Kotlin (`VocabularyStore`, `ReadingStatsStore` SQLite v4 → v5 with `lookups.lang` and indexed `sessions.lang`, `LanProtocol`, `AnkiDroidStore`/`AnkiTemplates`, `BookAnalysis`, `StatsScreen`, `VocabularyPreview`, `ActivityPreview`, `CollectionImageExport`, per-language WPM/CPM speed settings, and Reader lookup/highlights/TTS/quote export) to explicit per-language buckets while preserving backward compatibility with existing data and older sync peers.
+- **One-time Library re-analysis.** Because `src/analyze.rs` and shared analysis/coverage modules were updated, your Library will automatically re-analyse once after updating.
+
+### Fixed
+
+- **European reader highlights for inflected known words.** `highlight_european` now matches both lemmatized and normalized surface forms against known vocabulary and saved names, so marking an inflected word known suppresses its unknown highlight cleanly.
+- **Japanese, English, German, and French report exports, vocabulary sync, and Android analysis defaults.** Fixed report headings/labels, per-language synced word lists, and Android Book Analysis fallback speeds and Names tab copy that previously fell back to Chinese defaults.
+
 ## [2026.12.17.03] - 2026-12-17
 
 ### Added

@@ -110,7 +110,7 @@ internal fun SettingsPreview(
     var currentIcon by remember(context, showIconSheet) { mutableStateOf(AppIcon.current(context)) }
     LaunchedEffect(FontDownloads.finished) {
         chineseFonts = withContext(Dispatchers.IO) {
-            fontStore.scan().filter { fitsScript(it.info, korean = false) }
+            fontStore.scan().filter { fitsLanguage(it.info, BookLanguage.Simplified) }
         }
     }
     val chosenZhUi = ReaderTypefaces.chosenChineseUi()

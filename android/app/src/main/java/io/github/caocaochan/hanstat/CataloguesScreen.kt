@@ -90,10 +90,19 @@ internal fun CataloguesScreen(
     var duTraditional by rememberSaveable { mutableStateOf(initialPrefs.duTraditional) }
     var duTranslations by rememberSaveable { mutableStateOf(initialPrefs.duTranslations) }
     var duIncludeAudio by rememberSaveable { mutableStateOf(initialPrefs.duIncludeAudio) }
+    var duEstimateAll by rememberSaveable { mutableStateOf(initialPrefs.duEstimateAll) }
     var duCourses by remember { mutableStateOf(offlineLibrary.cachedDuChinese()?.second.orEmpty()) }
     var duLoading by remember { mutableStateOf(false) }
     var duError by remember { mutableStateOf<String?>(null) }
     var showDuSignIn by rememberSaveable { mutableStateOf(false) }
+    val duEstimates = remember { mutableStateMapOf<ULong, DuChineseEstimate>() }
+    var duEstimateKey by remember { mutableStateOf("") }
+    var duHasKnowledge by remember { mutableStateOf(false) }
+    var duEstimateRemaining by remember { mutableStateOf<Int?>(null) }
+    var duEstimatePaused by remember { mutableStateOf<String?>(null) }
+    var duEstimateResumeNonce by remember { mutableIntStateOf(0) }
+    var estimatingDuId by remember { mutableStateOf<ULong?>(null) }
+    val duEstimateErrors = remember { mutableStateMapOf<ULong, String>() }
 
     // Slow Chinese options & state
     var slowIncludeAudio by rememberSaveable { mutableStateOf(initialPrefs.slowIncludeAudio) }
@@ -112,7 +121,7 @@ internal fun CataloguesScreen(
 
     LaunchedEffect(
         source, duSelectedLevels, duKindFilter, duSort, duHideImported, duTraditional,
-        duTranslations, duIncludeAudio, slowIncludeAudio, duruTierFilter, duruHideImported,
+        duTranslations, duIncludeAudio, duEstimateAll, slowIncludeAudio, duruTierFilter, duruHideImported,
     ) {
         offlineLibrary.saveCataloguePrefs(
             CataloguePrefs(
@@ -124,6 +133,7 @@ internal fun CataloguesScreen(
                 duTraditional = duTraditional,
                 duTranslations = duTranslations,
                 duIncludeAudio = duIncludeAudio,
+                duEstimateAll = duEstimateAll,
                 slowIncludeAudio = slowIncludeAudio,
                 duruTier = duruTierFilter,
                 duruHideImported = duruHideImported,
@@ -139,9 +149,21 @@ internal fun CataloguesScreen(
     var statusFailed by remember { mutableStateOf(false) }
 
     val editions = offlineLibrary.catalogueEditions
+    val shelfSummaries = offlineLibrary.shelfSummaries
     val booksById = remember(visibleBooks) { visibleBooks.associateBy { it.id } }
     val importedIds = remember(offlineLibrary.books) { offlineLibrary.books.map { it.id }.toSet() }
     val duAccount = offlineLibrary.duChineseAccount
+
+    fun effectiveDuCoverage(course: DuChineseCourse): Pair<Float, String>? {
+        val primaryRec = editions[course.catalogueKey(duTraditional)]?.takeIf { it.bookId in importedIds }
+        val otherRec = editions[course.catalogueKey(!duTraditional)]?.takeIf { it.bookId in importedIds }
+        val libCov = primaryRec?.let { shelfSummaries[it.bookId]?.coveragePercent }
+            ?: otherRec?.let { shelfSummaries[it.bookId]?.coveragePercent }
+        if (libCov != null) return libCov to "whole book"
+        val est = duEstimates[course.id]?.takeIf { it.matches(duEstimateKey) } ?: return null
+        val note = if (course.articleLessonId != null) "whole article" else "ch. ${est.chapter}"
+        return est.coveragePercent to note
+    }
 
     fun refreshDuChinese() {
         if (duLoading) return
@@ -223,7 +245,11 @@ internal fun CataloguesScreen(
     val cleanQuery = query.trim()
 
     val duLevelSet = remember(duSelectedLevels) { duSelectedLevels.toSet() }
-    val filteredDu = remember(duCourses, cleanQuery, duLevelSet, duKindFilter, duSort, duHideImported, duTraditional, editions, importedIds) {
+    val duEstimateCount = duEstimates.size
+    val filteredDu = remember(
+        duCourses, cleanQuery, duLevelSet, duKindFilter, duSort, duHideImported,
+        duTraditional, editions, importedIds, shelfSummaries, duEstimateKey, duEstimateCount,
+    ) {
         val base = duCourses.filter { c ->
             val levelMatch = duLevelSet.isEmpty() || duLevelSet.any { sel ->
                 c.level.label.equals(sel, ignoreCase = true) ||
@@ -246,10 +272,128 @@ internal fun CataloguesScreen(
             levelMatch && kindMatch && importedMatch && queryMatch
         }
         when (duSort) {
+            "Best fit" -> base.sortedWith(
+                compareByDescending<DuChineseCourse> { effectiveDuCoverage(it) != null }
+                    .thenByDescending { effectiveDuCoverage(it)?.first ?: -1f }
+                    .thenBy { it.level.ordinal }
+                    .thenBy { it.title.lowercase() },
+            )
             "Title" -> base.sortedBy { it.title.lowercase() }
             "Chapters" -> base.sortedWith(compareByDescending<DuChineseCourse> { it.lessonCount }.thenBy { it.title.lowercase() })
             "Newest" -> base.sortedByDescending { it.id }
             else -> base.sortedWith(compareBy<DuChineseCourse> { it.level.ordinal }.thenBy { it.title.lowercase() })
+        }
+    }
+
+    LaunchedEffect(
+        source, duCourses, duTraditional, duEstimateAll, duSelectedLevels, duKindFilter,
+        duSort, duAccount.signedIn, duEstimateResumeNonce,
+    ) {
+        if (source != LiveCatalogueSource.DuChinese || duCourses.isEmpty()) {
+            duEstimateRemaining = null
+            return@LaunchedEffect
+        }
+        val (key, hasKnowledge) = offlineLibrary.duChineseEstimateContext(duTraditional)
+        duEstimateKey = key
+        duHasKnowledge = hasKnowledge
+        val loaded = offlineLibrary.loadCachedDuChineseEstimates()
+        loaded.forEach { (id, est) ->
+            if (duEstimates[id] == null || est.matches(key)) {
+                duEstimates[id] = est
+            }
+        }
+        if (!hasKnowledge) {
+            duEstimateRemaining = null
+            return@LaunchedEffect
+        }
+
+        // Phase 1: zero-network pass over already cached `.crd` files so vocabulary
+        // updates recompute existing estimates immediately.
+        var diskChanged = false
+        for (course in duCourses) {
+            if (effectiveDuCoverage(course) != null) continue
+            val fresh = runCatching {
+                offlineLibrary.estimateDuChineseCourse(
+                    course = course,
+                    traditional = duTraditional,
+                    allowNetwork = false,
+                    background = true,
+                    existing = duEstimates[course.id],
+                )
+            }.getOrNull()
+            if (fresh != null) {
+                duEstimates[course.id] = fresh
+                diskChanged = true
+            }
+        }
+        if (diskChanged) {
+            offlineLibrary.saveDuChineseEstimates(duEstimates.toMap())
+        }
+
+        if (duEstimatePaused != null) {
+            duEstimateRemaining = null
+            return@LaunchedEffect
+        }
+
+        // Phase 2: gentle spaced background fetch for currently shown non-premium-article
+        // courses (first 40 estimable), or the entire catalogue when "Estimate all" is enabled.
+        val queue = LinkedHashMap<ULong, DuChineseCourse>()
+        filteredDu.asSequence()
+            .filter { c ->
+                val premiumArticle = c.articleLessonId != null && !c.articleFree
+                effectiveDuCoverage(c) == null && !premiumArticle
+            }
+            .take(40)
+            .forEach { c -> queue[c.id] = c }
+        if (duEstimateAll) {
+            duCourses.forEach { c ->
+                val premiumArticle = c.articleLessonId != null && !c.articleFree
+                if (effectiveDuCoverage(c) == null && (!premiumArticle || duAccount.signedIn)) {
+                    queue.putIfAbsent(c.id, c)
+                }
+            }
+        }
+        val pending = queue.values.toList()
+        if (pending.isEmpty()) {
+            duEstimateRemaining = null
+            return@LaunchedEffect
+        }
+
+        var unsaved = 0
+        try {
+            pending.forEachIndexed { idx, course ->
+                if (effectiveDuCoverage(course) != null) return@forEachIndexed
+                duEstimateRemaining = pending.size - idx
+                try {
+                    val est = offlineLibrary.estimateDuChineseCourse(
+                        course = course,
+                        traditional = duTraditional,
+                        allowNetwork = true,
+                        background = true,
+                        existing = duEstimates[course.id],
+                    )
+                    if (est != null) {
+                        duEstimates[course.id] = est
+                        duEstimateErrors.remove(course.id)
+                        unsaved++
+                        if (unsaved >= 5) {
+                            offlineLibrary.saveDuChineseEstimates(duEstimates.toMap())
+                            unsaved = 0
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    val msg = err.localizedMessage ?: "Could not reach DuChinese."
+                    duEstimatePaused = msg
+                    return@LaunchedEffect
+                }
+            }
+        } finally {
+            duEstimateRemaining = null
+            if (unsaved > 0) {
+                offlineLibrary.saveDuChineseEstimates(duEstimates.toMap())
+            }
         }
     }
 
@@ -407,7 +551,66 @@ internal fun CataloguesScreen(
                             )
                         }
 
-                        AnalysisChoices("Sort by", listOf("Level", "Newest", "Title", "Chapters"), duSort) { duSort = it }
+                        AnalysisChoices("Sort by", listOf("Best fit", "Level", "Newest", "Title", "Chapters"), duSort) { duSort = it }
+
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (duHasKnowledge && duCourses.isNotEmpty()) {
+                                FilterChip(
+                                    selected = duEstimateAll,
+                                    onClick = {
+                                        duEstimateAll = !duEstimateAll
+                                        if (duEstimateAll) {
+                                            duEstimatePaused = null
+                                            offlineLibrary.clearDuChineseEstimateHold()
+                                            duEstimateResumeNonce++
+                                        }
+                                    },
+                                    label = { Text(if (duEstimateAll) "Stop estimating all" else "Estimate all") },
+                                )
+                            }
+                            val rem = duEstimateRemaining
+                            if (rem != null) {
+                                Text(
+                                    "Estimating fit: $rem left…",
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                            } else if (!duHasKnowledge && duCourses.isNotEmpty()) {
+                                Text(
+                                    "Set up known words or Anki to see difficulty ratings",
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                            }
+                        }
+                        duEstimatePaused?.let { pauseMsg ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.mantle)
+                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    "Difficulty estimates paused: $pauseMsg",
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        duEstimatePaused = null
+                                        offlineLibrary.clearDuChineseEstimateHold()
+                                        duEstimateResumeNonce++
+                                    },
+                                ) { Text("Resume") }
+                            }
+                        }
 
                         AnalysisCheckRow(
                             "Include native narration audio",
@@ -575,13 +778,51 @@ internal fun CataloguesScreen(
                     val editionKey = course.catalogueKey(duTraditional)
                     val record = editions[editionKey]?.takeIf { it.bookId in importedIds }
                     val isBusy = activeKey == editionKey
+                    val effCoverage = effectiveDuCoverage(course)
+                    val premiumArticle = course.articleLessonId != null && !course.articleFree
+                    val canEstimate = duHasKnowledge && effCoverage == null && (!premiumArticle || duAccount.signedIn)
                     DuChineseCourseRow(
                         course = course,
                         importedRecord = record,
+                        coverage = effCoverage,
+                        estimateError = duEstimateErrors[course.id],
+                        estimating = estimatingDuId == course.id,
+                        canEstimate = canEstimate,
                         busy = isBusy,
-                        anyBusy = activeJob != null,
+                        anyBusy = activeJob != null || estimatingDuId != null,
                         loadCover = offlineLibrary::loadDuCoverBitmap,
                         onOpen = { record?.let { openImportedById(it.bookId) } },
+                        onEstimate = {
+                            if (estimatingDuId == null && activeJob == null) {
+                                estimatingDuId = course.id
+                                duEstimateErrors.remove(course.id)
+                                offlineLibrary.clearDuChineseEstimateHold()
+                                scope.launch {
+                                    try {
+                                        val est = offlineLibrary.estimateDuChineseCourse(
+                                            course = course,
+                                            traditional = duTraditional,
+                                            allowNetwork = true,
+                                            background = false,
+                                            existing = duEstimates[course.id],
+                                        )
+                                        if (est != null) {
+                                            duEstimates[course.id] = est
+                                            offlineLibrary.saveDuChineseEstimates(duEstimates.toMap())
+                                        } else {
+                                            duEstimateErrors[course.id] = "Requires a DuChinese subscription"
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (err: Exception) {
+                                        duEstimateErrors[course.id] =
+                                            err.localizedMessage ?: "Could not estimate coverage."
+                                    } finally {
+                                        estimatingDuId = null
+                                    }
+                                }
+                            }
+                        },
                         onDownloadAudio = if (record != null && !record.hasAudio) {
                             {
                                 startImport(editionKey, "Downloading audio for ${course.title}…") { onProgress ->
@@ -717,10 +958,15 @@ internal fun CataloguesScreen(
 private fun DuChineseCourseRow(
     course: DuChineseCourse,
     importedRecord: CatalogueEditionRecord?,
+    coverage: Pair<Float, String>?,
+    estimateError: String?,
+    estimating: Boolean,
+    canEstimate: Boolean,
     busy: Boolean,
     anyBusy: Boolean,
     loadCover: suspend (String) -> android.graphics.Bitmap?,
     onOpen: () -> Unit,
+    onEstimate: () -> Unit,
     onDownloadAudio: (() -> Unit)? = null,
     onImport: () -> Unit,
 ) {
@@ -776,6 +1022,29 @@ private fun DuChineseCourseRow(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(course.title, style = MaterialTheme.typography.titleMedium)
                 Text(meta, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                if (coverage != null) {
+                    val (pct, note) = coverage
+                    val (bandLabel, bandIdx) = remember(pct) { difficultyBandForCoverage(pct) }
+                    val bandColor = when (bandIdx) {
+                        0 -> p.green
+                        1 -> p.tealText
+                        2 -> p.yellow
+                        3 -> p.peach
+                        else -> p.red
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusBadge(
+                            text = "${"%.1f%%".format(pct)} · $bandLabel",
+                            accent = bandColor,
+                        )
+                        Text(note, color = p.muted, style = MaterialTheme.typography.labelSmall)
+                    }
+                } else if (!estimateError.isNullOrBlank()) {
+                    Text(estimateError, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                }
                 if (course.description.isNotBlank()) {
                     Text(course.description, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 3)
                 }
@@ -795,6 +1064,11 @@ private fun DuChineseCourseRow(
             } else {
                 Button(enabled = !anyBusy, onClick = onImport) {
                     Text(if (busy) "Downloading…" else "Download")
+                }
+                if (canEstimate) {
+                    OutlinedButton(enabled = !anyBusy, onClick = onEstimate) {
+                        Text(if (estimating) "Estimating…" else "Estimate")
+                    }
                 }
             }
         }

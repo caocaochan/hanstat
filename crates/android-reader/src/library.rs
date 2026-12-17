@@ -7,7 +7,6 @@ use hanstat_reading_core::plan::{
     Study,
 };
 use hanstat_reading_core::series;
-use hanstat_reading_core::vocab;
 use hanstat_reading_core::word_counts as core_wc;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -17,8 +16,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-// 3: profiles keep the analysis-found names for the reader's cut.
-const PROFILE_VERSION: u32 = 3;
+// 4: profiles store `lang` (all 6 languages) instead of binary `korean`.
+const PROFILE_VERSION: u32 = 4;
 /// Word-lookup budget for mobile beam search (~0.2–0.5 s on a phone CPU).
 const ANDROID_SEARCH_BUDGET: f64 = 2e8;
 const ANDROID_MAX_BEAM_WIDTH: usize = 16;
@@ -26,7 +25,7 @@ const ANDROID_MAX_BEAM_WIDTH: usize = 16;
 #[derive(Serialize, Deserialize)]
 struct PersistedProfile {
     version: u32,
-    korean: bool,
+    lang: Lang,
     total_characters: u32,
     total_words: u32,
     chars: Vec<(char, u32)>,
@@ -85,7 +84,7 @@ pub fn word_counts_line(book: Option<u32>, library: Option<WordCount>) -> Option
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ShelfBookSummary {
-    pub korean: bool,
+    pub lang: String,
     pub total_characters: u32,
     pub unique_characters: u32,
     pub total_words: u32,
@@ -207,20 +206,20 @@ fn load_profile(path: &Path) -> Option<PersistedProfile> {
 }
 
 fn summarize_profile(profile: &PersistedProfile, matcher: &VocabMatcher) -> ShelfBookSummary {
-    let korean = profile.korean;
+    let lang = profile.lang;
     let mut non_name_total = 0u32;
     let mut known_occ = 0u32;
     let mut known_unique = 0u32;
     let mut unknown_unique = 0u32;
     let mut unknown_counts: Vec<u32> = Vec::new();
 
-    let names = matcher.book_names(profile.names.iter().map(String::as_str), korean);
+    let names = matcher.book_names(profile.names.iter().map(String::as_str), lang);
     for (w, count) in &profile.words {
         let count = *count;
         if matcher.skip_hapax && count <= 1 {
             continue;
         }
-        let known = matcher.status_of(w, korean).is_known();
+        let known = matcher.status_of(w, lang).is_known();
         if !known && names.marks(w) {
             continue;
         }
@@ -258,7 +257,7 @@ fn summarize_profile(profile: &PersistedProfile, matcher: &VocabMatcher) -> Shel
     }
 
     ShelfBookSummary {
-        korean,
+        lang: lang.tag().to_owned(),
         total_characters: profile.total_characters,
         unique_characters: profile.chars.len() as u32,
         total_words: profile.total_words,
@@ -276,11 +275,14 @@ pub fn build_and_save_book_profile(
     book: Arc<ReaderBook>,
     matcher: Arc<VocabMatcher>,
     cache_path: String,
-    korean_override: Option<bool>,
+    lang_override: Option<String>,
 ) -> Result<ShelfBookSummary, ReaderError> {
     let info = book.info();
-    let korean = korean_override.unwrap_or(info.korean);
-    let full = crate::analysis::book_sections_full(&book, korean, &matcher);
+    let lang = lang_override
+        .as_deref()
+        .and_then(Lang::from_code)
+        .unwrap_or_else(|| Lang::from_code(&info.lang).unwrap_or(Lang::Zh));
+    let full = crate::analysis::book_sections_full(&book, lang, &matcher);
     let names = full.auto_names;
     let sections = full.sections;
 
@@ -300,7 +302,8 @@ pub fn build_and_save_book_profile(
         }
     }
 
-    let chars = crate::vocab::fold_char_counts(chars, !korean && matcher.matches_script_variants());
+    let chars =
+        crate::vocab::fold_char_counts(chars, lang.is_zh() && matcher.matches_script_variants());
     let mut char_vec: Vec<(char, u32)> = chars.into_iter().collect();
     char_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
@@ -309,7 +312,7 @@ pub fn build_and_save_book_profile(
 
     let profile = PersistedProfile {
         version: PROFILE_VERSION,
-        korean,
+        lang,
         total_characters,
         total_words,
         chars: char_vec,
@@ -350,9 +353,9 @@ pub fn preview_mark_read(
     let selected = select_read_words(&profile.words, percent, min_count);
     let mut newly_learned = 0u32;
     let mut selected_words = Vec::with_capacity(selected.len());
-    let names = matcher.book_names(profile.names.iter().map(String::as_str), profile.korean);
+    let names = matcher.book_names(profile.names.iter().map(String::as_str), profile.lang);
     for (w, _) in selected {
-        if !names.marks(w) && !matcher.status_of(w, profile.korean).is_known() {
+        if !names.marks(w) && !matcher.status_of(w, profile.lang).is_known() {
             newly_learned += 1;
         }
         selected_words.push(w.clone());
@@ -397,7 +400,7 @@ struct PlannedPath {
     lib: PlanLibrary,
     path: plan::Path,
     known0: plan::Known,
-    korean: bool,
+    lang: Lang,
     inputs: Vec<ReadingPathBookInput>,
 }
 
@@ -423,9 +426,9 @@ fn plan_reading_path(
         return None;
     }
 
-    let korean = loaded[0].1.korean;
-    let fold = !korean && matcher.matches_script_variants();
-    let user_names = matcher.user_names(korean);
+    let lang = loaded[0].1.lang;
+    let fold = lang.is_zh() && matcher.matches_script_variants();
+    let user_names = matcher.user_names(lang);
 
     let mut kept_inputs = Vec::with_capacity(loaded.len());
     let mut profiles = Vec::with_capacity(loaded.len());
@@ -486,7 +489,7 @@ fn plan_reading_path(
         ))
     });
 
-    let mut known0 = lib.known(Some(matcher.table(korean)));
+    let mut known0 = lib.known(Some(matcher.table(lang)));
     if !options.study_before_book && !options.read_profile_paths.is_empty() {
         let read_profiles: Vec<PersistedProfile> = options
             .read_profile_paths
@@ -556,7 +559,7 @@ fn plan_reading_path(
         lib,
         path,
         known0,
-        korean,
+        lang,
         inputs: kept_inputs,
     })
 }
@@ -612,12 +615,11 @@ pub fn compute_reading_path_v2(
         lib,
         path,
         known0,
-        korean,
+        lang,
         inputs,
     } = planned;
     let indices: Vec<usize> = (0..lib.books.len()).collect();
     let (pv_total, pv_known) = lib.vocabulary_counts(&indices, &known0);
-    let lang = Lang::from_korean(korean);
     let study_mode = options.study_before_book;
 
     let mut steps = Vec::with_capacity(path.steps.len());
@@ -630,8 +632,11 @@ pub fn compute_reading_path_v2(
             lib.study_list(s.book, &s.study[..take])
                 .into_iter()
                 .map(|(word, count)| {
-                    let status = matcher.status_of(&word, korean);
-                    let badges = vocab::word_level_badges(&word, lang);
+                    let status = matcher.status_of(&word, lang);
+                    let badges = crate::vocab::word_level_badges_for_lang(
+                        word.clone(),
+                        lang.tag().to_owned(),
+                    );
                     AnalyzedWordRow {
                         word,
                         count,
@@ -777,34 +782,19 @@ pub fn custom_column_matches_query(value: String, query: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vocab::VocabSnapshotInput;
+    use crate::vocab::{LangVocabInput, VocabSnapshotInput};
 
     fn test_matcher_with_hapax(known_zh: Vec<&str>, skip_hapax: bool) -> Arc<VocabMatcher> {
         VocabMatcher::new(VocabSnapshotInput {
-            hsk2025_levels: vec![],
-            hsk2021_levels: vec![],
-            hsk2_levels: vec![],
-            tocfl_levels: vec![],
-            korean_levels: vec![],
-            marked_known_zh: known_zh.into_iter().map(str::to_owned).collect(),
-            marked_unknown_zh: vec![],
-            list_words_zh: vec![],
-            names_zh: vec![],
-            marked_known_ko: vec![],
-            marked_unknown_ko: vec![],
-            list_words_ko: vec![],
-            names_ko: vec![],
-            learned_reading_zh: vec![],
-            learned_reading_ko: vec![],
-            taken_back_zh: vec![],
-            taken_back_ko: vec![],
+            per_lang: vec![LangVocabInput {
+                lang: "zh".into(),
+                marked_known: known_zh.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            }],
             match_script_variants: true,
             match_korean_forms: true,
-            anki_new: vec![],
-            anki_learning: vec![],
-            anki_young: vec![],
-            anki_mature: vec![],
             skip_hapax,
+            ..Default::default()
         })
     }
 
@@ -828,7 +818,7 @@ mod tests {
         word_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let profile = PersistedProfile {
             version: PROFILE_VERSION,
-            korean: false,
+            lang: Lang::Zh,
             total_characters: total_chars,
             total_words,
             chars: chars.into_iter().collect(),
@@ -914,7 +904,7 @@ mod tests {
         let col = crate::library_stats::library_stats(
             vec![p_easy.clone(), p_vol1.clone(), p_vol2.clone()],
             matcher.clone(),
-            false,
+            "zh".into(),
             50,
         );
         assert_eq!(col.books, 3);

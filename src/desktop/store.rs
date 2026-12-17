@@ -2712,7 +2712,7 @@ fn estimate_known_total(k: &known::Settings) -> usize {
         n += list.words.len();
     }
     for rb in &k.read {
-        if !rb.no_words && !rb.korean {
+        if !rb.no_words && rb.lang().is_zh() {
             n += rb.words.len();
         }
     }

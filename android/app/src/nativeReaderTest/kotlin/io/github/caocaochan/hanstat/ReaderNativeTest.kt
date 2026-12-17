@@ -45,7 +45,7 @@ import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsv
 import io.github.caocaochan.hanstat.readerbridge.recordAzureProfile
 import io.github.caocaochan.hanstat.readerbridge.scanBookAudio
 import io.github.caocaochan.hanstat.readerbridge.summarizeCachedProfiles
-import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
+import io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang
 import java.io.File
 import java.nio.file.Files
 import java.util.Base64
@@ -71,7 +71,7 @@ class ReaderNativeTest {
     fun readingDatesBackfillAndTimedTotals() {
         val today = localReadingDayEpoch(4)
         val day = today - 4
-        val mark = ReadBookRecord("a", "Book", false, 1, 50, emptyList(), System.currentTimeMillis(), han = 101)
+        val mark = ReadBookRecord("a", "Book", "zh", 1, 50, emptyList(), System.currentTimeMillis(), han = 101)
         val timed = mapOf(day to DailyReading(day, 120, 30,
             books = listOf(BookDayReading("a", "Book", 120, 30, 60, 10)), listenSeconds = 60, listenChars = 10))
         val legacy = withDatedBooks(timed, listOf(mark))
@@ -100,7 +100,7 @@ class ReaderNativeTest {
             store.updateReadingDates(dated)
             val saved = VocabularyStore(isolated).load()
             assertEquals(dated.copy(words = listOf("花园")), saved.readBooks.single())
-            assertEquals(listOf("渡口"), saved.acrossZh)
+            assertEquals(listOf("渡口"), saved.across("zh"))
         } finally {
             root.deleteRecursively()
         }
@@ -395,8 +395,10 @@ class ReaderNativeTest {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val dbName = "reading_stats_test_${UUID.randomUUID()}.db"
         try {
-            assertEquals(5, countReadingChars("江面𠀀雾起！ABC 123", korean = false))
-            assertEquals(4, countReadingChars("겨울 바다! 雾123", korean = true))
+            assertEquals(5, countReadingChars("江面𠀀雾起！ABC 123", BookLanguage.Simplified))
+            assertEquals(4, countReadingChars("겨울 바다! 雾123", BookLanguage.Korean))
+            assertEquals(3, countReadingChars("Hello, bright world!", BookLanguage.English))
+            assertEquals(6, countReadingChars("古い本を読む。", BookLanguage.Japanese))
 
             val store = ReadingStatsStore(target, dbName)
             try {
@@ -425,7 +427,7 @@ class ReaderNativeTest {
                 assertEquals(3, afterMinute.streakDays)
                 assertEquals(3, afterMinute.longestStreakDays)
 
-                val zhDays = store.dailyTotals(korean = false, startEpoch = today - 3, endEpoch = today)
+                val zhDays = store.dailyTotalsForLang("zh", startEpoch = today - 3, endEpoch = today)
                 assertEquals(2, zhDays.size)
                 assertEquals(75, zhDays[today]?.seconds)
                 assertEquals("雾渡", zhDays[today]?.books?.single()?.bookTitle)
@@ -641,7 +643,7 @@ class ReaderNativeTest {
                     assertTrue("softer $i", st.look.opacity < 0.9f)
                 }
                 assertFalse(styles[chapter.paragraphs.indexOf("正文第一段。")]!!.uncounted)
-                val all = countChapterCharsInRange(chapter, 0, chapter.source.raw.length, korean = false)
+                val all = countChapterCharsInRange(chapter, 0, chapter.source.raw.length, BookLanguage.Simplified)
                 // 初遇 + 正文第一段 + 正文第二段 + 第一章 label; nothing of the note.
                 assertEquals("初遇正文第一段正文第二段第一章".length, all)
             }
@@ -1425,7 +1427,7 @@ class ReaderNativeTest {
         fun simulateScroll(toOffset: Int) {
             val hw = highWater[0] ?: 0
             if (toOffset > hw) {
-                charsRead += countChapterCharsInRange(chapter, hw, toOffset, korean = false)
+                charsRead += countChapterCharsInRange(chapter, hw, toOffset, BookLanguage.Simplified)
                 highWater[0] = toOffset
             }
         }
@@ -1709,22 +1711,22 @@ class ReaderNativeTest {
             assertEquals(2, tones.size)
             assertEquals(1u.toUByte(), tones[0].tone)
             assertEquals(4u.toUByte(), tones[1].tone)
-            assertTrue(wordLevelBadges("說話", false).any { it.startsWith("HSK") })
-            assertTrue(wordLevelBadges("가게", true).any { it.contains("Korean 1") })
+            assertTrue(wordLevelBadgesForLang("說話", "zh").any { it.startsWith("HSK") })
+            assertTrue(wordLevelBadgesForLang("가게", "ko").any { it.contains("Korean 1") })
             assertTrue(curriculumLevelMetas(CurriculumKind.HSK2025).sumOf { it.wordCount.toInt() } > 10_000)
 
             // 2. Persistent VocabularyStore + custom list + script folding + LAN merge.
             val store = VocabularyStore(isolated)
             store.toggleLevel(CurriculumKind.HSK2025, 1, true)
-            store.setWordKnown("渡口", korean = false, known = true)
-            store.addNames(listOf("白柳"), korean = false)
+            store.setWordKnown("渡口", "zh", known = true)
+            store.addNames(listOf("白柳"), "zh")
             val parsedWords = parseImportedWordList("# comment\nword\tcount\n灯笼\t9\n石阶\t4\n")
             assertEquals(listOf("灯笼", "石阶"), parsedWords)
-            store.addWordList("Harbor", korean = false, words = parsedWords)
+            store.addWordList("Harbor", "zh", words = parsedWords)
             val reloaded = store.load()
             assertTrue(1 in reloaded.hsk2025Levels)
-            assertTrue("渡口" in reloaded.markedKnownZh)
-            assertTrue("白柳" in reloaded.namesZh)
+            assertTrue("渡口" in reloaded.markedKnown("zh"))
+            assertTrue("白柳" in reloaded.names("zh"))
             assertEquals(1, reloaded.wordLists.size)
 
             // 3. VocabMatcher highlights + Anki status mapping + script-variant folding.
@@ -1735,18 +1737,18 @@ class ReaderNativeTest {
                 matureWords = listOf("说话"),
             )
             val matcher = VocabMatcher(reloaded.toSnapshotInput(ankiSnap))
-            assertTrue(matcher.isKnown("燈籠", false)) // Traditional folds to 灯笼 from imported list.
-            assertEquals(WordKnowledgeStatus.ANKI_NEW, matcher.wordStatus("缆桩", false))
-            assertEquals(WordKnowledgeStatus.ANKI_MATURE, matcher.wordStatus("說話", false))
+            assertTrue(matcher.isKnown("燈籠", "zh")) // Traditional folds to 灯笼 from imported list.
+            assertEquals(WordKnowledgeStatus.ANKI_NEW, matcher.wordStatus("缆桩", "zh"))
+            assertEquals(WordKnowledgeStatus.ANKI_MATURE, matcher.wordStatus("說話", "zh"))
             val text = "白柳在渡口拿着竹篙看着缆桩和灯笼。"
-            val unknownSpans = matcher.highlightChapter(text, false, 1u)
+            val unknownSpans = matcher.highlightChapter(text, "zh", 1u)
             val unknownTerms = unknownSpans.map { text.substring(it.start.toInt(), it.end.toInt()) }
             assertTrue("竹篙 should be highlighted unknown, got $unknownTerms", "竹篙" in unknownTerms)
             assertTrue("缆桩 should be highlighted unknown, got $unknownTerms", "缆桩" in unknownTerms)
             assertFalse("渡口 is marked known", "渡口" in unknownTerms)
             assertFalse("灯笼 is in imported list", "灯笼" in unknownTerms)
             assertFalse("白柳 is a saved name", "白柳" in unknownTerms)
-            val ankiSpans = matcher.highlightChapter(text, false, 2u)
+            val ankiSpans = matcher.highlightChapter(text, "zh", 2u)
             assertTrue("Anki mode should classify 缆桩 as status=1 (New)", ankiSpans.any {
                 text.substring(it.start.toInt(), it.end.toInt()) == "缆桩" && it.status == 1u.toUByte()
             })
@@ -1759,7 +1761,7 @@ class ReaderNativeTest {
                 Charsets.UTF_8,
             )
             ReaderBook.open(txtFile.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use { book ->
-                val session = BookAnalysisSession.build(book, matcher, false)
+                val session = BookAnalysisSession.build(book, matcher, "zh")
                 val fullReport = session.report(matcher, emptyList(), 200u)
                 assertEquals(2u, fullReport.includedSections)
                 assertTrue(fullReport.totalCharacters > 20u)
@@ -1815,11 +1817,11 @@ class ReaderNativeTest {
                 markedKo = emptyList(),
                 unknownKo = emptyList(),
                 namesKo = emptyList(),
-                lists = lanVocab.lists.map { ImportedWordList("sync-1", it.name, it.korean, true, it.words) },
+                lists = lanVocab.lists.map { ImportedWordList("sync-1", it.name, normalizeVocabLang(it.lang ?: if (it.korean) "ko" else "zh"), true, it.words) },
             )
             assertTrue(2 in merged.hsk2025Levels)
-            assertTrue("河堤" in merged.markedKnownZh)
-            assertTrue("阿棠" in merged.namesZh)
+            assertTrue("河堤" in merged.markedKnown("zh"))
+            assertTrue("阿棠" in merged.names("zh"))
             assertTrue(merged.wordLists.any { it.name == "Synced" && "晨雾" in it.words })
 
             // 7. Desktop-shaped JSON (serde field names, null dates) parses.
@@ -1836,15 +1838,15 @@ class ReaderNativeTest {
 
             // 8. Read books merge by id (later mark wins, dates kept), taken back is a union, repeat = no change.
             val incomingBook = lanVocab.readBooks.single().let {
-                ReadBookRecord(it.id, it.title, it.korean, it.minCount, it.percent, it.words, it.read * 1000, it.started, it.finished, it.han)
+                ReadBookRecord(it.id, it.title, normalizeVocabLang(it.lang ?: if (it.korean) "ko" else "zh"), it.minCount, it.percent, it.words, it.read * 1000, it.started, it.finished, it.han)
             }
-            val noAcross: (List<ReadBookRecord>, Boolean, VocabularyState) -> List<String> = { _, _, _ -> emptyList() }
-            val withRead = store.mergeReadBooks(listOf(incomingBook), lanVocab.takenBackZh, emptyList(), noAcross)!!
+            val noAcross: (List<ReadBookRecord>, String, VocabularyState) -> List<String> = { _, _, _ -> emptyList() }
+            val withRead = store.mergeReadBooks(listOf(incomingBook), mapOf("zh" to lanVocab.takenBackZh), noAcross)!!
             assertEquals(listOf("渡船", "河堤"), withRead.readBooks.single { it.bookId == incomingBook.bookId }.words)
-            assertTrue("河堤" in withRead.takenBackZh)
-            assertNull(store.mergeReadBooks(listOf(incomingBook), lanVocab.takenBackZh, emptyList(), noAcross))
+            assertTrue("河堤" in withRead.takenBack("zh"))
+            assertNull(store.mergeReadBooks(listOf(incomingBook), mapOf("zh" to lanVocab.takenBackZh), noAcross))
             val remarked = incomingBook.copy(markedAt = incomingBook.markedAt + 1000, words = listOf("渡船"), started = null, finished = null)
-            val afterRemark = store.mergeReadBooks(listOf(remarked), emptyList(), emptyList(), noAcross)!!
+            val afterRemark = store.mergeReadBooks(listOf(remarked), emptyMap(), noAcross)!!
             val kept = afterRemark.readBooks.single { it.bookId == incomingBook.bookId }
             assertEquals(listOf("渡船"), kept.words)
             assertEquals(20_000L, kept.started)
@@ -1861,9 +1863,9 @@ class ReaderNativeTest {
             val lookupDb = "lan-lookups-test.db"
             val lookupStats = ReadingStatsStore(baseContext, lookupDb)
             try {
-                lookupStats.recordLookup(lookupKey("渡船", false), "渡船", "x", false, nowS = 1_700_000_100)
+                lookupStats.recordLookup(lookupKey("渡船", "zh"), "渡船", "x", "zh", nowS = 1_700_000_100)
                 assertEquals(1, lookupStats.mergeLookups(lanVocab.lookups))
-                val row = lookupStats.lookupOf(lookupKey("渡船", false))!!
+                val row = lookupStats.lookupOf(lookupKey("渡船", "zh"))!!
                 assertEquals(3, row.count)
                 assertEquals(1_700_000_000L, row.firstS)
                 assertEquals(1_700_000_500L, row.lastS)
@@ -1909,7 +1911,7 @@ class ReaderNativeTest {
 
             // 2. Build & persist compressed profiles for 3 Chinese TXT books.
             val vocabStore = VocabularyStore(isolated)
-            var vocab = vocabStore.setWordKnown("渡口", korean = false, known = true)
+            var vocab = vocabStore.setWordKnown("渡口", "zh", known = true)
             val initialMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
 
             val b1 = File(tempRoot, "b1.txt").apply {
@@ -1927,13 +1929,13 @@ class ReaderNativeTest {
             val p3 = File(tempRoot, "cache/b3.bin")
 
             val s1 = ReaderBook.open(b1.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use {
-                buildAndSaveBookProfile(it, initialMatcher, p1.absolutePath, false)
+                buildAndSaveBookProfile(it, initialMatcher, p1.absolutePath, "zh")
             }
             val s2 = ReaderBook.open(b2.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use {
-                buildAndSaveBookProfile(it, initialMatcher, p2.absolutePath, false)
+                buildAndSaveBookProfile(it, initialMatcher, p2.absolutePath, "zh")
             }
             val s3 = ReaderBook.open(b3.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use {
-                buildAndSaveBookProfile(it, initialMatcher, p3.absolutePath, false)
+                buildAndSaveBookProfile(it, initialMatcher, p3.absolutePath, "zh")
             }
             assertTrue(p1.isFile && p2.isFile && p3.isFile)
             assertTrue(s1.coveragePercent > s2.coveragePercent)
@@ -1942,7 +1944,7 @@ class ReaderNativeTest {
             assertEquals(3, reloadedSummaries.filterNotNull().size)
 
             // 3. Collection report aggregates union unique words across all 3 books.
-            val collection = libraryStats(listOf(p1.absolutePath, p2.absolutePath, p3.absolutePath), initialMatcher, false, 50u)
+            val collection = libraryStats(listOf(p1.absolutePath, p2.absolutePath, p3.absolutePath), initialMatcher, "zh", 50u)
             assertEquals(3u, collection.books)
             assertTrue(collection.charsTotal > 100uL)
             assertTrue(collection.vocab >= 5uL)
@@ -1982,19 +1984,19 @@ class ReaderNativeTest {
             assertTrue("河堤 appears 6+5=11 times across 2 read books -> learned across books: $across", "河堤" in across)
 
             vocab = vocabStore.recordReadBook(
-                ReadBookRecord("b1", "Book 1", false, 10, 90, prev1.selectedWords, 1L),
+                ReadBookRecord("b1", "Book 1", "zh", 10, 90, prev1.selectedWords, 1L),
                 across,
             )
             val afterReadMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
-            assertTrue(afterReadMatcher.isKnown("灯笼", false))
-            assertTrue(afterReadMatcher.isKnown("河堤", false))
+            assertTrue(afterReadMatcher.isKnown("灯笼", "zh"))
+            assertTrue(afterReadMatcher.isKnown("河堤", "zh"))
 
-            vocab = vocabStore.setTakenBack("河堤", false, true)
+            vocab = vocabStore.setTakenBack("河堤", "zh", true)
             val afterTakeBackMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
-            assertFalse("taken-back word should no longer count as known", afterTakeBackMatcher.isKnown("河堤", false))
-            vocab = vocabStore.setTakenBack("河堤", false, false)
+            assertFalse("taken-back word should no longer count as known", afterTakeBackMatcher.isKnown("河堤", "zh"))
+            vocab = vocabStore.setTakenBack("河堤", "zh", false)
             val restoredMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
-            assertTrue("restored learned word should count as known again", restoredMatcher.isKnown("河堤", false))
+            assertTrue("restored learned word should count as known again", restoredMatcher.isKnown("河堤", "zh"))
         } finally {
             tempRoot.deleteRecursively()
         }
@@ -2420,7 +2422,7 @@ class ReaderNativeTest {
             )
             val cardCtx = AnkiCardContext(
                 word = "干",
-                korean = false,
+                language = BookLanguage.Simplified,
                 bookTitle = "雾渡",
                 cloze = cloze,
                 group = lookupGroup,
@@ -2451,11 +2453,11 @@ class ReaderNativeTest {
             assertTrue(loadedCfg.includeSuspended)
             assertTrue(loadedCfg.matureByStability)
             assertEquals(30, loadedCfg.matureStabilityDays)
-            assertEquals("Chinese", loadedCfg.profile(false).deckName)
-            assertEquals("Korean", loadedCfg.profile(true).deckName)
-            assertEquals("{expression-simplified}", loadedCfg.profile(false).fields[1].second)
-            assertEquals("{sentence}", loadedCfg.profile(true).fields[1].second)
-            assertTrue(loadedCfg.profile(false).checkAllModels)
+            assertEquals("Chinese", loadedCfg.profile(BookLanguage.Simplified).deckName)
+            assertEquals("Korean", loadedCfg.profile(BookLanguage.Korean).deckName)
+            assertEquals("{expression-simplified}", loadedCfg.profile(BookLanguage.Simplified).fields[1].second)
+            assertEquals("{sentence}", loadedCfg.profile(BookLanguage.Korean).fields[1].second)
+            assertTrue(loadedCfg.profile(BookLanguage.Simplified).checkAllModels)
 
             // 3. ReadingTrackerSettings & ReadingStatsStore v3 (speed_audio, listening, day_start_hour)
             val trackerStore = ReadingTrackerSettingsStore(isolated)
@@ -2516,8 +2518,8 @@ class ReaderNativeTest {
                 assertEquals(200, bookTot.speedCpm(speedAudio = false))
                 assertEquals(300, bookTot.speedCpm(speedAudio = true))
 
-                val langReadOnly = statsDb.languageTotals(korean = false, speedAudio = false, todayEpoch = today)
-                val langWithAudio = statsDb.languageTotals(korean = false, speedAudio = true, todayEpoch = today)
+                val langReadOnly = statsDb.languageTotals("zh", speedAudio = false, todayEpoch = today)
+                val langWithAudio = statsDb.languageTotals("zh", speedAudio = true, todayEpoch = today)
                 assertEquals(200, langReadOnly.measuredCpm30d)
                 assertEquals(300, langWithAudio.measuredCpm30d)
 
@@ -2800,7 +2802,7 @@ class ReaderNativeTest {
                 model,
                 AnkiCardContext(
                     word = "渡口",
-                    korean = false,
+                    language = BookLanguage.Simplified,
                     bookTitle = "雾渡",
                     wordAudioTag = "[sound:yedu_word.mp3]",
                     sentenceAudioTag = "[sound:yedu_sent.mp3]",
@@ -2824,7 +2826,7 @@ class ReaderNativeTest {
             )
             val mixedCtx = AnkiCardContext(
                 word = "渡口",
-                korean = false,
+                language = BookLanguage.Simplified,
                 bookTitle = "雾渡",
                 cloze = AnkiSentenceCloze(prefix = "在", body = "渡口", suffix = "等船。"),
                 plainMeaningFallback = "ferry crossing; ford",
@@ -3376,16 +3378,16 @@ class ReaderNativeTest {
                 writeText("渡口起雾了。渡口亮着灯笼。渡口的小船驶进雾里。灯笼照亮河堤。\n")
             }
             val vocabStore = VocabularyStore(isolated)
-            var state = vocabStore.setWordKnown("渡口", korean = false, known = true)
-            state = vocabStore.setWordKnown("雾里", korean = false, known = false)
-            assertTrue("雾里" in state.markedUnknownZh)
-            state = vocabStore.restoreMarkedUnknown("雾里", korean = false)
-            assertFalse("雾里" in state.markedUnknownZh)
+            var state = vocabStore.setWordKnown("渡口", "zh", known = true)
+            state = vocabStore.setWordKnown("雾里", "zh", known = false)
+            assertTrue("雾里" in state.markedUnknown("zh"))
+            state = vocabStore.restoreMarkedUnknown("雾里", "zh")
+            assertFalse("雾里" in state.markedUnknown("zh"))
 
             val snap = AnkiCardSnapshot(youngWords = listOf("灯笼"))
             val matcher = VocabMatcher(state.toSnapshotInput(snap))
             ReaderBook.open(txt.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use { reader ->
-                val session = BookAnalysisSession.build(reader, matcher, false)
+                val session = BookAnalysisSession.build(reader, matcher, "zh")
                 val rep = session.report(matcher, emptyList(), 0u)
                 assertEquals(rep.uniqueWords.toInt(), rep.words.size)
                 assertEquals(rep.uniqueCharacters.toInt(), rep.characters.size)
@@ -3416,12 +3418,12 @@ class ReaderNativeTest {
 
             val parsedNames = parseBatchNamesInput("林黛玉，贾宝玉\n薛宝钗、王熙凤,林黛玉")
             assertEquals(listOf("林黛玉", "贾宝玉", "薛宝钗", "王熙凤"), parsedNames)
-            state = vocabStore.addNames(parsedNames, korean = false)
-            assertEquals(4, state.namesZh.size)
-            state = vocabStore.clearAllNames(korean = false)
-            assertTrue(state.namesZh.isEmpty())
-            state = vocabStore.clearManualMarks(korean = false)
-            assertTrue(state.markedKnownZh.isEmpty() && state.markedUnknownZh.isEmpty())
+            state = vocabStore.addNames(parsedNames, "zh")
+            assertEquals(4, state.names("zh").size)
+            state = vocabStore.clearAllNames("zh")
+            assertTrue(state.names("zh").isEmpty())
+            state = vocabStore.clearManualMarks("zh")
+            assertTrue(state.markedKnown("zh").isEmpty() && state.markedUnknown("zh").isEmpty())
 
             // 3. Activity aggregateBooksReadInReader sorting & totals.
             val allTime = mapOf(
@@ -3581,10 +3583,8 @@ class ReaderNativeTest {
                 keepSeries = false,
                 minMeetings = 12,
                 retentionPercent = 85,
-                excludedZh = setOf("book-x"),
-                excludedKo = setOf("book-ko-1"),
-                manualOrderZh = listOf("b2", "b1"),
-                manualOrderKo = listOf("k1"),
+                excludedByLang = mapOf("zh" to setOf("book-x"), "ko" to setOf("book-ko-1"), "en" to setOf("book-en-1")),
+                manualOrderByLang = mapOf("zh" to listOf("b2", "b1"), "ko" to listOf("k1"), "en" to listOf("e1")),
             )
             meta.saveReadingPathPlan(savedPlan)
             assertEquals(savedPlan, meta.loadReadingPathPlan())
@@ -3684,7 +3684,7 @@ class ReaderNativeTest {
                         pageTurns = 1,
                     ),
                 )
-                val zhDaily = statsDb.dailyTotals(false, day1, day2)
+                val zhDaily = statsDb.dailyTotalsForLang("zh", day1, day2)
                 assertEquals(120, zhDaily[day1]?.seconds)
                 assertEquals(60, zhDaily[day1]?.listenSeconds)
                 assertEquals(250, zhDaily[day1]?.listenChars)
@@ -3721,7 +3721,7 @@ class ReaderNativeTest {
             writeEpub(epub)
             ReaderBook.open(epub.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { book ->
                 val matcher = VocabMatcher(VocabularyState().toSnapshotInput(AnkiCardSnapshot()))
-                val session = BookAnalysisSession.buildWithOptions(book, matcher, false, "jieba")
+                val session = BookAnalysisSession.buildWithOptions(book, matcher, "zh", "jieba")
                 val report = session.report(matcher, emptyList(), 0u)
                 assertTrue(report.totalCharacters > 0u)
             }
@@ -3731,7 +3731,7 @@ class ReaderNativeTest {
             val noWordsRec = ReadBookRecord(
                 bookId = "b-nowords",
                 title = "No Words Book",
-                korean = false,
+                lang = "zh",
                 minCount = 10,
                 percent = 90,
                 words = emptyList(),
@@ -3800,7 +3800,7 @@ class ReaderNativeTest {
             writeEpub(epub)
             ReaderBook.open(epub.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { rb ->
                 val matcher = VocabMatcher(VocabularyState().toSnapshotInput(AnkiCardSnapshot()))
-                val session = BookAnalysisSession.build(rb, matcher, false)
+                val session = BookAnalysisSession.build(rb, matcher, "zh")
                 val report = session.report(matcher, emptyList(), 0u)
                 val sampleBook = LibraryBook(
                     id = "png-1",
@@ -4125,7 +4125,7 @@ class ReaderNativeTest {
                 senses = listOf(DictionarySense("d1", "KRDICT", "", "", listOf("broth"), 100)),
                 pronunciations = listOf("kuŋmuɭ"),
             )
-            val ctx = AnkiCardContext(word = "국물", korean = true, bookTitle = "Test", group = koGroup)
+            val ctx = AnkiCardContext(word = "국물", language = BookLanguage.Korean, bookTitle = "Test", group = koGroup)
             assertEquals("kuŋmuɭ", fillAnkiTemplate("{reading}", ctx))
             assertEquals("kuŋmuɭ", fillAnkiTemplate("{ipa}", ctx))
 
@@ -5200,14 +5200,14 @@ class ReaderNativeTest {
             )
             assertTrue(readyState.config.chinese.ready())
             assertFalse(readyState.config.korean.ready())
-            val zhDest = readyState.resolveCardDestination(korean = false)
+            val zhDest = readyState.resolveCardDestination(BookLanguage.Simplified)
             assertNotNull(zhDest)
             assertEquals(42L, zhDest!!.deck.id)
             assertEquals(100L, zhDest.model.id)
-            assertNull(readyState.resolveCardDestination(korean = true))
+            assertNull(readyState.resolveCardDestination(BookLanguage.Korean))
 
             val disconnected = readyState.copy(connection = AnkiConnectionState.PermissionNeeded)
-            assertNull(disconnected.resolveCardDestination(korean = false))
+            assertNull(disconnected.resolveCardDestination(BookLanguage.Simplified))
         } finally {
             baseContext.deleteSharedPreferences(ankiPrefsName)
             tempRoot.deleteRecursively()
@@ -5340,7 +5340,6 @@ class ReaderNativeTest {
             ReaderBook.open(jaEpub.path, TextEncoding.AUTO, TextLanguage.AUTO).use { rb ->
                 val info = rb.info()
                 assertEquals("ja", info.lang)
-                assertFalse(info.korean)
                 val ch = rb.chapter(0u)
                 assertTrue(ch.text.contains("林檎"))
                 assertEquals(1, ch.ruby.size)
@@ -5439,6 +5438,218 @@ class ReaderNativeTest {
             assertFalse("Illustration-only chapter in horizontal mode must keep vertical=false", horizontalLaidOut.vertical)
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun sixLanguageVocabStatsLanAnkiAndHighlights() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(baseContext.cacheDir, "sixlang_test_$suffix").apply { mkdirs() }
+        val isolated = object : ContextWrapper(baseContext) {
+            override fun getFilesDir(): File = tempRoot
+        }
+        val dbName = "sixlang_stats_$suffix.db"
+        try {
+            // 1. VocabularyStore 6-language isolation (ja/en/de/fr stay isolated from zh and T2S fold).
+            val vocabStore = VocabularyStore(isolated)
+            vocabStore.setWordKnown("reading", "en", true)
+            vocabStore.setWordKnown("lesen", "de", true)
+            vocabStore.setWordKnown("lire", "fr", true)
+            vocabStore.setWordKnown("読む", "ja", true)
+            vocabStore.addNames(listOf("Sherlock"), "en")
+            val v = vocabStore.load()
+            assertTrue("reading" in v.markedKnown("en"))
+            assertFalse("reading" in v.markedKnown("zh"))
+            assertTrue("lesen" in v.markedKnown("de"))
+            assertTrue("lire" in v.markedKnown("fr"))
+            assertTrue("読む" in v.markedKnown("ja"))
+            assertTrue("Sherlock" in v.names("en"))
+            assertFalse("Sherlock" in v.names("zh"))
+
+            val matcher = VocabMatcher(v.toSnapshotInput(AnkiCardSnapshot()))
+            assertTrue(matcher.isKnown("reading", "en"))
+            assertFalse(matcher.isKnown("reading", "de"))
+            assertTrue(matcher.isKnown("lesen", "de"))
+            assertTrue(matcher.isKnown("lire", "fr"))
+            assertTrue(matcher.isKnown("読む", "ja"))
+            val enText = "Sherlock likes reading books."
+            val enUnknown = matcher.highlightChapter(enText, "en", 1u)
+                .map { enText.substring(it.start.toInt(), it.end.toInt()).lowercase() }
+            assertFalse("known English word should not be unknown", "reading" in enUnknown)
+            assertFalse("saved English name should not be unknown", "sherlock" in enUnknown)
+            assertTrue("unknown English word should be highlighted", "books" in enUnknown)
+
+            // 2. ReadingStatsStore 6-language sessions, lookups, and merge preservation.
+            val stats = ReadingStatsStore(baseContext, dbName)
+            try {
+                val today = 20_800L
+                stats.mergeSessions(
+                    listOf(
+                        ReadingSessionRecord("s-en", "b-en", "Dune", false, today, 1000L, 2000L, 120, 400, 4, lang = "en"),
+                        ReadingSessionRecord("s-de", "b-de", "Faust", false, today, 3000L, 4000L, 120, 300, 3, lang = "de"),
+                        ReadingSessionRecord("s-fr", "b-fr", "Germinal", false, today, 5000L, 6000L, 120, 350, 3, lang = "fr"),
+                        ReadingSessionRecord("s-ja", "b-ja", "羅生門", false, today, 7000L, 8000L, 120, 500, 5, lang = "ja"),
+                    ),
+                )
+                assertEquals(400, stats.dailyTotalsForLang("en", today - 1, today)[today]?.chars)
+                assertEquals(300, stats.dailyTotalsForLang("de", today - 1, today)[today]?.chars)
+                assertEquals(350, stats.dailyTotalsForLang("fr", today - 1, today)[today]?.chars)
+                assertEquals(500, stats.dailyTotalsForLang("ja", today - 1, today)[today]?.chars)
+                assertTrue(stats.dailyTotalsForLang("zh", today - 1, today).isEmpty())
+
+                stats.mergeLookups(
+                    listOf(
+                        LanLookup("ephemeral", false, 3, 100L, 200L, "b-en", lang = "en"),
+                        LanLookup("fernweh", false, 2, 100L, 200L, "b-de", lang = "de"),
+                    ),
+                )
+                assertEquals(listOf("ephemeral"), stats.lookups("en").map { it.word })
+                assertEquals(listOf("fernweh"), stats.lookups("de").map { it.word })
+                assertTrue(stats.lookups("zh").isEmpty())
+            } finally {
+                stats.close()
+                baseContext.deleteDatabase(dbName)
+            }
+
+            // 3. LanProtocol ImportOptions for EN/DE/FR and LanVocabularyConfig.langs round-trip.
+            assertEquals(ImportLanguage.English, JSONObject("""{"language":"english","encoding":"auto"}""").readOptions().language)
+            assertEquals(ImportLanguage.German, JSONObject("""{"language":"german","encoding":"auto"}""").readOptions().language)
+            assertEquals(ImportLanguage.French, JSONObject("""{"language":"french","encoding":"auto"}""").readOptions().language)
+            val lanVocab = LanVocabularyConfig(
+                langs = mapOf(
+                    "ja" to LanVocabLangSync(levels = listOf(5, 4), marked = listOf("読む")),
+                    "en" to LanVocabLangSync(levels = listOf(1, 2), marked = listOf("reading"), names = listOf("Sherlock")),
+                ),
+            )
+            val parsedVocab = JSONObject()
+                .put("offers", JSONArray())
+                .put("settings", LanPortableSettings(vocabulary = lanVocab).json())
+                .manifest().settings.vocabulary!!
+            assertEquals(lanVocab.langs, parsedVocab.langs)
+
+            // 4. Chapter word/char counting & English sentence cloze extraction.
+            val enChapter = ReaderChapter("Ch 1", listOf("Hello bright world. Second sentence here."))
+            assertEquals(3, countChapterCharsInRange(enChapter, 0, "Hello bright world.".length, BookLanguage.English))
+            val enCloze = extractSentenceCloze("First sentence. Hello bright world! Next one.", 22, 6, "bright", BookLanguage.English)
+            assertEquals("Hello ", enCloze.prefix)
+            assertEquals("bright", enCloze.body)
+            assertEquals(" world!", enCloze.suffix)
+
+            // 5. AnkiCardContext with EN/DE/FR/JA profiles & script resolution.
+            val deDeck = AnkiDeckInfo(33L, "German")
+            val deModel = AnkiModelInfo(333L, "DeNote", listOf("Word", "Sentence"))
+            val state = AnkiDroidState(
+                connection = AnkiConnectionState.Ready,
+                decks = listOf(deDeck),
+                models = listOf(deModel),
+                config = AnkiDroidConfig(german = AnkiCardProfile(33L, "German", 333L, "DeNote")),
+            )
+            assertEquals(33L, state.resolveCardDestination(BookLanguage.German)?.deck?.id)
+            assertNull(state.resolveCardDestination(BookLanguage.French))
+            val jaScripts = io.github.caocaochan.hanstat.readerbridge.ankiResolveScripts("読む", emptyList(), "ja")
+            assertEquals("読む", jaScripts.simplified)
+            assertEquals("読む", jaScripts.traditional)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun readingStatsStoreV4ToV5MigrationBackfillsLookupsAndSessions() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val dbName = "v4_to_v5_migration_$suffix.db"
+        val day = 20_810L
+        try {
+            // Create a legacy v4 database: `sessions` has `lang = ''` and `lookups` has no `lang` column.
+            val legacyDbFile = baseContext.getDatabasePath(dbName)
+            legacyDbFile.parentFile?.mkdirs()
+            val raw = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(legacyDbFile, null)
+            try {
+                raw.execSQL(
+                    """
+                    CREATE TABLE sessions (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        book_id TEXT NOT NULL,
+                        book_title TEXT NOT NULL,
+                        korean INTEGER NOT NULL,
+                        day_epoch INTEGER NOT NULL,
+                        started_ms INTEGER NOT NULL,
+                        ended_ms INTEGER NOT NULL,
+                        seconds INTEGER NOT NULL,
+                        chars INTEGER NOT NULL,
+                        page_turns INTEGER NOT NULL,
+                        listen_secs INTEGER NOT NULL DEFAULT 0,
+                        listen_chars INTEGER NOT NULL DEFAULT 0,
+                        audio_secs REAL NOT NULL DEFAULT 0.0,
+                        audio_chars INTEGER NOT NULL DEFAULT 0,
+                        lang TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent(),
+                )
+                raw.execSQL(
+                    """
+                    CREATE TABLE lookups (
+                        key TEXT PRIMARY KEY NOT NULL,
+                        word TEXT NOT NULL,
+                        book TEXT NOT NULL,
+                        korean INTEGER NOT NULL,
+                        count INTEGER NOT NULL,
+                        first_s INTEGER NOT NULL,
+                        last_s INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                raw.execSQL(
+                    "INSERT INTO sessions VALUES ('s-zh','b-zh','三体',0,$day,1000,2000,120,600,6,0,0,0.0,0,'')",
+                )
+                raw.execSQL(
+                    "INSERT INTO sessions VALUES ('s-ko','b-ko','터널',1,$day,3000,4000,120,450,5,0,0,0.0,0,'')",
+                )
+                raw.execSQL(
+                    "INSERT INTO lookups VALUES ('书','书','b-zh',0,3,100,200)",
+                )
+                raw.execSQL(
+                    "INSERT INTO lookups VALUES ('ko:책','책','b-ko',1,2,100,200)",
+                )
+                raw.version = 4
+            } finally {
+                raw.close()
+            }
+
+            // Opening ReadingStatsStore triggers onUpgrade(db, 4, 5).
+            val store = ReadingStatsStore(baseContext, dbName)
+            try {
+                val db = store.readableDatabase
+                assertEquals(5, db.version)
+
+                // Verify lookups gained `lang` and backfilled zh/ko.
+                val lookupCols = mutableSetOf<String>()
+                db.rawQuery("PRAGMA table_info(lookups)", null).use { c ->
+                    val idx = c.getColumnIndex("name")
+                    while (c.moveToNext()) if (idx >= 0) lookupCols += c.getString(idx)
+                }
+                assertTrue("lookups must have lang column after v4->v5", "lang" in lookupCols)
+
+                // Verify idx_sessions_lang_day index exists.
+                val hasIdx = db.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_sessions_lang_day'",
+                    null,
+                ).use { it.moveToFirst() }
+                assertTrue("idx_sessions_lang_day index must exist", hasIdx)
+
+                // Verify sessions and lookups query cleanly via per-language APIs.
+                assertEquals(600, store.dailyTotalsForLang("zh", day - 1, day)[day]?.chars)
+                assertEquals(450, store.dailyTotalsForLang("ko", day - 1, day)[day]?.chars)
+                assertEquals(listOf("书"), store.lookups("zh").map { it.word })
+                assertEquals(listOf("책"), store.lookups("ko").map { it.word })
+                assertTrue(store.lookups("en").isEmpty())
+            } finally {
+                store.close()
+            }
+        } finally {
+            baseContext.deleteDatabase(dbName)
         }
     }
 

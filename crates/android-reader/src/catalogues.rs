@@ -2,14 +2,19 @@
 //! delegating to [`hanstat_reading_core::catalogues`].
 
 use crate::ReaderError;
+use crate::vocab::VocabMatcher;
 use hanstat_reading_core::catalogues::{
     duchinese, duchinese_epub, duru, jjwxc, slow_chinese, slow_chinese_epub,
 };
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
+use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::lastingtales as core_lt;
 use scraper::Html;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct DuruEditionEntry {
@@ -146,6 +151,154 @@ pub fn build_slow_chinese_epub(
 // ---------------------------------------------------------------------------
 // DuChinese `.crd` parser & EPUB 3 builder
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct DuChineseCoverageEstimate {
+    pub coverage_pct: f32,
+    pub total_chars: u64,
+    pub unknown_unique_words: u64,
+}
+
+#[uniffi::export]
+pub fn duchinese_crd_hash(url: String) -> String {
+    duchinese::crd_hash(&url).to_owned()
+}
+
+/// Deterministic digest of Chinese vocabulary knowledge, segmentation settings,
+/// and script selection for caching DuChinese fit estimates.
+#[uniffi::export]
+pub fn duchinese_estimate_inputs_key(matcher: Arc<VocabMatcher>, traditional: bool) -> String {
+    let k = matcher.table(Lang::Zh);
+    let mut h = Sha256::new();
+    h.update([
+        u8::from(k.fold),
+        u8::from(matcher.skip_hapax),
+        u8::from(!k.fold && traditional),
+    ]);
+    let seg_label = crate::analysis::current_kind().label();
+    h.update((seg_label.len() as u64).to_le_bytes());
+    h.update(seg_label.as_bytes());
+    let seg_digest = matcher.segmentation_digest();
+    h.update((seg_digest.len() as u64).to_le_bytes());
+    h.update(seg_digest.as_bytes());
+    let mut words: Vec<(&String, u8)> = k.words.iter().map(|(w, s)| (w, *s as u8)).collect();
+    words.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    h.update((words.len() as u64).to_le_bytes());
+    for (w, s) in words {
+        h.update((w.len() as u64).to_le_bytes());
+        h.update(w.as_bytes());
+        h.update([s]);
+    }
+    let mut chars: Vec<(char, u8)> = k.chars.iter().map(|(&c, &s)| (c, s as u8)).collect();
+    chars.sort_unstable_by_key(|(c, _)| *c);
+    h.update((chars.len() as u64).to_le_bytes());
+    for (c, s) in chars {
+        h.update((c as u32).to_le_bytes());
+        h.update([s]);
+    }
+    h.finalize()[..12]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Estimate Chinese vocabulary coverage for a single DuChinese `.crd` chapter/article
+/// using the same segmentation, name exclusion, and `skip_hapax` rules as Book Analysis.
+#[uniffi::export]
+pub fn estimate_duchinese_crd_coverage(
+    crd_json: Vec<u8>,
+    traditional: bool,
+    matcher: Arc<VocabMatcher>,
+) -> Result<DuChineseCoverageEstimate, ReaderError> {
+    let crd = duchinese::Crd::parse(&crd_json).map_err(|detail| ReaderError::Open { detail })?;
+    let text = duchinese::text(&crd, traditional);
+    let mut paragraphs: Vec<String> = text.heading.into_iter().collect();
+    paragraphs.extend(text.paragraphs.into_iter().map(|p| p.text));
+    if paragraphs.is_empty() {
+        return Err(ReaderError::Open {
+            detail: "DuChinese chapter contains no readable Chinese text.".to_owned(),
+        });
+    }
+    let book = hanstat_reading_core::extract::Book {
+        title: None,
+        format: "EPUB",
+        lang: Lang::Zh,
+        locale: None,
+        sections: vec![hanstat_reading_core::extract::Section {
+            label: "1".into(),
+            href: None,
+            kind: hanstat_reading_core::extract::SectionKind::Body,
+            paragraphs,
+        }],
+        notes: Vec::new(),
+        cover: None,
+    };
+    let (tr, si) = hanstat_analysis::analyze::detect_variant(&book);
+    let variant = hanstat_reading_core::script::classify(tr, si);
+    let kind = crate::analysis::current_kind();
+    let never = AtomicBool::new(false);
+    let (stats, auto_names) = hanstat_analysis::analyze::analyze_chinese(
+        &book,
+        kind,
+        variant,
+        matcher.user_names(Lang::Zh),
+        &matcher.seg_known_zh,
+        &|_, _| {},
+        &never,
+    )
+    .map_err(|detail| ReaderError::Open { detail })?;
+
+    let Some(st) = stats.into_iter().next() else {
+        return Err(ReaderError::Open {
+            detail: "DuChinese chapter produced no analysis statistics.".to_owned(),
+        });
+    };
+    let han_total = st.class_counts[0];
+    let mut word_freq: Vec<(String, u32)> = st.words.into_iter().collect();
+    word_freq.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut known_names: HashSet<String> = matcher.user_names(Lang::Zh).iter().cloned().collect();
+    known_names.extend(auto_names.iter().cloned());
+    let unglued: HashMap<String, u32> = st.unglued.into_iter().collect();
+    let opts = hanstat_analysis::discover::Options::new(han_total, unglued);
+    let discovered =
+        hanstat_analysis::discover::discover(&book, &[true], &word_freq, &known_names, &opts);
+    let mut book_names: Vec<String> = auto_names;
+    book_names.extend(
+        discovered
+            .into_iter()
+            .filter(|c| c.recommended)
+            .map(|c| c.word),
+    );
+    let names = matcher.book_names(book_names.iter().map(String::as_str), Lang::Zh);
+
+    let mut counted_total = 0u64;
+    let mut known_occ = 0u64;
+    let mut unknown_unique = 0u64;
+    for (w, count) in word_freq {
+        let status = matcher.status_of(&w, Lang::Zh);
+        let is_name = !status.is_known() && names.marks(&w);
+        let counted = (!matcher.skip_hapax || count > 1) && !is_name;
+        if counted {
+            counted_total += u64::from(count);
+            if status.is_known() {
+                known_occ += u64::from(count);
+            } else {
+                unknown_unique += 1;
+            }
+        }
+    }
+    let coverage_pct = if counted_total > 0 {
+        ((known_occ as f64 / counted_total as f64) * 100.0) as f32
+    } else {
+        100.0
+    };
+    Ok(DuChineseCoverageEstimate {
+        coverage_pct,
+        total_chars: han_total,
+        unknown_unique_words: unknown_unique,
+    })
+}
 
 #[uniffi::export]
 pub fn epub_duchinese_key(path: String) -> Option<String> {
@@ -849,5 +1002,46 @@ mod tests {
         let paths = slow_chinese_synced_paths();
         assert!(!paths.is_empty());
         assert!(paths.iter().all(|p| p.ends_with(".html")));
+    }
+
+    #[test]
+    fn duchinese_crd_coverage_estimate_matches_known_words() {
+        let crd = r#"{
+            "version": "2",
+            "words": [
+                {"hanzi": "我们"},
+                {"hanzi": "喜欢"},
+                {"hanzi": "学习"},
+                {"hanzi": "中文。"},
+                {"hanzi": "\n"},
+                {"hanzi": "朋友"},
+                {"hanzi": "喜欢"},
+                {"hanzi": "电影。"}
+            ]
+        }"#
+        .as_bytes()
+        .to_vec();
+        let matcher = VocabMatcher::new(crate::vocab::VocabSnapshotInput {
+            per_lang: vec![crate::vocab::LangVocabInput {
+                lang: "zh".into(),
+                curriculum_levels: Vec::new(),
+                marked_known: vec!["我们".into(), "喜欢".into(), "学习".into(), "中文".into()],
+                marked_unknown: Vec::new(),
+                list_words: Vec::new(),
+                names: Vec::new(),
+                learned_reading: Vec::new(),
+                taken_back: Vec::new(),
+            }],
+            match_script_variants: true,
+            match_korean_forms: true,
+            skip_hapax: false,
+            ..Default::default()
+        });
+        let k1 = duchinese_estimate_inputs_key(matcher.clone(), false);
+        assert_eq!(k1.len(), 24);
+        let est = estimate_duchinese_crd_coverage(crd, false, matcher).unwrap();
+        assert!(est.coverage_pct > 50.0 && est.coverage_pct < 100.0);
+        assert!(est.total_chars >= 12);
+        assert!(est.unknown_unique_words >= 2);
     }
 }

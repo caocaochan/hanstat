@@ -175,11 +175,11 @@ internal fun ReaderLookupSheet(
     knownWords: Set<String>,
     hasDictionaries: Boolean,
     vocabVersion: Int,
-    knowledgeStatus: (String, Boolean) -> WordKnowledgeStatus,
-    onMarkKnown: (String, Boolean, Boolean) -> Unit,
-    isName: (String, Boolean) -> Boolean,
-    onToggleName: (String, Boolean) -> Unit,
-    wordInfo: (String, Boolean) -> String?,
+    knowledgeStatus: (String, BookLanguage) -> WordKnowledgeStatus,
+    onMarkKnown: (String, BookLanguage, Boolean) -> Unit,
+    isName: (String, BookLanguage) -> Boolean,
+    onToggleName: (String, BookLanguage) -> Unit,
+    wordInfo: (String, BookLanguage) -> String?,
     wordInfoVersion: Int,
     onSampleMarkKnown: (PreviewWord, Boolean) -> Unit,
     onAnki: (String, String) -> Unit,
@@ -221,7 +221,6 @@ internal fun ReaderLookupSheet(
     val frequencyTitles = remember(dictionaries) {
         dictionaries.filter { it.enabled && it.freqCount > 0 && !it.isPronunciationDict }.map { it.title }
     }
-    val korean = language == BookLanguage.Korean
     val windowSize = LocalWindowSizeClass.current
     val motion = LocalYeduMotion.current
     val sideDocked = windowSize.isExpanded
@@ -495,9 +494,9 @@ internal fun ReaderLookupSheet(
                             val group = orderedGroups[index]
                         item(key = "term-$index", contentType = "term") {
                             val term = group.term
-                            val status = remember(term, korean, vocabVersion) { knowledgeStatus(term, korean) }
-                            val named = remember(term, korean, vocabVersion) { isName(term, korean) }
-                            val info = remember(term, korean, wordInfoVersion) { wordInfo(term, korean) }
+                            val status = remember(term, language, vocabVersion) { knowledgeStatus(term, language) }
+                            val named = remember(term, language, vocabVersion) { isName(term, language) }
+                            val info = remember(term, language, wordInfoVersion) { wordInfo(term, language) }
                             val openAnkiDialog: () -> Unit = {
                                 val typed = typedUnlisted[term]
                                 if (onAnkiGroup != null) {
@@ -509,8 +508,8 @@ internal fun ReaderLookupSheet(
                             val isDup = ankiDuplicates[term] == true
                             LookupTerm(
                                 group, language, status, named, info, popupSettings, frequencyTitles, openNested,
-                                onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
-                                onToggleName = { onToggleName(term, korean) },
+                                onMarkKnown = { onMarkKnown(term, language, !status.listedOrStudied) },
+                                onToggleName = { onToggleName(term, language) },
                                 onAnki = {
                                     if (isDup && !allowAnkiDuplicates) {
                                         notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")
@@ -723,20 +722,20 @@ internal fun ReaderLookupSheet(
                     else -> {
                         item(key = "empty-title", contentType = "term") {
                             val term = activeSelectedText.trim().take(16)
-                            val status = remember(term, korean, vocabVersion) { knowledgeStatus(term, korean) }
+                            val status = remember(term, language, vocabVersion) { knowledgeStatus(term, language) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     term, Modifier.weight(1f).measureLookupResult(performance, performanceId),
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 if (term.isNotEmpty()) {
-                                    val named = remember(term, korean, vocabVersion) { isName(term, korean) }
+                                    val named = remember(term, language, vocabVersion) { isName(term, language) }
                                     val isDup = ankiDuplicates[term] == true
                                     LookupActions(
                                         status = status,
                                         named = named,
-                                        onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
-                                        onToggleName = { onToggleName(term, korean) },
+                                        onMarkKnown = { onMarkKnown(term, language, !status.listedOrStudied) },
+                                        onToggleName = { onToggleName(term, language) },
                                         onAnki = {
                                             if (isDup && !allowAnkiDuplicates) {
                                                 notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")

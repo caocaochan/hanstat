@@ -1584,30 +1584,9 @@ mod tests {
             "传统文化的传承与发展",
         ];
         let matcher = crate::vocab::VocabMatcher::new(crate::vocab::VocabSnapshotInput {
-            hsk2025_levels: vec![],
-            hsk2021_levels: vec![],
-            hsk2_levels: vec![],
-            tocfl_levels: vec![],
-            korean_levels: vec![],
-            marked_known_zh: vec![],
-            marked_unknown_zh: vec![],
-            list_words_zh: vec![],
-            names_zh: vec![],
-            marked_known_ko: vec![],
-            marked_unknown_ko: vec![],
-            list_words_ko: vec![],
-            names_ko: vec![],
-            learned_reading_zh: vec![],
-            learned_reading_ko: vec![],
-            taken_back_zh: vec![],
-            taken_back_ko: vec![],
             match_script_variants: true,
             match_korean_forms: true,
-            anki_new: vec![],
-            anki_learning: vec![],
-            anki_young: vec![],
-            anki_mature: vec![],
-            skip_hapax: false,
+            ..Default::default()
         });
         matcher.word_ends("渡口".into());
         let rounds = 5;

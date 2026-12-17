@@ -93,6 +93,9 @@ private enum class CurriculumChoice(val label: String, val kind: CurriculumKind)
     Tocfl("TOCFL (2024)", CurriculumKind.TOCFL),
     Korean("Korean curriculum", CurriculumKind.KOREAN),
     Jlpt("JLPT (unofficial)", CurriculumKind.JLPT),
+    CefrEn("CEFR English", CurriculumKind.CEFR_EN),
+    CefrDe("CEFR German", CurriculumKind.CEFR_DE),
+    CefrFr("CEFR French", CurriculumKind.CEFR_FR),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -108,7 +111,9 @@ internal fun VocabularyScreen(
     val anki = offlineLibrary.anki
 
     var tab by rememberSaveable { mutableStateOf(VocabularyTab.Known) }
-    var koreanTab by rememberSaveable { mutableStateOf(false) }
+    var selectedLangName by rememberSaveable { mutableStateOf(BookLanguage.Simplified.name) }
+    val selectedLang = BookLanguage.entries.firstOrNull { it.name == selectedLangName } ?: BookLanguage.Simplified
+    val selectedLangCode = selectedLang.dictCode
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(KnownFilter.AllKnown) }
     var curriculum by rememberSaveable { mutableStateOf(CurriculumChoice.Hsk2025) }
@@ -122,11 +127,11 @@ internal fun VocabularyScreen(
     var confirmClearNames by remember { mutableStateOf(false) }
 
     val listPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) offlineLibrary.importWordLists(uris, koreanTab)
+        if (uris.isNotEmpty()) offlineLibrary.importWordLists(uris, selectedLang)
     }
     val namesExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val namesList = if (koreanTab) state.namesKo else state.namesZh
+        val namesList = state.names(selectedLangCode)
         scope.launch {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
@@ -179,19 +184,19 @@ internal fun VocabularyScreen(
             }
         }
 
-        val cachedMatches = remember(tab, query, koreanTab, filter, vocabVersion) {
+        val cachedMatches = remember(tab, query, selectedLang, filter, vocabVersion) {
             if (tab == VocabularyTab.Known && filter != KnownFilter.MarkedUnknown) {
-                offlineLibrary.peekKnownWordsSearch(query, koreanTab, filter == KnownFilter.Marked, 5000)
+                offlineLibrary.peekKnownWordsSearch(query, selectedLang, filter == KnownFilter.Marked, 5000)
             } else {
                 emptyList()
             }
         }
-        val matches by produceState(cachedMatches ?: emptyList(), tab, query, koreanTab, filter, vocabVersion) {
+        val matches by produceState(cachedMatches ?: emptyList(), tab, query, selectedLang, filter, vocabVersion) {
             value = if (tab == VocabularyTab.Known && filter != KnownFilter.MarkedUnknown) {
-                offlineLibrary.peekKnownWordsSearch(query, koreanTab, filter == KnownFilter.Marked, 5000)
+                offlineLibrary.peekKnownWordsSearch(query, selectedLang, filter == KnownFilter.Marked, 5000)
                     ?: offlineLibrary.searchKnownWords(
                         query = query,
-                        korean = koreanTab,
+                        language = selectedLang,
                         markedOnly = filter == KnownFilter.Marked,
                         limit = 5000,
                     )
@@ -200,13 +205,13 @@ internal fun VocabularyScreen(
             }
         }
 
-        val takenBackSet = remember(state, koreanTab) {
-            (if (koreanTab) state.takenBackKo else state.takenBackZh).toSet()
+        val takenBackSet = remember(state, selectedLangCode) {
+            state.takenBack(selectedLangCode).toSet()
         }
-        val readBooksInLang = remember(state, koreanTab) {
-            state.readBooks.filter { it.korean == koreanTab }.sortedByDescending { it.markedAt }
+        val readBooksInLang = remember(state, selectedLangCode) {
+            state.readBooks.filter { it.lang == selectedLangCode }.sortedByDescending { it.markedAt }
         }
-        val learnedRows = remember(tab, state, koreanTab, query, takenBackSet, readBooksInLang, learnedTakenBackOnly) {
+        val learnedRows = remember(tab, state, selectedLangCode, query, takenBackSet, readBooksInLang, learnedTakenBackOnly) {
             if (tab != VocabularyTab.Learned) emptyList()
             else {
                 val byWord = LinkedHashMap<String, MutableList<String>>()
@@ -215,8 +220,7 @@ internal fun VocabularyScreen(
                         byWord.getOrPut(w) { mutableListOf() }.add(rb.title)
                     }
                 }
-                val across = if (koreanTab) state.acrossKo else state.acrossZh
-                across.forEach { w ->
+                state.across(selectedLangCode).forEach { w ->
                     byWord.getOrPut(w) { mutableListOf() }.add("Across books")
                 }
                 val q = query.trim()
@@ -231,10 +235,10 @@ internal fun VocabularyScreen(
         }
 
         val lookupsVersion = offlineLibrary.lookupsVersion
-        val lookedUp by produceState<List<LookedUpWord>?>(null, tab, koreanTab, lookupsVersion) {
-            value = if (tab == VocabularyTab.LookedUp) offlineLibrary.lookedUpWords(koreanTab) else null
+        val lookedUp by produceState<List<LookedUpWord>?>(null, tab, selectedLang, lookupsVersion) {
+            value = if (tab == VocabularyTab.LookedUp) offlineLibrary.lookedUpWords(selectedLang) else null
         }
-        val activeNamesList = if (koreanTab) state.namesKo else state.namesZh
+        val activeNamesList = state.names(selectedLangCode)
         val parsedBatchNames = remember(termInput) { parseBatchNamesInput(termInput) }
         val newBatchNames = remember(parsedBatchNames, activeNamesList) { parsedBatchNames.filterNot { it in activeNamesList } }
 
@@ -258,19 +262,29 @@ internal fun VocabularyScreen(
                             FlowRow(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                FilterChip(!koreanTab, { koreanTab = false }, { Text("Chinese", maxLines = 1) })
-                                FilterChip(koreanTab, { koreanTab = true }, { Text("Korean", maxLines = 1) })
-                                Spacer(Modifier.width(4.dp))
+                                BookLanguage.languageGroups.forEach { lang ->
+                                    FilterChip(
+                                        selected = selectedLangCode == lang.dictCode,
+                                        onClick = { selectedLangName = lang.name },
+                                        label = { Text(lang.groupLabel, maxLines = 1) },
+                                    )
+                                }
+                            }
+                            FlowRow(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 KnownFilter.entries.forEach { option ->
                                     FilterChip(filter == option, { filter = option }, { Text(option.label, maxLines = 1) })
                                 }
                             }
-                            val totalKnown = remember(vocabVersion, koreanTab) {
-                                offlineLibrary.knownWordCount(koreanTab)
+                            val totalKnown = remember(vocabVersion, selectedLang) {
+                                offlineLibrary.knownWordCount(selectedLang)
                             }
-                            val markedCount = if (koreanTab) state.markedKnownKo.size else state.markedKnownZh.size
-                            val markedUnknownList = if (koreanTab) state.markedUnknownKo else state.markedUnknownZh
+                            val markedCount = state.markedKnown(selectedLangCode).size
+                            val markedUnknownList = state.markedUnknown(selectedLangCode)
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -286,14 +300,14 @@ internal fun VocabularyScreen(
                             }
                             AnalysisSearch("Search or add a known word", query, { query = it })
                             val candidate = query.trim()
-                            val alreadyKnown = remember(candidate, koreanTab, vocabVersion) {
-                                candidate.isNotEmpty() && offlineLibrary.isWordKnown(candidate, koreanTab)
+                            val alreadyKnown = remember(candidate, selectedLang, vocabVersion) {
+                                candidate.isNotEmpty() && offlineLibrary.isWordKnown(candidate, selectedLang)
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (candidate.isNotEmpty() && !alreadyKnown) {
                                     Button(
                                         onClick = {
-                                            offlineLibrary.setWordKnown(candidate, koreanTab, true)
+                                            offlineLibrary.setWordKnown(candidate, selectedLang, true)
                                             query = ""
                                         },
                                     ) {
@@ -310,7 +324,7 @@ internal fun VocabularyScreen(
                     }
 
                     if (filter == KnownFilter.MarkedUnknown) {
-                        val markedUnknownList = if (koreanTab) state.markedUnknownKo else state.markedUnknownZh
+                        val markedUnknownList = state.markedUnknown(selectedLangCode)
                         val q = query.trim()
                         val filteredUnknown = if (q.isEmpty()) markedUnknownList else markedUnknownList.filter { it.contains(q, ignoreCase = true) }
                         if (filteredUnknown.isEmpty()) {
@@ -328,7 +342,7 @@ internal fun VocabularyScreen(
                                         Text(word, style = MaterialTheme.typography.titleMedium)
                                         Text("Manually marked unknown", color = p.muted, style = MaterialTheme.typography.bodySmall)
                                     }
-                                    TextButton(onClick = { offlineLibrary.restoreMarkedUnknown(word, koreanTab) }) {
+                                    TextButton(onClick = { offlineLibrary.restoreMarkedUnknown(word, selectedLang) }) {
                                         Text("Restore")
                                     }
                                 }
@@ -337,11 +351,11 @@ internal fun VocabularyScreen(
                         }
                     } else if (matches.isEmpty()) {
                         item(key = "known-empty") {
-                            val totalKnown = remember(vocabVersion, koreanTab) {
-                                offlineLibrary.knownWordCount(koreanTab)
+                            val totalKnown = remember(vocabVersion, selectedLang) {
+                                offlineLibrary.knownWordCount(selectedLang)
                             }
                             Text(
-                                if (totalKnown == 0) "No known words yet. Tick HSK/TOCFL/Korean levels, import a list, or mark words while reading."
+                                if (totalKnown == 0) "No known words yet. Tick curriculum levels, import a list, or mark words while reading."
                                 else "No matching words",
                                 color = p.muted,
                             )
@@ -353,7 +367,7 @@ internal fun VocabularyScreen(
                                     Text(entry.word, style = MaterialTheme.typography.titleMedium)
                                     Text(entry.source, color = p.muted, style = MaterialTheme.typography.bodySmall)
                                 }
-                                TextButton(onClick = { offlineLibrary.setWordKnown(entry.word, koreanTab, false) }) {
+                                TextButton(onClick = { offlineLibrary.setWordKnown(entry.word, selectedLang, false) }) {
                                     Text("Mark unknown")
                                 }
                             }
@@ -365,14 +379,19 @@ internal fun VocabularyScreen(
                 VocabularyTab.Learned -> {
                     item(key = "learned-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(!koreanTab, { koreanTab = false }, { Text("Chinese", maxLines = 1) })
-                                FilterChip(koreanTab, { koreanTab = true }, { Text("Korean", maxLines = 1) })
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                BookLanguage.languageGroups.forEach { lang ->
+                                    FilterChip(
+                                        selected = selectedLangCode == lang.dictCode,
+                                        onClick = { selectedLangName = lang.name },
+                                        label = { Text(lang.groupLabel, maxLines = 1) },
+                                    )
+                                }
                                 Spacer(Modifier.width(4.dp))
                                 FilterChip(learnedTakenBackOnly, { learnedTakenBackOnly = !learnedTakenBackOnly }, { Text("Taken back", maxLines = 1) })
                             }
-                            val totalLearned = remember(state, koreanTab, takenBackSet) {
-                                state.learnedWords(koreanTab).distinct().count { it !in takenBackSet }
+                            val totalLearned = remember(state, selectedLangCode, takenBackSet) {
+                                state.learnedWords(selectedLangCode).distinct().count { it !in takenBackSet }
                             }
                             Row(
                                 Modifier
@@ -414,7 +433,7 @@ internal fun VocabularyScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
-                                TextButton(onClick = { offlineLibrary.unmarkReadBook(rb.bookId, rb.korean) }) {
+                                TextButton(onClick = { offlineLibrary.unmarkReadBook(rb.bookId, rb.lang) }) {
                                     Text("Unmark")
                                 }
                             }
@@ -448,7 +467,7 @@ internal fun VocabularyScreen(
                                     )
                                 }
                                 TextButton(onClick = {
-                                    offlineLibrary.setLearnedWordTakenBack(word, koreanTab, !takenBack)
+                                    offlineLibrary.setLearnedWordTakenBack(word, selectedLang, !takenBack)
                                 }) {
                                     Text(if (takenBack) "Restore" else "Take back")
                                 }
@@ -462,8 +481,13 @@ internal fun VocabularyScreen(
                     item(key = "lookedup-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                FilterChip(!koreanTab, { koreanTab = false }, { Text("Chinese", maxLines = 1) })
-                                FilterChip(koreanTab, { koreanTab = true }, { Text("Korean", maxLines = 1) })
+                                BookLanguage.languageGroups.forEach { lang ->
+                                    FilterChip(
+                                        selected = selectedLangCode == lang.dictCode,
+                                        onClick = { selectedLangName = lang.name },
+                                        label = { Text(lang.groupLabel, maxLines = 1) },
+                                    )
+                                }
                                 Spacer(Modifier.width(4.dp))
                                 listOf(1, 2, 3, 5).forEach { threshold ->
                                     FilterChip(
@@ -489,8 +513,8 @@ internal fun VocabularyScreen(
                         val q = query.trim()
                         val rows = all.filter { row ->
                             row.count >= lookedUpMinCount &&
-                                (q.isEmpty() || row.word.contains(q)) &&
-                                (!lookedUpHideKnown || !offlineLibrary.isWordKnown(row.word, koreanTab))
+                                (q.isEmpty() || row.word.contains(q, ignoreCase = true)) &&
+                                (!lookedUpHideKnown || !offlineLibrary.isWordKnown(row.word, selectedLang))
                         }
                         if (rows.isEmpty()) {
                             item(key = "lookedup-empty") {
@@ -502,7 +526,7 @@ internal fun VocabularyScreen(
                             }
                         }
                         items(rows, key = { "lookedup/${it.key}" }) { row ->
-                            val known = remember(row.word, koreanTab, vocabVersion) { offlineLibrary.isWordKnown(row.word, koreanTab) }
+                            val known = remember(row.word, selectedLang, vocabVersion) { offlineLibrary.isWordKnown(row.word, selectedLang) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(row.word, style = MaterialTheme.typography.titleMedium)
@@ -514,7 +538,7 @@ internal fun VocabularyScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
-                                TextButton(onClick = { offlineLibrary.setWordKnown(row.word, koreanTab, !known) }) {
+                                TextButton(onClick = { offlineLibrary.setWordKnown(row.word, selectedLang, !known) }) {
                                     Text(if (known) "✓ Known" else "Mark known")
                                 }
                                 TextButton(onClick = { offlineLibrary.forgetLookup(row.key) }) { Text("Forget") }
@@ -576,13 +600,18 @@ internal fun VocabularyScreen(
                 }
 
                 VocabularyTab.Lists -> {
-                    val visibleLists = state.wordLists.filter { it.korean == koreanTab }
+                    val visibleLists = state.wordLists.filter { it.lang == selectedLangCode }
                     item(key = "lists-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionHeading("Imported word lists")
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(!koreanTab, { koreanTab = false }, { Text("Chinese") })
-                                FilterChip(koreanTab, { koreanTab = true }, { Text("Korean") })
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                BookLanguage.languageGroups.forEach { lang ->
+                                    FilterChip(
+                                        selected = selectedLangCode == lang.dictCode,
+                                        onClick = { selectedLangName = lang.name },
+                                        label = { Text(lang.groupLabel, maxLines = 1) },
+                                    )
+                                }
                             }
                             pickerError?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
                             Button(onClick = {
@@ -601,7 +630,7 @@ internal fun VocabularyScreen(
                     }
                     if (visibleLists.isEmpty()) {
                         item(key = "lists-empty") {
-                            Text("No imported word lists for ${if (koreanTab) "Korean" else "Chinese"}.", color = p.muted)
+                            Text("No imported word lists for ${selectedLang.groupLabel}.", color = p.muted)
                         }
                     } else {
                         items(visibleLists, key = { it.id }) { list ->
@@ -636,15 +665,20 @@ internal fun VocabularyScreen(
                     item(key = "names-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionHeading("Names and terms")
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(!koreanTab, { koreanTab = false }, { Text("Chinese") })
-                                FilterChip(koreanTab, { koreanTab = true }, { Text("Korean") })
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                BookLanguage.languageGroups.forEach { lang ->
+                                    FilterChip(
+                                        selected = selectedLangCode == lang.dictCode,
+                                        onClick = { selectedLangName = lang.name },
+                                        label = { Text(lang.groupLabel, maxLines = 1) },
+                                    )
+                                }
                             }
                             AnalysisSearch("Name or terms (comma / newline separated)", termInput, { termInput = it })
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Button(
                                     onClick = {
-                                        offlineLibrary.addNames(newBatch, koreanTab)
+                                        offlineLibrary.addNames(newBatch, selectedLang)
                                         termInput = ""
                                     },
                                     enabled = newBatch.isNotEmpty(),
@@ -655,7 +689,7 @@ internal fun VocabularyScreen(
                                     OutlinedButton(onClick = {
                                         namesStatus = null
                                         try {
-                                            namesExporter.launch(if (koreanTab) "yedu-names-ko.txt" else "yedu-names-zh.txt")
+                                            namesExporter.launch("yedu-names-$selectedLangCode.txt")
                                         } catch (_: ActivityNotFoundException) {
                                             namesStatus = "No Android file picker is available."
                                         }
@@ -674,7 +708,7 @@ internal fun VocabularyScreen(
                         items(activeNames, key = { it }) { name ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                TextButton(onClick = { offlineLibrary.removeName(name, koreanTab) }) { Text("Remove") }
+                                TextButton(onClick = { offlineLibrary.removeName(name, selectedLang) }) { Text("Remove") }
                             }
                             HorizontalDivider(color = p.border)
                         }
@@ -771,7 +805,7 @@ internal fun VocabularyScreen(
     }
 
     if (confirmClearManual) {
-        val langLabel = if (koreanTab) "Korean" else "Chinese"
+        val langLabel = selectedLang.groupLabel
         AlertDialog(
             onDismissRequest = { confirmClearManual = false },
             title = { Text("Clear all $langLabel manual marks?") },
@@ -779,7 +813,7 @@ internal fun VocabularyScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmClearManual = false
-                    offlineLibrary.clearManualMarks(koreanTab)
+                    offlineLibrary.clearManualMarks(selectedLang)
                 }) { Text("Clear all", color = p.red) }
             },
             dismissButton = { TextButton(onClick = { confirmClearManual = false }) { Text("Cancel") } },
@@ -787,7 +821,7 @@ internal fun VocabularyScreen(
     }
 
     if (confirmClearNames) {
-        val langLabel = if (koreanTab) "Korean" else "Chinese"
+        val langLabel = selectedLang.groupLabel
         AlertDialog(
             onDismissRequest = { confirmClearNames = false },
             title = { Text("Remove all $langLabel names & terms?") },
@@ -795,7 +829,7 @@ internal fun VocabularyScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmClearNames = false
-                    offlineLibrary.clearAllNames(koreanTab)
+                    offlineLibrary.clearAllNames(selectedLang)
                 }) { Text("Remove all", color = p.red) }
             },
             dismissButton = { TextButton(onClick = { confirmClearNames = false }) { Text("Cancel") } },

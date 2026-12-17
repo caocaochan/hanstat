@@ -506,8 +506,8 @@ fn korean_lookup() {
 
     let (mut e, errors) = Engine::load(&root, None);
     assert!(errors.is_empty(), "{errors:?}");
-    assert!(e.dicts[0].korean && e.dicts[1].korean && e.dicts[1].pron);
-    assert!(!e.dicts[2].korean);
+    assert!(e.dicts[0].lang.is_ko() && e.dicts[1].lang.is_ko() && e.dicts[1].pron);
+    assert!(e.dicts[2].lang.is_zh());
     // Chinese: unchanged by the Korean dictionaries.
     assert_eq!(e.scan_len(), 3);
     assert_eq!(e.ko_scan_len(), 5 + 6);

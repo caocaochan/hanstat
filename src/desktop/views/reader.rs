@@ -3009,7 +3009,7 @@ fn render_stage(
                         text,
                         revealed,
                         trans_size,
-                        open.lang.is_ko(),
+                        open.lang,
                         false,
                         ch_idx,
                         p_idx,
@@ -4512,7 +4512,7 @@ fn render_stage(
                                     sp_txt,
                                     revealed,
                                     trans_size,
-                                    open.lang.is_ko(),
+                                    open.lang,
                                     true,
                                     ch_idx,
                                     *sp_pi,
@@ -12056,7 +12056,7 @@ impl gpui::Render for DictPopupOverlay {
 struct PopupRenderCtx {
     app_ent: gpui::Entity<YeduApp>,
     level: usize,
-    korean: bool,
+    lang: Lang,
     book_title: String,
     para_excerpt: String,
     source_chapter_idx: Option<usize>,
@@ -12143,25 +12143,15 @@ fn render_popup_row(
             };
             let gi = *gi;
             let level_lists = app.store.known.level_lists();
-            let lib_counts = app.lib_word_counts[app.popup_lang(pctx.korean)].as_ref();
+            let lang_for_word = app.popup_lang(pctx.lang);
+            let lib_counts = app.lib_word_counts[lang_for_word].as_ref();
             let book_counts = app.book_word_counts.as_ref();
 
-            let known_state = app.word_known_state(
-                &g.book_word,
-                app.store
-                    .open_book
-                    .as_ref()
-                    .map_or(Lang::from_korean(pctx.korean), |b| b.lang),
-            );
+            let known_state = app.word_known_state(&g.book_word, lang_for_word);
             let word_for_known = g.book_word.clone();
             let word_for_unknown = g.book_word.clone();
             // A name is forced as written (a Japanese key may be another word's).
             let word_for_name = g.written.clone();
-            let lang_for_word = app
-                .store
-                .open_book
-                .as_ref()
-                .map_or(Lang::from_korean(pctx.korean), |b| b.lang);
             let pop_cfg = &app.dict_engine.config;
             let configured = pop_cfg.anki.profile(lang_for_word).configured();
 
@@ -12661,7 +12651,7 @@ fn render_popup_row(
             let mut any_badge = false;
             if !pop_cfg.show_levels {
                 // Level pills turned off in the popup settings.
-            } else if pctx.korean {
+            } else if lang_for_word.is_ko() {
                 if let Some(lvl) = hanstat::korean::curriculum_level(&g.headword) {
                     badges = badges.child(
                         div()
@@ -12679,7 +12669,7 @@ fn render_popup_row(
                     );
                     any_badge = true;
                 }
-            } else if app.store.open_book.as_ref().is_some_and(|b| b.lang.is_ja()) {
+            } else if lang_for_word.is_ja() {
                 if let Some((lvl, approx)) = hanstat::japanese::level_or_frequency_band(&g.headword)
                 {
                     let (tooltip_text, label) = if approx {
@@ -12701,14 +12691,9 @@ fn render_popup_row(
                     );
                     any_badge = true;
                 }
-            } else if let Some(lang) = app
-                .store
-                .open_book
-                .as_ref()
-                .map(|b| b.lang)
-                .filter(|l| l.is_latin())
-            {
-                if let Some(curr) = hanstat_reading_core::vocab::Curriculum::for_european(lang)
+            } else if lang_for_word.is_latin() {
+                if let Some(curr) =
+                    hanstat_reading_core::vocab::Curriculum::for_european(lang_for_word)
                     && let Some(lvl) = hanstat_reading_core::vocab::word_level(curr, &g.headword)
                 {
                     let label = format!("≈ CEFR {}", hanstat_reading_core::vocab::cefr_name(lvl));
@@ -12763,7 +12748,7 @@ fn render_popup_row(
                 pop_cfg
                     .show_counts
                     .then(|| {
-                        let key = if app.popup_lang(pctx.korean).is_ja() {
+                        let key = if lang_for_word.is_ja() {
                             &g.book_word
                         } else {
                             &g.headword
@@ -13548,11 +13533,11 @@ fn render_lookup_popup(
         .iter()
         .map(|(_, t)| t.clone())
         .collect();
-    let popup_font = SharedString::from(crate::icons::popup_body_font(open.lang.is_ko()));
+    let popup_font = SharedString::from(crate::icons::popup_body_font(open.lang));
     let pctx = PopupRenderCtx {
         app_ent: app_ent.clone(),
         level,
-        korean: open.lang.is_ko(),
+        lang: open.lang,
         book_title: open.title.clone(),
         para_excerpt,
         source_chapter_idx,
@@ -13663,7 +13648,7 @@ fn render_lookup_popup(
         .font_family(popup_font)
         .map(|mut el| {
             el.style().text.get_or_insert_default().font_fallbacks =
-                Some(crate::icons::popup_body_fallbacks(open.lang.is_ko()));
+                Some(crate::icons::popup_body_fallbacks(open.lang));
             el
         })
         .flex()
@@ -14420,7 +14405,7 @@ fn render_spoiler_translation(
     text: &str,
     revealed: bool,
     trans_size: f32,
-    korean: bool,
+    lang: Lang,
     stop_prop: bool,
     ch_idx: usize,
     p_idx: usize,
@@ -14459,7 +14444,7 @@ fn render_spoiler_translation(
         el.font_family(SharedString::from(FONT_UI))
             .map(|mut d| {
                 d.style().text.get_or_insert_default().font_fallbacks =
-                    Some(crate::icons::cjk_sans_fallbacks(korean));
+                    Some(crate::icons::cjk_fallbacks(lang));
                 d
             })
             .text_size(px(trans_size))

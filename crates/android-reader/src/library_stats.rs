@@ -79,18 +79,24 @@ pub struct WideWord {
 pub fn library_stats(
     paths: Vec<String>,
     matcher: Arc<VocabMatcher>,
-    korean: bool,
+    lang: String,
     top: u32,
 ) -> LibraryStatsReport {
-    let fold = !korean && matcher.matches_script_variants();
+    let lang = Lang::from_code(&lang).unwrap_or(Lang::Zh);
+    let fold = lang.is_zh() && matcher.matches_script_variants();
     let key = |w: &str| if fold { fold_t2s(w) } else { w.to_owned() };
-    let counted: fn(char) -> bool = if korean { is_hangul_syllable } else { is_han };
-    let mut c = Collector::new(Lang::from_korean(korean), counted, fold);
+    let counted: fn(char) -> bool = match lang {
+        Lang::Ko => is_hangul_syllable,
+        Lang::Ja => hanstat_analysis::japanese::is_counted_char,
+        Lang::Zh => is_han,
+        Lang::En | Lang::De | Lang::Fr => char::is_alphabetic,
+    };
+    let mut c = Collector::new(lang, counted, fold);
     for p in &paths {
         let Some((counts, names)) = load_profile_words(Path::new(p)) else {
             continue;
         };
-        let names = matcher.book_names(names.iter().map(String::as_str), korean);
+        let names = matcher.book_names(names.iter().map(String::as_str), lang);
         c.add_book(
             counts
                 .iter()
@@ -99,7 +105,7 @@ pub fn library_stats(
                     let k = key(w);
                     libstats::Word {
                         name: names.marks(w),
-                        known: matcher.status_of(w, korean).is_known(),
+                        known: matcher.status_of(w, lang).is_known(),
                         key: k,
                         shown: w,
                         count: *n,
@@ -107,7 +113,7 @@ pub fn library_stats(
                 }),
         );
     }
-    let s = c.finish(top as usize, |ch| matcher.char_known(ch, korean));
+    let s = c.finish(top as usize, |ch| matcher.char_known(ch, lang));
     let n = |v: &[usize]| v.iter().map(|&x| x as u64).collect::<Vec<u64>>();
     LibraryStatsReport {
         books: s.books as u32,

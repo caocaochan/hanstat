@@ -5,6 +5,7 @@ use crate::vocab::{HighlightSpan, VocabMatcher, highlight_code};
 use crate::{ReaderError, analysis};
 use hanstat_analysis::reader_words::{self, ChineseCutter as CoreCutter};
 use hanstat_analysis::script::Variant;
+use hanstat_reading_core::lang::Lang;
 use std::sync::Arc;
 
 #[derive(uniffi::Object)]
@@ -31,7 +32,7 @@ impl ChineseCutter {
         let names = profile.as_ref().map_or(&[][..], |(_, n)| n.as_slice());
         let inner = CoreCutter::new(
             analysis::current_kind(),
-            &matcher.seg_user_zh,
+            matcher.user_names(Lang::Zh),
             &matcher.seg_known_zh,
             words,
             names,
@@ -52,11 +53,12 @@ impl ChineseCutter {
         if mode == 0 || text.is_empty() {
             return Vec::new();
         }
-        let marks = self
-            .0
-            .highlight(&text, matcher.table(false), matcher.names(false), |st| {
-                highlight_code(mode, st.into()).is_some()
-            });
+        let marks = self.0.highlight(
+            &text,
+            matcher.table(Lang::Zh),
+            matcher.names(Lang::Zh),
+            |st| highlight_code(mode, st.into()).is_some(),
+        );
         reader_words::marks_to_utf16(&text, &marks)
             .into_iter()
             .filter_map(|(start, end, st)| {
@@ -86,34 +88,18 @@ pub struct BookWord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vocab::VocabSnapshotInput;
+    use crate::vocab::{LangVocabInput, VocabSnapshotInput};
 
     fn input(names: &[&str]) -> VocabSnapshotInput {
         VocabSnapshotInput {
-            hsk2025_levels: vec![],
-            hsk2021_levels: vec![],
-            hsk2_levels: vec![],
-            tocfl_levels: vec![],
-            korean_levels: vec![],
-            marked_known_zh: vec![],
-            marked_unknown_zh: vec![],
-            list_words_zh: vec![],
-            names_zh: names.iter().map(|s| (*s).to_owned()).collect(),
-            marked_known_ko: vec![],
-            marked_unknown_ko: vec![],
-            list_words_ko: vec![],
-            names_ko: vec![],
-            learned_reading_zh: vec![],
-            learned_reading_ko: vec![],
-            taken_back_zh: vec![],
-            taken_back_ko: vec![],
+            per_lang: vec![LangVocabInput {
+                lang: "zh".into(),
+                names: names.iter().map(|s| (*s).to_owned()).collect(),
+                ..Default::default()
+            }],
             match_script_variants: true,
             match_korean_forms: true,
-            anki_new: vec![],
-            anki_learning: vec![],
-            anki_young: vec![],
-            anki_mature: vec![],
-            skip_hapax: false,
+            ..Default::default()
         }
     }
 

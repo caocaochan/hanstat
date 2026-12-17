@@ -1108,44 +1108,11 @@ pub fn read_european_list(lang: Lang, path: &Path) -> Result<WordList, String> {
 }
 
 /// Normalize an imported Anki or word-list entry for EN/DE/FR:
-/// - German: strips leading `der`/`die`/`das`/`ein`/`eine` and optional plural after `,`/`;`.
-/// - French: strips leading `le`/`la`/`les`/`un`/`une`/`l'`/`l’`.
+/// - German: strips leading `der`/`die`/`das`/`ein`/`eine` and optional plural after `;`/`|`.
+/// - French: strips leading `le`/`la`/`les`/`un`/`une`/`l'`/`l’`/`du`/`de la`/`des`.
 /// - English: strips leading `"to "` on verb entries.
 pub fn normalize_european_list_entry(lang: Lang, raw: &str) -> String {
-    let mut s = raw.trim().replace('\u{2019}', "'");
-    if let Some((head, _)) = s.split_once([';', '|']) {
-        s = head.trim().to_owned();
-    }
-    let lower = s.to_lowercase();
-    match lang {
-        Lang::De => {
-            for art in ["der ", "die ", "das ", "ein ", "eine "] {
-                if lower.starts_with(art) && s.len() > art.len() {
-                    s = s[art.len()..].trim().to_owned();
-                    break;
-                }
-            }
-            s
-        }
-        Lang::Fr => {
-            for art in [
-                "le ", "la ", "les ", "un ", "une ", "l'", "du ", "de la ", "des ",
-            ] {
-                if lower.starts_with(art) && s.len() > art.len() {
-                    s = s[art.len()..].trim().to_owned();
-                    break;
-                }
-            }
-            s.to_lowercase()
-        }
-        Lang::En => {
-            if lower.starts_with("to ") && s.len() > 3 {
-                s = s[3..].trim().to_owned();
-            }
-            s.to_lowercase()
-        }
-        _ => s,
-    }
+    hanstat_reading_core::vocab::normalize_european_list_entry(lang, raw)
 }
 
 /// Distinct Chinese words (runs of Han characters), in file order.

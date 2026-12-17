@@ -333,7 +333,7 @@ internal fun ReaderSessionStats(
     chapter: Int,
     total: Int,
     bookTotals: BookReadingTotals,
-    korean: Boolean = false,
+    language: BookLanguage = BookLanguage.Simplified,
     listenSeconds: Int = 0,
     listenChars: Int = 0,
     audioSeconds: Double = 0.0,
@@ -350,8 +350,8 @@ internal fun ReaderSessionStats(
 ) {
     val p = LocalYedu.current
     val nf = java.text.NumberFormat.getIntegerInstance()
-    val unit = if (korean) "syllables" else "chars"
-    val unitShort = if (korean) "syl/m" else "ch/m"
+    val unit = language.countUnitShort
+    val unitShort = language.speedUnitShort
     val speedAudio = trackerSettings.speedAudio
     val goalListening = trackerSettings.goalListening
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
@@ -414,7 +414,7 @@ internal fun ReaderSessionStats(
     )
     HorizontalDivider(color = p.border.copy(alpha = 0.4f))
     StatsTableRow(
-        label = if (korean) "All Korean books" else "All Chinese books",
+        label = "All ${language.groupLabel} books",
         time = formatReadingDuration(languageTotals.effectiveSeconds(goalListening)),
         chars = nf.format(languageTotals.effectiveChars(goalListening)),
         speed = languageTotals.speedCpm(speedAudio)?.let { "${nf.format(it)} $unitShort" } ?: "—",
@@ -448,7 +448,7 @@ internal fun ReaderSessionStats(
 
     // Measured speed & book metadata
     val measured = languageTotals.measuredCpm30d
-    val manual = trackerSettings.manualCpm(korean)
+    val manual = trackerSettings.manualCpm(language)
     val speedNote = when {
         manual > 0 -> "Reading time estimates use manual speed (${nf.format(manual)} $unitShort)."
         measured != null -> "30-day measured speed: ${nf.format(measured)} $unitShort${if (speedAudio) " (including read aloud)" else ""}."

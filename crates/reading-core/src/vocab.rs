@@ -399,6 +399,48 @@ pub fn parse_chinese_word_list(text: &str) -> Vec<String> {
     out
 }
 
+/// Normalize an imported Anki or word-list entry for English, German, or French:
+/// - German: strips leading `der`/`die`/`das`/`ein`/`eine` and optional plural after `;`/`|`.
+/// - French: strips leading `le`/`la`/`les`/`un`/`une`/`l'`/`l’`/`du`/`de la`/`des`.
+/// - English: strips leading `"to "` on verb entries.
+pub fn normalize_european_list_entry(lang: crate::lang::Lang, raw: &str) -> String {
+    use crate::lang::Lang;
+    let mut s = raw.trim().replace('\u{2019}', "'");
+    if let Some((head, _)) = s.split_once([';', '|']) {
+        s = head.trim().to_owned();
+    }
+    let lower = s.to_lowercase();
+    match lang {
+        Lang::De => {
+            for art in ["der ", "die ", "das ", "ein ", "eine "] {
+                if lower.starts_with(art) && s.len() > art.len() {
+                    s = s[art.len()..].trim().to_owned();
+                    break;
+                }
+            }
+            s
+        }
+        Lang::Fr => {
+            for art in [
+                "le ", "la ", "les ", "un ", "une ", "l'", "du ", "de la ", "des ",
+            ] {
+                if lower.starts_with(art) && s.len() > art.len() {
+                    s = s[art.len()..].trim().to_owned();
+                    break;
+                }
+            }
+            s.to_lowercase()
+        }
+        Lang::En => {
+            if lower.starts_with("to ") && s.len() > 3 {
+                s = s[3..].trim().to_owned();
+            }
+            s.to_lowercase()
+        }
+        _ => s,
+    }
+}
+
 /// Canonical 5-band reading difficulty based on running word coverage
 /// (Hu & Nation 2000: 98% extensive reading; Laufer 1989: 95% adequate comprehension;
 /// steep drop below 90%; failing below 80%).

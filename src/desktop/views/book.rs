@@ -604,11 +604,7 @@ pub fn render_book(
         .child(
             sub_tab(
                 "btab-chars",
-                if open.lang.is_ko() {
-                    "Syllables"
-                } else {
-                    "Characters"
-                },
+                open.lang.spec().count_unit.plural_title(),
                 Some(fmt_int(chars_count as u64)),
                 app.book_tab == BookTab::Characters,
                 &th,
@@ -795,10 +791,10 @@ fn render_full_overview(
                 th.mauve_ink,
             ))
             .child(kpi(
-                if a.book.lang.is_ko() {
-                    "SYLLABLES"
-                } else {
-                    "CHARACTERS"
+                match a.book.lang.spec().count_unit {
+                    hanstat_reading_core::lang::CountUnit::Syllables => "SYLLABLES",
+                    hanstat_reading_core::lang::CountUnit::Words => "LETTERS",
+                    _ => "CHARACTERS",
                 },
                 fmt_int(r.han_total),
                 format!("{} unique", fmt_int(r.han_unique as u64)),
@@ -1656,10 +1652,10 @@ fn render_full_chars(
     });
     let total_chars = a.report.han_total.max(1) as f64;
     let limit = app.book_chars_limit.max(250);
-    let col_label = if a.book.lang.is_ko() {
-        "SYLLABLE"
-    } else {
-        "CHARACTER"
+    let col_label = match a.book.lang.spec().count_unit {
+        hanstat_reading_core::lang::CountUnit::Syllables => "SYLLABLE",
+        hanstat_reading_core::lang::CountUnit::Words => "LETTER",
+        _ => "CHARACTER",
     };
 
     let mut cum_all = 0u64;
@@ -1867,10 +1863,10 @@ fn render_full_chars(
 }
 
 fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let unit_col = if a.book.lang.is_ko() {
-        "SYLLABLES"
-    } else {
-        "CHARACTERS"
+    let unit_col = match a.book.lang.spec().count_unit {
+        hanstat_reading_core::lang::CountUnit::Syllables => "SYLLABLES",
+        hanstat_reading_core::lang::CountUnit::Words => "LETTERS",
+        _ => "CHARACTERS",
     };
     let mut table = card(th).flex().flex_col().child(
         div()

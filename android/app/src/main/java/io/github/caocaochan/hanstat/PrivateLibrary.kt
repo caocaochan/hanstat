@@ -322,7 +322,7 @@ internal class PrivateLibrary(context: Context) {
                 info.lang == "de" -> BookLanguage.German
                 info.lang == "fr" -> BookLanguage.French
                 info.lang == "ja" -> BookLanguage.Japanese
-                info.korean -> BookLanguage.Korean
+                info.lang == "ko" -> BookLanguage.Korean
                 info.traditional -> BookLanguage.Traditional
                 else -> BookLanguage.Simplified
             }

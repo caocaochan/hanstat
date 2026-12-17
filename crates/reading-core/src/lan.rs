@@ -287,6 +287,31 @@ pub struct VocabularyListSync {
     pub words: Vec<String>,
 }
 
+/// Per-language vocabulary bucket for non-Chinese/non-Korean languages (`"ja"`, `"en"`, `"de"`, `"fr"`).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct VocabLangSync {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_back: Vec<String>,
+}
+
+impl VocabLangSync {
+    pub fn is_empty(&self) -> bool {
+        self.levels.is_empty()
+            && self.marked.is_empty()
+            && self.unknown.is_empty()
+            && self.names.is_empty()
+            && self.taken_back.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct VocabularyConfig {
     #[serde(default)]
@@ -311,6 +336,10 @@ pub struct VocabularyConfig {
     pub unknown_ko: Vec<String>,
     #[serde(default)]
     pub names_ko: Vec<String>,
+    /// Additional per-language vocabulary buckets keyed by BCP-47 tag (`"ja"`, `"en"`, `"de"`, `"fr"`).
+    /// Chinese and Korean stay in the top-level fields above for backward compatibility with older peers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub langs: BTreeMap<String, VocabLangSync>,
     #[serde(default)]
     pub lists: Vec<VocabularyListSync>,
     /// Books marked read and the words each made known (desktop `known::ReadBook`).
@@ -469,10 +498,11 @@ impl LookupSync {
     /// The merged record of two counts of the same word: idempotent and order-free.
     pub fn merged(&self, other: &LookupSync) -> LookupSync {
         let newer = if other.last > self.last { other } else { self };
+        let lang = self.lang.or(other.lang);
         LookupSync {
             word: newer.word.clone(),
-            korean: self.korean,
-            lang: self.lang,
+            korean: lang.map_or(self.korean, Lang::is_ko),
+            lang,
             count: self.count.max(other.count),
             first: match (self.first, other.first) {
                 (0, b) => b,
@@ -533,6 +563,7 @@ impl VocabularyConfig {
             || !self.marked_ko.is_empty()
             || !self.unknown_ko.is_empty()
             || !self.names_ko.is_empty()
+            || self.langs.values().any(|l| !l.is_empty())
             || !self.lists.is_empty()
             || !self.read_books.is_empty()
             || !self.taken_back_zh.is_empty()
@@ -597,6 +628,26 @@ impl VocabularyConfig {
         changed |= union_str(&mut self.taken_back_zh, &incoming.taken_back_zh);
         changed |= union_str(&mut self.taken_back_ko, &incoming.taken_back_ko);
 
+        for (tag, inc_bucket) in &incoming.langs {
+            let Some(canonical) = Lang::from_code(tag).filter(|l| !l.is_zh() && !l.is_ko()) else {
+                continue;
+            };
+            if inc_bucket.is_empty() {
+                continue;
+            }
+            let entry = self.langs.entry(canonical.tag().to_owned()).or_default();
+            changed |= union_u8(&mut entry.levels, &inc_bucket.levels);
+            changed |= union_str(&mut entry.unknown, &inc_bucket.unknown);
+            changed |= union_str(&mut entry.marked, &inc_bucket.marked);
+            let before = entry.marked.len();
+            entry.marked.retain(|w| !entry.unknown.contains(w));
+            if entry.marked.len() != before {
+                changed = true;
+            }
+            changed |= union_str(&mut entry.names, &inc_bucket.names);
+            changed |= union_str(&mut entry.taken_back, &inc_bucket.taken_back);
+        }
+
         for list in &incoming.lists {
             let inc_lang = list.lang();
             if let Some(existing) = self
@@ -604,14 +655,18 @@ impl VocabularyConfig {
                 .iter_mut()
                 .find(|l| l.name == list.name && l.lang() == inc_lang)
             {
+                if existing.lang.is_none() && list.lang.is_some() {
+                    existing.set_lang(inc_lang);
+                    changed = true;
+                }
                 changed |= union_str(&mut existing.words, &list.words);
             } else {
                 let mut words = Vec::new();
                 union_str(&mut words, &list.words);
                 self.lists.push(VocabularyListSync {
-                    lang: list.lang,
+                    lang: list.lang.or(Some(inc_lang)),
                     name: list.name.clone(),
-                    korean: list.korean,
+                    korean: inc_lang.is_ko(),
                     words,
                 });
                 changed = true;
@@ -775,6 +830,7 @@ pub struct SyncSession {
     pub id: String,
     pub book_id: String,
     pub book_title: String,
+    #[serde(default)]
     pub korean: bool,
     /// The language, from builds that know more than Chinese and Korean;
     /// `korean` is still written for older ones ([`Self::lang`]).
@@ -1926,12 +1982,19 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
         if vocab.lists.len() > MAX_VOCAB_LISTS {
             return Err("Too many vocabulary lists in this transfer.");
         }
+        let lang_words: usize = vocab
+            .langs
+            .values()
+            .map(|b| b.marked.len() + b.unknown.len() + b.names.len())
+            .sum();
+        let lang_taken: usize = vocab.langs.values().map(|b| b.taken_back.len()).sum();
         let total_words = vocab.marked_zh.len()
             + vocab.unknown_zh.len()
             + vocab.names_zh.len()
             + vocab.marked_ko.len()
             + vocab.unknown_ko.len()
             + vocab.names_ko.len()
+            + lang_words
             + vocab.lists.iter().map(|l| l.words.len()).sum::<usize>();
         if total_words > MAX_VOCAB_WORDS {
             return Err("Too many vocabulary entries in this transfer.");
@@ -1944,6 +2007,12 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
             .chain(&vocab.marked_ko)
             .chain(&vocab.unknown_ko)
             .chain(&vocab.names_ko)
+            .chain(
+                vocab
+                    .langs
+                    .values()
+                    .flat_map(|b| b.marked.iter().chain(&b.unknown).chain(&b.names)),
+            )
             .chain(vocab.lists.iter().flat_map(|l| l.words.iter()))
             .any(|w| w.trim().is_empty() || w.len() > 128 || w.chars().any(char::is_control));
         let bad_list = vocab.lists.iter().any(|l| {
@@ -1955,7 +2024,7 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
         let read_words: usize = vocab.read_books.iter().map(|b| b.words.len()).sum();
         if vocab.read_books.len() > MAX_READ_BOOKS
             || read_words > MAX_READ_WORDS
-            || vocab.taken_back_zh.len() + vocab.taken_back_ko.len() > MAX_VOCAB_WORDS
+            || vocab.taken_back_zh.len() + vocab.taken_back_ko.len() + lang_taken > MAX_VOCAB_WORDS
             || vocab.lookups.len() > MAX_LOOKUPS
         {
             return Err("Too many vocabulary entries in this transfer.");
@@ -1972,6 +2041,7 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
             .taken_back_zh
             .iter()
             .chain(&vocab.taken_back_ko)
+            .chain(vocab.langs.values().flat_map(|b| b.taken_back.iter()))
             .any(|w| bad(w));
         let bad_lookup = vocab.lookups.iter().any(|l| {
             bad(&l.word)
@@ -3404,5 +3474,68 @@ mod tests {
         assert_eq!(v1.marked_zh, vec!["渡口"]);
         assert_eq!(v1.unknown_zh, vec!["星河"]);
         assert_eq!(v1.names_zh, vec!["魏无羡", "蓝忘机"]);
+    }
+
+    #[test]
+    fn vocabulary_langs_and_lookup_lang_merge() {
+        let mut a = VocabularyConfig::default();
+        a.langs.insert(
+            "ja".into(),
+            VocabLangSync {
+                levels: vec![5],
+                marked: vec!["猫".into(), "犬".into()],
+                names: vec!["太郎".into()],
+                ..Default::default()
+            },
+        );
+        let mut b = VocabularyConfig::default();
+        b.langs.insert(
+            "ja".into(),
+            VocabLangSync {
+                levels: vec![4],
+                unknown: vec!["犬".into()],
+                taken_back: vec!["本".into()],
+                ..Default::default()
+            },
+        );
+        b.langs.insert(
+            "de".into(),
+            VocabLangSync {
+                marked: vec!["Haus".into()],
+                ..Default::default()
+            },
+        );
+        assert!(a.merge(&b));
+        let ja = a.langs.get("ja").unwrap();
+        assert_eq!(ja.levels, vec![4, 5]);
+        assert_eq!(ja.marked, vec!["猫"]);
+        assert_eq!(ja.unknown, vec!["犬"]);
+        assert_eq!(ja.names, vec!["太郎"]);
+        assert_eq!(ja.taken_back, vec!["本"]);
+        assert_eq!(a.langs.get("de").unwrap().marked, vec!["Haus"]);
+
+        // Legacy peer lookup (lang: None) merged with newer peer lookup (lang: Some(De)) keeps Some(De).
+        let legacy = LookupSync {
+            word: "Haus".into(),
+            korean: false,
+            lang: None,
+            count: 2,
+            first: 100,
+            last: 200,
+            book: "b1".into(),
+        };
+        let newer = LookupSync {
+            word: "Haus".into(),
+            korean: false,
+            lang: Some(Lang::De),
+            count: 3,
+            first: 90,
+            last: 250,
+            book: "b2".into(),
+        };
+        let merged = legacy.merged(&newer);
+        assert_eq!(merged.lang, Some(Lang::De));
+        assert!(!merged.korean);
+        assert_eq!(merged.count, 3);
     }
 }

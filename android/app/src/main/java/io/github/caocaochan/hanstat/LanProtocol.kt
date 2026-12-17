@@ -177,6 +177,25 @@ internal data class LanVocabularyListSync(
         .apply { if (lang != null) put("lang", lang) }
 }
 
+internal data class LanVocabLangSync(
+    val levels: List<Int> = emptyList(),
+    val marked: List<String> = emptyList(),
+    val unknown: List<String> = emptyList(),
+    val names: List<String> = emptyList(),
+    val takenBack: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = levels.isEmpty() && marked.isEmpty() && unknown.isEmpty() && names.isEmpty() && takenBack.isEmpty()
+
+    fun json(): JSONObject = JSONObject().apply {
+        if (levels.isNotEmpty()) put("levels", JSONArray(levels))
+        if (marked.isNotEmpty()) put("marked", JSONArray(marked))
+        if (unknown.isNotEmpty()) put("unknown", JSONArray(unknown))
+        if (names.isNotEmpty()) put("names", JSONArray(names))
+        if (takenBack.isNotEmpty()) put("taken_back", JSONArray(takenBack))
+    }
+}
+
 internal data class LanVocabularyConfig(
     val hsk2025: List<Int> = emptyList(),
     val hsk2021: List<Int> = emptyList(),
@@ -189,6 +208,7 @@ internal data class LanVocabularyConfig(
     val markedKo: List<String> = emptyList(),
     val unknownKo: List<String> = emptyList(),
     val namesKo: List<String> = emptyList(),
+    val langs: Map<String, LanVocabLangSync> = emptyMap(),
     val lists: List<LanVocabularyListSync> = emptyList(),
     /** Books marked read (desktop `known::ReadBook`); merged by id, the later mark wins. */
     val readBooks: List<LanReadBook> = emptyList(),
@@ -201,9 +221,9 @@ internal data class LanVocabularyConfig(
         get() = hsk2025.isNotEmpty() || hsk2021.isNotEmpty() || hsk2.isNotEmpty() ||
             tocfl.isNotEmpty() || koreanLevels.isNotEmpty() || markedZh.isNotEmpty() ||
             unknownZh.isNotEmpty() || namesZh.isNotEmpty() || markedKo.isNotEmpty() ||
-            unknownKo.isNotEmpty() || namesKo.isNotEmpty() || lists.isNotEmpty() ||
-            readBooks.isNotEmpty() || takenBackZh.isNotEmpty() || takenBackKo.isNotEmpty() ||
-            lookups.isNotEmpty()
+            unknownKo.isNotEmpty() || namesKo.isNotEmpty() || langs.values.any { !it.isEmpty } ||
+            lists.isNotEmpty() || readBooks.isNotEmpty() || takenBackZh.isNotEmpty() ||
+            takenBackKo.isNotEmpty() || lookups.isNotEmpty()
 
     fun json(): JSONObject = JSONObject()
         .put("hsk2025", JSONArray(hsk2025))
@@ -217,6 +237,12 @@ internal data class LanVocabularyConfig(
         .put("marked_ko", JSONArray(markedKo))
         .put("unknown_ko", JSONArray(unknownKo))
         .put("names_ko", JSONArray(namesKo))
+        .apply {
+            val nonEmpty = langs.filterValues { !it.isEmpty }
+            if (nonEmpty.isNotEmpty()) {
+                put("langs", JSONObject().apply { nonEmpty.forEach { (k, v) -> put(k, v.json()) } })
+            }
+        }
         .put("lists", JSONArray(lists.map(LanVocabularyListSync::json)))
         .put("read_books", JSONArray(readBooks.map(LanReadBook::json)))
         .put("taken_back_zh", JSONArray(takenBackZh))
@@ -1171,6 +1197,29 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                 LanVocabularyListSync(name, obj.optBoolean("korean", false), wList, lang)
             }
         } else emptyList()
+        val langsMap = buildMap<String, LanVocabLangSync> {
+            v.optJSONObject("langs")?.let { langsObj ->
+                langsObj.keys().forEach { code ->
+                    val o = langsObj.optJSONObject(code) ?: return@forEach
+                    fun subInts(key: String): List<Int> {
+                        val arr = o.optJSONArray(key) ?: return emptyList()
+                        return List(arr.length()) { i -> arr.getInt(i) }
+                    }
+                    fun subWords(key: String): List<String> {
+                        val arr = o.optJSONArray(key) ?: return emptyList()
+                        return List(arr.length()) { i -> arr.getString(i) }
+                    }
+                    val bucket = LanVocabLangSync(
+                        levels = subInts("levels"),
+                        marked = subWords("marked"),
+                        unknown = subWords("unknown"),
+                        names = subWords("names"),
+                        takenBack = subWords("taken_back"),
+                    )
+                    if (!bucket.isEmpty) put(code, bucket)
+                }
+            }
+        }
         val cfg = LanVocabularyConfig(
             hsk2025 = ints("hsk2025"),
             hsk2021 = ints("hsk2021"),
@@ -1183,6 +1232,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
             markedKo = words("marked_ko"),
             unknownKo = words("unknown_ko"),
             namesKo = words("names_ko"),
+            langs = langsMap,
             lists = lists,
             readBooks = v.optJSONArray("read_books")?.let { arr ->
                 if (arr.length() > MaxLanReadBooks) throw IOException("Too many read books in sync payload.")
@@ -1230,10 +1280,12 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         if (cfg.readBooks.sumOf { it.words.size } > MaxLanReadWords) {
             throw IOException("Too many read-book words in sync payload.")
         }
+        val langWords = cfg.langs.values.sumOf { it.marked.size + it.unknown.size + it.names.size }
+        val langTaken = cfg.langs.values.sumOf { it.takenBack.size }
         val total = cfg.markedZh.size + cfg.unknownZh.size + cfg.namesZh.size +
             cfg.markedKo.size + cfg.unknownKo.size + cfg.namesKo.size +
-            cfg.lists.sumOf { it.words.size }
-        if (total > MaxLanVocabWords || cfg.takenBackZh.size + cfg.takenBackKo.size > MaxLanVocabWords) {
+            langWords + cfg.lists.sumOf { it.words.size }
+        if (total > MaxLanVocabWords || cfg.takenBackZh.size + cfg.takenBackKo.size + langTaken > MaxLanVocabWords) {
             throw IOException("Too many vocabulary entries in sync payload.")
         }
         cfg
@@ -1481,6 +1533,9 @@ internal fun JSONObject.readOptions(): ImportOptions {
         "auto" -> ImportLanguage.Auto
         "korean" -> ImportLanguage.Korean
         "japanese" -> ImportLanguage.Japanese
+        "english" -> ImportLanguage.English
+        "german" -> ImportLanguage.German
+        "french" -> ImportLanguage.French
         "chinese" -> if (optBoolean("traditional")) ImportLanguage.Traditional else ImportLanguage.Simplified
         else -> throw IOException("The desktop offered an unsupported language.")
     }

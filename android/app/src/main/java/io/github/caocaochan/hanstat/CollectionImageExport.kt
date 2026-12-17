@@ -290,7 +290,8 @@ internal fun renderBookOverviewImage(
     paint.typeface = Typeface.SANS_SERIF
     paint.textSize = 24f
     paint.color = colors.muted.toArgb()
-    val langLabel = if (report.korean) "Korean" else book.language.label
+    val reportLang = BookLanguage.fromTag(report.lang)
+    val langLabel = if (reportLang.isChinese && book.language.isChinese) book.language.label else reportLang.label
     val meta = "${book.format} · $langLabel · ${report.includedSections} of ${report.sections.size} sections"
     drawImageLabel(canvas, meta, paint, titleLeft, 108, titleWidth)
 

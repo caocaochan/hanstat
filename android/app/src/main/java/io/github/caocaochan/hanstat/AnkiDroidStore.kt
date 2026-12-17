@@ -97,8 +97,6 @@ internal data class AnkiDroidConfig(
     val sentenceFieldIndex: Int = -1,
     val lastSyncedAtMs: Long = 0L,
 ) {
-    fun profile(korean: Boolean): AnkiCardProfile = if (korean) this.korean else chinese
-
     fun profile(language: BookLanguage): AnkiCardProfile = when (language) {
         BookLanguage.Korean -> korean
         BookLanguage.Japanese -> japanese
@@ -107,9 +105,6 @@ internal data class AnkiDroidConfig(
         BookLanguage.French -> french
         BookLanguage.Simplified, BookLanguage.Traditional -> chinese
     }
-
-    fun withProfile(korean: Boolean, transform: (AnkiCardProfile) -> AnkiCardProfile): AnkiDroidConfig =
-        withProfile(if (korean) BookLanguage.Korean else BookLanguage.Simplified, transform)
 
     fun withProfile(language: BookLanguage, transform: (AnkiCardProfile) -> AnkiCardProfile): AnkiDroidConfig =
         when (language) {
@@ -157,12 +152,9 @@ internal data class AnkiDroidState(
     val error: String? = null,
 ) {
     /**
-     * Resolve the concrete AnkiDroid deck and note type for new cards in [korean] or Chinese.
+     * Resolve the concrete AnkiDroid deck and note type for new cards in [language].
      * Returns null when AnkiDroid is not connected or no deck/note type is available for the language.
      */
-    fun resolveCardDestination(korean: Boolean): ResolvedAnkiDestination? =
-        resolveCardDestination(if (korean) BookLanguage.Korean else BookLanguage.Simplified)
-
     fun resolveCardDestination(language: BookLanguage): ResolvedAnkiDestination? {
         if (connection != AnkiConnectionState.Ready) return null
         val isChinese = language == BookLanguage.Simplified || language == BookLanguage.Traditional
@@ -557,9 +549,6 @@ internal class AnkiDroidStore(
         saveConfig(config.copy(lastSyncedAtMs = System.currentTimeMillis()))
         return snapshot
     }
-
-    fun hasDuplicate(word: String, config: AnkiDroidConfig, korean: Boolean = false): Boolean =
-        hasDuplicate(word, config, if (korean) BookLanguage.Korean else BookLanguage.Simplified)
 
     fun hasDuplicate(word: String, config: AnkiDroidConfig, language: BookLanguage): Boolean {
         val profile = config.profile(language)

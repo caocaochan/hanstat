@@ -728,7 +728,7 @@ internal class NativePageView(context: Context) : View(context) {
             val wordHandler = onWordTap
             if (wordHandler != null) {
                 val perf = lookupPerformance
-                perf?.begin("Yedu.reader.lookup.${if (language == BookLanguage.Korean) "ko" else "zh"}")
+                perf?.begin("Yedu.reader.lookup.${language.dictCode}")
                 val tapSelection = buildTapLookupSelection(e.x, e.y)
                 if (tapSelection != null) {
                     val id = perf?.pendingId

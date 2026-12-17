@@ -13,6 +13,7 @@ import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
 import io.github.caocaochan.hanstat.readerbridge.SlowChineseEpisodeEntry
 import io.github.caocaochan.hanstat.readerbridge.buildDuchineseEpub
 import io.github.caocaochan.hanstat.readerbridge.buildSlowChineseEpub
+import io.github.caocaochan.hanstat.readerbridge.duchineseCrdHash
 import io.github.caocaochan.hanstat.readerbridge.duchineseEpubChapterLabel
 import io.github.caocaochan.hanstat.readerbridge.duchineseEpubModified
 import io.github.caocaochan.hanstat.readerbridge.duchineseExtractCsrfToken
@@ -160,10 +161,22 @@ internal data class CataloguePrefs(
     val duTraditional: Boolean = false,
     val duTranslations: Boolean = false,
     val duIncludeAudio: Boolean = true,
+    val duEstimateAll: Boolean = false,
     val slowIncludeAudio: Boolean = true,
     val duruTier: Int = 0,
     val duruHideImported: Boolean = false,
 )
+
+internal data class DuChineseEstimate(
+    val key: String,
+    val coveragePercent: Float,
+    val chapter: Int,
+    val totalCharacters: Long = 0L,
+    val unknownUniqueWords: Int = 0,
+) {
+    fun matches(inputsKey: String): Boolean =
+        inputsKey.isNotEmpty() && key.startsWith("$inputsKey|")
+}
 
 internal data class DuruCoverageEstimate(
     val coveragePercent: Float,
@@ -178,6 +191,10 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     private val stagingDir = File(appContext.cacheDir, "catalogue_downloads").apply { mkdirs() }
     private val duruPreviewDir = File(appContext.cacheDir, "duru_preview").apply { mkdirs() }
     private val coverCacheDir = File(appContext.cacheDir, "du_covers").apply { mkdirs() }
+    private val duEstimateCacheDir = File(appContext.cacheDir, "du_estimates").apply { mkdirs() }
+    private val duLessonsCacheDir = File(duEstimateCacheDir, "lessons").apply { mkdirs() }
+    private val duCrdCacheDir = File(duEstimateCacheDir, "crd").apply { mkdirs() }
+    private val duEstimatesFile = File(duEstimateCacheDir, "estimates.json")
     private val coverMemCache = LruCache<String, Bitmap>(48)
     private val accountPrefs = appContext.getSharedPreferences(accountPrefsName, Context.MODE_PRIVATE)
     private val cataloguePrefs = appContext.getSharedPreferences("catalogue_prefs", Context.MODE_PRIVATE)
@@ -194,6 +211,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         duTraditional = cataloguePrefs.getBoolean("du_traditional", false),
         duTranslations = cataloguePrefs.getBoolean("du_translations", false),
         duIncludeAudio = cataloguePrefs.getBoolean("du_include_audio", true),
+        duEstimateAll = cataloguePrefs.getBoolean("du_estimate_all", false),
         slowIncludeAudio = cataloguePrefs.getBoolean("slow_include_audio", true),
         duruTier = cataloguePrefs.getInt("duru_tier", 0).coerceIn(0, 6),
         duruHideImported = cataloguePrefs.getBoolean("duru_hide_imported", false),
@@ -209,6 +227,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
             putBoolean("du_traditional", prefs.duTraditional)
             putBoolean("du_translations", prefs.duTranslations)
             putBoolean("du_include_audio", prefs.duIncludeAudio)
+            putBoolean("du_estimate_all", prefs.duEstimateAll)
             putBoolean("slow_include_audio", prefs.slowIncludeAudio)
             putInt("duru_tier", prefs.duruTier.coerceIn(0, 6))
             putBoolean("duru_hide_imported", prefs.duruHideImported)
@@ -707,7 +726,10 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
             if (!crdUrl.startsWith(DU_STATIC)) {
                 throw IOException("Unexpected DuChinese text URL: $crdUrl")
             }
-            val crdBytes = fetchBytes(crdUrl, maxBytes = 8 * 1024 * 1024)
+            val crdHash = duchineseCrdHash(crdUrl)
+            val crdBytes = readCachedDuCrd(lesson.id, crdHash) ?: fetchBytes(crdUrl, maxBytes = 8 * 1024 * 1024).also {
+                writeCachedDuCrd(lesson.id, crdHash, it)
+            }
             chapterInputs.add(
                 DuChineseChapterInput(
                     lessonId = lesson.id,
@@ -793,9 +815,205 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         return downloaded
     }
 
-    private suspend fun fetchDuLessons(course: DuChineseCourse, cookies: MutableMap<String, String>): List<DuChineseLesson> {
+    fun loadDuChineseEstimates(): Map<ULong, DuChineseEstimate> {
+        if (!duEstimatesFile.isFile) return emptyMap()
+        return runCatching {
+            val root = JSONObject(duEstimatesFile.readText(Charsets.UTF_8))
+            val out = LinkedHashMap<ULong, DuChineseEstimate>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val idStr = keys.next()
+                val id = idStr.toULongOrNull() ?: continue
+                val obj = root.optJSONObject(idStr) ?: continue
+                val key = obj.optString("key").takeIf { it.isNotBlank() } ?: continue
+                val pct = obj.optDouble("percent", Double.NaN)
+                if (pct.isNaN()) continue
+                out[id] = DuChineseEstimate(
+                    key = key,
+                    coveragePercent = pct.toFloat(),
+                    chapter = obj.optInt("chapter", 1).coerceAtLeast(1),
+                    totalCharacters = obj.optLong("total_chars", 0L).coerceAtLeast(0L),
+                    unknownUniqueWords = obj.optInt("unknown_unique", 0).coerceAtLeast(0),
+                )
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveDuChineseEstimates(estimates: Map<ULong, DuChineseEstimate>) {
+        runCatching {
+            duEstimateCacheDir.mkdirs()
+            val root = JSONObject()
+            estimates.forEach { (id, est) ->
+                root.put(
+                    id.toString(),
+                    JSONObject()
+                        .put("key", est.key)
+                        .put("percent", est.coveragePercent.toDouble())
+                        .put("chapter", est.chapter)
+                        .put("total_chars", est.totalCharacters)
+                        .put("unknown_unique", est.unknownUniqueWords),
+                )
+            }
+            val tmp = File(duEstimateCacheDir, "estimates.json.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(duEstimatesFile)) {
+                duEstimatesFile.writeText(root.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun cleanCacheSegment(s: String): String =
+        s.filter { it.isLetterOrDigit() || it == '-' }.take(80)
+
+    private fun duCrdCacheFile(lessonId: String, hash: String): File =
+        File(duCrdCacheDir, "${cleanCacheSegment(lessonId)}-${cleanCacheSegment(hash)}.json")
+
+    private fun readCachedDuCrd(lessonId: String, hash: String): ByteArray? {
+        if (lessonId.isBlank() || hash.isBlank()) return null
+        val f = duCrdCacheFile(lessonId, hash)
+        return if (f.isFile && f.length() > 16L) runCatching { f.readBytes() }.getOrNull() else null
+    }
+
+    private fun writeCachedDuCrd(lessonId: String, hash: String, bytes: ByteArray) {
+        if (lessonId.isBlank() || hash.isBlank()) return
+        runCatching {
+            duCrdCacheDir.mkdirs()
+            val f = duCrdCacheFile(lessonId, hash)
+            val tmp = File(duCrdCacheDir, "${f.name}.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(f)) {
+                f.writeBytes(bytes)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun loadCachedDuLessons(courseId: ULong): Pair<Long, List<DuChineseLesson>>? {
+        val f = File(duLessonsCacheDir, "$courseId.json")
+        if (!f.isFile) return null
+        return runCatching {
+            val obj = JSONObject(f.readText(Charsets.UTF_8))
+            val fetched = obj.optLong("fetched", 0L)
+            val arr = obj.optJSONArray("lessons") ?: return@runCatching null
+            val list = buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    add(
+                        DuChineseLesson(
+                            id = item.optString("id"),
+                            title = item.optString("title"),
+                            coursePosition = item.optInt("course_position", i),
+                            free = item.optBoolean("free", false),
+                            crdUrl = item.optString("crd_url").takeIf { it.isNotBlank() && it != "null" },
+                            audioUrl = item.optString("audio_url").takeIf { it.isNotBlank() && it != "null" },
+                            releaseAt = item.optString("release_at").takeIf { it.isNotBlank() && it != "null" },
+                        ),
+                    )
+                }
+            }
+            fetched to list
+        }.getOrNull()
+    }
+
+    private fun saveCachedDuLessons(courseId: ULong, fetchedSec: Long, lessons: List<DuChineseLesson>) {
+        runCatching {
+            duLessonsCacheDir.mkdirs()
+            val arr = JSONArray()
+            lessons.forEach { l ->
+                arr.put(
+                    JSONObject()
+                        .put("id", l.id)
+                        .put("title", l.title)
+                        .put("course_position", l.coursePosition)
+                        .put("free", l.free)
+                        .put("crd_url", l.crdUrl ?: JSONObject.NULL)
+                        .put("audio_url", l.audioUrl ?: JSONObject.NULL)
+                        .put("release_at", l.releaseAt ?: JSONObject.NULL),
+                )
+            }
+            val obj = JSONObject().put("fetched", fetchedSec).put("lessons", arr)
+            val f = File(duLessonsCacheDir, "$courseId.json")
+            val tmp = File(duLessonsCacheDir, "${f.name}.tmp")
+            tmp.writeText(obj.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(f)) {
+                f.writeText(obj.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    /**
+     * Fetch (or load from disk cache) the first readable chapter's `.crd` JSON for a
+     * DuChinese course/article. Returns `(chapter1Based, crdHash, crdBytes)` or `null`
+     * when unavailable without network / subscription.
+     */
+    suspend fun fetchDuChineseFirstReadableCrd(
+        course: DuChineseCourse,
+        allowNetwork: Boolean,
+        background: Boolean,
+    ): Triple<Int, String, ByteArray>? {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val cookies = loadCookies()
+        val signedIn = cookies.isNotEmpty()
+        val kept = loadCachedDuLessons(course.id)
+        val keptFresh = kept?.let { (fetched, list) ->
+            val firstReadable = list.firstOrNull { it.readable }
+            when {
+                firstReadable != null -> {
+                    val h = duchineseCrdHash(firstReadable.crdUrl.orEmpty())
+                    readCachedDuCrd(firstReadable.id, h) != null ||
+                        (nowSec - fetched) < DU_LESSONS_CACHE_SECS
+                }
+                else -> !signedIn && (nowSec - fetched) < DU_LESSONS_CACHE_SECS
+            }
+        } ?: false
+
+        val lessons = when {
+            kept != null && (!allowNetwork || keptFresh) -> kept.second
+            !allowNetwork -> return null
+            else -> {
+                val fetched = fetchDuLessons(course, cookies, background = background)
+                if (cookies.isNotEmpty()) saveCookies(cookies)
+                saveCachedDuLessons(course.id, nowSec, fetched)
+                fetched
+            }
+        }
+
+        val idx = lessons.indexOfFirst { it.readable }
+        if (idx < 0) return null
+        val first = lessons[idx]
+        val crdUrl = first.crdUrl ?: return null
+        if (!crdUrl.startsWith(DU_STATIC)) return null
+        val hash = duchineseCrdHash(crdUrl)
+        val cachedBytes = readCachedDuCrd(first.id, hash)
+        val bytes = when {
+            cachedBytes != null -> cachedBytes
+            !allowNetwork -> return null
+            else -> {
+                if (background) paceDuRequest(background = true)
+                fetchBytes(crdUrl, maxBytes = 8 * 1024 * 1024).also {
+                    writeCachedDuCrd(first.id, hash, it)
+                }
+            }
+        }
+        return Triple(idx + 1, hash, bytes)
+    }
+
+    fun clearDuHold() {
+        synchronized(duPaceLock) {
+            duHoldUntilMs = 0L
+        }
+    }
+
+    private suspend fun fetchDuLessons(
+        course: DuChineseCourse,
+        cookies: MutableMap<String, String>,
+        background: Boolean = false,
+    ): List<DuChineseLesson> {
         if (course.articleLessonId != null) {
-            val (code, body) = duGet(course.lessonsUrl, "text/html", cookies)
+            val (code, body) = duGet(course.lessonsUrl, "text/html", cookies, background = background)
             if (code == 401) throw IOException("DuChinese session expired. Sign in again.")
             if (code != 200) throw IOException("DuChinese returned HTTP $code for ${course.title}.")
             val html = String(body, Charsets.UTF_8)
@@ -806,7 +1024,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         if (!course.lessonsUrl.startsWith("/")) {
             throw IOException("${course.title} has no chapter list on DuChinese.")
         }
-        val (code, body) = duGet(course.lessonsUrl, "application/json", cookies)
+        val (code, body) = duGet(course.lessonsUrl, "application/json", cookies, background = background)
         if (code == 401) throw IOException("DuChinese session expired. Sign in again.")
         if (code != 200) throw IOException("DuChinese returned HTTP $code for ${course.title}.")
         val root = JSONObject(String(body, Charsets.UTF_8))
@@ -823,7 +1041,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     @Volatile private var duHoldUntilMs: Long = 0L
     private val duPaceLock = Any()
 
-    private suspend fun paceDuRequest() {
+    private suspend fun paceDuRequest(background: Boolean = false) {
         val waitMs = synchronized(duPaceLock) {
             val now = System.currentTimeMillis()
             if (duHoldUntilMs > now) {
@@ -831,7 +1049,12 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
                 throw IOException("DuChinese asked to slow down — please wait ${secs}s before retrying.")
             }
             val delayFor = (duNextRequestAtMs - now).coerceAtLeast(0L)
-            duNextRequestAtMs = maxOf(now, duNextRequestAtMs) + 350L
+            val gap = if (background) {
+                2000L + (System.nanoTime().ushr(4) % 1000L)
+            } else {
+                350L
+            }
+            duNextRequestAtMs = maxOf(now, duNextRequestAtMs) + gap
             delayFor
         }
         if (waitMs > 0L) {
@@ -863,12 +1086,13 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         pathOrUrl: String,
         accept: String,
         cookies: MutableMap<String, String>,
+        background: Boolean = false,
     ): Pair<Int, ByteArray> {
         var current = resolveDuUrl(pathOrUrl)
         var retriedBackoff = false
         repeat(6) {
             currentCoroutineContext().ensureActive()
-            paceDuRequest()
+            paceDuRequest(background = background)
             val onSite = current.startsWith("$DU_BASE/")
             val conn = openConnection(current, accept = accept, includeDuCookies = false).apply {
                 instanceFollowRedirects = false
@@ -990,6 +1214,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
 
     companion object {
         private const val DU_COOKIE_KEY_ALIAS = "yedu-duchinese-cookies"
+        private const val DU_LESSONS_CACHE_SECS = 7L * 24L * 3600L
         const val USER_AGENT = "hanstat-android/1.0"
         const val DU_BASE = "https://duchinese.net"
         const val DU_STATIC = "https://static.duchinese.net/"

@@ -4,14 +4,17 @@
 
 use crate::book_report_export::{self, BookReportData, Personal, THEMES};
 use crate::catalogues_backend::{
-    DuEntry, DuruCoverageEstimate, DuruEdition, JjwxcAuthCmd, JjwxcDownloadOutcome,
-    JjwxcNativeAuthOutcome, JjwxcNovelPreview, SlowEpisode, check_jjwxc_session,
-    download_duchinese_missing_audio, download_duru_edition, download_jjwxc_chapters,
-    download_slow_chinese_episode_opts, duchinese_sign_in, duchinese_sign_in_cookie,
-    duchinese_sign_out, estimate_duru_coverage, fetch_duchinese_catalogue,
-    fetch_duchinese_cover_bytes, fetch_jjwxc_novel, fetch_slow_chinese_catalogue,
-    import_duchinese_course, open_jjwxc_signin_webview, parse_jjwxc_novel_id,
-    scan_imported_duchinese_books, sign_out_jjwxc, start_jjwxc_native_signin,
+    DuEntry, DuEstimateResult, DuruCoverageEstimate, DuruEdition, JjwxcAuthCmd,
+    JjwxcDownloadOutcome, JjwxcNativeAuthOutcome, JjwxcNovelPreview, SlowEpisode,
+    build_duchinese_estimate_inputs, check_jjwxc_session, download_duchinese_missing_audio,
+    download_duru_edition, download_jjwxc_chapters, download_slow_chinese_episode_opts,
+    duchinese_error_pauses_background, duchinese_estimate_matches, duchinese_sign_in,
+    duchinese_sign_in_cookie, duchinese_sign_out, duchinese_signed_in, estimate_duchinese_course,
+    estimate_duru_coverage, fetch_duchinese_catalogue, fetch_duchinese_cover_bytes,
+    fetch_jjwxc_novel, fetch_slow_chinese_catalogue, import_duchinese_course,
+    load_cached_duchinese_estimates, open_jjwxc_signin_webview, parse_jjwxc_novel_id,
+    release_duchinese_hold, save_cached_duchinese_estimates, scan_imported_duchinese_books,
+    sign_out_jjwxc, start_jjwxc_native_signin,
 };
 use crate::components::{
     ButtonVariant, button, compact_button, divider_h, divider_v, icon_button, menu_row,
@@ -446,6 +449,35 @@ pub enum CatalogueTab {
     Jjwxc,
     SlowChinese,
     Duru,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DuSort {
+    Level,
+    BestFit,
+    Newest,
+    Title,
+    Chapters,
+}
+
+impl DuSort {
+    pub const ALL: [DuSort; 5] = [
+        DuSort::BestFit,
+        DuSort::Level,
+        DuSort::Newest,
+        DuSort::Title,
+        DuSort::Chapters,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DuSort::BestFit => "Best fit",
+            DuSort::Level => "Level",
+            DuSort::Newest => "Newest",
+            DuSort::Title => "Title",
+            DuSort::Chapters => "Chapters",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1134,6 +1166,17 @@ pub struct YeduApp {
     pub du_cookie_input: Entity<TextInput>,
     pub du_search_input: Entity<TextInput>,
     pub du_level_filter: Option<String>,
+    pub du_kind_filter: Option<&'static str>,
+    pub du_sort: DuSort,
+    pub du_estimates: std::collections::BTreeMap<u64, hanstat::duchinese_core::store::Estimate>,
+    pub du_estimate_key: String,
+    pub du_has_knowledge: bool,
+    pub du_estimating_ids: HashSet<u64>,
+    pub du_estimate_failed: std::collections::HashMap<u64, String>,
+    pub du_estimate_paused: Option<String>,
+    pub du_estimate_remaining: Option<usize>,
+    pub du_estimate_all: bool,
+    pub du_estimate_gen: u64,
     pub du_limit: usize,
     pub du_traditional: bool,
     /// Per-book state of the reader's 简/繁 switch (`script_view`).
@@ -2059,6 +2102,7 @@ impl YeduApp {
         let du_traditional = store.settings.duchinese.traditional;
         let du_translations = store.settings.duchinese.translations;
         let du_with_audio = store.settings.duchinese.audio;
+        let du_estimate_all = store.settings.duchinese.fit_all;
         let parent_for_unlisted_r = cx.entity().downgrade();
         let popup_unlisted_reading_input = cx.new(|cx| {
             TextInput::new("Custom reading (optional)…", None, cx).on_change(move |v, _, cx| {
@@ -2405,6 +2449,17 @@ impl YeduApp {
             du_cookie_input,
             du_search_input,
             du_level_filter: None,
+            du_kind_filter: None,
+            du_sort: DuSort::Level,
+            du_estimates: std::collections::BTreeMap::new(),
+            du_estimate_key: String::new(),
+            du_has_knowledge: false,
+            du_estimating_ids: HashSet::new(),
+            du_estimate_failed: std::collections::HashMap::new(),
+            du_estimate_paused: None,
+            du_estimate_remaining: None,
+            du_estimate_all,
+            du_estimate_gen: 0,
             du_limit: 60,
             du_traditional,
             script_saved: crate::script_view::SavedState::load(),
@@ -3934,6 +3989,9 @@ impl YeduApp {
             self.du_entries.clear();
             self.du_loading = false;
             self.du_show_signin = false;
+            self.du_estimate_gen = self.du_estimate_gen.wrapping_add(1);
+            self.du_estimate_remaining = None;
+            self.du_estimate_paused = None;
         }
         let _ = self.store.settings.save();
         cx.notify();
@@ -3982,6 +4040,7 @@ impl YeduApp {
                         app.push_toast(format!("Loaded {} DuChinese titles", list.len()), cx);
                         app.du_entries = list;
                         app.fetch_duchinese_covers_batch(cx);
+                        app.refresh_duchinese_estimates(cx);
                     }
                     Err(e) => app.push_toast(e, cx),
                 }
@@ -4076,6 +4135,9 @@ impl YeduApp {
                 match res {
                     Ok(msg) => {
                         app.du_show_signin = false;
+                        app.du_estimate_paused = None;
+                        app.du_estimate_failed.clear();
+                        release_duchinese_hold();
                         app.push_toast(msg, cx);
                         app.load_duchinese_catalogue(cx);
                     }
@@ -4108,6 +4170,9 @@ impl YeduApp {
                 match res {
                     Ok(msg) => {
                         app.du_show_signin = false;
+                        app.du_estimate_paused = None;
+                        app.du_estimate_failed.clear();
+                        release_duchinese_hold();
                         app.push_toast(msg, cx);
                         app.load_duchinese_catalogue(cx);
                     }
@@ -4122,11 +4187,503 @@ impl YeduApp {
         match duchinese_sign_out() {
             Ok(()) => {
                 self.du_entries.clear();
+                self.du_estimate_gen = self.du_estimate_gen.wrapping_add(1);
+                self.du_estimate_remaining = None;
+                self.du_estimate_paused = None;
+                self.du_estimate_failed.clear();
                 self.push_toast("Signed out of DuChinese", cx);
                 cx.notify();
             }
             Err(e) => self.push_toast(format!("Sign-out failed: {e}"), cx),
         }
+    }
+
+    /// Best available coverage percentage and source note for a DuChinese title:
+    /// full Library stats if already imported and analysed, otherwise the cached/computed
+    /// first-chapter (or full-article) fit estimate for the current vocabulary snapshot.
+    pub fn du_effective_coverage(
+        &self,
+        course: &hanstat::duchinese_core::data::Course,
+    ) -> Option<(f64, String)> {
+        let imported_id = self
+            .du_imported_books
+            .get(&(course.id, self.du_traditional))
+            .or_else(|| {
+                self.du_imported_books
+                    .get(&(course.id, !self.du_traditional))
+            });
+        if let Some(bid) = imported_id
+            && let Some(row) = self.store.books.iter().find(|b| b.id == *bid)
+            && let Some(pct) = row.known_pct
+        {
+            return Some((pct, "whole book".to_owned()));
+        }
+        let est = self.du_estimates.get(&course.id)?;
+        if !duchinese_estimate_matches(est, &self.du_estimate_key) {
+            return None;
+        }
+        let note = if course.article.is_some() {
+            "whole article".to_owned()
+        } else {
+            format!("ch. {}", est.chapter)
+        };
+        Some((est.percent, note))
+    }
+
+    /// Indices into `self.du_entries` matching the active DuChinese filters and sort order.
+    pub fn filtered_du_indices(&self, search_q: &str) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .du_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                let lv_ok = self.du_level_filter.as_deref().is_none_or(|lv| {
+                    item.level.eq_ignore_ascii_case(lv)
+                        || item.course.levels.iter().any(|raw| {
+                            hanstat::duchinese_core::data::Level::parse(raw)
+                                .is_some_and(|l| l.label().eq_ignore_ascii_case(lv))
+                        })
+                });
+                let kind_ok = match self.du_kind_filter {
+                    None => true,
+                    Some("Story") => item.kind == "Story",
+                    Some("Course") => item.kind == "Course" || item.kind == "Collection",
+                    Some("Article") => item.kind == "Article" || item.course.article.is_some(),
+                    Some(_) => true,
+                };
+                let q_ok = search_q.is_empty()
+                    || item.title.to_lowercase().contains(search_q)
+                    || item.course.description.to_lowercase().contains(search_q)
+                    || item.level.to_lowercase().contains(search_q)
+                    || item.kind.to_lowercase().contains(search_q);
+                let imp_ok = !self.du_hide_imported
+                    || !self
+                        .du_imported_books
+                        .contains_key(&(item.course.id, self.du_traditional));
+                lv_ok && kind_ok && q_ok && imp_ok
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        match self.du_sort {
+            DuSort::BestFit => {
+                out.sort_by(|&a, &b| {
+                    let ea = &self.du_entries[a];
+                    let eb = &self.du_entries[b];
+                    let ca = self.du_effective_coverage(&ea.course).map(|(p, _)| p);
+                    let cb = self.du_effective_coverage(&eb.course).map(|(p, _)| p);
+                    match (ca, cb) {
+                        (Some(pa), Some(pb)) => {
+                            pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal)
+                        }
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    }
+                    .then_with(|| ea.level_rank.cmp(&eb.level_rank))
+                    .then_with(|| ea.title.to_lowercase().cmp(&eb.title.to_lowercase()))
+                });
+            }
+            DuSort::Level => {
+                out.sort_by(|&a, &b| {
+                    let ea = &self.du_entries[a];
+                    let eb = &self.du_entries[b];
+                    ea.level_rank
+                        .cmp(&eb.level_rank)
+                        .then_with(|| ea.title.to_lowercase().cmp(&eb.title.to_lowercase()))
+                });
+            }
+            DuSort::Newest => {
+                out.sort_by(|&a, &b| {
+                    let ea = &self.du_entries[a];
+                    let eb = &self.du_entries[b];
+                    eb.course
+                        .release_at
+                        .as_deref()
+                        .unwrap_or("")
+                        .cmp(ea.course.release_at.as_deref().unwrap_or(""))
+                        .then_with(|| eb.course.id.cmp(&ea.course.id))
+                });
+            }
+            DuSort::Title => {
+                out.sort_by(|&a, &b| {
+                    self.du_entries[a]
+                        .title
+                        .to_lowercase()
+                        .cmp(&self.du_entries[b].title.to_lowercase())
+                });
+            }
+            DuSort::Chapters => {
+                out.sort_by(|&a, &b| {
+                    let ea = &self.du_entries[a];
+                    let eb = &self.du_entries[b];
+                    eb.chapters
+                        .cmp(&ea.chapters)
+                        .then_with(|| ea.title.to_lowercase().cmp(&eb.title.to_lowercase()))
+                });
+            }
+        }
+        out
+    }
+
+    /// Recompute cached DuChinese fit estimates locally (zero network) and then
+    /// gently fetch first chapters in the background for currently shown rows
+    /// (or the entire catalogue when `du_estimate_all` is enabled).
+    pub fn refresh_duchinese_estimates(&mut self, cx: &mut Context<Self>) {
+        if !self.store.settings.duchinese.enabled || self.du_entries.is_empty() {
+            self.du_estimate_remaining = None;
+            return;
+        }
+        self.du_estimate_gen = self.du_estimate_gen.wrapping_add(1);
+        let est_gen = self.du_estimate_gen;
+
+        let search_q = self.du_search_input.read(cx).value.trim().to_lowercase();
+        let shown_indices = self.filtered_du_indices(&search_q);
+        let known_snap = self.store.known.clone();
+        let settings_snap = self.store.settings.clone();
+        let segmenter = self.default_segmenter;
+        let traditional = self.du_traditional;
+        let fit_all = self.du_estimate_all;
+        let signed_in = duchinese_signed_in();
+
+        let library_has_pct: HashSet<u64> = self
+            .du_imported_books
+            .iter()
+            .filter_map(|(&(cid, _), bid)| {
+                self.store
+                    .books
+                    .iter()
+                    .find(|b| b.id == *bid && b.known_pct.is_some())
+                    .map(|_| cid)
+            })
+            .collect();
+
+        let all_courses: Vec<hanstat::duchinese_core::data::Course> =
+            self.du_entries.iter().map(|e| e.course.clone()).collect();
+
+        // Build prioritized background fetch queue: visible rows first (excluding
+        // premium articles so mere scrolling never downloads whole paid articles),
+        // then optionally the rest of the catalogue when "Estimate all" is active.
+        let mut queue: Vec<hanstat::duchinese_core::data::Course> = Vec::new();
+        let mut queued: HashSet<u64> = HashSet::new();
+        for idx in shown_indices {
+            let c = &self.du_entries[idx].course;
+            let premium_article = c.article.as_ref().is_some_and(|a| !a.free);
+            if !library_has_pct.contains(&c.id) && !premium_article && queued.insert(c.id) {
+                queue.push(c.clone());
+                if queue.len() >= self.du_limit {
+                    break;
+                }
+            }
+        }
+        if fit_all {
+            for e in &self.du_entries {
+                let c = &e.course;
+                let premium_article = c.article.as_ref().is_some_and(|a| !a.free);
+                if !library_has_pct.contains(&c.id)
+                    && (!premium_article || signed_in)
+                    && queued.insert(c.id)
+                {
+                    queue.push(c.clone());
+                }
+            }
+        }
+
+        cx.spawn(async move |this, cx| {
+            // Phase 1: load knowledge, load estimates.json, and recompute any stale
+            // entries whose `.crd` is already cached on disk (zero network traffic).
+            let (inputs, has_knowledge, disk_estimates) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (inputs, has_knowledge) = build_duchinese_estimate_inputs(
+                        &known_snap,
+                        &settings_snap,
+                        segmenter,
+                        traditional,
+                    );
+                    let mut cache = load_cached_duchinese_estimates();
+                    if has_knowledge {
+                        let mut changed = false;
+                        for course in &all_courses {
+                            if cache
+                                .get(&course.id)
+                                .is_some_and(|e| duchinese_estimate_matches(e, &inputs.key))
+                            {
+                                continue;
+                            }
+                            if let Ok(DuEstimateResult::Ready(est)) = estimate_duchinese_course(
+                                course,
+                                &inputs,
+                                cache.get(&course.id),
+                                false,
+                                true,
+                            ) {
+                                cache.insert(course.id, est);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            save_cached_duchinese_estimates(&cache);
+                        }
+                    }
+                    (inputs, has_knowledge, cache)
+                })
+                .await;
+
+            let should_continue = this
+                .update(cx, |app, cx| {
+                    if app.du_estimate_gen != est_gen {
+                        return false;
+                    }
+                    app.du_estimate_key = inputs.key.clone();
+                    app.du_has_knowledge = has_knowledge;
+                    app.du_estimates = disk_estimates;
+                    if !has_knowledge || app.du_estimate_paused.is_some() {
+                        app.du_estimate_remaining = None;
+                        cx.notify();
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+
+            if !should_continue {
+                return;
+            }
+
+            // Filter queue to courses still missing a current estimate.
+            let pending: Vec<hanstat::duchinese_core::data::Course> = this
+                .update(cx, |app, _| {
+                    queue
+                        .into_iter()
+                        .filter(|c| {
+                            !app.du_estimates
+                                .get(&c.id)
+                                .is_some_and(|e| duchinese_estimate_matches(e, &inputs.key))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if pending.is_empty() {
+                let _ = this.update(cx, |app, cx| {
+                    if app.du_estimate_gen == est_gen {
+                        app.du_estimate_remaining = None;
+                        cx.notify();
+                    }
+                });
+                return;
+            }
+
+            let total_pending = pending.len();
+            let mut unsaved = 0usize;
+            for (pos, course) in pending.into_iter().enumerate() {
+                let left = total_pending.saturating_sub(pos);
+                let existing = this
+                    .update(cx, |app, cx| {
+                        let open = app.active_modal == Some(ActiveModal::Catalogues)
+                            && app.catalogue_tab == CatalogueTab::DuChinese;
+                        if app.du_estimate_gen != est_gen
+                            || !app.store.settings.duchinese.enabled
+                            || !open
+                            || app.du_estimate_paused.is_some()
+                        {
+                            return None;
+                        }
+                        if app
+                            .du_estimates
+                            .get(&course.id)
+                            .is_some_and(|e| duchinese_estimate_matches(e, &inputs.key))
+                        {
+                            return Some(None);
+                        }
+                        app.du_estimate_remaining = Some(left);
+                        cx.notify();
+                        Some(Some(app.du_estimates.get(&course.id).cloned()))
+                    })
+                    .ok()
+                    .flatten();
+
+                let Some(maybe_existing) = existing else {
+                    break;
+                };
+                let Some(existing_opt) = maybe_existing else {
+                    continue;
+                };
+
+                let inputs_c = inputs.clone();
+                let course_c = course.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        estimate_duchinese_course(
+                            &course_c,
+                            &inputs_c,
+                            existing_opt.as_ref(),
+                            true,
+                            true,
+                        )
+                    })
+                    .await;
+
+                let mut pause_now = false;
+                let mut flush_snapshot = None;
+                let _ = this.update(cx, |app, cx| {
+                    if app.du_estimate_gen != est_gen {
+                        pause_now = true;
+                        return;
+                    }
+                    match res {
+                        Ok(DuEstimateResult::Ready(est)) => {
+                            app.du_estimates.insert(course.id, est);
+                            app.du_estimate_failed.remove(&course.id);
+                            unsaved += 1;
+                            if unsaved >= 5 {
+                                flush_snapshot = Some(app.du_estimates.clone());
+                                unsaved = 0;
+                            }
+                            cx.notify();
+                        }
+                        Ok(DuEstimateResult::Unavailable) => {}
+                        Err(e) => {
+                            if duchinese_error_pauses_background(&e) {
+                                app.du_estimate_paused = Some(e.to_string());
+                                app.du_estimate_remaining = None;
+                                if unsaved > 0 {
+                                    flush_snapshot = Some(app.du_estimates.clone());
+                                    unsaved = 0;
+                                }
+                                pause_now = true;
+                                cx.notify();
+                            }
+                        }
+                    }
+                });
+
+                if let Some(snap) = flush_snapshot {
+                    cx.background_executor()
+                        .spawn(async move { save_cached_duchinese_estimates(&snap) })
+                        .await;
+                }
+                if pause_now {
+                    break;
+                }
+            }
+
+            let final_snap = this
+                .update(cx, |app, cx| {
+                    if app.du_estimate_gen == est_gen {
+                        app.du_estimate_remaining = None;
+                        cx.notify();
+                    }
+                    (unsaved > 0).then(|| app.du_estimates.clone())
+                })
+                .ok()
+                .flatten();
+            if let Some(snap) = final_snap {
+                cx.background_executor()
+                    .spawn(async move { save_cached_duchinese_estimates(&snap) })
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// Estimate vocabulary coverage for a single DuChinese title on demand
+    /// (foreground pacing; works for premium articles when signed in).
+    pub fn estimate_duchinese_single(
+        &mut self,
+        course: hanstat::duchinese_core::data::Course,
+        cx: &mut Context<Self>,
+    ) {
+        let cid = course.id;
+        if !self.store.settings.duchinese.enabled || !self.du_estimating_ids.insert(cid) {
+            return;
+        }
+        self.du_estimate_failed.remove(&cid);
+        release_duchinese_hold();
+        let known_snap = self.store.known.clone();
+        let settings_snap = self.store.settings.clone();
+        let segmenter = self.default_segmenter;
+        let traditional = self.du_traditional;
+        let existing = self.du_estimates.get(&cid).cloned();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res =
+                cx.background_executor()
+                    .spawn(async move {
+                        let (inputs, has_knowledge) = build_duchinese_estimate_inputs(
+                            &known_snap,
+                            &settings_snap,
+                            segmenter,
+                            traditional,
+                        );
+                        if !has_knowledge {
+                            return Err("Set up known words or Anki first to estimate difficulty"
+                                .to_owned());
+                        }
+                        match estimate_duchinese_course(
+                            &course,
+                            &inputs,
+                            existing.as_ref(),
+                            true,
+                            false,
+                        ) {
+                            Ok(DuEstimateResult::Ready(est)) => {
+                                let mut all = load_cached_duchinese_estimates();
+                                all.insert(cid, est.clone());
+                                save_cached_duchinese_estimates(&all);
+                                Ok((inputs.key, est))
+                            }
+                            Ok(DuEstimateResult::Unavailable) => {
+                                Err("Its text requires a DuChinese subscription".to_owned())
+                            }
+                            Err(e) => Err(e.to_string()),
+                        }
+                    })
+                    .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.du_estimating_ids.remove(&cid);
+                match res {
+                    Ok((key, est)) => {
+                        app.du_estimate_key = key;
+                        app.du_has_knowledge = true;
+                        app.du_estimates.insert(cid, est);
+                    }
+                    Err(msg) => {
+                        app.du_estimate_failed.insert(cid, msg.clone());
+                        app.push_toast(msg, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_duchinese_estimate_all(&mut self, cx: &mut Context<Self>) {
+        self.du_estimate_all = !self.du_estimate_all;
+        self.store.settings.duchinese.fit_all = self.du_estimate_all;
+        let _ = self.store.settings.save();
+        if self.du_estimate_all {
+            self.du_estimate_paused = None;
+            release_duchinese_hold();
+            self.refresh_duchinese_estimates(cx);
+        } else {
+            self.du_estimate_gen = self.du_estimate_gen.wrapping_add(1);
+            self.du_estimate_remaining = None;
+        }
+        cx.notify();
+    }
+
+    pub fn resume_duchinese_estimates(&mut self, cx: &mut Context<Self>) {
+        self.du_estimate_paused = None;
+        release_duchinese_hold();
+        self.refresh_duchinese_estimates(cx);
+        cx.notify();
     }
 
     pub fn import_duchinese_entry(&mut self, entry: DuEntry, cx: &mut Context<Self>) {
@@ -4175,8 +4732,14 @@ impl YeduApp {
     }
 
     pub fn fetch_duchinese_covers_batch(&mut self, cx: &mut Context<Self>) {
+        let search_q = self.du_search_input.read(cx).value.trim().to_lowercase();
         let mut to_fetch = Vec::new();
-        for e in self.du_entries.iter().take(self.du_limit) {
+        for idx in self
+            .filtered_du_indices(&search_q)
+            .into_iter()
+            .take(self.du_limit)
+        {
+            let e = &self.du_entries[idx];
             if !self.du_covers.contains_key(&e.course.id)
                 && self.du_covers_pending.insert(e.course.id)
             {
@@ -5275,14 +5838,15 @@ impl YeduApp {
                 }
                 if let Some(read) = meta.read {
                     if read && self.store.known.read_book(&id).is_none() && !unmarked(&id) {
-                        self.store.known.set_read(hanstat::known::ReadBook {
+                        let mut rb = hanstat::known::ReadBook {
                             id: id.clone(),
-                            korean: entry.stats.language.is_korean(),
                             title: entry.title.clone(),
                             read: now_secs,
                             no_words: true,
                             ..Default::default()
-                        });
+                        };
+                        rb.set_lang(entry.stats.language.lang());
+                        self.store.known.set_read(rb);
                         known_dirty = true;
                     } else if !read && self.store.known.unset_read(&id) {
                         known_dirty = true;
@@ -5426,6 +5990,8 @@ impl YeduApp {
             self.refresh_duchinese_imported(cx);
             if self.du_entries.is_empty() {
                 self.load_duchinese_catalogue(cx);
+            } else {
+                self.refresh_duchinese_estimates(cx);
             }
         } else if tab == CatalogueTab::Jjwxc && !self.jj_session_checked {
             self.check_jjwxc_session_status(cx);
@@ -6195,13 +6761,9 @@ impl YeduApp {
         self.push_toast(format!("Copied {n} unique words to clipboard"), cx);
     }
 
-    /// Resolve how `word` is currently known (for Reader popup buttons & hotkey).
-    /// The language of popup lookups: the open book's, else by the flag.
-    pub fn popup_lang(&self, korean: bool) -> Lang {
-        self.store
-            .open_book
-            .as_ref()
-            .map_or(Lang::from_korean(korean), |b| b.lang)
+    /// The language of popup lookups: the open book's, else `fallback`.
+    pub fn popup_lang(&self, fallback: Lang) -> Lang {
+        self.store.open_book.as_ref().map_or(fallback, |b| b.lang)
     }
 
     pub fn word_known_state(&self, word: &str, lang: Lang) -> WordKnownState {
@@ -6428,7 +6990,7 @@ impl YeduApp {
 
         let book_id = open.id.clone();
         let title = open.title.clone();
-        let korean = open.lang.is_ko();
+        let book_lang = open.lang;
         let total_chars: u64 = open.book_total_chars();
         let now = crate::store::now_unix();
         let base_id = self.reader_timer.session_id.clone();
@@ -6453,9 +7015,7 @@ impl YeduApp {
             if b.title.is_empty() {
                 b.title = title;
             }
-            if korean {
-                b.lang = Lang::Ko;
-            }
+            b.lang = book_lang;
             if total_chars > 0 && b.han_total != total_chars {
                 b.han_total = total_chars;
             }
@@ -7345,10 +7905,10 @@ impl YeduApp {
     pub fn build_lookup_meta(
         &self,
         groups: &[PopupGroup],
-        korean: bool,
+        lang: Lang,
     ) -> Vec<crate::dict_popup::PopupGroupMeta> {
         let book_counts = self.book_word_counts.as_deref();
-        let lang = self.popup_lang(korean);
+        let lang = self.popup_lang(lang);
         let lib_counts = self.lib_word_counts[lang].as_deref();
         let show_counts = self.dict_engine.config.show_counts;
         let show_lookups = self.dict_engine.config.show_lookups;
@@ -7453,7 +8013,6 @@ impl YeduApp {
             .open_book
             .as_ref()
             .map_or(hanstat_reading_core::lang::Lang::Zh, |b| b.lang);
-        let is_ko = book_lang.is_ko();
         self.dict_engine.note_book_lang(book_lang);
         // Look up the book's own text while the 简/繁 switch shows it converted (same byte offsets).
         let original = self
@@ -7463,12 +8022,8 @@ impl YeduApp {
             .and_then(|b| b.chapters.get(chapter_idx))
             .map(|c| c.original_text(para_idx, byte_offset, text).to_owned());
         let text = original.as_deref().unwrap_or(text);
-        // Japanese: no book word (the lookup is ranked by Sudachi instead).
-        let word_len = if book_lang.is_ja() {
-            0
-        } else {
-            crate::reader_state::segmented_word_len_at(text, byte_idx, is_ko)
-        };
+        // Japanese and Latin: no CJK book word (ranked by Sudachi / Latin context instead).
+        let word_len = crate::reader_state::segmented_word_len_at(text, byte_idx, book_lang);
 
         if let Some(hit) = self.dict_engine.lookup_cache_get(text, byte_idx, word_len) {
             self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
@@ -7494,7 +8049,7 @@ impl YeduApp {
                         groups,
                         meta: Vec::new(),
                     },
-                    is_ko,
+                    book_lang,
                     cx,
                 );
             }
@@ -7554,7 +8109,7 @@ impl YeduApp {
                                 groups: (*groups_arc).clone(),
                                 meta: Vec::new(),
                             },
-                            false,
+                            book_lang,
                             cx,
                         );
                     }
@@ -7630,7 +8185,7 @@ impl YeduApp {
                             groups: (*groups_arc).clone(),
                             meta: Vec::new(),
                         },
-                        is_ko,
+                        book_lang,
                         cx,
                     );
                 }
@@ -7642,7 +8197,7 @@ impl YeduApp {
     pub fn set_root_lookup(
         &mut self,
         mut lookup: ActiveLookup,
-        korean: bool,
+        lang: Lang,
         cx: &mut Context<Self>,
     ) {
         if !self.popup_collapsed_overrides.is_empty() {
@@ -7656,8 +8211,8 @@ impl YeduApp {
                 }
             }
         }
-        lookup.meta = self.build_lookup_meta(&lookup.groups, korean);
-        let dwell_lang = self.popup_lang(korean);
+        let dwell_lang = self.popup_lang(lang);
+        lookup.meta = self.build_lookup_meta(&lookup.groups, dwell_lang);
         let dup_items: Vec<AnkiCardData> = lookup
             .groups
             .iter()
@@ -7690,7 +8245,7 @@ impl YeduApp {
                         if let Some(groups) =
                             app.active_lookup.as_ref().map(|cur| cur.groups.clone())
                         {
-                            let updated = app.build_lookup_meta(&groups, korean);
+                            let updated = app.build_lookup_meta(&groups, dwell_lang);
                             if let Some(ref mut cur) = app.active_lookup {
                                 cur.meta = updated;
                             }
@@ -7837,17 +8392,12 @@ impl YeduApp {
             }
         }
         let child_idx = parent_level;
-        let is_ko = self
-            .store
-            .open_book
-            .as_ref()
-            .is_some_and(|b| b.lang.is_ko());
-        let child_lang = self.popup_lang(is_ko);
+        let child_lang = self.popup_lang(Lang::Zh);
         let dup_items: Vec<AnkiCardData> = groups
             .iter()
             .map(|g| anki_card_data_for_duplicate_check(g, child_lang))
             .collect();
-        let meta = self.build_lookup_meta(&groups, is_ko);
+        let meta = self.build_lookup_meta(&groups, child_lang);
         let child_bounds = gpui::Bounds::new(
             gpui::point(anchor_pos.x, anchor_pos.y - gpui::px(10.0)),
             gpui::size(gpui::px(24.0), gpui::px(20.0)),

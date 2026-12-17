@@ -364,8 +364,16 @@ pub fn read_book_metadata(
             entry_chars,
             entry_sections,
         );
-        if entry.is_some_and(|e| e.stats.language.is_korean()) {
-            m.language = "ko";
+        if let Some(lang) = entry
+            .map(|e| e.stats.language.lang())
+            .filter(|l| !l.is_zh())
+        {
+            m.language = hanstat_reading_core::lastingtales::guess_suggestion_language(
+                epub.language.as_deref(),
+                lang,
+                entry_variant,
+                epub.duchinese_course.is_some_and(|(_, trad)| trad),
+            );
         }
         m
     } else {
@@ -374,7 +382,9 @@ pub fn read_book_metadata(
             author: String::new(),
             language: hanstat_reading_core::lastingtales::guess_suggestion_language(
                 None,
-                entry.is_some_and(|e| e.stats.language.is_korean()),
+                entry.map_or(hanstat_reading_core::lang::Lang::Zh, |e| {
+                    e.stats.language.lang()
+                }),
                 entry_variant,
                 false,
             ),

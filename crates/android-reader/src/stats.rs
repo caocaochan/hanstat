@@ -18,21 +18,16 @@ fn json_err(err: serde_json::Error) -> ReaderError {
 }
 
 #[uniffi::export]
-pub fn stats_count_chars(text: String, korean: bool) -> u32 {
-    stats::count_chars(&text, Lang::from_korean(korean)) as u32
-}
-
-#[uniffi::export]
 pub fn stats_count_chars_lang(text: String, lang: String) -> u32 {
     stats::count_chars(&text, Lang::from_code(&lang).unwrap_or(Lang::Zh)) as u32
 }
 
 #[uniffi::export]
-pub fn stats_count_chars_batch(paragraphs: Vec<String>, korean: bool) -> Vec<u32> {
-    let lang = Lang::from_korean(korean);
+pub fn stats_count_chars_batch(paragraphs: Vec<String>, lang: String) -> Vec<u32> {
+    let l = Lang::from_code(&lang).unwrap_or(Lang::Zh);
     paragraphs
         .iter()
-        .map(|p| stats::count_chars(p, lang) as u32)
+        .map(|p| stats::count_chars(p, l) as u32)
         .collect()
 }
 
@@ -111,8 +106,8 @@ pub fn stats_heatmap_level(seconds: u64, chars: u64) -> u8 {
 }
 
 #[uniffi::export]
-pub fn stats_short_book_title(title: String, korean: bool) -> String {
-    stats::short_book_title(&title, korean)
+pub fn stats_short_book_title(title: String, lang: String) -> String {
+    stats::short_book_title(&title, Lang::from_code(&lang).unwrap_or(Lang::Zh))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
@@ -242,11 +237,22 @@ mod tests {
 
     #[test]
     fn stats_bridge_counts_streaks_and_speed() {
-        assert_eq!(stats_count_chars("你好世界！".into(), false), 4);
-        assert_eq!(stats_count_chars("안녕하세요".into(), true), 5);
+        assert_eq!(stats_count_chars_lang("你好世界！".into(), "zh".into()), 4);
+        assert_eq!(stats_count_chars_lang("안녕하세요".into(), "ko".into()), 5);
         assert_eq!(
-            stats_count_chars_batch(vec!["你好".into(), "世界".into()], false),
+            stats_count_chars_lang("Hello brave world!".into(), "en".into()),
+            3
+        );
+        assert_eq!(
+            stats_count_chars_batch(vec!["你好".into(), "世界".into()], "zh".into()),
             vec![2, 2]
+        );
+        assert_eq!(
+            stats_count_chars_batch(
+                vec!["One two".into(), "three four five".into()],
+                "en".into()
+            ),
+            vec![2, 3]
         );
         assert_eq!(stats_speed_cpm(300, 60.0, 15.0), Some(300));
         assert_eq!(stats_speed_cpm(300, 10.0, 15.0), None);

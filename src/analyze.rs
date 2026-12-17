@@ -393,6 +393,7 @@ pub struct Report {
     pub title: Option<String>,
     pub format: &'static str,
     pub segmenter: SegmenterKind,
+    pub lang: Lang,
     pub language: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hangul_syllables: Option<u64>,
@@ -503,8 +504,11 @@ fn folded_freq(han: &HashMap<char, u32>) -> Vec<(char, u32)> {
 /// (Chinese only; the "Match Traditional ↔ Simplified" option), as known
 /// words and the Library do. Words are counted as written either way.
 pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool) -> Report {
-    let korean = prep.segmenter_kind.is_korean();
-    let lang = prep.segmenter_kind.lang();
+    let lang = match prep.segmenter_kind {
+        SegmenterKind::European if book.lang.is_latin() => book.lang,
+        other => other.lang(),
+    };
+    let korean = lang.is_ko();
     // Only Chinese folds traditional and simplified forms together.
     let fold = fold && lang.is_zh();
     let mut total = SectionStats::default();
@@ -576,7 +580,7 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
     let notes = hanstat_analysis::analyze::build_report_notes(
         &book.notes,
         total.class_counts[6],
-        korean,
+        lang,
         prep.folding_note,
         prep.llm_note.as_deref(),
         &total.norm,
@@ -586,6 +590,7 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
         title: book.title.clone(),
         format: book.format,
         segmenter: prep.segmenter_kind,
+        lang,
         language: lang.name(),
         hangul_syllables: korean.then_some(han_total),
         hanja: korean.then_some(total.hanja),
@@ -651,4 +656,49 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
 /// CSV (UTF-8 with BOM so Excel detects it) of a frequency list.
 pub fn freq_csv<K: std::fmt::Display>(items: &[(K, u32)], header: &str) -> String {
     hanstat_reading_core::vocab::format_freq_csv(items, header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extract::{Book, Section, SectionKind};
+    use crate::history::{RowLanguage, Stats};
+
+    #[test]
+    fn build_report_and_library_stats_preserve_de_fr_en_languages() {
+        for (lang, text) in [
+            (Lang::En, "Sherlock likes reading books in London."),
+            (Lang::De, "Er liest gerne alte Bücher in Berlin."),
+            (Lang::Fr, "Il aime lire des livres anciens à Paris."),
+        ] {
+            let book = Book {
+                title: Some(format!("Sample {}", lang.name())),
+                format: "txt",
+                lang,
+                locale: None,
+                cover: None,
+                sections: vec![Section {
+                    label: "Ch 1".into(),
+                    kind: SectionKind::Body,
+                    paragraphs: vec![text.into()],
+                    href: None,
+                }],
+                notes: vec![],
+            };
+            let prep = analyze_book(&book, SegmenterKind::European, &[], &[], &|_, _| {}).unwrap();
+            let report = build_report(&book, &prep, &[true], true);
+            assert_eq!(report.lang, lang);
+            assert_eq!(report.language, lang.name());
+            assert!(
+                !report.chars_folded,
+                "non-Chinese report must never fold Han chars"
+            );
+            assert!(report.hangul_syllables.is_none());
+
+            let stats = Stats::from_report(&report);
+            assert_eq!(stats.language, RowLanguage::of(lang));
+            assert_eq!(stats.language.lang(), lang);
+            assert!(stats.variant.is_empty());
+        }
+    }
 }

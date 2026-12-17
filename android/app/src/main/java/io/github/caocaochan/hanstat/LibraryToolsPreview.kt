@@ -341,70 +341,38 @@ internal fun CollectionPreview(
     onActivity: (() -> Unit)?,
 ) {
     val p = LocalYedu.current
-    val hasKoreanImported = remember(offlineLibrary.books) {
-        offlineLibrary.books.any { it.language == BookLanguage.Korean }
+    val defaultLang = remember(offlineLibrary.books) {
+        BookLanguage.languageGroups.firstOrNull { g ->
+            offlineLibrary.books.any { it.language.dictCode == g.dictCode }
+        } ?: BookLanguage.Simplified
     }
-    val hasJapaneseImported = remember(offlineLibrary.books) {
-        offlineLibrary.books.any { it.language == BookLanguage.Japanese }
+    var group by rememberSaveable { mutableStateOf(defaultLang.groupLabel) }
+    val lang = BookLanguage.languageGroups.firstOrNull { it.groupLabel == group } ?: BookLanguage.Simplified
+    val langCode = lang.dictCode
+    val isKorean = lang == BookLanguage.Korean
+    val importedInLang = remember(offlineLibrary.books, langCode) {
+        offlineLibrary.books.filter { it.language.dictCode == langCode }
     }
-    val hasChineseImported = remember(offlineLibrary.books) {
-        offlineLibrary.books.any { it.language == BookLanguage.Simplified || it.language == BookLanguage.Traditional }
-    }
-    var group by rememberSaveable {
-        mutableStateOf(
-            when {
-                hasChineseImported -> "Chinese"
-                hasKoreanImported -> "Korean"
-                hasJapaneseImported -> "Japanese"
-                else -> "Chinese"
-            },
-        )
-    }
-    val isKorean = group == "Korean"
-    val isJapanese = group == "Japanese"
-    val importedInLang = remember(offlineLibrary.books, group) {
-        offlineLibrary.books.filter {
-            when (group) {
-                "Korean" -> it.language == BookLanguage.Korean
-                "Japanese" -> it.language == BookLanguage.Japanese
-                else -> it.language == BookLanguage.Simplified || it.language == BookLanguage.Traditional
-            }
-        }
-    }
-    val selected = remember(books, group, importedInLang) {
-        val matchesLang: (LibraryBook) -> Boolean = {
-            when (group) {
-                "Korean" -> it.language == BookLanguage.Korean
-                "Japanese" -> it.language == BookLanguage.Japanese
-                else -> it.language == BookLanguage.Simplified || it.language == BookLanguage.Traditional
-            }
-        }
+    val selected = remember(books, langCode, importedInLang) {
         if (importedInLang.isNotEmpty()) {
-            books.filter { it.imported != null && matchesLang(it) }
+            books.filter { it.imported != null && it.language.dictCode == langCode }
         } else {
-            books.filter(matchesLang)
+            books.filter { it.language.dictCode == langCode }
         }
     }
     val reading = remember(selected) { selected.filter { it.imported?.read != true && it.progress in 1..99 } }
     val vocabVersion = offlineLibrary.vocabVersion
     // Analyses any book not yet analysed, then counts (shared with the desktop's Library › Stats).
-    val report by produceState<LibraryStatsReport?>(null, importedInLang, isKorean, isJapanese, vocabVersion) {
-        value = if (importedInLang.isEmpty() || isJapanese) null else offlineLibrary.computeCollection(isKorean)
+    val report by produceState<LibraryStatsReport?>(null, importedInLang, lang, vocabVersion) {
+        value = if (importedInLang.isEmpty()) null else offlineLibrary.computeCollection(lang)
     }
     val analyzing = offlineLibrary.analysisProgress
     var showTopUnknown by rememberSaveable(group) { mutableStateOf(false) }
     var showAllLengths by rememberSaveable(group) { mutableStateOf(false) }
     val dayStartHour = offlineLibrary.trackerSettings.dayStartHour
-    val japaneseBookIds = remember(books) { books.filter { it.language == BookLanguage.Japanese }.mapTo(HashSet()) { it.id } }
-    val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, group, japaneseBookIds, dayStartHour) {
+    val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, langCode, dayStartHour) {
         offlineLibrary.vocabulary.readBooks
-            .filter {
-                when (group) {
-                    "Japanese" -> it.bookId in japaneseBookIds
-                    "Korean" -> it.korean && it.bookId !in japaneseBookIds
-                    else -> !it.korean && it.bookId !in japaneseBookIds
-                }
-            }
+            .filter { it.lang == langCode }
             .map { b ->
                 if (b.finished == null && b.markedAt > 0L) b.copy(finished = localReadingDayEpoch(dayStartHour, b.markedAt)) else b
             }
@@ -418,7 +386,7 @@ internal fun CollectionPreview(
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AnalysisChoices("Reading language", listOf("Chinese", "Korean", "Japanese"), group) { group = it }
+                AnalysisChoices("Reading language", BookLanguage.languageGroups.map { it.groupLabel }, group) { group = it }
                 if (analyzing != null) {
                     Text(analyzing, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -500,7 +468,7 @@ internal fun CollectionPreview(
                         Text(row.word, style = MaterialTheme.typography.titleMedium)
                         Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(onClick = { offlineLibrary.setWordKnown(row.word, isKorean, true) }) {
+                    TextButton(onClick = { offlineLibrary.setWordKnown(row.word, lang, true) }) {
                         Text("Mark known")
                     }
                 }
@@ -541,7 +509,7 @@ internal fun CollectionPreview(
                     )
                 }
             }
-            item(key = "lengths/scatter") { LengthDifficultyChart(lengths, isKorean) { b -> books.firstOrNull { it.id == b }?.let(onOpenBook) } }
+            item(key = "lengths/scatter") { LengthDifficultyChart(lengths, lang) { b -> books.firstOrNull { it.id == b }?.let(onOpenBook) } }
             if (lengths.size > 15) {
                 item(key = "lengths/more") {
                     TextButton(onClick = { showAllLengths = !showAllLengths }) {
@@ -554,7 +522,7 @@ internal fun CollectionPreview(
             val totalReadChars = readBooksInLang.sumOf { rb ->
                 rb.han.takeIf { it > 0L } ?: offlineLibrary.shelfSummaries[rb.bookId]?.totalCharacters?.toLong() ?: 0L
             }
-            val learnedUnique = offlineLibrary.vocabulary.learnedWords(isKorean).toSet().size
+            val learnedUnique = offlineLibrary.vocabulary.learnedWords(langCode).toSet().size
             item(key = "booksread/head") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeading("Books read")
@@ -705,15 +673,12 @@ internal fun ReadingPathPreview(
     val p = LocalYedu.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val hasKoreanImported = remember(offlineLibrary.books) {
-        offlineLibrary.books.any { it.language == BookLanguage.Korean && !it.read }
+    val defaultLang = remember(offlineLibrary.books) {
+        BookLanguage.languageGroups.firstOrNull { g ->
+            offlineLibrary.books.any { it.language.dictCode == g.dictCode && !it.read }
+        } ?: BookLanguage.Simplified
     }
-    val hasChineseImported = remember(offlineLibrary.books) {
-        offlineLibrary.books.any { it.language != BookLanguage.Korean && !it.read }
-    }
-    var group by rememberSaveable {
-        mutableStateOf(if (!hasChineseImported && hasKoreanImported) "Korean" else "Chinese")
-    }
+    var group by rememberSaveable { mutableStateOf(defaultLang.groupLabel) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var expandedBook by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportBook by rememberSaveable { mutableStateOf<String?>(null) }
@@ -721,13 +686,14 @@ internal fun ReadingPathPreview(
     var exportFailed by rememberSaveable { mutableStateOf(false) }
 
     val plan = offlineLibrary.readingPathPlan
-    val isKorean = group == "Korean"
+    val lang = BookLanguage.languageGroups.firstOrNull { it.groupLabel == group } ?: BookLanguage.Simplified
+    val langCode = lang.dictCode
     val studyFirst = plan.studyBeforeBook
-    val excludedIds = plan.excluded(isKorean)
-    val manualOrder = plan.manualOrder(isKorean)
+    val excludedIds = plan.excluded(lang)
+    val manualOrder = plan.manualOrder(lang)
     val targetLabel = if (plan.useFixedWords) "${plan.fixedWordsCount} words" else "${plan.targetPercent.roundToInt()}%"
-    val allUnreadInLang = remember(offlineLibrary.books, isKorean) {
-        offlineLibrary.books.filter { (it.language == BookLanguage.Korean) == isKorean && !it.read }
+    val allUnreadInLang = remember(offlineLibrary.books, langCode) {
+        offlineLibrary.books.filter { it.language.dictCode == langCode && !it.read }
     }
     val unreadImported = remember(allUnreadInLang, excludedIds) {
         allUnreadInLang.filter { it.id !in excludedIds }
@@ -740,13 +706,13 @@ internal fun ReadingPathPreview(
     val analyzing = offlineLibrary.analysisProgress
 
     val realPath by produceState<ReadingPathResult?>(
-        null, unreadImported, isKorean, plan, vocabVersion,
+        null, unreadImported, lang, plan, vocabVersion,
     ) {
         value = if (unreadImported.isEmpty()) {
             null
         } else {
             offlineLibrary.computeReadingPathFor(
-                korean = isKorean,
+                language = lang,
                 plan = plan,
             )
         }
@@ -761,7 +727,7 @@ internal fun ReadingPathPreview(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val tsv = offlineLibrary.exportReadingPathStudyTsv(isKorean, bookId, plan)
+                    val tsv = offlineLibrary.exportReadingPathStudyTsv(lang, bookId, plan)
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(tsv.toByteArray(Charsets.UTF_8))
                     } ?: throw IOException("Could not write to the selected file.")
@@ -781,9 +747,9 @@ internal fun ReadingPathPreview(
         }
     }
 
-    val fallbackOrdered = remember(books, isKorean, studyFirst, current?.id, allUnreadInLang) {
+    val fallbackOrdered = remember(books, langCode, studyFirst, current?.id, allUnreadInLang) {
         if (allUnreadInLang.isNotEmpty()) emptyList()
-        else books.filter { (it.language == BookLanguage.Korean) == isKorean && it.progress < 100 }
+        else books.filter { it.language.dictCode == langCode && it.progress < 100 }
             .sortedWith(compareByDescending<LibraryBook> { !studyFirst && it.id == current?.id }.thenByDescending { it.coverageValue() })
     }
 
@@ -793,13 +759,13 @@ internal fun ReadingPathPreview(
         val next = currentIds.toMutableList()
         val item = next.removeAt(index)
         next.add(target, item)
-        offlineLibrary.updateReadingPathPlan { it.withManualOrder(isKorean, next) }
+        offlineLibrary.updateReadingPathPlan { it.withManualOrder(lang, next) }
     }
 
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AnalysisChoices("Reading language", listOf("Chinese", "Korean"), group) {
+                AnalysisChoices("Reading language", BookLanguage.languageGroups.map { it.groupLabel }, group) {
                     group = it
                     expandedBook = null
                 }
@@ -905,7 +871,7 @@ internal fun ReadingPathPreview(
                     }
                     if (manualOrder.isNotEmpty()) {
                         TextButton(onClick = {
-                            offlineLibrary.updateReadingPathPlan { it.withManualOrder(isKorean, emptyList()) }
+                            offlineLibrary.updateReadingPathPlan { it.withManualOrder(lang, emptyList()) }
                         }) { Text("Auto order") }
                     }
                 }
@@ -1056,7 +1022,7 @@ internal fun ReadingPathPreview(
                             }
                             GlyphButton(Glyph.Close, "Exclude ${book.title} from path") {
                                 offlineLibrary.updateReadingPathPlan {
-                                    it.withExcluded(isKorean, it.excluded(isKorean) + book.id)
+                                    it.withExcluded(lang, it.excluded(lang) + book.id)
                                 }
                             }
                         }
@@ -1087,7 +1053,7 @@ internal fun ReadingPathPreview(
                                                 Text(w.word, style = MaterialTheme.typography.bodyLarge)
                                                 Text(meta, color = p.muted, style = MaterialTheme.typography.bodySmall)
                                             }
-                                            TextButton(onClick = { offlineLibrary.setWordKnown(w.word, isKorean, true) }) {
+                                            TextButton(onClick = { offlineLibrary.setWordKnown(w.word, lang, true) }) {
                                                 Text("Known")
                                             }
                                         }
@@ -1132,7 +1098,7 @@ internal fun ReadingPathPreview(
                     ) {
                         Text("Excluded from path (${excludedBooks.size})", style = MaterialTheme.typography.titleSmall, color = p.muted)
                         TextButton(onClick = {
-                            offlineLibrary.updateReadingPathPlan { it.withExcluded(isKorean, emptySet()) }
+                            offlineLibrary.updateReadingPathPlan { it.withExcluded(lang, emptySet()) }
                         }) { Text("Restore all") }
                     }
                 }
@@ -1149,7 +1115,7 @@ internal fun ReadingPathPreview(
                         Text(exBook.title, Modifier.weight(1f), color = p.muted)
                         TextButton(onClick = {
                             offlineLibrary.updateReadingPathPlan {
-                                it.withExcluded(isKorean, it.excluded(isKorean) - exBook.id)
+                                it.withExcluded(lang, it.excluded(lang) - exBook.id)
                             }
                         }) { Text("Include") }
                     }
@@ -1592,7 +1558,7 @@ internal fun BookAudioScreen(
 @Composable
 private fun LengthDifficultyChart(
     lengths: List<Pair<ImportedBook, io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary>>,
-    korean: Boolean,
+    language: BookLanguage,
     onOpen: (String) -> Unit,
 ) {
     val p = LocalYedu.current
@@ -1608,7 +1574,7 @@ private fun LengthDifficultyChart(
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         SectionHeading("Length and difficulty")
         Text(
-            "Share of words you know now by book length in ${if (korean) "Hangul syllables" else "characters"} (log scale)",
+            "Share of words you know now by book length in ${if (language == BookLanguage.Korean) "Hangul syllables" else "characters"} (log scale)",
             color = p.muted, style = MaterialTheme.typography.bodySmall,
         )
         androidx.compose.foundation.Canvas(

@@ -58,8 +58,8 @@ pub use library::{
     reading_path_step_study_tsv_v2, summarize_cached_profiles,
 };
 pub use stats::{
-    StreakSummary, stats_compute_streaks, stats_count_chars, stats_count_chars_batch,
-    stats_merge_sessions_json, stats_speed_cpm, stats_split_proportional,
+    StreakSummary, stats_compute_streaks, stats_count_chars_batch, stats_count_chars_lang,
+    stats_merge_sessions_json, stats_short_book_title, stats_speed_cpm, stats_split_proportional,
 };
 pub use sync::{
     SyncMergeJson, SyncPlaceChange, sync_canonical_column_key, sync_compare_places_json,
@@ -74,9 +74,9 @@ pub use vn::{
 pub use vocab::{
     AnalyzedCharRow, AnalyzedGrammarRow, AnalyzedSectionRow, AnalyzedWordRow, BookAnalysisReport,
     BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan, KnownWordEntry,
-    PinyinToneSpan, SuggestedWord, VocabMatcher, VocabSnapshotInput, WordKnowledgeStatus,
-    curriculum_level_metas, fold_chinese_t2s, parse_imported_word_list, pinyin_tone_spans,
-    word_level_badges, word_level_badges_for_lang,
+    LangVocabInput, PinyinToneSpan, SuggestedWord, VocabMatcher, VocabSnapshotInput,
+    WordKnowledgeStatus, curriculum_level_metas, fold_chinese_t2s, parse_imported_word_list,
+    pinyin_tone_spans, word_level_badges_for_lang,
 };
 
 use hanstat_reading_core::epub::Epub;
@@ -185,7 +185,6 @@ pub struct ContentsEntry {
 pub struct BookInfo {
     pub title: String,
     pub author: String,
-    pub korean: bool,
     pub lang: String,
     pub traditional: bool,
     pub text_encoding: Option<String>,
@@ -676,7 +675,6 @@ impl ReaderBook {
         BookInfo {
             title: self.epub.title.clone(),
             author: self.epub.author.clone(),
-            korean: self.epub.lang.is_ko(),
             lang: self.epub.lang.tag().to_owned(),
 
             traditional: self.epub.language.as_deref().is_some_and(|tag| {

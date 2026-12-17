@@ -484,14 +484,8 @@ impl Settings {
         }
     }
 
-    /// Effective reading speed in chars/syllables per minute: uses the user's
-    /// manual override when `cpm_by_hand` / `ko_cpm_by_hand` is enabled, or
-    /// prefers `measured` (from reader sessions) when available otherwise.
-    pub fn effective_cpm(&self, korean: bool, measured: Option<f64>) -> f64 {
-        self.effective_cpm_of(Lang::from_korean(korean), measured)
-    }
-
-    /// [`Settings::effective_cpm`] of `lang` books.
+    /// Effective reading speed in chars/syllables/words per minute of `lang` books:
+    /// uses the user's manual override when enabled, else prefers `measured` (from reader sessions).
     pub fn effective_cpm_of(&self, lang: Lang, measured: Option<f64>) -> f64 {
         let LangSpeed {
             cpm: manual,

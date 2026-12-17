@@ -453,13 +453,13 @@ pub fn folded_char_freq(han: &HashMap<char, u32>, fold: bool) -> Vec<(char, u32)
 pub fn build_report_notes(
     book_notes: &[String],
     pua_count: u64,
-    korean: bool,
+    lang: hanstat_reading_core::lang::Lang,
     folding_note: Option<&str>,
     llm_note: Option<&str>,
     norm: &NormStats,
 ) -> Vec<String> {
     let mut notes = book_notes.to_vec();
-    if pua_count > 0 && !korean {
+    if pua_count > 0 && lang.is_zh() {
         notes.push(format!(
             "{pua_count} Private Use Area characters found. Some Chinese e-books encode rare or anti-copy characters this way and render them with an embedded font; they are NOT counted as Chinese characters."
         ));

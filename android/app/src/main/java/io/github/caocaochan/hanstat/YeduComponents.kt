@@ -257,7 +257,7 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
             // line per word, at most three, and shrink until it fits. CJK titles break anywhere.
             val cjk = book.title.any { it.code >= 0x2E80 }
             val words = book.title.split(' ', '-', '_').count { it.isNotEmpty() }
-            val coverFont = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif
+            val coverFont = if (book.language.isChinese) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif
             Text(
                 book.title,
                 Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 13.dp),

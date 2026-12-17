@@ -2833,7 +2833,7 @@ fn render_settings_dictionary(
             );
             for (i, d) in rows.iter().enumerate() {
                 let uid = g_idx * 1000 + i;
-                let korean = d.is_korean;
+                let lang = d.lang;
                 let prev_id = i.checked_sub(1).map(|p| rows[p].id.clone());
                 let next_id = rows.get(i + 1).map(|n| n.id.clone());
                 let id_tog = d.id.clone();
@@ -2944,7 +2944,7 @@ fn render_settings_dictionary(
                         DraggedDict {
                             id: d.id.clone(),
                             title: d.title.clone().into(),
-                            korean,
+                            lang,
                             bg: th.surface0,
                             fg: th.text,
                             border: th.mauve,
@@ -2973,17 +2973,17 @@ fn render_settings_dictionary(
                         .border_1()
                         .border_color(gpui::transparent_black())
                         .can_drop(move |v, _, _| {
-                            v.downcast_ref::<DraggedDict>().is_some_and(|d| d.korean == korean)
+                            v.downcast_ref::<DraggedDict>().is_some_and(|d| d.lang == lang)
                         })
                         .drag_over::<DraggedDict>(move |s, d, _, _| {
-                            if d.korean == korean {
+                            if d.lang == lang {
                                 s.border_color(mauve).bg(drop_tint)
                             } else {
                                 s
                             }
                         })
                         .on_drop(cx.listener(move |this, d: &DraggedDict, _, cx| {
-                            if d.korean == korean && d.id != drop_id {
+                            if d.lang == lang && d.id != drop_id {
                                 let _ = this.dict_engine.move_dict_to(&d.id, &drop_id);
                                 cx.notify();
                             }
@@ -8162,7 +8162,7 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
 struct DraggedDict {
     id: String,
     title: gpui::SharedString,
-    korean: bool,
+    lang: hanstat_reading_core::lang::Lang,
     bg: gpui::Hsla,
     fg: gpui::Hsla,
     border: gpui::Hsla,

@@ -1312,21 +1312,6 @@ pub fn translation_request(target: &str, context: Option<&str>, stream: bool) ->
     translation_request_for_lang(target, context, stream, lang)
 }
 
-#[allow(dead_code)]
-fn translation_request_for(
-    target: &str,
-    context: Option<&str>,
-    stream: bool,
-    korean: bool,
-) -> serde_json::Value {
-    translation_request_for_lang(
-        target,
-        context,
-        stream,
-        hanstat_reading_core::lang::Lang::from_korean(korean),
-    )
-}
-
 pub fn translation_request_for_lang(
     target: &str,
     context: Option<&str>,
@@ -1410,22 +1395,6 @@ pub fn translate_stream(
 ) -> Result<(String, RunInfo), String> {
     let lang = detect_translation_lang(target, context);
     translate_stream_for_lang(target, context, lang, cancel, on_event)
-}
-
-pub fn translate_stream_for(
-    target: &str,
-    context: Option<&str>,
-    korean: bool,
-    cancel: &AtomicBool,
-    on_event: impl Fn(TranslateEvent),
-) -> Result<(String, RunInfo), String> {
-    translate_stream_for_lang(
-        target,
-        context,
-        hanstat_reading_core::lang::Lang::from_korean(korean),
-        cancel,
-        on_event,
-    )
 }
 
 /// Configurable target language for inline Hy-MT3 reader translations (§8.2).
@@ -1824,11 +1793,11 @@ mod tests {
         assert!(user.contains("〖背景信息〗\n林小雨看着他。"));
         assert!(user.contains("〖待翻译文本〗\n她笑了。"));
 
-        let korean = translation_request_for(
+        let korean = translation_request_for_lang(
             "민지가 창문을 열었다.",
             Some("밖에는 비가 내렸다."),
             false,
-            true,
+            hanstat_reading_core::lang::Lang::Ko,
         );
         let user = korean["messages"][0]["content"].as_str().unwrap();
         assert!(user.contains("[Background Information]\n밖에는 비가 내렸다."));
@@ -1839,10 +1808,10 @@ mod tests {
     #[ignore = "requires cached llama.cpp and Hy-MT3-1.8B"]
     fn translates_only_the_korean_selection() {
         let cancel = AtomicBool::new(false);
-        let result = translate_stream_for(
+        let result = translate_stream_for_lang(
             "민지가 창문을 열었다.",
             Some("밖에는 비가 내렸다."),
-            true,
+            hanstat_reading_core::lang::Lang::Ko,
             &cancel,
             |_| {},
         );

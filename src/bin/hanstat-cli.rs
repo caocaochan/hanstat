@@ -304,7 +304,7 @@ fn print_anki_summary(k: &KnowledgeSummary) {
     println!("  characters  {}", row(&k.chars));
 }
 
-fn print_coverage(c: &BookCoverage, top: usize, korean: bool) {
+fn print_coverage(c: &BookCoverage, top: usize, lang: Lang) {
     if c.from_anki {
         print_anki_summary(&c.anki);
     }
@@ -349,7 +349,7 @@ fn print_coverage(c: &BookCoverage, top: usize, korean: bool) {
     }
     println!(
         "Difficulty{}: {} ({}); running words exclude {} occurrences of names",
-        if korean { " (provisional)" } else { "" },
+        if lang.is_ko() { " (provisional)" } else { "" },
         c.difficulty.label(),
         c.difficulty.description(),
         c.name_tokens
@@ -402,14 +402,14 @@ impl Default for PlanArgs {
 }
 
 /// Order the books in the Library into a reading path, against `k`.
-fn run_plan(a: &PlanArgs, k: Option<&Knowledge>, fold: bool, korean: bool, json: bool) {
+fn run_plan(a: &PlanArgs, k: Option<&Knowledge>, fold: bool, lang: Lang, json: bool) {
     let (hist, warn) = History::load();
     if let Some(w) = warn {
         eprintln!("warning: {w}");
     }
     let mut books = Vec::new();
     let mut missing = Vec::new();
-    for e in hist.rows(hanstat_reading_core::lang::Lang::from_korean(korean)) {
+    for e in hist.rows(lang) {
         match hanstat::profile::Profile::load(&hist.profile(&e.id)) {
             Some(p) => books.push((e.title.clone(), p)),
             None => missing.push(e),
@@ -481,7 +481,7 @@ fn run_plan(a: &PlanArgs, k: Option<&Knowledge>, fold: bool, korean: bool, json:
         let marks = hanstat::known::Settings::load().0.read;
         let counts: Vec<Vec<(String, u32)>> = marks
             .iter()
-            .filter(|m| m.korean == korean)
+            .filter(|m| m.lang() == lang)
             .filter_map(|m| {
                 hanstat::profile::Profile::load(&hanstat::profile::read_copy_path_in(
                     &hist_path, &m.id,
@@ -582,7 +582,7 @@ fn run_plan(a: &PlanArgs, k: Option<&Knowledge>, fold: bool, korean: bool, json:
             })
             .collect();
         let out = serde_json::json!({
-            "language": if korean { "korean" } else { "chinese" },
+            "language": lang.name().to_ascii_lowercase(),
             "mode": if a.read { "read" } else { "study" },
             "lowest_start": a.read.then(|| path.lowest_start()),
             "total_unknown_met": a.read.then(|| path.total_lookups()),
@@ -1008,7 +1008,9 @@ fn main() {
                     Some("german") | Some("de") => LanguageChoice::German,
                     Some("french") | Some("fr") => LanguageChoice::French,
                     _ => {
-                        eprintln!("--language expects auto, chinese, korean or japanese");
+                        eprintln!(
+                            "--language expects auto, chinese, korean, japanese, english, german or french"
+                        );
                         std::process::exit(2);
                     }
                 });
@@ -1194,8 +1196,8 @@ fn main() {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: hanstat-cli <file.epub|file.txt> [--language auto|chinese|korean|japanese] [--encoding ENCODING] [--korean-level 1..6] [--jlpt N5..N1] [--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
-                     \x20      hanstat-cli --plan [--language chinese|korean] [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
+                    "usage: hanstat-cli <file.epub|file.txt> [--language auto|chinese|korean|japanese|english|german|french] [--encoding ENCODING] [--korean-level 1..6] [--jlpt N5..N1] [--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
+                     \x20      hanstat-cli --plan [--language chinese|korean|japanese|english|german|french] [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
                      \x20      [--anki] [--anki-list] [--anki-collection collection.anki2] [--anki-deck NAME]... [--anki-field \"NOTE TYPE:FIELD\"]... [--anki-mature-stability DAYS] [--anki-save]\n\
                      \x20      [--known] [--level N] [--hsk2021 N] [--hsk2 N] [--tocfl N] [--known-list words.txt]...\n\
                      \n\
@@ -1257,23 +1259,37 @@ fn main() {
             eprintln!("--plan works on the Library: give no file");
             std::process::exit(2);
         }
-        let korean = language == Some(LanguageChoice::Korean);
-        let kind = if korean { SegmenterKind::Kiwi } else { kind };
+        let plan_lang = match language {
+            Some(LanguageChoice::Korean) => Lang::Ko,
+            Some(LanguageChoice::Japanese) => Lang::Ja,
+            Some(LanguageChoice::English) => Lang::En,
+            Some(LanguageChoice::German) => Lang::De,
+            Some(LanguageChoice::French) => Lang::Fr,
+            _ => Lang::Zh,
+        };
+        let kind = match plan_lang {
+            Lang::Ko => SegmenterKind::Kiwi,
+            Lang::Ja => SegmenterKind::Sudachi,
+            Lang::En | Lang::De | Lang::Fr => SegmenterKind::European,
+            Lang::Zh => kind,
+        };
         let anki_col = open_anki();
-        let anki_k = anki_col
-            .as_ref()
-            .map(|loaded| anki_knowledge(loaded, &anki::SegConfig::new(kind, None, &words)));
+        let anki_k = anki_col.as_ref().map(|loaded| {
+            let mut seg = anki::SegConfig::new(kind, None, &words);
+            seg.lang = Some(plan_lang);
+            anki_knowledge(loaded, &seg)
+        });
         let across = match &anki_col {
             Some((_, s)) => s.match_across_scripts,
             None => anki::Settings::load().0.match_across_scripts,
         };
-        let k = match ka.resolve(Lang::from_korean(korean)) {
-            Some(l) if korean => l.korean_knowledge(anki_k.as_ref()),
-            Some(l) => l.apply(anki_k.as_ref(), across),
+        let k = match ka.resolve(plan_lang) {
+            Some(l) if plan_lang.is_zh() => l.apply(anki_k.as_ref(), across),
+            Some(l) => l.lang_knowledge(plan_lang, anki_k.as_ref()),
             None => anki_k,
         };
-        let fold = !korean && plan::Library::fold_for(k.as_ref(), across);
-        run_plan(&pa, k.as_ref(), fold, korean, json);
+        let fold = plan_lang.is_zh() && plan::Library::fold_for(k.as_ref(), across);
+        run_plan(&pa, k.as_ref(), fold, plan_lang, json);
         return;
     }
     let Some(file) = file else {
@@ -1337,7 +1353,7 @@ fn main() {
         }
     }
     let _shutdown_llm = llm_review.then_some(ShutdownLlm);
-    if llm_review && !book.lang.is_ko() && hanstat::seg_llm::supported() {
+    if llm_review && book.lang.is_zh() && hanstat::seg_llm::supported() {
         let dl = hanstat::seg_llm::download_size();
         if dl > 0 {
             eprintln!(
@@ -1386,7 +1402,7 @@ fn main() {
             None => anki::Settings::load().0.match_across_scripts,
         };
     let mut r = analyze::build_report(&book, &prep, &included, fold);
-    if auto_dict && !book.lang.is_ko() {
+    if auto_dict && book.lang.is_zh() {
         let mut known: std::collections::HashSet<String> = words.iter().cloned().collect();
         known.extend(r.auto_names.iter().cloned());
         let found = hanstat::discover::discover(
@@ -1604,8 +1620,10 @@ fn num<T: std::str::FromStr>(v: Option<String>, msg: &str) -> T {
 }
 
 fn print_text(r: &Report, top: usize) {
-    let korean = r.segmenter.is_korean();
-    let japanese = r.segmenter.lang().is_ja();
+    let lang = r.lang;
+    let korean = lang.is_ko();
+    let japanese = lang.is_ja();
+    let latin = lang.is_latin();
     println!(
         "Title: {}  [{}]",
         r.title.as_deref().unwrap_or("-"),
@@ -1618,8 +1636,8 @@ fn print_text(r: &Report, top: usize) {
             r.hanja.unwrap_or_default(),
             r.eojeol.unwrap_or_default()
         );
-    } else if japanese {
-        println!("Language: Japanese");
+    } else if !lang.is_zh() {
+        println!("Language: {}", lang.name());
     } else {
         println!(
             "Script: {:?} (trad-only chars {}, simp-only chars {})",
@@ -1633,6 +1651,8 @@ fn print_text(r: &Report, top: usize) {
             "Hangul syllables"
         } else if japanese {
             "Kana and kanji"
+        } else if latin {
+            "Letters"
         } else {
             "Chinese characters"
         },
@@ -1646,6 +1666,8 @@ fn print_text(r: &Report, top: usize) {
             "Korean lemmas"
         } else if japanese {
             "Japanese words"
+        } else if latin {
+            "Words"
         } else {
             "Chinese words"
         },
@@ -1661,7 +1683,7 @@ fn print_text(r: &Report, top: usize) {
     );
     println!(
         "{:<19} total {:>10}   unique {:>7}   numbers {}",
-        if korean || japanese {
+        if !lang.is_zh() {
             "Foreign words"
         } else {
             "Non-Chinese words"
@@ -1738,7 +1760,7 @@ fn print_text(r: &Report, top: usize) {
     println!("Top words: {}", tw.join(" "));
     println!();
     if let Some(c) = &r.anki {
-        print_coverage(c, top, korean);
+        print_coverage(c, top, lang);
         println!();
     }
     println!("Sections ({}):", r.sections.len());
@@ -1747,7 +1769,12 @@ fn print_text(r: &Report, top: usize) {
             "  [{i:>3}] {} {:<30} {} {:>7} uniq {:>5} new {:>5}  words {:>7}",
             if s.included { "+" } else { "-" },
             s.label.chars().take(30).collect::<String>(),
-            if korean { "hangul" } else { "han" },
+            match lang {
+                Lang::Ko => "hangul",
+                Lang::Ja => "chars",
+                Lang::En | Lang::De | Lang::Fr => "letters",
+                Lang::Zh => "han",
+            },
             s.han,
             s.unique_han,
             s.new_han.map(|n| n.to_string()).unwrap_or("-".into()),

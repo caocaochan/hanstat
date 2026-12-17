@@ -5,7 +5,7 @@
 //! - Online Catalogues (DuChinese, JJWXC, Slow Chinese, Duru) & `.hbook` Audio Packages
 //! - What's New release notes
 
-use crate::app::{CatalogueTab, SyncTab, YeduApp};
+use crate::app::{CatalogueTab, DuSort, SyncTab, YeduApp};
 use crate::catalogues_backend::{duchinese_account_email, duchinese_signed_in, duru_catalogue};
 use crate::components::{
     ButtonVariant, button, card, icon_button, kicker, modal_frame, pill_badge, segmented_item,
@@ -2260,7 +2260,7 @@ pub fn render_catalogues_modal(
                 "Newbie",
                 "Elementary",
                 "Intermediate",
-                "Upper Intermediate",
+                "Upper intermediate",
                 "Advanced",
                 "Master",
             ];
@@ -2282,11 +2282,16 @@ pub fn render_catalogues_modal(
                 .text_size(gpui::rems(11.0 / 16.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.du_level_filter = None;
+                    this.fetch_duchinese_covers_batch(cx);
+                    this.refresh_duchinese_estimates(cx);
                     cx.notify();
                 })),
             );
             for (li, &lv) in levels.iter().enumerate() {
-                let active = app.du_level_filter.as_deref() == Some(lv);
+                let active = app
+                    .du_level_filter
+                    .as_deref()
+                    .is_some_and(|cur| cur.eq_ignore_ascii_case(lv));
                 let lv_s = lv.to_owned();
                 lvl_row = lvl_row.child(
                     button(
@@ -2306,8 +2311,122 @@ pub fn render_catalogues_modal(
                     .text_size(gpui::rems(11.0 / 16.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.du_level_filter = Some(lv_s.clone());
+                        this.fetch_duchinese_covers_batch(cx);
+                        this.refresh_duchinese_estimates(cx);
                         cx.notify();
                     })),
+                );
+            }
+
+            let kinds: [(Option<&'static str>, &'static str); 4] = [
+                (None, "All"),
+                (Some("Story"), "Stories"),
+                (Some("Course"), "Courses"),
+                (Some("Article"), "Articles"),
+            ];
+            let mut controls_row = div().flex().flex_wrap().items_center().gap(px(5.0));
+            for (ki, &(val, lbl)) in kinds.iter().enumerate() {
+                let active = app.du_kind_filter == val;
+                controls_row = controls_row.child(
+                    button(
+                        ("du-kind", ki),
+                        lbl,
+                        None,
+                        if active {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        th,
+                    )
+                    .h(th.sz(22.0))
+                    .px(px(7.0))
+                    .text_size(gpui::rems(10.5 / 16.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.du_kind_filter = val;
+                        this.fetch_duchinese_covers_batch(cx);
+                        this.refresh_duchinese_estimates(cx);
+                        cx.notify();
+                    })),
+                );
+            }
+            controls_row = controls_row.child(
+                div()
+                    .pl(px(6.0))
+                    .text_size(gpui::rems(10.5 / 16.0))
+                    .text_color(th.muted)
+                    .child("Sort:"),
+            );
+            for (si, &sort_opt) in DuSort::ALL.iter().enumerate() {
+                let active = app.du_sort == sort_opt;
+                controls_row = controls_row.child(
+                    button(
+                        ("du-sort", si),
+                        sort_opt.label(),
+                        None,
+                        if active {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        th,
+                    )
+                    .h(th.sz(22.0))
+                    .px(px(7.0))
+                    .text_size(gpui::rems(10.5 / 16.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.du_sort = sort_opt;
+                        this.fetch_duchinese_covers_batch(cx);
+                        this.refresh_duchinese_estimates(cx);
+                        cx.notify();
+                    })),
+                );
+            }
+            if app.du_has_knowledge && !app.du_entries.is_empty() {
+                controls_row = controls_row.child(
+                    div().pl(px(6.0)).child(
+                        button(
+                            "du-est-all",
+                            if app.du_estimate_all {
+                                "Stop estimating all"
+                            } else {
+                                "Estimate all"
+                            },
+                            None,
+                            if app.du_estimate_all {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            },
+                            false,
+                            th,
+                        )
+                        .h(th.sz(22.0))
+                        .px(px(8.0))
+                        .text_size(gpui::rems(10.5 / 16.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_duchinese_estimate_all(cx);
+                        })),
+                    ),
+                );
+            }
+            if let Some(left) = app.du_estimate_remaining {
+                controls_row = controls_row.child(
+                    div()
+                        .pl(px(4.0))
+                        .text_size(gpui::rems(10.5 / 16.0))
+                        .text_color(th.muted)
+                        .child(format!("Estimating fit: {left} left…")),
+                );
+            } else if !app.du_has_knowledge && !app.du_entries.is_empty() {
+                controls_row = controls_row.child(
+                    div()
+                        .pl(px(4.0))
+                        .text_size(gpui::rems(10.5 / 16.0))
+                        .text_color(th.muted)
+                        .child("Set up known words or Anki to see difficulty ratings"),
                 );
             }
 
@@ -2582,6 +2701,7 @@ pub fn render_catalogues_modal(
                                                 this.store.settings.duchinese.traditional =
                                                     this.du_traditional;
                                                 let _ = this.store.settings.save();
+                                                this.refresh_duchinese_estimates(cx);
                                                 cx.notify();
                                             })),
                                     ),
@@ -2636,25 +2756,53 @@ pub fn render_catalogues_modal(
                             ),
                     )
                 })
-                .child(lvl_row);
+                .child(lvl_row)
+                .child(controls_row)
+                .when_some(app.du_estimate_paused.clone(), |d, msg| {
+                    d.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(7.0))
+                            .bg(th.mantle)
+                            .border_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(th.subtext1)
+                                    .child(format!("Difficulty estimates paused: {msg}")),
+                            )
+                            .child(
+                                button(
+                                    "du-est-resume",
+                                    "Resume",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(23.0))
+                                .px(px(8.0))
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.resume_duchinese_estimates(cx);
+                                    },
+                                )),
+                            ),
+                    )
+                });
 
-            let filtered: Vec<&crate::catalogues_backend::DuEntry> = app
-                .du_entries
-                .iter()
-                .filter(|item| {
-                    let lv_ok = app
-                        .du_level_filter
-                        .as_deref()
-                        .is_none_or(|lv| item.level.eq_ignore_ascii_case(lv));
-                    let q_ok = search_q.is_empty()
-                        || item.title.to_lowercase().contains(&search_q)
-                        || item.level.to_lowercase().contains(&search_q);
-                    let imp_ok = !app.du_hide_imported
-                        || !app
-                            .du_imported_books
-                            .contains_key(&(item.course.id, app.du_traditional));
-                    lv_ok && q_ok && imp_ok
-                })
+            let filtered_indices = app.filtered_du_indices(&search_q);
+            let filtered: Vec<&crate::catalogues_backend::DuEntry> = filtered_indices
+                .into_iter()
+                .map(|idx| &app.du_entries[idx])
                 .collect();
 
             if filtered.is_empty() {
@@ -2675,9 +2823,11 @@ pub fn render_catalogues_modal(
                 for (i, item) in filtered.into_iter().take(app.du_limit).enumerate() {
                     let entry_c = item.clone();
                     let entry_aud = item.clone();
+                    let course_est = item.course.clone();
                     let edition = (item.course.id, app.du_traditional);
                     let downloading = app.du_downloading.contains(&edition);
                     let audio_busy = app.du_audio_downloading.contains(&item.course.id);
+                    let estimating = app.du_estimating_ids.contains(&item.course.id);
                     let cover_img = app.du_covers.get(&item.course.id).cloned();
                     let in_lib_id = app.du_imported_books.get(&edition).cloned();
                     let other_script_in_lib = in_lib_id.is_none()
@@ -2685,6 +2835,11 @@ pub fn render_catalogues_modal(
                             .du_imported_books
                             .contains_key(&(item.course.id, !app.du_traditional));
                     let open_id = in_lib_id.clone();
+                    let eff_cov = app.du_effective_coverage(&item.course);
+                    let est_err = app.du_estimate_failed.get(&item.course.id).cloned();
+                    let premium_article = item.course.article.as_ref().is_some_and(|a| !a.free);
+                    let can_estimate =
+                        app.du_has_knowledge && eff_cov.is_none() && (!premium_article || signed);
                     list = list.child(
                         div()
                             .id(("du-row", i))
@@ -2736,13 +2891,60 @@ pub fn render_catalogues_modal(
                                                 "{} · {} · {} ch.",
                                                 item.kind, item.level, item.chapters
                                             )),
-                                    ),
+                                    )
+                                    .when_some(eff_cov.clone(), |d, (pct, note)| {
+                                        let diff = hanstat::anki::Difficulty::from_percent(pct);
+                                        let (_, _, col, lbl) = th.difficulty_style(diff);
+                                        d.child(
+                                            div()
+                                                .text_size(gpui::rems(10.5 / 16.0))
+                                                .text_color(col)
+                                                .truncate()
+                                                .child(format!("{pct:.1}% known · {lbl} · {note}")),
+                                        )
+                                    })
+                                    .when(eff_cov.is_none() && est_err.is_some(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(gpui::rems(10.5 / 16.0))
+                                                .text_color(th.muted)
+                                                .truncate()
+                                                .child(est_err.unwrap_or_default()),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
+                                    .when(can_estimate, |d| {
+                                        d.child(
+                                            button(
+                                                ("du-est", i),
+                                                if estimating {
+                                                    "Estimating…"
+                                                } else {
+                                                    "Estimate"
+                                                },
+                                                None,
+                                                ButtonVariant::Secondary,
+                                                estimating,
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(8.0))
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.estimate_duchinese_single(
+                                                        course_est.clone(),
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                    })
                                     .when(in_lib_id.is_some(), |d| {
                                         d.child(pill_badge(
                                             "In Library",
@@ -2856,6 +3058,7 @@ pub fn render_catalogues_modal(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.du_limit += 60;
                                 this.fetch_duchinese_covers_batch(cx);
+                                this.refresh_duchinese_estimates(cx);
                                 cx.notify();
                             })),
                         ),
@@ -4204,6 +4407,8 @@ pub fn render_catalogues_modal(
                                             this.refresh_duchinese_imported(cx);
                                             if this.du_entries.is_empty() {
                                                 this.load_duchinese_catalogue(cx);
+                                            } else {
+                                                this.refresh_duchinese_estimates(cx);
                                             }
                                             cx.notify();
                                         },

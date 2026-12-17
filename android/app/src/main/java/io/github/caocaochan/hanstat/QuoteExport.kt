@@ -311,7 +311,7 @@ internal fun QuoteExportPanel(
         }
 
         val scriptFonts = installedFonts
-            .filter { fitsScript(it.info, book.language == BookLanguage.Korean) }
+            .filter { fitsLanguage(it.info, book.language) }
             .sortedBy { it.source.ordinal }
         val quoteFontEntries: List<Pair<String, String?>> = buildList {
             add("Reader font" to null)

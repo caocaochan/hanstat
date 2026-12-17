@@ -383,12 +383,12 @@ internal fun ReaderScreen(
     ankiState: AnkiDroidState = AnkiDroidState(),
     onRefreshAnki: () -> Unit = {},
     onCheckAnkiDuplicate: suspend (String, BookLanguage) -> Boolean = { _, _ -> false },
-    onAddAnkiNoteFields: suspend (Boolean, List<String>, String, AnkiCardContext?, BookLanguage, Boolean) -> AnkiAddResult = { _, _, _, _, _, _ -> AnkiAddResult.Failed("Not connected") },
+    onAddAnkiNoteFields: suspend (BookLanguage, List<String>, String, AnkiCardContext?, Boolean) -> AnkiAddResult = { _, _, _, _, _ -> AnkiAddResult.Failed("Not connected") },
     onQuickAddAnkiCard: suspend (AnkiCardContext, BookLanguage) -> AnkiAddResult = { _, _ -> AnkiAddResult.Failed("Not connected") },
-    wordKnowledgeStatus: (String, Boolean) -> WordKnowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
-    onSetWordKnown: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
-    isName: (String, Boolean) -> Boolean = { _, _ -> false },
-    onToggleName: (String, Boolean) -> Unit = { _, _ -> },
+    wordKnowledgeStatus: (String, BookLanguage) -> WordKnowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
+    onSetWordKnown: (String, BookLanguage, Boolean) -> Unit = { _, _, _ -> },
+    isName: (String, BookLanguage) -> Boolean = { _, _ -> false },
+    onToggleName: (String, BookLanguage) -> Unit = { _, _ -> },
     todaySeconds: Int = 0,
     todaySummary: TodayReadingSummary = TodayReadingSummary(secondsToday = todaySeconds),
     trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
@@ -397,11 +397,11 @@ internal fun ReaderScreen(
     onUpdateTrackerSettings: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit = {},
     onUpdateBottomBarSettings: ((ReaderBottomBarSettings) -> ReaderBottomBarSettings) -> Unit = {},
     onDiscardSession: (String) -> Unit = {},
-    loadLanguageTotals: suspend (Boolean) -> LanguageReadingTotals = { LanguageReadingTotals() },
-    wordInfo: (String, Boolean) -> String? = { _, _ -> null },
+    loadLanguageTotals: suspend (BookLanguage) -> LanguageReadingTotals = { LanguageReadingTotals() },
+    wordInfo: (String, BookLanguage) -> String? = { _, _ -> null },
     wordInfoVersion: Int = 0,
-    onLookedUp: (String, Boolean) -> Unit = { _, _ -> },
-    highlightChapter: (suspend (String, Boolean, VocabularyHighlightMode) -> List<HighlightSpan>)? = null,
+    onLookedUp: (String, BookLanguage) -> Unit = { _, _ -> },
+    highlightChapter: (suspend (String, BookLanguage, VocabularyHighlightMode) -> List<HighlightSpan>)? = null,
     onFullscreen: (Boolean) -> Unit,
     onTapToToggle: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -665,9 +665,8 @@ internal fun ReaderScreen(
         else -> null
     }
     val entry = currentChapter?.chapter ?: shelfEntry
-    val koreanBook = book.language == BookLanguage.Korean
-    val charPrefixIndex = remember(entry, koreanBook) {
-        ChapterCharPrefixIndex(entry, koreanBook)
+    val charPrefixIndex = remember(entry, book.language) {
+        ChapterCharPrefixIndex(entry, book.language)
     }
     val currentEntryRef = remember { arrayOf(entry) }
     currentEntryRef[0] = entry
@@ -710,7 +709,7 @@ internal fun ReaderScreen(
         todaySummary,
         sessionId,
     ) {
-        value = loadLanguageTotals(book.language == BookLanguage.Korean)
+        value = loadLanguageTotals(book.language)
     }
     val flushSession: (Boolean) -> Unit = { sync ->
         val curReadingSeconds = timerEngine.seconds
@@ -1255,9 +1254,8 @@ internal fun ReaderScreen(
             native != null -> native.cachedChapter(pos.chapter)
             else -> book.chapters.getOrNull(pos.chapter)
         }
-        val isKo = book.language == BookLanguage.Korean
         val cloze = if (pos != null && immediateChapter != null) {
-            extractSurroundingCloze(immediateChapter, pos.offset, text.length, text, isKo)
+            extractSurroundingCloze(immediateChapter, pos.offset, text.length, text, book.language)
         } else {
             AnkiSentenceCloze(body = text)
         }
@@ -1272,7 +1270,7 @@ internal fun ReaderScreen(
                     runCatching { native.chapter(book.chapters[pos.chapter].title, pos.chapter) }.getOrNull()
                 }
                 if (loadedChap != null && panel == ReaderPanel.Anki && cardText == text && cardChapterSpine == pos.chapter) {
-                    val resolved = extractSurroundingCloze(loadedChap, pos.offset, text.length, text, isKo)
+                    val resolved = extractSurroundingCloze(loadedChap, pos.offset, text.length, text, book.language)
                     cardCloze = resolved
                     cardSentence = resolved.full
                 }
@@ -1288,7 +1286,7 @@ internal fun ReaderScreen(
         cardTypedDef = typedD
         cardChapterSpine = pos?.chapter ?: visible.chapter
         val matchLen = group.matchedLength.takeIf { it > 0 } ?: group.term.length
-        val cloze = pos?.let { extractSurroundingCloze(entry, it.offset, matchLen, group.term, book.language == BookLanguage.Korean) }
+        val cloze = pos?.let { extractSurroundingCloze(entry, it.offset, matchLen, group.term, book.language) }
             ?: AnkiSentenceCloze(body = group.term)
         cardCloze = cloze
         cardSentence = cloze.full
@@ -1479,9 +1477,9 @@ internal fun ReaderScreen(
         pendingContents = null
         panel = null
     }
-    val effCpm = trackerSettings.manualCpm(koreanBook).takeIf { it > 0 }
+    val effCpm = trackerSettings.manualCpm(book.language).takeIf { it > 0 }
         ?: languageTotals.measuredCpm30d
-        ?: if (koreanBook) 250 else 300
+        ?: trackerSettings.fallbackSpeed(book.language)
     val bottomBarConfig = ReaderBottomBarConfig(
         isContinuous = isContinuous,
         isVisualNovel = layout.visualNovel,
@@ -1513,7 +1511,7 @@ internal fun ReaderScreen(
                     Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         GlyphButton(Glyph.Back, "Back", onClick = if (peek != null) clearPeek else onBack)
                         Column(Modifier.weight(1f)) {
-                            val titleFont = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null
+                            val titleFont = if (book.language.isChinese) LocalChineseUiFont.current else null
                             Text(
                                 book.title,
                                 style = MaterialTheme.typography.titleSmall,
@@ -2601,7 +2599,7 @@ internal fun ReaderScreen(
                 ReaderPanel.Anki -> AnkiDroidCardSheet(
                     cardContext = AnkiCardContext(
                         word = cardText,
-                        korean = book.language == BookLanguage.Korean,
+                        language = book.language,
                         bookTitle = book.title,
                         cloze = cardCloze,
                         group = cardGroup,
@@ -2611,12 +2609,11 @@ internal fun ReaderScreen(
                         frequencyDictTitles = dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title },
                         bookId = book.id,
                         chapterSpine = cardChapterSpine,
-                        japanese = book.language == BookLanguage.Japanese,
                     ),
                     anki = ankiState,
                     onRefreshAnki = onRefreshAnki,
                     onCheckDuplicate = onCheckAnkiDuplicate,
-                    onAddNoteFields = { k, f, h, ctx, force -> onAddAnkiNoteFields(k, f, h, ctx, book.language, force) },
+                    onAddNoteFields = { lang, f, h, ctx, force -> onAddAnkiNoteFields(lang, f, h, ctx, force) },
                     onBack = {
                         if (cardReturn == ReaderPanel.Lookup) {
                             panel = null
@@ -2682,7 +2679,7 @@ internal fun ReaderScreen(
                         chapter = position.chapter,
                         total = book.chapters.size,
                         bookTotals = bookTotals,
-                        korean = book.language == BookLanguage.Korean,
+                        language = book.language,
                         listenSeconds = listenSeconds,
                         listenChars = listenChars,
                         audioSeconds = audioSeconds,
@@ -2811,7 +2808,7 @@ private fun SlidingReaderControls(
  */
 private class ChapterCharPrefixIndex(
     private val entry: ReaderChapter,
-    private val korean: Boolean,
+    private val language: BookLanguage,
 ) {
     private val pStarts: IntArray
     private val pEnds: IntArray
@@ -2827,7 +2824,7 @@ private class ChapterCharPrefixIndex(
         uncounted = BooleanArray(n)
         val srcStarts = entry.source?.starts
         val srcStyles = entry.source?.paragraphStyles
-        val paraCounts = io.github.caocaochan.hanstat.readerbridge.statsCountCharsBatch(entry.paragraphs, korean)
+        val paraCounts = io.github.caocaochan.hanstat.readerbridge.statsCountCharsBatch(entry.paragraphs, language.dictCode)
         var cursor = 0
         var acc = 0
         for (i in 0 until n) {
@@ -2858,22 +2855,22 @@ private class ChapterCharPrefixIndex(
         if (lo < pStarts.size && !uncounted[lo] && endOffset > pStarts[lo]) {
             val para = entry.paragraphs[lo]
             val to = (endOffset - pStarts[lo]).coerceIn(0, para.length)
-            res += countReadingCharsRange(para, 0, to, korean)
+            res += countReadingCharsRange(para, 0, to, language)
         }
         return res
     }
 }
 
-private fun countReadingCharsRange(text: String, start: Int, end: Int, korean: Boolean): Int {
+private fun countReadingCharsRange(text: String, start: Int, end: Int, language: BookLanguage): Int {
     if (end <= start) return 0
-    return countReadingChars(text.substring(start, end), korean)
+    return countReadingChars(text.substring(start, end), language)
 }
 
 internal fun countChapterCharsInRange(
     entry: ReaderChapter,
     startOffset: Int,
     endOffset: Int,
-    korean: Boolean,
+    language: BookLanguage,
 ): Int {
     if (endOffset <= startOffset) return 0
     var counted = 0
@@ -2890,7 +2887,7 @@ internal fun countChapterCharsInRange(
             if (pEnd > startOffset && entry.source.paragraphStyles[idx]?.uncounted != true) {
                 val from = (startOffset - pStart).coerceIn(0, paragraph.length)
                 val to = (endOffset - pStart).coerceIn(from, paragraph.length)
-                if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
+                if (to > from) counted += countReadingChars(paragraph.substring(from, to), language)
             }
             idx++
         }
@@ -2900,7 +2897,7 @@ internal fun countChapterCharsInRange(
             if (pEnd > startOffset && pStart < endOffset) {
                 val from = (startOffset - pStart).coerceIn(0, paragraph.length)
                 val to = (endOffset - pStart).coerceIn(from, paragraph.length)
-                if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
+                if (to > from) counted += countReadingChars(paragraph.substring(from, to), language)
             }
         }
     }
@@ -2912,7 +2909,7 @@ private fun extractSurroundingCloze(
     offset: Int,
     matchLength: Int,
     fallbackWord: String,
-    korean: Boolean = false,
+    language: BookLanguage = BookLanguage.Simplified,
 ): AnkiSentenceCloze {
     var result: AnkiSentenceCloze? = null
     chapter.forEachParagraph { _, pStart, paragraph ->
@@ -2921,7 +2918,7 @@ private fun extractSurroundingCloze(
         if (offset in pStart..pEnd) {
             val rel = (offset - pStart).coerceIn(0, paragraph.length)
             val own = chapter.source?.originalAt(pStart, paragraph.length, paragraph) ?: paragraph
-            result = extractSentenceCloze(own, rel, matchLength, fallbackWord, korean)
+            result = extractSentenceCloze(own, rel, matchLength, fallbackWord, language)
         }
     }
     return result ?: AnkiSentenceCloze(body = fallbackWord)
@@ -3045,14 +3042,14 @@ private fun ReaderLookupOverlay(
     knownWords: Set<String>,
     hasDictionaries: Boolean,
     vocabVersion: Int,
-    wordKnowledgeStatus: (String, Boolean) -> WordKnowledgeStatus,
-    onSetWordKnown: (String, Boolean, Boolean) -> Unit,
-    isName: (String, Boolean) -> Boolean,
-    onToggleName: (String, Boolean) -> Unit,
-    wordInfo: (String, Boolean) -> String?,
+    wordKnowledgeStatus: (String, BookLanguage) -> WordKnowledgeStatus,
+    onSetWordKnown: (String, BookLanguage, Boolean) -> Unit,
+    isName: (String, BookLanguage) -> Boolean,
+    onToggleName: (String, BookLanguage) -> Unit,
+    wordInfo: (String, BookLanguage) -> String?,
     wordInfoVersion: Int,
     onKnownWord: (PreviewWord, Boolean) -> Unit,
-    onLookedUp: (String, Boolean) -> Unit,
+    onLookedUp: (String, BookLanguage) -> Unit,
     cachedLookup: (String) -> List<DictionaryLookupGroup>?,
     lookupWord: suspend (String) -> List<DictionaryLookupGroup>,
     onLookupLoaded: () -> Unit = {},
@@ -3092,7 +3089,7 @@ private fun ReaderLookupOverlay(
     if (dwellTerm != null) {
         LaunchedEffect(groups) {
             delay(1000)
-            onLookedUp(dwellTerm, book.language == BookLanguage.Korean)
+            onLookedUp(dwellTerm, book.language)
         }
     }
     val freqDictTitles = remember(dictionaries) {
@@ -3138,11 +3135,11 @@ private fun ReaderLookupOverlay(
         onQuickAddAnki = { grp, typedR, typedD ->
             val matchLen = grp.matchedLength.takeIf { it > 0 } ?: grp.term.length
             val entry = currentEntry()
-            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term, book.language == BookLanguage.Korean) }
+            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term, book.language) }
                 ?: AnkiSentenceCloze(body = grp.term)
             val ctx = AnkiCardContext(
                 word = grp.term,
-                korean = book.language == BookLanguage.Korean,
+                language = book.language,
                 bookTitle = book.title,
                 cloze = cloze,
                 group = grp,
@@ -3151,23 +3148,21 @@ private fun ReaderLookupOverlay(
                 frequencyDictTitles = freqDictTitles,
                 bookId = book.id,
                 chapterSpine = currentChapterIndex(),
-                japanese = book.language == BookLanguage.Japanese,
             )
             onQuickAddAnkiCard(ctx, book.language)
         },
         onQuickAddPlainAnki = { term ->
             val entry = currentEntry()
-            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, term.length, term, book.language == BookLanguage.Korean) }
+            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, term.length, term, book.language) }
                 ?: AnkiSentenceCloze(body = term)
             val ctx = AnkiCardContext(
                 word = term,
-                korean = book.language == BookLanguage.Korean,
+                language = book.language,
                 bookTitle = book.title,
                 cloze = cloze,
                 frequencyDictTitles = freqDictTitles,
                 bookId = book.id,
                 chapterSpine = currentChapterIndex(),
-                japanese = book.language == BookLanguage.Japanese,
             )
             onQuickAddAnkiCard(ctx, book.language)
         },

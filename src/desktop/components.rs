@@ -1070,8 +1070,9 @@ impl gpui::Render for YeduTooltip {
             .shadow(th.popover_shadow())
             .font_family(SharedString::from(FONT_UI))
             .map(|mut el| {
-                el.style().text.get_or_insert_default().font_fallbacks =
-                    Some(crate::icons::cjk_sans_fallbacks(false));
+                el.style().text.get_or_insert_default().font_fallbacks = Some(
+                    crate::icons::cjk_fallbacks(hanstat_reading_core::lang::Lang::Zh),
+                );
                 el
             })
             .flex()

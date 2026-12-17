@@ -57,12 +57,18 @@ fn insert(db: &Connection, book_id: &str, word: &str, fields: &Fields) -> Result
 /// Anchor on the root lookup, even for nested dictionary popups. Searching
 /// for the spelling instead would pick the wrong sentence for repeated words
 /// and miss separable verbs such as 帮了我一个忙.
-fn sentence_at(text: &str, pos: usize, korean: bool) -> String {
+fn sentence_at(text: &str, pos: usize, lang: hanstat_reading_core::lang::Lang) -> String {
     if pos >= text.len() || !text.is_char_boundary(pos) {
         return String::new();
     }
-    hanstat_reading_core::anki_template::extract_surrounding_cloze(text, Some(pos), "", korean)
-        .full()
+    hanstat_reading_core::anki_template::extract_surrounding_cloze_for_lang(
+        text,
+        Some(pos),
+        "",
+        lang,
+        &[],
+    )
+    .full()
 }
 
 /// Capture the location and reader-specific data on click. Glossary parsing
@@ -78,7 +84,7 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
     let mut fields = Fields::new();
     fields.insert(
         "sentence".into(),
-        sentence_at(paragraph, root.byte_start, book.lang.is_ko()),
+        sentence_at(paragraph, root.byte_start, book.lang),
     );
     fields.insert("book".into(), book.title.clone());
     fields.insert(
@@ -303,20 +309,29 @@ mod tests {
 
     #[test]
     fn sentence_uses_full_paragraph_offset_and_keeps_closing_quotes() {
+        use hanstat_reading_core::lang::Lang;
         let text = "“谁能帮忙？”他说：“她帮了我一个忙！”后来呢？";
         let page_start = text.find("她").unwrap();
         assert_eq!(
-            sentence_at(text, page_start + "她".len(), false),
+            sentence_at(text, page_start + "她".len(), Lang::Zh),
             "他说：“她帮了我一个忙！”"
         );
         let repeated = "读书。每天都读书。";
         assert_eq!(
-            sentence_at(repeated, repeated.rfind("读书").unwrap(), false),
+            sentence_at(repeated, repeated.rfind("读书").unwrap(), Lang::Zh),
             "每天都读书。"
         );
         assert_eq!(
-            sentence_at("가요. 또 가요.", "가요. 또 ".len(), true),
+            sentence_at("가요. 또 가요.", "가요. 또 ".len(), Lang::Ko),
             "또 가요."
+        );
+        assert_eq!(
+            sentence_at(
+                "First sentence. Second sentence here. Third.",
+                "First sentence. Second ".len(),
+                Lang::En
+            ),
+            "Second sentence here."
         );
     }
 

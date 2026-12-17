@@ -239,14 +239,8 @@ internal object ReaderTypefaces {
         BookLanguage.Korean, BookLanguage.Japanese, BookLanguage.English, BookLanguage.German, BookLanguage.French -> null
     }
 
-    fun slot(font: ReaderFont, korean: Boolean): String =
-        (if (korean) "ko_" else "zh_") + (if (font == ReaderFont.Serif) "serif" else "sans")
-
     fun chosen(slot: ReaderFontSlot, language: BookLanguage): ChosenFont? =
         choices[slotKey(slot, language)] ?: legacySlotKey(slot, language)?.let { choices[it] }
-
-    fun chosen(font: ReaderFont, korean: Boolean): ChosenFont? =
-        chosen(if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans, if (korean) BookLanguage.Korean else BookLanguage.Simplified)
 
     fun chosenChineseUi(): ChosenFont? {
         version
@@ -329,12 +323,6 @@ internal object ReaderTypefaces {
             }
         }
         version++
-    }
-
-    fun choose(context: Context, font: ReaderFont, korean: Boolean, family: ChosenFont?) {
-        val slot = if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans
-        val lang = if (korean) BookLanguage.Korean else BookLanguage.Simplified
-        choose(context, slot, lang, family)
     }
 
     /** Forget choices of a family whose files are gone. */
@@ -555,26 +543,13 @@ internal object FontDownloads {
 }
 
 /**
- * A family to offer for Chinese, Korean, or Japanese books: delegates to shared
- * `hanstat_reading_core::fonts::fits_language_family`.
+ * A family to offer for a book's language: delegates to shared
+ * `hanstat_reading_core::fonts::fits_language_family_full`.
  */
-internal fun fitsScript(info: FontFamilyInfo, korean: Boolean): Boolean =
+internal fun fitsLanguage(info: FontFamilyInfo, language: BookLanguage): Boolean =
     io.github.caocaochan.hanstat.readerbridge.fontFitsLanguageFamily(
-        info.name, info.chinese, info.hangul, info.japanese, if (korean) "ko" else "zh",
+        info.name, info.chinese, info.hangul, info.japanese, info.latin, language.dictCode,
     )
-
-internal fun fitsLanguage(info: FontFamilyInfo, language: BookLanguage): Boolean {
-    if (language.isLatin) return info.latin
-    val code = when (language) {
-        BookLanguage.Japanese -> "ja"
-        BookLanguage.Korean -> "ko"
-        BookLanguage.Simplified, BookLanguage.Traditional -> "zh"
-        BookLanguage.English, BookLanguage.German, BookLanguage.French -> "en"
-    }
-    return io.github.caocaochan.hanstat.readerbridge.fontFitsLanguageFamily(
-        info.name, info.chinese, info.hangul, info.japanese, code,
-    )
-}
 
 private const val SAMPLE_ZH = "夜深了，还想再读一页。"
 private const val SAMPLE_ZH_TC = "夜深了，還想再讀一頁。"
