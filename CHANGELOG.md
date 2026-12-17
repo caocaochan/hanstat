@@ -1,5 +1,22 @@
 # Changelog
 
+## [2026.12.17.00] - 2026-12-17
+
+### Added
+
+- **Korean mascots (Designs 19–24) with Korean voice clips & encouragement lines.** Added six new Korean mascot designs (day/night artwork) with Korean encouragement, late-night, and daily goal-met lines plus male and female Korean voice clips across desktop and Android.
+- **Configurable Anki duplicate checking & duplicate override across desktop and Android.** Added per-language **Duplicate scope** (`Deck` vs. `Collection`) and **Allow duplicates** settings on both platforms. On desktop, clicking a duplicate card badge opens Anki's Card Browser for that term and Shift+clicking adds a duplicate anyway; on Android, long-pressing or using the card editor allows adding a duplicate anyway.
+
+### Changed
+
+- **Smooth Visual Novel typewriter reveal without line jumping.** Visual Novel mode on both desktop and Android now lays out the full slide up front and reveals characters at paint time, eliminating mid-sentence line jumps and reflows during typewriter playback.
+
+### Fixed
+
+- **Frequency dictionaries disappearing on Android & language/format handling.** Fixed pre-2026.12.15 Android dictionary migration silently dropping reading-less frequency entries, updated Yomitan frequency parsing to accept optional `"reading"` fields and decorated string values (such as `"#1,234"` and `"42㋕"`), upgraded unspecified-language dictionary detection (`Store::guess_lang`) to sample up to 64 entries with title-heuristic fallback instead of relying on a single hash-minimum entry, normalized Japanese katakana/hiragana frequency readings, and fixed Android `setFreqSort` passing dictionary titles instead of IDs. *(Users whose Android frequency dictionaries already migrated with 0 entries on `2026.12.16.xx` can re-import those frequency ZIPs to restore them.)*
+- **Android scoped-storage dictionary ZIP imports.** Memory-map open document-picker file descriptors directly via `install_bytes` instead of re-opening `/proc/self/fd/N` (which Android scoped storage / SELinux blocks), and clean up interrupted `.import-*` temporary files on recovery.
+- **Android lookup highlight range & Japanese Anki duplicate checks.** Synced the reader's active lookup highlight to the dictionary's actual matched UTF-16 span once results load, and fixed Android Anki duplicate detection on Japanese books to check the Japanese profile/deck rather than treating Japanese as Chinese.
+
 ## [2026.12.16.02] - 2026-12-16
 
 ### Changed

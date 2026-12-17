@@ -398,6 +398,29 @@ internal fun List<VnSlide>.indexForOffset(offset: Int): Int {
 }
 
 /**
+ * Maps a slide-wide typewriter character count (`revealChars` in UTF-16 code units of `slide.text`)
+ * to the chapter-wide UTF-16 cutoff offset for paint-time reveal (`Int.MAX_VALUE` when fully revealed).
+ * Never slices mid-surrogate.
+ */
+internal fun vnRevealEndOffset(slide: VnSlide.Text, revealChars: Int): Int {
+    if (revealChars >= slide.text.length) return Int.MAX_VALUE
+    if (revealChars <= 0) return slide.utf16Start
+    var remaining = revealChars
+    for (part in slide.fragments.ifEmpty { listOf(slide) }) {
+        if (remaining <= part.text.length) {
+            var take = remaining.coerceIn(0, part.text.length)
+            if (take > 0 && take < part.text.length && part.text[take - 1].isHighSurrogate()) {
+                take -= 1
+            }
+            return part.utf16Start + take
+        }
+        remaining -= part.text.length + 1 // newline in the joined display text
+        if (remaining <= 0) return part.utf16End
+    }
+    return Int.MAX_VALUE
+}
+
+/**
  * Creates a [ReaderChapter] slice for a [VnSlide.Text] that preserves exact
  * chapter-wide UTF-16 offsets, ruby annotations, inline EPUB styles, and links so
  * [ReaderViewport] renders it with full native typography, vocab highlights, and lookup.
@@ -764,9 +787,11 @@ internal fun VisualNovelViewport(
                         .mapNotNull { slides.getOrNull(it) as? VnSlide.Text }
                 } else emptyList()
                 val centered = subtitles && !layout.vertical
-                val slicedChapter = remember(chapter, current, revealChars, centered) {
-                    sliceChapterForVnSlide(chapter, current, revealChars, centered)
+                // Lay out the full slide once up front; typewriter reveals via paint cutoff so lines never jump.
+                val slicedChapter = remember(chapter, current, centered) {
+                    sliceChapterForVnSlide(chapter, current, centered = centered)
                 }
+                val revealEndOffset = if (fullyRevealed) Int.MAX_VALUE else vnRevealEndOffset(current, revealChars)
                 val vnCardLayout = remember(layout) {
                     layout.copy(
                         continuousScroll = !layout.vertical,
@@ -889,6 +914,7 @@ internal fun VisualNovelViewport(
                             onLinkTap = onLinkTap,
                             layout = vnCardLayout,
                             vnPanel = true,
+                            revealEndOffset = revealEndOffset,
                             palette = palette,
                             performance = performance,
                             coveredByLookup = coveredByLookup,

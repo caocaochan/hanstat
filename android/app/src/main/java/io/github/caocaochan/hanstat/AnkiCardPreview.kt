@@ -32,8 +32,8 @@ internal fun AnkiDroidCardSheet(
     cardContext: AnkiCardContext,
     anki: AnkiDroidState,
     onRefreshAnki: () -> Unit,
-    onCheckDuplicate: suspend (String, Boolean) -> Boolean,
-    onAddNoteFields: suspend (korean: Boolean, fields: List<String>, headword: String, ctx: AnkiCardContext?) -> AnkiAddResult,
+    onCheckDuplicate: suspend (String, BookLanguage) -> Boolean,
+    onAddNoteFields: suspend (korean: Boolean, fields: List<String>, headword: String, ctx: AnkiCardContext?, forceDuplicate: Boolean) -> AnkiAddResult,
     onBack: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -58,15 +58,15 @@ internal fun AnkiDroidCardSheet(
         mutableStateListOf<String>().apply { addAll(initialFields) }
     }
     var showEmptyFields by rememberSaveable { mutableStateOf(false) }
-    var duplicate by rememberSaveable(cardContext.word, korean) { mutableStateOf(false) }
+    var duplicate by rememberSaveable(cardContext.word, cardLanguage.name) { mutableStateOf(false) }
     var busy by rememberSaveable { mutableStateOf(false) }
     var resultText by rememberSaveable { mutableStateOf<String?>(null) }
     var resultFailed by rememberSaveable { mutableStateOf(false) }
 
     val firstFieldValue = fieldValues.firstOrNull().orEmpty()
-    LaunchedEffect(firstFieldValue, anki.connection, profile) {
+    LaunchedEffect(firstFieldValue, anki.connection, profile, cardLanguage) {
         duplicate = if (anki.connection == AnkiConnectionState.Ready && firstFieldValue.isNotBlank()) {
-            onCheckDuplicate(firstFieldValue, korean)
+            onCheckDuplicate(firstFieldValue, cardLanguage)
         } else {
             false
         }
@@ -94,8 +94,12 @@ internal fun AnkiDroidCardSheet(
         }
         AnkiConnectionState.Ready -> {
             val activeDeck = destination?.deck?.name.orEmpty()
+            val langName = when (cardLanguage) {
+                BookLanguage.Korean -> "Korean"
+                BookLanguage.Japanese -> "Japanese"
+                else -> "Chinese"
+            }
             if (activeModel == null || activeDeck.isBlank()) {
-                val langName = if (korean) "Korean" else "Chinese"
                 Text(
                     "Set up your $langName deck and note type in Vocabulary → Anki → New cards first.",
                     color = p.muted,
@@ -113,7 +117,7 @@ internal fun AnkiDroidCardSheet(
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "${if (korean) "Korean" else "Chinese"} · Deck: $activeDeck · Note type: ${activeModel.name}",
+                    "$langName · Deck: $activeDeck · Note type: ${activeModel.name}",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.muted,
                 )
@@ -141,19 +145,21 @@ internal fun AnkiDroidCardSheet(
                     }
                 }
                 if (duplicate) {
-                    Text("This deck already has a card for \"${firstFieldValue.trim()}\".", color = p.tealText)
+                    val scopeLocation = if (profile.duplicateScope == AnkiDuplicateScope.Collection) "Your collection" else "This deck"
+                    Text("$scopeLocation already has a card for \"${firstFieldValue.trim()}\".", color = p.tealText)
                 }
                 resultText?.let { msg ->
                     OperationStatus(msg, failed = resultFailed)
                 }
                 Button(
-                    enabled = !busy && !duplicate && firstFieldValue.isNotBlank(),
+                    enabled = !busy && firstFieldValue.isNotBlank(),
                     onClick = {
                         busy = true
                         resultText = null
                         scope.launch {
                             val fieldsToSave = fieldValues.toList()
-                            when (val res = onAddNoteFields(korean, fieldsToSave, cardContext.word, cardContext)) {
+                            val forceDup = duplicate || profile.allowDuplicates
+                            when (val res = onAddNoteFields(korean, fieldsToSave, cardContext.word, cardContext, forceDup)) {
                                 AnkiAddResult.Added -> {
                                     duplicate = true
                                     resultFailed = false
@@ -172,7 +178,15 @@ internal fun AnkiDroidCardSheet(
                             busy = false
                         }
                     },
-                ) { Text(if (busy) "Adding…" else "Add note to AnkiDroid") }
+                ) {
+                    Text(
+                        when {
+                            busy -> "Adding…"
+                            duplicate -> "Add duplicate to AnkiDroid"
+                            else -> "Add note to AnkiDroid"
+                        },
+                    )
+                }
             }
         }
     }

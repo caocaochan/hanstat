@@ -148,6 +148,24 @@ pub fn build_vn_slides(chapter: &ChapterView, lang: Lang, settings: &VnSettings)
     )
 }
 
+/// Map a slide-wide typewriter byte cutoff to a fragment-local paint cutoff:
+/// `Some(0)` hides the fragment while preserving its laid-out height,
+/// `Some(n)` paints the first `n` bytes, and `None` paints the entire fragment.
+pub fn fragment_reveal_bytes(
+    slide_visible_bytes: Option<usize>,
+    fragment_display: &std::ops::Range<usize>,
+) -> Option<usize> {
+    slide_visible_bytes.and_then(|vis_b| {
+        if vis_b <= fragment_display.start {
+            Some(0)
+        } else if vis_b >= fragment_display.end {
+            None
+        } else {
+            Some(vis_b - fragment_display.start)
+        }
+    })
+}
+
 /// Map a paragraph index to the first VN slide belonging to it.
 pub fn slide_for_para(slides: &[VnSlide], para_idx: usize) -> usize {
     core::slide_for_para(slides, para_idx)
@@ -285,5 +303,44 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn fragment_reveal_bytes_maps_slide_cutoff_across_fragments() {
+        let ch = chapter_with(vec!["甲。".into(), "乙。".into()], vec![]);
+        let slides = build_vn_slides(
+            &ch,
+            Lang::Zh,
+            &VnSettings {
+                grouping: VnGrouping::TwoSentences,
+                ..Default::default()
+            },
+        );
+        assert_eq!(slides.len(), 1);
+        let text = slides[0].text().unwrap();
+        let frags = slides[0].fragments();
+        assert_eq!(text, "甲。\n乙。");
+        assert_eq!(frags.len(), 2);
+
+        // Fully revealed
+        assert_eq!(fragment_reveal_bytes(None, &frags[0].display), None);
+        assert_eq!(fragment_reveal_bytes(None, &frags[1].display), None);
+
+        // 1 char revealed ("甲" = 3 UTF-8 bytes)
+        let b1 = prefix_chars(text, 1).len();
+        assert_eq!(fragment_reveal_bytes(Some(b1), &frags[0].display), Some(3));
+        assert_eq!(fragment_reveal_bytes(Some(b1), &frags[1].display), Some(0));
+
+        // 2 chars revealed ("甲。" = 6 bytes) or 3 chars ("甲。\n" = 7 bytes)
+        for vis in [2, 3] {
+            let b = prefix_chars(text, vis).len();
+            assert_eq!(fragment_reveal_bytes(Some(b), &frags[0].display), None);
+            assert_eq!(fragment_reveal_bytes(Some(b), &frags[1].display), Some(0));
+        }
+
+        // 4 chars revealed ("甲。\n乙")
+        let b4 = prefix_chars(text, 4).len();
+        assert_eq!(fragment_reveal_bytes(Some(b4), &frags[0].display), None);
+        assert_eq!(fragment_reveal_bytes(Some(b4), &frags[1].display), Some(3));
     }
 }

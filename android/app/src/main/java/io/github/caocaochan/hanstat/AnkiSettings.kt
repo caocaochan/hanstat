@@ -230,12 +230,31 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
         label = { Text("Tags (space-separated)") },
         singleLine = true,
     )
+    AnalysisChoices(
+        "Duplicate check",
+        AnkiDuplicateScope.entries.map { it.label },
+        profile.duplicateScope.label,
+    ) { chosen ->
+        val scope = AnkiDuplicateScope.entries.firstOrNull { it.label == chosen } ?: AnkiDuplicateScope.Deck
+        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(duplicateScope = scope) } }
+    }
     AnalysisCheckRow(
         "Check duplicates across all note types",
-        "Match the first field against any note type in the deck",
+        if (profile.duplicateScope == AnkiDuplicateScope.Collection) {
+            "Match the first field against any note type in your collection"
+        } else {
+            "Match the first field against any note type in this deck"
+        },
         profile.checkAllModels,
     ) { on ->
         offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(checkAllModels = on) } }
+    }
+    AnalysisCheckRow(
+        "Allow duplicate cards",
+        "Allow adding a card even when it already exists (long-press + to customize or add anyway)",
+        profile.allowDuplicates,
+    ) { on ->
+        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(allowDuplicates = on) } }
     }
     AnalysisCheckRow(
         "Quick-add from dictionary popup",

@@ -719,6 +719,12 @@ fn render_settings_appearance(
         (MascotDesign::Design16, "Sakura"),
         (MascotDesign::Design17, "Kitsune"),
         (MascotDesign::Design18, "Hinako"),
+        (MascotDesign::Design19, "Seonbi"),
+        (MascotDesign::Design20, "Musa"),
+        (MascotDesign::Design21, "Hwarang"),
+        (MascotDesign::Design22, "Hwagwan"),
+        (MascotDesign::Design23, "Dangui"),
+        (MascotDesign::Design24, "Janggu"),
     ];
     let night_preview = mascot::is_night_now(&app.store.settings);
     let mut mascot_chips = div().flex().flex_wrap().gap(px(10.0));
@@ -4015,7 +4021,9 @@ fn render_settings_anki(
                                     dst.model = src.model;
                                     dst.fields = src.fields;
                                     dst.tags = src.tags;
+                                    dst.duplicate_scope = src.duplicate_scope;
                                     dst.check_all_models = src.check_all_models;
+                                    dst.allow_duplicates = src.allow_duplicates;
                                     this.dict_engine.save_config();
                                     this.invalidate_popup_anki_cache();
                                     this.sync_anki_card_inputs(cx);
@@ -4025,7 +4033,7 @@ fn render_settings_anki(
                         }),
                     )
                 })
-                // Tags & Duplicates row
+                // Tags row
                 .child(
                     div()
                         .flex()
@@ -4052,6 +4060,71 @@ fn render_settings_anki(
                                 .child(
                                     div()
                                         .text_size(th.sz(12.0))
+                                        .text_color(th.muted)
+                                        .child("Duplicate check"),
+                                )
+                                .child(
+                                    segmented_track(th)
+                                        .child(
+                                            segmented_item(
+                                                "ac-dup-deck",
+                                                "Deck",
+                                                prof.duplicate_scope == hanstat::anki_connect::DuplicateScope::Deck,
+                                                th,
+                                            )
+                                            .tooltip(tip(
+                                                "Only flag duplicates already in this deck (and its subdecks)",
+                                                th.dark,
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let p = this.dict_engine.config.anki.profile_mut(lang);
+                                                if p.duplicate_scope != hanstat::anki_connect::DuplicateScope::Deck {
+                                                    p.duplicate_scope = hanstat::anki_connect::DuplicateScope::Deck;
+                                                    this.dict_engine.save_config();
+                                                    this.invalidate_popup_anki_cache();
+                                                    cx.notify();
+                                                }
+                                            })),
+                                        )
+                                        .child(
+                                            segmented_item(
+                                                "ac-dup-coll",
+                                                "Collection",
+                                                prof.duplicate_scope == hanstat::anki_connect::DuplicateScope::Collection,
+                                                th,
+                                            )
+                                            .tooltip(tip(
+                                                "Flag duplicates anywhere in your Anki collection",
+                                                th.dark,
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let p = this.dict_engine.config.anki.profile_mut(lang);
+                                                if p.duplicate_scope != hanstat::anki_connect::DuplicateScope::Collection {
+                                                    p.duplicate_scope = hanstat::anki_connect::DuplicateScope::Collection;
+                                                    this.dict_engine.save_config();
+                                                    this.invalidate_popup_anki_cache();
+                                                    cx.notify();
+                                                }
+                                            })),
+                                        ),
+                                ),
+                        ),
+                )
+                // Duplicate options row
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(16.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(12.0))
                                         .text_color(th.subtext1)
                                         .child("Check all note types for duplicates"),
                                 )
@@ -4062,6 +4135,31 @@ fn render_settings_anki(
                                             p.check_all_models = !p.check_all_models;
                                             this.dict_engine.save_config();
                                             this.invalidate_popup_anki_cache();
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(12.0))
+                                        .text_color(th.subtext1)
+                                        .child("Allow duplicate cards"),
+                                )
+                                .child(
+                                    toggle_switch("ac-dup-allow", prof.allow_duplicates, th)
+                                        .tooltip(tip(
+                                            "Allow adding a card even when it already exists (Shift+click also adds anyway)",
+                                            th.dark,
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let p = this.dict_engine.config.anki.profile_mut(lang);
+                                            p.allow_duplicates = !p.allow_duplicates;
+                                            this.dict_engine.save_config();
                                             cx.notify();
                                         })),
                                 ),

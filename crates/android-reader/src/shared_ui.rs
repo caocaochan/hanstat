@@ -135,6 +135,11 @@ pub fn mascot_is_japanese(design: u8) -> bool {
 }
 
 #[uniffi::export]
+pub fn mascot_is_korean(design: u8) -> bool {
+    mascot::is_korean(design)
+}
+
+#[uniffi::export]
 pub fn mascot_is_female(design: u8) -> bool {
     mascot::is_female(design)
 }

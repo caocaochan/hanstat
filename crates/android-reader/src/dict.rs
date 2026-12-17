@@ -275,10 +275,10 @@ impl DictionaryEngine {
         })
     }
 
-    /// Sort lookup groups by this frequency dictionary's title BEFORE truncating
-    /// to `MAX_LOOKUP_GROUPS` (matching desktop `Engine::load(root, freq_sort)`).
-    pub fn set_freq_sort(&self, title: Option<String>) {
-        let normalized = title.and_then(|s| {
+    /// Sort lookup groups by this frequency dictionary's ID (or title) BEFORE
+    /// truncating to `MAX_LOOKUP_GROUPS` (matching desktop `Engine::load(root, freq_sort)`).
+    pub fn set_freq_sort(&self, dict_id: Option<String>) {
+        let normalized = dict_id.and_then(|s| {
             let t = s.trim();
             (!t.is_empty()).then(|| t.to_owned())
         });
@@ -304,10 +304,23 @@ impl DictionaryEngine {
     }
 
     pub fn list(&self) -> Vec<DictInfo> {
+        let loaded_langs: std::collections::HashMap<String, Lang> = {
+            let l = self.loaded.lock().unwrap();
+            l.engine
+                .dicts
+                .iter()
+                .map(|d| (d.id.clone(), d.lang))
+                .collect()
+        };
         manage::list(&self.root)
             .into_iter()
             .enumerate()
-            .filter_map(|(i, (e, m))| m.map(|m| info(&e, &m, i)))
+            .filter_map(|(i, (e, m))| {
+                m.map(|m| {
+                    let lang = loaded_langs.get(&e.id).copied();
+                    info(&e, &m, i, lang)
+                })
+            })
             .collect()
     }
 
@@ -375,8 +388,11 @@ impl DictionaryEngine {
     }
 
     /// Takes ownership of an open Unix file descriptor (e.g. from Android
-    /// `ParcelFileDescriptor.detachFd()`). A regular file is read in place
-    /// (`/proc/self/fd`); anything else is copied to a temporary file first.
+    /// `ParcelFileDescriptor.detachFd()`). A regular, mappable file is read in
+    /// place via `mmap` directly on the open descriptor (never re-opening
+    /// `/proc/self/fd`, which Android scoped storage / SELinux rejects with
+    /// `EACCES`); anything else (pipes, cloud streams, or descriptors that
+    /// reject `mmap`) is copied to a temporary file first.
     pub fn import_zip_fd(&self, fd: i32) -> Result<DictInfo, DictError> {
         #[cfg(unix)]
         {
@@ -392,9 +408,15 @@ impl DictionaryEngine {
             let regular =
                 file.metadata().is_ok_and(|m| m.is_file()) && file.seek(SeekFrom::Start(0)).is_ok();
             if regular {
-                let r = self.install(Path::new(&format!("/proc/self/fd/{fd}")), None);
-                drop(file);
-                return r;
+                // Safety: the zip is only read; mmap operates on the open
+                // descriptor directly without re-opening its path via /proc/self/fd.
+                if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
+                    let r = self.install_bytes(&map[..], "dictionary.zip", None);
+                    drop(map);
+                    drop(file);
+                    return r;
+                }
+                let _ = file.seek(SeekFrom::Start(0));
             }
             let tmp = self.root.join(format!(".import-{}.zip", format::new_id()));
             let copied = File::create(&tmp)
@@ -503,6 +525,32 @@ impl DictionaryEngine {
                 Ok(())
             },
         )?;
+        self.finish_install(&id)
+    }
+
+    #[cfg(any(unix, test))]
+    fn install_bytes(
+        &self,
+        zip_bytes: &[u8],
+        label: &str,
+        replace: Option<&str>,
+    ) -> Result<DictInfo, DictError> {
+        let (id, _) = manage::install_bytes(
+            &self.root,
+            zip_bytes,
+            label,
+            replace,
+            &import::Progress::default(),
+            &AtomicBool::new(false),
+            |id| {
+                self.loaded.lock().unwrap().engine.unload(&[id.to_owned()]);
+                Ok(())
+            },
+        )?;
+        self.finish_install(&id)
+    }
+
+    fn finish_install(&self, id: &str) -> Result<DictInfo, DictError> {
         self.reload();
         self.list()
             .into_iter()
@@ -511,7 +559,12 @@ impl DictionaryEngine {
     }
 }
 
-fn info(e: &format::Entry, m: &format::Meta, position: usize) -> DictInfo {
+fn info(
+    e: &format::Entry,
+    m: &format::Meta,
+    position: usize,
+    loaded_lang: Option<Lang>,
+) -> DictInfo {
     let freq_count = if m.has_freq() { m.freqs } else { 0 };
     let ipa_count = if m.has_pron() { m.freqs } else { 0 };
     let pitch_count = if m.has_pitch() { m.freqs } else { 0 };
@@ -527,7 +580,11 @@ fn info(e: &format::Entry, m: &format::Meta, position: usize) -> DictInfo {
         revision: m.revision.clone(),
         author: m.author.clone().unwrap_or_default(),
         source_language: m.source_language.clone().unwrap_or_default(),
-        effective_language: m.effective_lang().spec().name.to_owned(),
+        effective_language: loaded_lang
+            .unwrap_or_else(|| m.effective_lang())
+            .spec()
+            .name
+            .to_owned(),
         kind_label: m.kind_label().to_owned(),
         index_url,
         download_url,
@@ -1135,12 +1192,22 @@ mod tests {
         assert!(!dir.join("manifest.json").exists());
         assert_eq!(list[0].index_url, "https://example.org/index.json");
         assert_eq!(list[0].term_count, 4);
+        assert_eq!(
+            list[1].freq_count, 2,
+            "both reading-bound and reading-less freqs migrate"
+        );
         assert_eq!(list[3].ipa_count, 1);
         let g = engine.lookup("渡口".to_string());
         assert_eq!(g[0].term, "渡口");
         assert_eq!(g[0].readings, ["dùkǒu"]);
         assert_eq!(g[0].freqs[0].display, "5000");
         assert_eq!(g[0].senses[0].glosses, ["n.", "ferry crossing"]);
+        let g = engine.lookup("说".to_string());
+        assert_eq!(g[0].term, "说");
+        assert_eq!(
+            g[0].freqs[0].display, "12",
+            "reading-less legacy freq preserved"
+        );
         let g = engine.lookup("过".to_string());
         assert_eq!(g.len(), 2, "Guō and guò");
         let ko = list[2].id.clone();
@@ -1210,6 +1277,179 @@ mod tests {
         assert_eq!(g[0].term, "本");
         drop(engine);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_bytes_imports_frequency_dictionary_without_reopening_path() {
+        let root =
+            std::env::temp_dir().join(format!("hanstat-android-dict-bytes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let engine = DictionaryEngine::open(root.to_string_lossy().into_owned()).unwrap();
+
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            z.write_all(
+                br#"{"title":"JPDB Freq","revision":"2026-01-01","format":3,"frequencyMode":"occurrence-based","sourceLanguage":"ja"}"#,
+            )
+            .unwrap();
+            z.start_file("term_meta_bank_1.json", opts).unwrap();
+            z.write_all(
+                r#"[["猫","freq",{"reading":"ねこ","frequency":{"value":412,"displayValue":"412"}}]]"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            z.finish().unwrap();
+        }
+        let zip_bytes = buf.into_inner();
+        let info = engine
+            .install_bytes(&zip_bytes, "dictionary.zip", None)
+            .unwrap();
+        assert_eq!(info.title, "JPDB Freq");
+        assert_eq!(info.freq_count, 1);
+        assert_eq!(info.term_count, 0);
+
+        let err = engine
+            .install_bytes(b"not a zip", "dictionary.zip", None)
+            .unwrap_err();
+        assert!(err.to_string().contains("not a zip"), "{err}");
+
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn freq_lang_detection_and_sort_by_id_work_without_source_language() {
+        use zip::write::SimpleFileOptions;
+        let root =
+            std::env::temp_dir().join(format!("hanstat-android-freq-fixes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let engine = DictionaryEngine::open(root.to_string_lossy().into_owned()).unwrap();
+
+        let make_zip = |files: &[(&str, &[u8])]| -> Vec<u8> {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut z = zip::ZipWriter::new(&mut buf);
+                let opts = SimpleFileOptions::default();
+                for (name, data) in files {
+                    z.start_file(*name, opts).unwrap();
+                    z.write_all(data).unwrap();
+                }
+                z.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        // 1) Japanese term dict + Japanese frequency dict with NO sourceLanguage,
+        //    mixing reading-less kanji entries, kana entries, and katakana/hiragana readings.
+        let ja_terms = make_zip(&[
+            (
+                "index.json",
+                br#"{"title":"JA Terms","revision":"1","format":3,"sourceLanguage":"ja"}"#,
+            ),
+            (
+                "term_bank_1.json",
+                r#"[
+                    ["学校","がっこう","", "",0,["school"],1,""],
+                    ["人","ヒト","", "",0,["person"],2,""]
+                ]"#
+                .as_bytes(),
+            ),
+        ]);
+        let ja_freq = make_zip(&[
+            (
+                "index.json",
+                br#"{"title":"Novel List","revision":"1","format":3}"#,
+            ),
+            (
+                "term_meta_bank_1.json",
+                r##"[
+                    ["学校","freq","#1,200"],
+                    ["人","freq",{"reading":"ひと","frequency":{"value":15,"displayValue":"15㋕"}}],
+                    ["食べる","freq",400],
+                    ["走る","freq",500],
+                    ["大きい","freq",200]
+                ]"##
+                .as_bytes(),
+            ),
+        ]);
+        engine
+            .install_bytes(&ja_terms, "ja_terms.zip", None)
+            .unwrap();
+        let ja_freq_info = engine.install_bytes(&ja_freq, "ja_freq.zip", None).unwrap();
+        assert_eq!(ja_freq_info.effective_language, "Japanese");
+        assert_eq!(ja_freq_info.freq_count, 5);
+
+        engine.set_book_language("ja".into());
+        let g = engine.lookup("学校".into());
+        assert_eq!(g[0].freqs.len(), 1);
+        assert_eq!(g[0].freqs[0].display, "#1,200");
+        assert_eq!(g[0].freqs[0].value, 1200);
+        // Katakana reading ヒト matches hiragana freq reading ひと.
+        let g = engine.lookup("人".into());
+        assert_eq!(g[0].freqs.len(), 1);
+        assert_eq!(g[0].freqs[0].display, "15㋕");
+
+        // 2) Chinese term dict with > MAX_LOOKUP_GROUPS readings + Chinese freq dict
+        //    containing 1 stray kana entry among 20 Chinese entries (no sourceLanguage).
+        let zh_terms = make_zip(&[
+            (
+                "index.json",
+                br#"{"title":"ZH Terms","revision":"1","format":3,"sourceLanguage":"zh"}"#,
+            ),
+            (
+                "term_bank_1.json",
+                r#"[
+                    ["行","r1","","",0,["s1"],1,""],
+                    ["行","r2","","",0,["s2"],2,""],
+                    ["行","r3","","",0,["s3"],3,""],
+                    ["行","r4","","",0,["s4"],4,""],
+                    ["行","r5","","",0,["s5"],5,""],
+                    ["行","r6","","",0,["s6"],6,""],
+                    ["行","xíng","","",0,["to go"],7,""]
+                ]"#
+                .as_bytes(),
+            ),
+        ]);
+        let zh_freq = make_zip(&[
+            (
+                "index.json",
+                br#"{"title":"Danmei Freq","revision":"1","format":3}"#,
+            ),
+            (
+                "term_meta_bank_1.json",
+                r#"[
+                    ["行","freq",{"reading":"xíng","frequency":1}],
+                    ["的","freq",2],["一","freq",3],["是","freq",4],["了","freq",5],
+                    ["我","freq",6],["不","freq",7],["人","freq",8],["在","freq",9],
+                    ["他","freq",10],["有","freq",11],["这","freq",12],["个","freq",13],
+                    ["上","freq",14],["们","freq",15],["来","freq",16],["到","freq",17],
+                    ["时","freq",18],["大","freq",19],["地","freq",20],["の","freq",99999]
+                ]"#
+                .as_bytes(),
+            ),
+        ]);
+        engine
+            .install_bytes(&zh_terms, "zh_terms.zip", None)
+            .unwrap();
+        let zh_freq_info = engine.install_bytes(&zh_freq, "zh_freq.zip", None).unwrap();
+        assert_eq!(
+            zh_freq_info.effective_language, "Chinese",
+            "1 stray kana entry among 20 Chinese entries must not misclassify as Japanese"
+        );
+
+        // Sort by dictionary ID so the 7th reading ("xíng", rank 1) beats MAX_LOOKUP_GROUPS (6).
+        engine.set_book_language("zh".into());
+        engine.set_freq_sort(Some(zh_freq_info.id.clone()));
+        let g = engine.lookup("行".into());
+        assert_eq!(g[0].readings, vec!["xíng".to_string()]);
+        assert_eq!(g[0].freqs[0].value, 1);
+
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Where a popup lookup's time goes, on the real dictionaries in

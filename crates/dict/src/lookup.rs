@@ -395,10 +395,15 @@ impl Engine {
             0 => 0,
             n => (n + JA_EXTRA).min(JA_MAX_SCAN),
         };
-        e.freq_sort = freq_sort.and_then(|id| {
+        e.freq_sort = freq_sort.and_then(|key| {
             e.dicts
                 .iter()
-                .position(|d| d.id == id && d.has_freq && d.lang != Lang::Ko)
+                .position(|d| d.id == key && d.has_freq && d.lang != Lang::Ko)
+                .or_else(|| {
+                    e.dicts
+                        .iter()
+                        .position(|d| d.title == key && d.has_freq && d.lang != Lang::Ko)
+                })
         });
         (e, errors)
     }
@@ -1409,13 +1414,28 @@ impl Engine {
         if !s.meta.has_freq() || s.lang != lang {
             return None;
         }
-        let target_key = reading_key(reading);
+        let norm = |s: &str| {
+            let k = reading_key(s);
+            if lang == Lang::Ja {
+                ja::to_hiragana(&k)
+            } else {
+                k
+            }
+        };
+        let target_key = norm(reading);
+        let headword_key_ja = (lang == Lang::Ja && target_key.is_empty()).then(|| norm(headword));
         let keep = |v: Vec<Freq>| -> Vec<Freq> {
             v.into_iter()
                 .filter(|f| {
-                    f.reading.is_empty()
-                        || f.reading == reading
-                        || (!target_key.is_empty() && reading_key(&f.reading) == target_key)
+                    if f.reading.is_empty() || f.reading == reading {
+                        return true;
+                    }
+                    if !target_key.is_empty() {
+                        return norm(&f.reading) == target_key;
+                    }
+                    headword_key_ja
+                        .as_deref()
+                        .is_some_and(|hk| norm(&f.reading) == hk)
                 })
                 .collect()
         };

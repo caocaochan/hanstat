@@ -16,6 +16,7 @@ import io.github.caocaochan.hanstat.readerbridge.BookWord
 import io.github.caocaochan.hanstat.readerbridge.ChineseCutter
 import io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
+import io.github.caocaochan.hanstat.readerbridge.DictException
 import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
 import io.github.caocaochan.hanstat.readerbridge.KnownWordEntry
@@ -346,10 +347,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.allTimeTotals = loaded.allTime
             this.dictionaries = loaded.dicts
             popupSettings.freqSortDictId?.let { id ->
-                val title = loaded.dicts.firstOrNull { it.id == id }?.title
-                if (title != null) {
+                if (loaded.dicts.any { it.id == id }) {
                     viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { dictStore.setFreqSort(title) }
+                        runCatching { dictStore.setFreqSort(id) }
                     }
                 }
             }
@@ -2164,11 +2164,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         popupSettings = next
         popupStore.save(next)
         if (freqSortChanged) {
-            val title = next.freqSortDictId?.let { id ->
-                dictionaries.firstOrNull { it.id == id }?.title
+            val id = next.freqSortDictId?.takeIf { wanted ->
+                dictionaries.any { it.id == wanted }
             }
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { dictStore.setFreqSort(title) }
+                runCatching { dictStore.setFreqSort(id) }
             }
         }
         if (infoChanged) lookupsVersion++
@@ -2456,8 +2456,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun hasAnkiDuplicate(
         word: String,
-        korean: Boolean = false,
-        language: BookLanguage = if (korean) BookLanguage.Korean else BookLanguage.Simplified,
+        language: BookLanguage,
     ): Boolean = withContext(Dispatchers.IO) {
         val dest = anki.resolveCardDestination(language)
         if (dest != null) {
@@ -2466,6 +2465,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             ankiStore.hasDuplicate(word, anki.config, language)
         }
     }
+
+    suspend fun hasAnkiDuplicate(
+        word: String,
+        korean: Boolean = false,
+        language: BookLanguage = if (korean) BookLanguage.Korean else BookLanguage.Simplified,
+    ): Boolean = hasAnkiDuplicate(word, language)
 
     private suspend fun ensureFreshAnkiState(): AnkiDroidState {
         val current = anki
@@ -2483,6 +2488,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         headword: String,
         cardContext: AnkiCardContext? = null,
         language: BookLanguage = if (korean) BookLanguage.Korean else BookLanguage.Simplified,
+        forceDuplicate: Boolean = false,
     ): AnkiAddResult {
         val state = ensureFreshAnkiState()
         if (state.connection != AnkiConnectionState.Ready) {
@@ -2507,7 +2513,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, language)
         }
         val result = withContext(Dispatchers.IO) {
-            ankiStore.addNoteFields(dest.profile, dest.model, finalFields)
+            ankiStore.addNoteFields(dest.profile, dest.model, finalFields, forceDuplicate = forceDuplicate)
         }
         if (result is AnkiAddResult.Added) {
             val clean = headword.trim().ifEmpty { finalFields.firstOrNull()?.trim().orEmpty() }
@@ -4504,6 +4510,7 @@ private fun hexIsDark(hex: String): Boolean {
 
 internal fun bookError(error: Exception): String = when (error) {
     is ReaderException.Open -> error.detail
+    is DictException.Failed -> error.detail
     is SecurityException -> "Android did not grant access to this document. Choose it again."
     else -> error.localizedMessage ?: "The document could not be opened."
 }

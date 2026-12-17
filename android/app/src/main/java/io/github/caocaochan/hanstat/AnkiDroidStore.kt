@@ -30,7 +30,21 @@ internal data class AnkiModelInfo(val id: Long, val name: String, val fields: Li
 /** A note type whose notes count as vocabulary, and the fields holding the word (desktop `anki::NoteTypeSel`; names, since Anki has no stable field ids). */
 internal data class AnkiScanNoteType(val id: Long, val name: String, val fields: List<String>)
 
-/** Per-language card creation profile (desktop `src/reader/anki.rs::CardProfile`). */
+/** Where duplicate notes are checked when creating new cards (desktop `anki_connect::DuplicateScope`). */
+internal enum class AnkiDuplicateScope(val key: String, val label: String, val locationNoun: String) {
+    Deck("deck", "Deck", "this deck"),
+    Collection("collection", "Collection", "your collection"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): AnkiDuplicateScope = when (raw?.trim()?.lowercase()) {
+            "collection" -> Collection
+            else -> Deck
+        }
+    }
+}
+
+/** Per-language card creation profile (desktop `dict_popup::AnkiCardProfile`). */
 internal data class AnkiCardProfile(
     val deckId: Long = -1L,
     val deckName: String = "",
@@ -44,6 +58,10 @@ internal data class AnkiCardProfile(
     val checkAllModels: Boolean = false,
     /** Add directly from the popup + icon without opening the field editor sheet. */
     val quickAdd: Boolean = true,
+    /** Where duplicates are checked (destination deck + subdecks vs. entire collection). */
+    val duplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
+    /** Allow adding a note even when a duplicate already exists in [duplicateScope]. */
+    val allowDuplicates: Boolean = false,
 ) {
     val isEmpty: Boolean get() = deckId <= 0L && deckName.isBlank() && modelId <= 0L && modelName.isBlank() && fields.isEmpty()
 
@@ -266,7 +284,9 @@ internal class AnkiDroidStore(
             modelName = obj.optString("model_name"),
             fields = fields,
             tags = obj.optString("tags", "yedu"),
+            duplicateScope = AnkiDuplicateScope.fromKey(obj.optString("duplicate_scope", "deck")),
             checkAllModels = obj.optBoolean("check_all_models", false),
+            allowDuplicates = obj.optBoolean("allow_duplicates", false),
             quickAdd = obj.optBoolean("quick_add", true),
         )
     }
@@ -278,7 +298,9 @@ internal class AnkiDroidStore(
         put("model_name", profile.modelName)
         put("fields", JSONArray(profile.fields.map { (name, tmpl) -> JSONObject().put("name", name).put("template", tmpl) }))
         put("tags", profile.tags)
+        put("duplicate_scope", profile.duplicateScope.key)
         put("check_all_models", profile.checkAllModels)
+        put("allow_duplicates", profile.allowDuplicates)
         put("quick_add", profile.quickAdd)
     }
 
@@ -534,7 +556,7 @@ internal class AnkiDroidStore(
         val target = stripAnkiMarkup(word)
         if (target.isEmpty() || connectionState() != AnkiConnectionState.Ready) return false
         val escaped = target.replace("\"", "\\\"")
-        val deckPrefix = if (profile.deckName.isNotBlank()) {
+        val deckPrefix = if (profile.duplicateScope == AnkiDuplicateScope.Deck && profile.deckName.isNotBlank()) {
             "deck:\"${profile.deckName.replace("\"", "\\\"")}\" "
         } else {
             ""
@@ -597,13 +619,16 @@ internal class AnkiDroidStore(
         profile: AnkiCardProfile,
         model: AnkiModelInfo,
         fields: List<String>,
+        forceDuplicate: Boolean = false,
     ): AnkiAddResult {
         if (connectionState() != AnkiConnectionState.Ready) {
             return AnkiAddResult.Failed("Grant AnkiDroid database access first.")
         }
         val firstVal = fields.firstOrNull()?.trim().orEmpty()
         if (firstVal.isEmpty()) return AnkiAddResult.Failed("First field cannot be empty.")
-        if (hasDuplicateForProfile(firstVal, profile)) return AnkiAddResult.Duplicate
+        if (!forceDuplicate && !profile.allowDuplicates && hasDuplicateForProfile(firstVal, profile)) {
+            return AnkiAddResult.Duplicate
+        }
 
         val sized = List(model.fields.size) { idx ->
             fields.getOrElse(idx) { "" }.replace(FIELD_SEPARATOR, " ")

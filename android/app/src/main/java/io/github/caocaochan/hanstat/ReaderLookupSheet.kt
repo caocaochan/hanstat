@@ -182,7 +182,9 @@ internal fun ReaderLookupSheet(
     onQuickAddAnki: (suspend (DictionaryLookupGroup, String, String) -> AnkiAddResult)? = null,
     onQuickAddPlainAnki: (suspend (String) -> AnkiAddResult)? = null,
     quickAddAnki: Boolean = false,
-    checkAnkiDuplicate: (suspend (String, Boolean) -> Boolean)? = null,
+    allowAnkiDuplicates: Boolean = false,
+    ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
+    checkAnkiDuplicate: (suspend (String, BookLanguage) -> Boolean)? = null,
     ankiReady: Boolean = false,
     playback: LookupPlayback,
     onTools: (() -> Unit)?,
@@ -229,7 +231,7 @@ internal fun ReaderLookupSheet(
     val openFolds = frame.openFolds
     val openDictBars = frame.openDictBars
     val deferredLoaded = frame.deferredLoaded
-    val ankiDuplicates = remember(root) { mutableStateMapOf<String, Boolean>() }
+    val ankiDuplicates = remember(root, ankiDuplicateScope) { mutableStateMapOf<String, Boolean>() }
     val ankiAddingTerms = remember(root) { mutableStateMapOf<String, Boolean>() }
     val sheetScope = rememberCoroutineScope()
     val sheetContext = androidx.compose.ui.platform.LocalContext.current
@@ -270,13 +272,13 @@ internal fun ReaderLookupSheet(
         }
     } else null
     if (visible && ankiReady && checkAnkiDuplicate != null && !orderedGroups.isNullOrEmpty()) {
-        LaunchedEffect(orderedGroups, korean, ankiReady, vocabVersion) {
+        LaunchedEffect(orderedGroups, language, ankiReady, vocabVersion, ankiDuplicateScope) {
             val terms = orderedGroups.map { it.term }.distinct().take(6)
             val updates = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 buildMap {
                     for (term in terms) {
                         if (term.isNotBlank() && ankiDuplicates[term] != true) {
-                            put(term, checkAnkiDuplicate(term, korean))
+                            put(term, checkAnkiDuplicate(term, language))
                         }
                     }
                 }
@@ -451,21 +453,32 @@ internal fun ReaderLookupSheet(
                                     onAnki(term, if (group.unlisted) typed.ankiMeaning() else group.ankiMeaning())
                                 }
                             }
+                            val isDup = ankiDuplicates[term] == true
                             LookupTerm(
                                 group, language, status, named, info, popupSettings, frequencyTitles, openNested,
-                                ankiDuplicate = ankiDuplicates[term] == true,
+                                ankiDuplicate = isDup,
+                                allowAnkiDuplicates = allowAnkiDuplicates,
+                                ankiDuplicateScope = ankiDuplicateScope,
                                 ankiAdding = ankiAddingTerms[term] == true,
                                 Modifier.measureLookupResult(performance, performanceId.takeIf { index == 0 }),
                                 onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
                                 onToggleName = { onToggleName(term, korean) },
                                 onAnki = {
-                                    val typed = typedUnlisted[term]
-                                    if (quickAddAnki && ankiReady && onQuickAddAnki != null) {
-                                        runQuickAdd(term) {
-                                            onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty())
-                                        }
+                                    if (isDup && !allowAnkiDuplicates) {
+                                        android.widget.Toast.makeText(
+                                            sheetContext,
+                                            "\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
                                     } else {
-                                        openAnkiDialog()
+                                        val typed = typedUnlisted[term]
+                                        if (quickAddAnki && ankiReady && onQuickAddAnki != null) {
+                                            runQuickAdd(term) {
+                                                onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty())
+                                            }
+                                        } else {
+                                            openAnkiDialog()
+                                        }
                                     }
                                 },
                                 onAnkiLongPress = openAnkiDialog,
@@ -669,20 +682,29 @@ internal fun ReaderLookupSheet(
                                 )
                                 if (term.isNotEmpty()) {
                                     val named = remember(term, korean, vocabVersion) { isName(term, korean) }
+                                    val isDup = ankiDuplicates[term] == true
                                     LookupActions(
                                         status = status,
                                         named = named,
                                         onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
                                         onToggleName = { onToggleName(term, korean) },
                                         onAnki = {
-                                            if (quickAddAnki && ankiReady && onQuickAddPlainAnki != null) {
+                                            if (isDup && !allowAnkiDuplicates) {
+                                                android.widget.Toast.makeText(
+                                                    sheetContext,
+                                                    "\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)",
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            } else if (quickAddAnki && ankiReady && onQuickAddPlainAnki != null) {
                                                 runQuickAdd(term) { onQuickAddPlainAnki(term) }
                                             } else {
                                                 onAnki(term, "")
                                             }
                                         },
                                         onAnkiLongPress = { onAnki(term, "") },
-                                        ankiDuplicate = ankiDuplicates[term] == true,
+                                        ankiDuplicate = isDup,
+                                        allowAnkiDuplicates = allowAnkiDuplicates,
+                                        ankiDuplicateScope = ankiDuplicateScope,
                                         ankiAdding = ankiAddingTerms[term] == true,
                                     )
                                 }
@@ -832,6 +854,8 @@ private fun LookupTerm(
     frequencyTitles: List<String>,
     onLookup: ((String) -> Unit)?,
     ankiDuplicate: Boolean = false,
+    allowAnkiDuplicates: Boolean = false,
+    ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
     ankiAdding: Boolean = false,
     termModifier: Modifier,
     onMarkKnown: () -> Unit,
@@ -908,6 +932,8 @@ private fun LookupTerm(
                 onAnki = onAnki,
                 onAnkiLongPress = onAnkiLongPress,
                 ankiDuplicate = ankiDuplicate,
+                allowAnkiDuplicates = allowAnkiDuplicates,
+                ankiDuplicateScope = ankiDuplicateScope,
                 ankiAdding = ankiAdding,
             )
         }
@@ -966,14 +992,18 @@ private fun LookupTerm(
     }
 }
 
-internal fun isWordInAnki(status: WordKnowledgeStatus, ankiDuplicate: Boolean): Boolean =
-    ankiDuplicate || status == WordKnowledgeStatus.ANKI_NEW || status == WordKnowledgeStatus.ANKI_LEARNING ||
-        status == WordKnowledgeStatus.ANKI_YOUNG || status == WordKnowledgeStatus.ANKI_MATURE
+/**
+ * Whether the popup's Anki add action should treat the word as already present in the configured
+ * card destination. Driven solely by [ankiDuplicate] (scoped by the destination profile's
+ * [AnkiDuplicateScope]) so a card in another scanned deck (e.g. a New card in a premade deck)
+ * never blocks mining into the destination deck.
+ */
+internal fun isWordInAnki(status: WordKnowledgeStatus, ankiDuplicate: Boolean): Boolean = ankiDuplicate
 
 internal fun isWordAnkiStudied(status: WordKnowledgeStatus): Boolean =
     status == WordKnowledgeStatus.ANKI_YOUNG || status == WordKnowledgeStatus.ANKI_MATURE
 
-/** Known, name and Anki actions matching desktop 2026.12.10.03: non-interactive Anki badge for Young/Mature, short tap adds to Anki immediately, long tap opens the customizable card dialog. */
+/** Known, name and Anki actions matching desktop: non-interactive Anki badge for Young/Mature, short tap adds to Anki immediately, long tap opens the customizable card dialog (including force-adding duplicates). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun LookupActions(
@@ -984,12 +1014,15 @@ internal fun LookupActions(
     onAnki: () -> Unit,
     onAnkiLongPress: () -> Unit = onAnki,
     ankiDuplicate: Boolean = false,
+    allowAnkiDuplicates: Boolean = false,
+    ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
     ankiAdding: Boolean = false,
 ) {
     val palette = LocalYedu.current
     val haptics = LocalHapticFeedback.current
     val ankiStudied = isWordAnkiStudied(status)
     val inAnki = isWordInAnki(status, ankiDuplicate)
+    val dupBlocked = inAnki && !allowAnkiDuplicates
     val known = status.listedOrStudied
     // 40 dp: level with the headword without pushing the lines below it down.
     val size = Modifier.size(40.dp)
@@ -1026,9 +1059,9 @@ internal fun LookupActions(
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = if (BuildConfig.EREADER_BUILD) null else ripple(bounded = true),
-                    enabled = !inAnki && !ankiAdding,
+                    enabled = !ankiAdding,
                     role = Role.Button,
-                    onClickLabel = "Add to Anki",
+                    onClickLabel = if (dupBlocked) "Already in ${ankiDuplicateScope.locationNoun}" else "Add to Anki",
                     onClick = onAnki,
                     onLongClickLabel = "Customize Anki card",
                     onLongClick = {
@@ -1038,18 +1071,20 @@ internal fun LookupActions(
                 )
                 .semantics {
                     contentDescription = when {
-                        inAnki -> "Already in Anki"
                         ankiAdding -> "Adding to Anki"
+                        dupBlocked -> "Already in ${ankiDuplicateScope.locationNoun}"
+                        inAnki -> "Already in ${ankiDuplicateScope.locationNoun}, tap to add another"
                         else -> "Add to Anki"
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
             Symbol(
-                if (inAnki) Glyph.Check else Glyph.Add,
+                if (dupBlocked) Glyph.Check else Glyph.Add,
                 when {
-                    inAnki -> palette.muted.copy(alpha = 0.55f)
                     ankiAdding -> palette.muted.copy(alpha = 0.7f)
+                    dupBlocked -> palette.muted.copy(alpha = 0.55f)
+                    inAnki -> palette.tealText
                     else -> palette.text
                 },
             )

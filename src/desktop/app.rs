@@ -888,7 +888,6 @@ pub struct YeduApp {
     pub reader_selection: Option<ReaderSelection>,
     pub reader_selecting: bool,
     pub reader_context_menu: Option<ReaderContextMenu>,
-    pub reader_turn_epoch: usize,
 
     // Settings / Vocab / Extra modals state
     pub settings_page: SettingsPage,
@@ -1652,7 +1651,6 @@ impl YeduApp {
                                         {
                                             open.current_page = tts_idx;
                                             app.vn_reveal_start = None;
-                                            app.reader_turn_epoch += 1;
                                             changed = true;
                                         }
                                     }
@@ -1682,7 +1680,6 @@ impl YeduApp {
                                                 && open.current_page != aligned
                                             {
                                                 open.current_page = aligned;
-                                                app.reader_turn_epoch += 1;
                                                 changed = true;
                                             }
                                         }
@@ -1734,7 +1731,6 @@ impl YeduApp {
                                             && open.current_page != target_page
                                         {
                                             open.current_page = target_page;
-                                            app.reader_turn_epoch += 1;
                                             changed = true;
                                         }
                                     }
@@ -2112,7 +2108,6 @@ impl YeduApp {
             reader_selection: None,
             reader_selecting: false,
             reader_context_menu: None,
-            reader_turn_epoch: 1,
             settings_page: SettingsPage::Appearance,
             vocab_page: VocabPage::Overview,
             vocab_lang: library_lang,
@@ -6444,24 +6439,26 @@ impl YeduApp {
         if self.popup_anki_dups.contains(&key) {
             return PopupAnkiState::Duplicate;
         }
-        let knowledge = self.reader_knowledge[lang]
-            .as_deref()
-            .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
-        let in_local_anki = knowledge.is_some_and(|k| {
-            let is_card = |s: hanstat::anki::Status| {
-                matches!(
-                    s,
-                    hanstat::anki::Status::New
-                        | hanstat::anki::Status::Learning
-                        | hanstat::anki::Status::Young
-                        | hanstat::anki::Status::Mature
-                )
-            };
-            is_card(k.word(word)) || (headword != word && is_card(k.word(headword)))
-        });
-        if in_local_anki {
-            let check_all = self.dict_engine.config.anki.profile(lang).check_all_models;
-            if check_all || !self.popup_anki_checked.contains(&key) {
+        let profile = self.dict_engine.config.anki.profile(lang);
+        if profile.duplicate_scope == hanstat::anki_connect::DuplicateScope::Collection
+            && !self.popup_anki_checked.contains(&key)
+        {
+            let knowledge = self.reader_knowledge[lang]
+                .as_deref()
+                .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
+            let in_local_anki = knowledge.is_some_and(|k| {
+                let is_card = |s: hanstat::anki::Status| {
+                    matches!(
+                        s,
+                        hanstat::anki::Status::New
+                            | hanstat::anki::Status::Learning
+                            | hanstat::anki::Status::Young
+                            | hanstat::anki::Status::Mature
+                    )
+                };
+                is_card(k.word(word)) || (headword != word && is_card(k.word(headword)))
+            });
+            if in_local_anki {
                 return PopupAnkiState::Duplicate;
             }
         }
@@ -6473,6 +6470,7 @@ impl YeduApp {
         data: AnkiCardData,
         chapter_idx: Option<usize>,
         para_idx: Option<usize>,
+        force_duplicate: bool,
         cx: &mut Context<Self>,
     ) {
         let key_word = if !data.headword.is_empty() {
@@ -6520,7 +6518,9 @@ impl YeduApp {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { add_to_anki_blocking(&data, audio_ctx.as_ref()) })
+                .spawn(
+                    async move { add_to_anki_blocking(&data, audio_ctx.as_ref(), force_duplicate) },
+                )
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.popup_anki_adding.remove(&key);
@@ -10790,7 +10790,6 @@ impl YeduApp {
             }
             self.vn_reveal_start = None;
             self.vn_card_hidden = false;
-            self.reader_turn_epoch += 1;
             self.close_all_popups();
             cx.notify();
         }
@@ -10820,7 +10819,6 @@ impl YeduApp {
                 self.reader_pages_cache_key = None;
                 self.vn_slides_cache_key = None;
                 self.reader_scroll_list = None;
-                self.reader_turn_epoch += 1;
             }
             self.reader_pending_search_jump = Some(PendingSearchJump {
                 chapter: clamped,
@@ -10922,7 +10920,6 @@ impl YeduApp {
                 self.reader_scroll_list = None;
                 self.vn_reveal_start = None;
                 self.vn_card_hidden = false;
-                self.reader_turn_epoch += 1;
                 self.close_all_popups();
                 if let Some(tr) = self.reader_translation.take() {
                     tr.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -11687,7 +11684,6 @@ impl YeduApp {
             };
             if next_page != open.current_page {
                 open.current_page = next_page;
-                self.reader_turn_epoch += 1;
             }
         }
     }
@@ -11752,7 +11748,6 @@ impl YeduApp {
                 .unwrap_or_else(|| crate::vn::slide_for_para(&self.vn_slides_cache, jump.para_idx));
             if target != open.current_page {
                 open.current_page = target;
-                self.reader_turn_epoch += 1;
             }
             self.vn_reveal_start = None;
             self.vn_card_hidden = false;
@@ -11864,7 +11859,6 @@ impl YeduApp {
         self.vn_reveal_start = None;
         self.vn_card_hidden = false;
         self.vn_backlog_open = false;
-        self.reader_turn_epoch += 1;
         self.close_all_popups();
         self.dismiss_reader_translation();
         cx.notify();
@@ -12285,7 +12279,6 @@ impl YeduApp {
                 b.pending_restore_offset = None;
             }
             self.save_reading_position();
-            self.reader_turn_epoch += 1;
             self.vn_reveal_start = None;
             self.close_all_popups();
             self.dismiss_reader_translation();
@@ -12304,7 +12297,6 @@ impl YeduApp {
                 self.reader_scroll_list = None;
                 self.save_reading_position();
                 self.vn_reveal_start = None;
-                self.reader_turn_epoch += 1;
                 self.close_all_popups();
                 self.dismiss_reader_translation();
                 cx.notify();
@@ -12322,7 +12314,6 @@ impl YeduApp {
             self.reader_scroll_list = None;
             self.save_reading_position();
             self.vn_reveal_start = None;
-            self.reader_turn_epoch += 1;
             self.close_all_popups();
             self.dismiss_reader_translation();
             cx.notify();
@@ -12379,7 +12370,6 @@ impl YeduApp {
                 b.current_page = 0;
                 b.pending_restore_offset = None;
                 need_imgs = Some(next);
-                self.reader_turn_epoch += 1;
                 self.active_lookup = None;
                 self.popup_children.clear();
                 if let Some(tr) = self.reader_translation.take() {

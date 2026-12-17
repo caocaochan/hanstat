@@ -120,13 +120,42 @@ private class LiveScrollState(
     var pendingSave: Pair<SourcePosition, Int>? = null,
 )
 
+internal fun matchedLookupUtf16Range(
+    text: String,
+    group: DictionaryLookupGroup?,
+): IntRange? {
+    if (group == null) return null
+    val lead = leadingLookupTrimOffset(text)
+    if (group.matchedLength > 0 && lead < text.length) {
+        val availableCodePoints = text.codePointCount(lead, text.length)
+        if (availableCodePoints > 0) {
+            val end = text.offsetByCodePoints(lead, group.matchedLength.coerceAtMost(availableCodePoints))
+            if (end > lead) return lead until end
+        }
+    }
+    val fallbackLen = group.term.length
+    return if (fallbackLen > 0) lead until (lead + fallbackLen) else null
+}
+
+private fun leadingLookupTrimOffset(text: String): Int {
+    var i = 0
+    while (i < text.length) {
+        val cp = text.codePointAt(i)
+        if (!Character.isWhitespace(cp) && cp != 0x200B && cp != 0xFEFF && cp != 0x3000) {
+            break
+        }
+        i += Character.charCount(cp)
+    }
+    return i
+}
+
 /**
  * Isolated popup-dictionary state holder so tapping a word or dismissing the popup
  * recomposes ONLY [ReaderLookupOverlay], leaving the 2,500-line [ReaderScreen],
  * [ReaderViewport], toolbars, and reading timer completely untouched.
  */
 @Stable
-private class ReaderLookupState {
+internal class ReaderLookupState {
     var visible by mutableStateOf(false)
     var selectedText by mutableStateOf("")
     var selectionPosition by mutableStateOf<ReaderPosition?>(null)
@@ -141,9 +170,12 @@ private class ReaderLookupState {
         val pos = selectionPosition ?: return null
         if (pos.chapter != chapter) return null
         val start = pos.offset
-        val resolvedLen = preloadedLookup?.takeIf { it.first == selectedText }?.second?.firstOrNull()?.term?.length
-        val end = if (resolvedLen != null && resolvedLen > 0) start + resolvedLen else selectionEnd
-        return if (end > start) start until end else null
+        val primary = preloadedLookup?.takeIf { it.first == selectedText }?.second?.firstOrNull()
+        val matchedRange = matchedLookupUtf16Range(selectedText, primary)
+        if (matchedRange != null) {
+            return (start + matchedRange.first) until (start + matchedRange.last + 1)
+        }
+        return if (selectionEnd > start) start until selectionEnd else null
     }
 
     fun open(
@@ -344,8 +376,8 @@ internal fun ReaderScreen(
     vocabVersion: Int = 0,
     ankiState: AnkiDroidState = AnkiDroidState(),
     onRefreshAnki: () -> Unit = {},
-    onCheckAnkiDuplicate: suspend (String, Boolean) -> Boolean = { _, _ -> false },
-    onAddAnkiNoteFields: suspend (Boolean, List<String>, String, AnkiCardContext?, BookLanguage) -> AnkiAddResult = { _, _, _, _, _ -> AnkiAddResult.Failed("Not connected") },
+    onCheckAnkiDuplicate: suspend (String, BookLanguage) -> Boolean = { _, _ -> false },
+    onAddAnkiNoteFields: suspend (Boolean, List<String>, String, AnkiCardContext?, BookLanguage, Boolean) -> AnkiAddResult = { _, _, _, _, _, _ -> AnkiAddResult.Failed("Not connected") },
     onQuickAddAnkiCard: suspend (AnkiCardContext, BookLanguage) -> AnkiAddResult = { _, _ -> AnkiAddResult.Failed("Not connected") },
     wordKnowledgeStatus: (String, Boolean) -> WordKnowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
     onSetWordKnown: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
@@ -1974,6 +2006,7 @@ internal fun ReaderScreen(
             onLookedUp = onLookedUp,
             cachedLookup = cachedLookup,
             lookupWord = lookupWord,
+            onLookupLoaded = syncViewportLookupOverlay,
             ankiState = ankiState,
             onQuickAddAnkiCard = onQuickAddAnkiCard,
             onCheckAnkiDuplicate = onCheckAnkiDuplicate,
@@ -2547,7 +2580,7 @@ internal fun ReaderScreen(
                     anki = ankiState,
                     onRefreshAnki = onRefreshAnki,
                     onCheckDuplicate = onCheckAnkiDuplicate,
-                    onAddNoteFields = { k, f, h, ctx -> onAddAnkiNoteFields(k, f, h, ctx, book.language) },
+                    onAddNoteFields = { k, f, h, ctx, force -> onAddAnkiNoteFields(k, f, h, ctx, book.language, force) },
                     onBack = {
                         if (cardReturn == ReaderPanel.Lookup) {
                             panel = null
@@ -2986,9 +3019,10 @@ private fun ReaderLookupOverlay(
     onLookedUp: (String, Boolean) -> Unit,
     cachedLookup: (String) -> List<DictionaryLookupGroup>?,
     lookupWord: suspend (String) -> List<DictionaryLookupGroup>,
+    onLookupLoaded: () -> Unit = {},
     ankiState: AnkiDroidState,
     onQuickAddAnkiCard: suspend (AnkiCardContext, BookLanguage) -> AnkiAddResult,
-    onCheckAnkiDuplicate: suspend (String, Boolean) -> Boolean,
+    onCheckAnkiDuplicate: suspend (String, BookLanguage) -> Boolean,
     lookupPerformance: ReaderPerformance,
     popupSettings: PopupSettings,
     dictionaries: List<InstalledDictionary>,
@@ -3010,6 +3044,7 @@ private fun ReaderLookupOverlay(
         val lookupResults by produceState<List<DictionaryLookupGroup>?>(null, selectedText) {
             val fetched = lookupWord(selectedText)
             state.preloadedLookup = selectedText to fetched
+            onLookupLoaded()
             value = fetched
         }
         lookupResults
@@ -3030,9 +3065,17 @@ private fun ReaderLookupOverlay(
     val selectionPosition = state.selectionPosition
     val tools: (() -> Unit)? = selectionPosition?.let { location ->
         {
-            val primaryTerm = groups?.firstOrNull()?.term ?: selectedText
-            val end = if (groups?.firstOrNull()?.term != null) location.offset + primaryTerm.length else state.selectionEnd
-            onOpenTools(primaryTerm, location, end)
+            val primary = groups?.firstOrNull()
+            val range = matchedLookupUtf16Range(selectedText, primary)
+            if (range != null && range.last + 1 <= selectedText.length) {
+                val matchedText = selectedText.substring(range.first, range.last + 1)
+                val startLoc = location.copy(offset = location.offset + range.first)
+                onOpenTools(matchedText, startLoc, location.offset + range.last + 1)
+            } else {
+                val primaryTerm = primary?.term ?: selectedText
+                val end = if (primary?.term != null) location.offset + primaryTerm.length else state.selectionEnd
+                onOpenTools(primaryTerm, location, end)
+            }
         }
     }
     ReaderLookupSheet(
@@ -3054,6 +3097,8 @@ private fun ReaderLookupOverlay(
         onAnki = onOpenAnki,
         onAnkiGroup = onOpenAnkiGroup,
         quickAddAnki = ankiState.resolveCardDestination(book.language)?.profile?.quickAdd == true,
+        allowAnkiDuplicates = (ankiState.resolveCardDestination(book.language)?.profile ?: ankiState.config.profile(book.language)).allowDuplicates,
+        ankiDuplicateScope = (ankiState.resolveCardDestination(book.language)?.profile ?: ankiState.config.profile(book.language)).duplicateScope,
         onQuickAddAnki = { grp, typedR, typedD ->
             val matchLen = grp.matchedLength.takeIf { it > 0 } ?: grp.term.length
             val entry = currentEntry()

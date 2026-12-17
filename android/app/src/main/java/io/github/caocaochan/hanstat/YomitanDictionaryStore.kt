@@ -216,7 +216,7 @@ internal class YomitanDictionaryStore(
     private var engine: DictionaryEngine? = null
     /** The open book's language for the engine ("zh", "ko", "ja"). */
     private var bookLanguage = "zh"
-    private var freqSortTitle: String? = null
+    private var freqSortDictId: String? = null
     private val lookupCache = LruCache<String, List<DictionaryLookupGroup>>(if (BuildConfig.EREADER_BUILD) 64 else 128)
     private val linesCache = LruCache<GlossRef, List<GlossLine>>(if (BuildConfig.EREADER_BUILD) 128 else 256)
 
@@ -239,18 +239,18 @@ internal class YomitanDictionaryStore(
             // dictionaries imported by older releases into the shared store.
             return DictionaryEngine.open(rootDir.path).also { opened ->
                 opened.setBookLanguage(bookLanguage)
-                freqSortTitle?.let { opened.setFreqSort(it) }
+                freqSortDictId?.let { opened.setFreqSort(it) }
                 engine = opened
             }
         }
     }
 
-    /** Sort lookup groups by [title] inside Rust before truncating to 6 groups. */
-    fun setFreqSort(title: String?) {
-        val clean = title?.trim()?.takeIf { it.isNotEmpty() }
+    /** Sort lookup groups by frequency dictionary [dictId] inside Rust before truncating to 6 groups. */
+    fun setFreqSort(dictId: String?) {
+        val clean = dictId?.trim()?.takeIf { it.isNotEmpty() }
         synchronized(lock) {
-            if (clean == freqSortTitle) return
-            freqSortTitle = clean
+            if (clean == freqSortDictId) return
+            freqSortDictId = clean
             engine?.setFreqSort(clean)
         }
         clearCache()

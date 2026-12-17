@@ -100,7 +100,7 @@ pub fn recover(root: &Path) {
             }
         } else if name.starts_with(".tmp-") {
             let _ = std::fs::remove_dir_all(&p);
-        } else if name.starts_with(".download-") {
+        } else if name.starts_with(".download-") || name.starts_with(".import-") {
             let _ = std::fs::remove_file(&p);
         }
     }
@@ -198,12 +198,42 @@ pub fn install(
     unload: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(String, Meta), String> {
     let index = super::import::read_index(zip)?;
+    install_with(root, &index, replace, unload, |tmp| {
+        super::import::import(zip, tmp, progress, cancel)
+    })
+}
+
+/// Like [`install`], reading from an in-memory or memory-mapped zip slice
+/// instead of opening a path (used on Android where a `ParcelFileDescriptor`
+/// cannot be re-opened via `/proc/self/fd/N` under scoped storage / SELinux).
+pub fn install_bytes(
+    root: &Path,
+    zip_bytes: &[u8],
+    label: &str,
+    replace: Option<&str>,
+    progress: &super::import::Progress,
+    cancel: &std::sync::atomic::AtomicBool,
+    unload: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(String, Meta), String> {
+    let index = super::import::read_index_bytes(zip_bytes, label)?;
+    install_with(root, &index, replace, unload, |tmp| {
+        super::import::import_bytes(zip_bytes, label, tmp, progress, cancel)
+    })
+}
+
+fn install_with(
+    root: &Path,
+    index: &Index,
+    replace: Option<&str>,
+    unload: impl FnOnce(&str) -> Result<(), String>,
+    run_import: impl FnOnce(&Path) -> Result<Meta, String>,
+) -> Result<(String, Meta), String> {
     let id = replace
         .map(str::to_owned)
-        .or_else(|| existing(root, &index))
+        .or_else(|| existing(root, index))
         .unwrap_or_else(format::new_id);
     let tmp = tmp_dir(root, &id);
-    let meta = match super::import::import(zip, &tmp, progress, cancel) {
+    let meta = match run_import(&tmp) {
         Ok(m) => m,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -382,6 +412,7 @@ mod tests {
         // Unfinished import and download.
         fake_dict(&tmp_dir(&root, "c"), "c");
         std::fs::write(download_path(&root, "d"), b"partial").unwrap();
+        std::fs::write(root.join(".import-e.zip"), b"partial").unwrap();
         recover(&root);
         assert_eq!(title(&root.join("a")), "a");
         assert_eq!(title(&root.join("b")), "b new");

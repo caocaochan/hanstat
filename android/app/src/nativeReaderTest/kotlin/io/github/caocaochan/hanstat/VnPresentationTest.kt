@@ -92,6 +92,152 @@ class VnPresentationTest {
             assertEquals(0, visible.rubyByParagraph[index]?.single()?.offset)
             if (grouping == VnGrouping.ThreeSentences) {
                 assertEquals(listOf("甲。", "乙"), sliceChapterForVnSlide(chapter, second, 4).paragraphs)
+                // Paint-time reveal cutoff maps slide char counts across paragraph fragments without slicing layout text.
+                // Chapter offsets: "甲。" (0..2), "\n " (2..4), "乙。" (4..6), "\n" (6..7), "丙。" (7..9).
+                assertEquals(0, vnRevealEndOffset(second, 0))
+                assertEquals(1, vnRevealEndOffset(second, 1))
+                assertEquals(2, vnRevealEndOffset(second, 2))
+                assertEquals(2, vnRevealEndOffset(second, 3)) // newline between "甲。" and "乙。"
+                assertEquals(5, vnRevealEndOffset(second, 4)) // "甲。\n乙" -> fragment 1 starts at 4, +1 = 5
+                assertEquals(6, vnRevealEndOffset(second, 5))
+                assertEquals(6, vnRevealEndOffset(second, 6)) // newline between "乙。" and "丙。"
+                assertEquals(8, vnRevealEndOffset(second, 7)) // "甲。\n乙。\n丙" -> fragment 2 starts at 7, +1 = 8
+                assertEquals(Int.MAX_VALUE, vnRevealEndOffset(second, 8))
+            }
+        }
+    }
+
+    @Test
+    fun vnRevealEndOffsetNeverSplitsSurrogatePair() {
+        val extB = "\uD842\uDFB7" // 𠮷 (2 UTF-16 code units)
+        val slide = VnSlide.Text(
+            paragraphIndex = 0,
+            localStart = 0,
+            localEnd = 3,
+            utf16Start = 10,
+            utf16End = 13,
+            text = "${extB}野",
+        )
+        assertEquals(10, vnRevealEndOffset(slide, 0))
+        assertEquals(10, vnRevealEndOffset(slide, 1)) // high surrogate alone waits for low surrogate
+        assertEquals(12, vnRevealEndOffset(slide, 2)) // full surrogate pair revealed
+        assertEquals(Int.MAX_VALUE, vnRevealEndOffset(slide, 3))
+    }
+
+    @Test
+    fun typewriterPaintCutoffKeepsLaidOutGlyphPositionsIdentical() {
+        val chapter = ReaderChapter(
+            "测试",
+            listOf("她回过头，朝我笑了笑，然后轻声问道：「你还记得三年前的今天吗？我们也是在这座桥上放的河灯。」"),
+        )
+        val slide = buildVnSlides(chapter, VnSettings(grouping = VnGrouping.Paragraph)).single() as VnSlide.Text
+        val density = context.resources.displayMetrics.density
+        val palette = Mocha
+        val widthPx = 720
+        val heightPx = 960
+        val vnLayout = ReaderLayout(
+            visualNovel = true,
+            continuousScroll = true,
+            paragraphSpacing = 0f,
+            spread = false,
+            marginH = 8,
+            marginV = 8,
+        )
+
+        // Test both centered (Afterglow) and justified (Wisteria/MoonGate) alignment.
+        for (centered in listOf(true, false)) {
+            val sliced = sliceChapterForVnSlide(chapter, slide, centered = centered)
+            val laidOut = NativeReaderLayoutEngine.layout(
+                language = BookLanguage.Simplified,
+                chapter = sliced,
+                fullPageBitmap = null,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                density = density,
+                fontScale = 1f,
+                layout = vnLayout,
+            )
+            val lines = laidOut.pages.first().lines
+            assertTrue("Expected multi-line slide for centered=$centered", lines.size >= 2)
+            val line0 = lines[0]
+            val line1 = lines[1]
+            val partialChars = 4.coerceAtMost(line0.text.length - 1)
+            val partialCutoff = vnRevealEndOffset(slide, partialChars)
+
+            fun render(cutoff: Int): Bitmap {
+                val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                instrumentation.runOnMainSync {
+                    val view = NativePageView(context).apply {
+                        vnPanel = true
+                        measure(
+                            android.view.View.MeasureSpec.makeMeasureSpec(widthPx, android.view.View.MeasureSpec.EXACTLY),
+                            android.view.View.MeasureSpec.makeMeasureSpec(heightPx, android.view.View.MeasureSpec.EXACTLY),
+                        )
+                        layout(0, 0, widthPx, heightPx)
+                        show(
+                            chapter = laidOut,
+                            sourceOffset = slide.utf16Start,
+                            language = BookLanguage.Simplified,
+                            font = vnLayout.font,
+                            palette = palette,
+                            match = null,
+                            saved = emptyList(),
+                            spoken = null,
+                            vocabulary = VocabularyOverlay(),
+                            revealEndOffset = cutoff,
+                        )
+                        draw(canvas)
+                    }
+                    view.release()
+                }
+                return bmp
+            }
+
+            val partialBmp = render(partialCutoff)
+            val fullBmp = render(Int.MAX_VALUE)
+            try {
+                val originX = laidOut.marginLeft
+                val originY = laidOut.marginTop
+                // Region covering the first `partialChars` characters on line 0:
+                val x0 = (originX + line0.x + line0.charOffsets[0]).toInt().coerceIn(0, widthPx - 1)
+                val x1 = (originX + line0.x + line0.charOffsets[partialChars] - 2f).toInt().coerceIn(x0 + 1, widthPx)
+                val y0 = (originY + line0.y).toInt().coerceIn(0, heightPx - 1)
+                val y1 = (originY + line0.y + line0.height).toInt().coerceIn(y0 + 1, heightPx)
+
+                var nonTransparentInPartial = 0
+                var mismatchedPixels = 0
+                for (y in y0 until y1) {
+                    for (x in x0 until x1) {
+                        val pPartial = partialBmp.getPixel(x, y)
+                        val pFull = fullBmp.getPixel(x, y)
+                        if ((pPartial ushr 24) > 0) nonTransparentInPartial++
+                        if (pPartial != pFull) mismatchedPixels++
+                    }
+                }
+                assertTrue("Expected painted ink in revealed region (centered=$centered)", nonTransparentInPartial > 20)
+                assertEquals(
+                    "Revealed glyphs shifted pixels between partial and full reveal (centered=$centered)",
+                    0,
+                    mismatchedPixels,
+                )
+
+                // Line 1 must remain completely empty during partial reveal of line 0, and painted at full reveal.
+                val l1y0 = (originY + line1.y).toInt().coerceIn(0, heightPx - 1)
+                val l1y1 = (originY + line1.y + line1.height).toInt().coerceIn(l1y0 + 1, heightPx)
+                var line1PartialInk = 0
+                var line1FullInk = 0
+                for (y in l1y0 until l1y1) {
+                    for (x in 0 until widthPx) {
+                        if ((partialBmp.getPixel(x, y) ushr 24) > 0) line1PartialInk++
+                        if ((fullBmp.getPixel(x, y) ushr 24) > 0) line1FullInk++
+                    }
+                }
+                assertEquals("Unrevealed line 1 should have no ink (centered=$centered)", 0, line1PartialInk)
+                assertTrue("Full reveal should paint line 1 (centered=$centered)", line1FullInk > 20)
+            } finally {
+                partialBmp.recycle()
+                fullBmp.recycle()
             }
         }
     }

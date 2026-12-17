@@ -9,6 +9,7 @@
 //! Calls block for as long as Anki takes (it answers on its main thread, so a
 //! modal dialog there holds them up): make them off the UI thread.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -23,6 +24,33 @@ pub struct Client {
     agent: ureq::Agent,
 }
 
+/// Where duplicate notes are checked against when adding a card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateScope {
+    /// Only check notes in the destination deck (and its subdecks).
+    #[default]
+    Deck,
+    /// Check notes across the entire Anki collection.
+    Collection,
+}
+
+impl DuplicateScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            DuplicateScope::Deck => "Deck",
+            DuplicateScope::Collection => "Collection",
+        }
+    }
+
+    pub fn location_noun(self) -> &'static str {
+        match self {
+            DuplicateScope::Deck => "deck",
+            DuplicateScope::Collection => "collection",
+        }
+    }
+}
+
 /// A note to add: its deck, note type and fields (name, value: HTML).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
@@ -30,6 +58,8 @@ pub struct Note {
     pub model: String,
     pub fields: Vec<(String, String)>,
     pub tags: Vec<String>,
+    /// Where duplicates are checked (destination deck vs. whole collection).
+    pub duplicate_scope: DuplicateScope,
     /// The duplicate check looks at notes of every type, not only this one.
     pub check_all_models: bool,
 }
@@ -52,6 +82,23 @@ impl Note {
             .iter()
             .map(|(k, v)| (k.clone(), Value::String(v.clone())))
             .collect();
+        let (scope, scope_options) = match self.duplicate_scope {
+            DuplicateScope::Deck => (
+                "deck",
+                json!({
+                    "deckName": self.deck,
+                    "checkChildren": true,
+                    "checkAllModels": self.check_all_models,
+                }),
+            ),
+            DuplicateScope::Collection => (
+                "collection",
+                json!({
+                    "checkChildren": false,
+                    "checkAllModels": self.check_all_models,
+                }),
+            ),
+        };
         json!({
             "deckName": self.deck,
             "modelName": self.model,
@@ -59,11 +106,8 @@ impl Note {
             "tags": self.tags,
             "options": {
                 "allowDuplicate": allow_duplicate,
-                "duplicateScope": "collection",
-                "duplicateScopeOptions": {
-                    "checkChildren": false,
-                    "checkAllModels": self.check_all_models,
-                },
+                "duplicateScope": scope,
+                "duplicateScopeOptions": scope_options,
             },
         })
     }
@@ -166,9 +210,9 @@ impl Client {
         Ok(a.iter().map(can_add_of).collect())
     }
 
-    /// Add `note` (refused if it is a duplicate); its id.
-    pub fn add_note(&self, note: &Note) -> Result<i64, String> {
-        self.call("addNote", json!({ "note": note.to_json(false) }))?
+    /// Add `note` (refused if it is a duplicate unless `allow_duplicate` is true); its id.
+    pub fn add_note(&self, note: &Note, allow_duplicate: bool) -> Result<i64, String> {
+        self.call("addNote", json!({ "note": note.to_json(allow_duplicate) }))?
             .as_i64()
             .ok_or_else(|| "addNote: no note id".to_owned())
     }
@@ -267,19 +311,45 @@ mod tests {
 
     #[test]
     fn note_json() {
-        let n = Note {
-            deck: "中文".into(),
+        let deck_note = Note {
+            deck: "中文::Mining".into(),
             model: "Lapis Chinese".into(),
             fields: vec![("Expression".into(), "说".into())],
             tags: vec!["hanstat".into()],
+            duplicate_scope: DuplicateScope::Deck,
             check_all_models: true,
         };
-        let j = n.to_json(false);
+        let j = deck_note.to_json(false);
         assert_eq!(j["fields"]["Expression"], "说");
-        assert_eq!(j["options"]["duplicateScope"], "collection");
+        assert_eq!(j["options"]["allowDuplicate"], false);
+        assert_eq!(j["options"]["duplicateScope"], "deck");
+        assert_eq!(
+            j["options"]["duplicateScopeOptions"]["deckName"],
+            "中文::Mining"
+        );
+        assert_eq!(j["options"]["duplicateScopeOptions"]["checkChildren"], true);
         assert_eq!(
             j["options"]["duplicateScopeOptions"]["checkAllModels"],
             true
+        );
+
+        let allow_dup = deck_note.to_json(true);
+        assert_eq!(allow_dup["options"]["allowDuplicate"], true);
+
+        let coll_note = Note {
+            duplicate_scope: DuplicateScope::Collection,
+            check_all_models: false,
+            ..deck_note
+        };
+        let jc = coll_note.to_json(false);
+        assert_eq!(jc["options"]["duplicateScope"], "collection");
+        assert_eq!(
+            jc["options"]["duplicateScopeOptions"]["checkChildren"],
+            false
+        );
+        assert_eq!(
+            jc["options"]["duplicateScopeOptions"]["checkAllModels"],
+            false
         );
     }
 

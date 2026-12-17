@@ -118,8 +118,17 @@ impl TypesetParagraph {
         self.line_height * self.lines.len().max(1) as f32
     }
 
-    /// Paint all glyphs directly to the GPU at their exact typeset subpixel positions.
-    pub fn paint(&self, origin: Point<Pixels>, color: Hsla, window: &mut Window) {
+    /// Paint glyphs whose byte start precedes `reveal_bytes` (`None` paints all glyphs).
+    pub fn paint_prefix(
+        &self,
+        origin: Point<Pixels>,
+        color: Hsla,
+        reveal_bytes: Option<usize>,
+        window: &mut Window,
+    ) {
+        if reveal_bytes == Some(0) {
+            return;
+        }
         let padding_top = (self.line_height - self.ascent - self.descent) / 2.0;
         let baseline_y = padding_top + self.ascent;
         let content_mask = window.content_mask().bounds;
@@ -131,6 +140,9 @@ impl TypesetParagraph {
                 continue;
             }
             for atom in &line.atoms {
+                if reveal_bytes.is_some_and(|lim| atom.byte_range.start >= lim) {
+                    continue;
+                }
                 for g in &atom.glyphs {
                     let gx = origin.x + px(atom.draw_x + g.rel_x);
                     let gy = line_top + baseline_y + px(g.rel_y);
@@ -155,19 +167,27 @@ impl TypesetParagraph {
         }
     }
 
-    /// Paint all glyphs with optional EPUB inline CSS styling (colours, opacity,
-    /// inline backgrounds, underlines, and strikethroughs).
-    pub fn paint_styled(
+    /// Paint styled glyphs whose byte start precedes `reveal_bytes` (`None` paints all glyphs),
+    /// clamping inline backgrounds, underlines, and strikethroughs to the revealed prefix.
+    pub fn paint_styled_prefix(
         &self,
         origin: Point<Pixels>,
         default_color: Hsla,
         spans: &[StyledTextSpan],
+        reveal_bytes: Option<usize>,
         window: &mut Window,
     ) {
-        if spans.is_empty() {
-            self.paint(origin, default_color, window);
+        if reveal_bytes == Some(0) {
             return;
         }
+        if spans.is_empty() {
+            self.paint_prefix(origin, default_color, reveal_bytes, window);
+            return;
+        }
+        let clip = |r: &Range<usize>| -> Option<Range<usize>> {
+            let end = reveal_bytes.map_or(r.end, |lim| r.end.min(lim));
+            (r.start < end).then_some(r.start..end)
+        };
         let padding_top = (self.line_height - self.ascent - self.descent) / 2.0;
         let baseline_y = padding_top + self.ascent;
         let content_mask = window.content_mask().bounds;
@@ -175,9 +195,11 @@ impl TypesetParagraph {
 
         // 1. Inline backgrounds behind glyphs.
         for span in spans {
-            if let Some(mut bg) = span.background {
+            if let Some(mut bg) = span.background
+                && let Some(vis) = clip(&span.bytes)
+            {
                 bg.a *= span.opacity.clamp(0.0, 1.0);
-                for rect in self.highlight_rects(bounds, &span.bytes) {
+                for rect in self.highlight_rects(bounds, &vis) {
                     window.paint_quad(gpui::fill(rect, bg).corner_radii(px(2.0)));
                 }
             }
@@ -191,6 +213,9 @@ impl TypesetParagraph {
                 continue;
             }
             for atom in &line.atoms {
+                if reveal_bytes.is_some_and(|lim| atom.byte_range.start >= lim) {
+                    continue;
+                }
                 let mut glyph_color = default_color;
                 let mut opacity = 1.0_f32;
                 let mut valign = 0u8;
@@ -240,6 +265,9 @@ impl TypesetParagraph {
             if !span.underline && !span.strike {
                 continue;
             }
+            let Some(vis) = clip(&span.bytes) else {
+                continue;
+            };
             let mut stroke = span.color.unwrap_or(default_color);
             stroke.a *= span.opacity.clamp(0.0, 1.0);
             let adj_left = span.underline
@@ -248,12 +276,13 @@ impl TypesetParagraph {
                     .enumerate()
                     .any(|(j, o)| j != si && o.underline && o.bytes.end == span.bytes.start);
             let adj_right = span.underline
+                && vis.end == span.bytes.end
                 && spans
                     .iter()
                     .enumerate()
                     .any(|(j, o)| j != si && o.underline && o.bytes.start == span.bytes.end);
             let inset_unit = (fs * 0.0625).max(1.0); // 1/16 em per side = 1/8 em gap between adjacent spans
-            let rects = self.highlight_rects(bounds, &span.bytes);
+            let rects = self.highlight_rects(bounds, &vis);
             let rcount = rects.len();
             for (ri, rect) in rects.into_iter().enumerate() {
                 if span.underline {

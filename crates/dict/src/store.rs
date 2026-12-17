@@ -101,37 +101,74 @@ impl Store {
         Ok(s)
     }
 
-    /// The language of a dictionary that names none: Korean for a Hangul
-    /// headword, Japanese for a kana reading (Chinese ones read pinyin).
+    /// The language of a dictionary that names none: sample up to 64 entries
+    /// from its terms or frequencies (indexes are hash-sorted, so the first
+    /// `N` entries are an unbiased sample across the whole dictionary) rather
+    /// than relying on a single entry, falling back to title heuristics.
     fn guess_lang(&self) -> Lang {
-        let Some(h) = self.first_headword() else {
-            // Kanji entries only (KANJIDIC): read for Japanese books.
+        const SAMPLE: usize = 64;
+        let mut total = 0usize;
+        let mut ko_hits = 0usize;
+        let mut ja_hits = 0usize;
+        fn inspect(
+            expr: &str,
+            reading: &str,
+            total: &mut usize,
+            ko_hits: &mut usize,
+            ja_hits: &mut usize,
+        ) {
+            *total += 1;
+            if expr
+                .chars()
+                .chain(reading.chars())
+                .any(super::hangul::is_hangul)
+            {
+                *ko_hits += 1;
+            } else if expr
+                .chars()
+                .chain(reading.chars())
+                .any(hanstat_reading_core::chars::is_kana)
+            {
+                *ja_hits += 1;
+            }
+        }
+
+        let key_count = (self.keys.len() / 16).min(SAMPLE);
+        for i in 0..key_count {
+            if let Some(at) = u64_at(&self.keys, i * 16 + 8)
+                && let Some(r) = TermRecord::read(&self.terms, at as usize)
+            {
+                inspect(r.expr, r.reading, &mut total, &mut ko_hits, &mut ja_hits);
+            }
+        }
+        if total == 0 {
+            let freq_count = (self.freq_idx.len() / 16).min(SAMPLE);
+            for i in 0..freq_count {
+                if let Some(at) = u64_at(&self.freq_idx, i * 16 + 8) {
+                    let mut p = at as usize;
+                    if let (Some(expr), Some(reading)) =
+                        (get_str(&self.freq, &mut p), get_str(&self.freq, &mut p))
+                    {
+                        inspect(expr, reading, &mut total, &mut ko_hits, &mut ja_hits);
+                    }
+                }
+            }
+        }
+
+        if total == 0 {
             return if self.meta.kanji > 0 {
                 Lang::Ja
             } else {
-                Lang::Zh
+                format::infer_lang_from_title(&self.meta.title)
             };
-        };
-        if h.chars().next().is_some_and(super::hangul::is_hangul) {
+        }
+        if ko_hits > 0 && (ko_hits * 4 >= total || (total < 16 && ko_hits >= 1)) {
             return Lang::Ko;
         }
-        let reading = u64_at(&self.keys, 8)
-            .and_then(|at| TermRecord::read(&self.terms, at as usize))
-            .map(|r| r.reading.to_owned())
-            .or_else(|| {
-                let mut p = u64_at(&self.freq_idx, 8)? as usize;
-                get_str(&self.freq, &mut p)?;
-                get_str(&self.freq, &mut p).map(str::to_owned)
-            })
-            .unwrap_or_default();
-        if h.chars()
-            .chain(reading.chars())
-            .any(hanstat_reading_core::chars::is_kana)
-        {
-            Lang::Ja
-        } else {
-            Lang::Zh
+        if ja_hits > 0 && (ja_hits >= 3 || (total < 16 && ja_hits >= 1)) {
+            return Lang::Ja;
         }
+        format::infer_lang_from_title(&self.meta.title)
     }
 
     /// The dictionary's entry for the kanji `c`, if it has kanji entries.
@@ -184,16 +221,6 @@ impl Store {
             meanings,
             stats,
         })
-    }
-
-    /// A headword of the dictionary (the one with the smallest key), from
-    /// its terms or else its frequencies.
-    fn first_headword(&self) -> Option<&str> {
-        if let Some(at) = u64_at(&self.keys, 8) {
-            return TermRecord::read(&self.terms, at as usize).map(|r| r.expr);
-        }
-        let mut p = u64_at(&self.freq_idx, 8)? as usize;
-        get_str(&self.freq, &mut p)
     }
 
     /// Whether the dictionary may have this headword (by its key): `false`

@@ -88,10 +88,11 @@ private const val DAY_LINES = 21
 private const val BASE_LINES = 26
 private const val TOTAL_ZH_LINES = 31
 
-/** The desktop's designs 1–18 (`MascotDesign`): sheets `mascot_dN_day/night`. */
-internal const val MASCOT_DESIGNS = 18
+/** The desktop's designs 1–24 (`MascotDesign`): sheets `mascot_dN_day/night`. */
+internal const val MASCOT_DESIGNS = 24
 private fun isWanglin(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsWanglin(design.toUByte())
 private fun isJapanese(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsJapanese(design.toUByte())
+private fun isKorean(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsKorean(design.toUByte())
 private fun isFemale(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFemale(design.toUByte())
 
 private fun lineText(design: Int, i: Int): String =
@@ -284,11 +285,13 @@ private class LineBags {
     }
 }
 
-/** The raw resource of line `i` (index into [TEXTS] or [JP_LINES]) in `design`'s voice. */
+/** The raw resource of line `i` in `design`'s voice. */
 private fun lineResource(context: Context, design: Int, i: Int): Int {
     val name = when {
         isJapanese(design) && isFemale(design) -> "mascot_jp_female_%02d".format(i + 1)
         isJapanese(design) -> "mascot_jp_male_%02d".format(i + 1)
+        isKorean(design) && isFemale(design) -> "mascot_kr_female_%02d".format(i + 1)
+        isKorean(design) -> "mascot_kr_male_%02d".format(i + 1)
         i >= BASE_LINES -> "mascot_wanglin_%02d".format(i - BASE_LINES + 1)
         isFemale(design) -> "mascot_female_%02d".format(i + 1)
         else -> "mascot_line_%02d".format(i + 1)

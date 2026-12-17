@@ -6,7 +6,7 @@
 pub const FRAME_W: u32 = 70;
 pub const FRAME_H: u32 = 78;
 pub const FRAMES: usize = 12;
-pub const DESIGNS: u8 = 18;
+pub const DESIGNS: u8 = 24;
 
 pub const SCALE_MIN: u8 = 1;
 pub const SCALE_MAX: u8 = 5;
@@ -34,6 +34,7 @@ pub const FLUTE_FOR: f64 = 7.0;
 
 pub const GOAL_MET_TEXT: &str = "宝贝！你好厉害哦！你完成今天的目标啦！";
 pub const GOAL_MET_TEXT_JP: &str = "やったね！すごいよ！今日の目標を達成したよ！";
+pub const GOAL_MET_TEXT_KR: &str = "해냈어요! 정말 대단해요! 오늘의 목표를 달성했어요!";
 
 pub const ZH_DAY_LINES: [&str; DAY_LINES] = [
     "加油！",
@@ -107,7 +108,39 @@ pub const JP_NIGHT_LINES: [&str; NIGHT_LINES] = [
     "夜更かししすぎないで、早めに休んでね。",
 ];
 
-/// Design ids are 1-based (`1..=18`).
+pub const KR_DAY_LINES: [&str; DAY_LINES] = [
+    "화이팅!",
+    "정말 대단해요!",
+    "한 페이지 더 읽어봐요!",
+    "꾸준함이 힘이에요!",
+    "천천히, 서두르지 마세요.",
+    "오늘도 같이 힘내요!",
+    "어제보다 훨씬 잘하고 있어요!",
+    "전 당신을 믿어요!",
+    "포기하지 마세요, 할 수 있어요!",
+    "점점 더 실력이 늘고 있어요!",
+    "매일 조금씩 발전하고 있어요!",
+    "열심히 책 읽는 모습이 정말 멋져요!",
+    "피곤하면 잠깐 쉬어가요.",
+    "모르는 단어도 천천히 배워봐요.",
+    "와, 정말 멋지네요!",
+    "제가 곁에 있을게요.",
+    "우리 같이 책 읽어요!",
+    "아주 좋아요, 계속 가요!",
+    "천 리 길도 한 걸음부터예요.",
+    "연습하면 익숙해져요, 힘내요!",
+    "오늘도 즐거운 독서 시간 보내요!",
+];
+
+pub const KR_NIGHT_LINES: [&str; NIGHT_LINES] = [
+    "오늘 밤 달빛이 참 고와서 책 읽기 딱 좋아요.",
+    "반딧불이도 같이 책 읽으러 왔어요!",
+    "반딧불이 빛 아래서 한 장 더 읽어봐요.",
+    "밤에 읽는 책은 또 다른 매력이 있죠.",
+    "너무 늦게까지 읽지 말고 일찍 쉬세요.",
+];
+
+/// Design ids are 1-based (`1..=24`).
 pub const fn is_wanglin(design: u8) -> bool {
     design >= 8 && design <= 11
 }
@@ -116,8 +149,12 @@ pub const fn is_japanese(design: u8) -> bool {
     design >= 12 && design <= 18
 }
 
+pub const fn is_korean(design: u8) -> bool {
+    design >= 19 && design <= 24
+}
+
 pub const fn is_female(design: u8) -> bool {
-    matches!(design, 2 | 6 | 7 | 15..=18)
+    matches!(design, 2 | 6 | 7 | 15..=18 | 22..=24)
 }
 
 pub fn line_text(design: u8, idx: usize) -> &'static str {
@@ -128,6 +165,14 @@ pub fn line_text(design: u8, idx: usize) -> &'static str {
             JP_NIGHT_LINES[idx - DAY_LINES]
         } else {
             JP_DAY_LINES[0]
+        }
+    } else if is_korean(design) {
+        if idx < DAY_LINES {
+            KR_DAY_LINES[idx]
+        } else if idx < DAY_LINES + NIGHT_LINES {
+            KR_NIGHT_LINES[idx - DAY_LINES]
+        } else {
+            KR_DAY_LINES[0]
         }
     } else if idx < DAY_LINES {
         ZH_DAY_LINES[idx]
@@ -143,6 +188,8 @@ pub fn line_text(design: u8, idx: usize) -> &'static str {
 pub fn goal_met_text(design: u8) -> &'static str {
     if is_japanese(design) {
         GOAL_MET_TEXT_JP
+    } else if is_korean(design) {
+        GOAL_MET_TEXT_KR
     } else {
         GOAL_MET_TEXT
     }

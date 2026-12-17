@@ -173,6 +173,7 @@ pub fn infer_lang_from_title(title: &str) -> Lang {
     }) || lower.contains("krdict")
         || lower.contains("korean")
         || lower.contains("nikl")
+        || lower.contains("topik")
     {
         return Lang::Ko;
     }
@@ -183,6 +184,11 @@ pub fn infer_lang_from_title(title: &str) -> Lang {
         || lower.contains("jitendex")
         || lower.contains("kanjidic")
         || lower.contains("japanese")
+        || lower.contains("jpdb")
+        || lower.contains("bccwj")
+        || lower.contains("jlpt")
+        || lower.contains("narou")
+        || lower.contains("jiten")
     {
         return Lang::Ja;
     }

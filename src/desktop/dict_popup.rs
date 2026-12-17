@@ -6,7 +6,7 @@
 //! `hanstat_reading_core::pinyin::tones`.
 
 use gpui::{Bounds, Pixels, Point};
-use hanstat::anki_connect::{Client as AnkiClient, DEFAULT_URL, Note};
+use hanstat::anki_connect::{Client as AnkiClient, DEFAULT_URL, DuplicateScope, Note};
 use hanstat::dict::lookup::{Engine, Group, JaHint};
 use hanstat::dict::{format as dict_format, import as dict_import, manage as dict_manage, split};
 use hanstat_reading_core::lang::Lang;
@@ -138,7 +138,9 @@ pub struct AnkiCardProfile {
     pub model: String,
     pub fields: Vec<(String, String)>,
     pub tags: String,
+    pub duplicate_scope: DuplicateScope,
     pub check_all_models: bool,
+    pub allow_duplicates: bool,
 }
 
 impl Default for AnkiCardProfile {
@@ -148,7 +150,9 @@ impl Default for AnkiCardProfile {
             model: String::new(),
             fields: Vec::new(),
             tags: "hanstat".to_owned(),
+            duplicate_scope: DuplicateScope::Deck,
             check_all_models: false,
+            allow_duplicates: false,
         }
     }
 }
@@ -1427,6 +1431,7 @@ fn build_note_from_profile(
         } else {
             tags
         },
+        duplicate_scope: profile.duplicate_scope,
         check_all_models: profile.check_all_models,
     })
 }
@@ -1548,6 +1553,7 @@ pub fn check_anki_duplicates_blocking(
                 model: model.clone(),
                 fields,
                 tags: tags.clone(),
+                duplicate_scope: profile.duplicate_scope,
                 check_all_models: profile.check_all_models,
             },
         ));
@@ -1590,15 +1596,17 @@ pub fn gui_browse_word_blocking(word: &str) -> Result<(), String> {
 pub fn add_to_anki_blocking(
     data: &AnkiCardData,
     audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
+    force_duplicate: bool,
 ) -> Result<String, String> {
     let cfg = PopupConfig::load().anki;
-    add_to_anki_with_settings(&cfg, data, audio_ctx)
+    add_to_anki_with_settings(&cfg, data, audio_ctx, force_duplicate)
 }
 
 fn add_to_anki_with_settings(
     cfg: &AnkiCardSettings,
     data: &AnkiCardData,
     audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
+    force_duplicate: bool,
 ) -> Result<String, String> {
     let client = AnkiClient::new(
         if cfg.url.trim().is_empty() {
@@ -1683,7 +1691,7 @@ fn add_to_anki_with_settings(
 
     let note = build_note_from_profile(profile, &client, data, &audio)?;
     let deck = note.deck.clone();
-    let _id = client.add_note(&note)?;
+    let _id = client.add_note(&note, force_duplicate || profile.allow_duplicates)?;
     let display_word = if !data.headword.is_empty() {
         data.headword.as_str()
     } else {
@@ -3050,5 +3058,93 @@ mod lookup_key_close_tests {
         assert!(groups[0].unlisted);
         assert_eq!(groups[0].book_word, "鉛筆");
         assert_eq!(groups[0].written, "鉛筆");
+    }
+
+    /// Inflected Japanese and Korean words highlight the entire matched surface
+    /// span (e.g. `座ります` → `座る`, `먹었어요` → `먹다`), not just the
+    /// dictionary headword's length.
+    #[test]
+    fn inflected_lookup_highlights_full_matched_word() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut inner = test_engine(
+            tmp.path(),
+            &[
+                (
+                    "ja_terms",
+                    &[
+                        (
+                            "index.json",
+                            r#"{"title":"JA terms","revision":"1","format":3,"sourceLanguage":"ja"}"#,
+                        ),
+                        (
+                            "term_bank_1.json",
+                            r#"[["座る","すわる","","v5",0,["to sit"],1,""],
+                                ["座り","すわり","","n",0,["sitting"],2,""],
+                                ["食べる","たべる","","v1",0,["to eat"],3,""]]"#,
+                        ),
+                    ],
+                ),
+                (
+                    "ko_terms",
+                    &[
+                        (
+                            "index.json",
+                            r#"{"title":"KO terms","revision":"1","format":3,"sourceLanguage":"ko"}"#,
+                        ),
+                        (
+                            "term_bank_1.json",
+                            r#"[["먹다","먹다","","v",0,["to eat"],1,""]]"#,
+                        ),
+                    ],
+                ),
+            ],
+        );
+
+        let ja_slice = "座りますか？」";
+        let (ja_ranges, ja_groups) =
+            lookup_slice_locked(&mut inner, ja_slice, 0, Some(Lang::Ja), None).unwrap();
+        assert_eq!(ja_groups[0].headword, "座る");
+        assert_eq!(ja_groups[0].written, "座ります");
+        assert_eq!(ja_ranges, vec![0.."座ります".len()]);
+        assert_eq!(&ja_slice[ja_ranges[0].clone()], "座ります");
+
+        let kana_slice = "たべていた。";
+        let (kana_ranges, kana_groups) =
+            lookup_slice_locked(&mut inner, kana_slice, 0, Some(Lang::Ja), None).unwrap();
+        assert_eq!(kana_groups[0].headword, "食べる");
+        assert_eq!(kana_ranges, vec![0.."たべていた".len()]);
+        assert_eq!(&kana_slice[kana_ranges[0].clone()], "たべていた");
+
+        let ko_slice = "먹었어요.";
+        let (ko_ranges, ko_groups) =
+            lookup_slice_locked(&mut inner, ko_slice, 0, Some(Lang::Ko), None).unwrap();
+        assert_eq!(ko_groups[0].headword, "먹다");
+        assert_eq!(ko_ranges, vec![0.."먹었어요".len()]);
+        assert_eq!(&ko_slice[ko_ranges[0].clone()], "먹었어요");
+    }
+
+    #[test]
+    fn anki_card_profile_duplicate_scope_defaults_to_deck_and_round_trips() {
+        let legacy: AnkiCardSettings = serde_json::from_str(
+            r#"{"enabled":true,"deck":"Mining","model":"Lapis","check_all_models":true}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.chinese.duplicate_scope, DuplicateScope::Deck);
+        assert!(!legacy.chinese.allow_duplicates);
+        assert!(legacy.chinese.check_all_models);
+        assert_eq!(legacy.korean.duplicate_scope, DuplicateScope::Deck);
+        assert_eq!(legacy.japanese.duplicate_scope, DuplicateScope::Deck);
+
+        let mut custom = legacy;
+        custom.chinese.duplicate_scope = DuplicateScope::Collection;
+        custom.chinese.allow_duplicates = true;
+        custom.japanese.duplicate_scope = DuplicateScope::Collection;
+        let json = serde_json::to_string(&custom).unwrap();
+        let back: AnkiCardSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.chinese.duplicate_scope, DuplicateScope::Collection);
+        assert!(back.chinese.allow_duplicates);
+        assert_eq!(back.korean.duplicate_scope, DuplicateScope::Deck);
+        assert!(!back.korean.allow_duplicates);
+        assert_eq!(back.japanese.duplicate_scope, DuplicateScope::Collection);
     }
 }

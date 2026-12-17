@@ -270,16 +270,20 @@ fn rebuild_zip(dir: &Path, zip: &Path) -> Result<String, String> {
         };
         let ipa = value == IPA_VALUE_SENTINEL
             || (value == 0 && !display.chars().any(|c| c.is_ascii_digit()));
-        let mut data = if ipa {
-            serde_json::json!({ "transcriptions": [{ "ipa": display }] })
+        let data = if ipa {
+            let ipa_reading = if reading.is_empty() { expr } else { reading };
+            serde_json::json!({
+                "reading": ipa_reading,
+                "transcriptions": [{ "ipa": display }]
+            })
+        } else if !reading.is_empty() {
+            serde_json::json!({
+                "reading": reading,
+                "frequency": { "value": value, "displayValue": display }
+            })
         } else {
-            serde_json::json!({ "frequency": { "value": value, "displayValue": display } })
+            serde_json::json!({ "value": value, "displayValue": display })
         };
-        if !reading.is_empty() {
-            data["reading"] = reading.into();
-        } else if ipa {
-            data["reading"] = expr.into();
-        }
         rows.push(serde_json::json!([
             expr,
             if ipa { "ipa" } else { "freq" },

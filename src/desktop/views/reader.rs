@@ -1611,7 +1611,6 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         total_pages,
         viewport,
         rth,
-        reduce,
         cx,
     );
 
@@ -2661,7 +2660,6 @@ fn render_stage(
     total_pages: usize,
     viewport: gpui::Size<Pixels>,
     rth: &ReaderTheme,
-    reduce: bool,
     cx: &mut Context<YeduApp>,
 ) -> Stateful<Div> {
     let font_size = app.reader_font_size;
@@ -2898,6 +2896,7 @@ fn render_stage(
             emphasis_under: open.lang.is_zh(),
             modifier,
             hover_targets: hover_targets.clone(),
+            reveal_bytes: None,
         }
     };
 
@@ -3505,6 +3504,7 @@ fn render_stage(
                                     word_marks,
                                     modifier,
                                     hover_targets: hover_targets_c.clone(),
+                                    reveal_bytes: None,
                                 };
                                 let mut wrap = div().w_full().pb(px(para_gap));
                                 if *uncounted {
@@ -4549,11 +4549,8 @@ fn render_stage(
                         is_dialogue,
                         spoilers,
                     }) => {
-                        let displayed = if let Some(vis) = visible_chars {
-                            crate::vn::prefix_chars(text, vis).to_owned()
-                        } else {
-                            text.clone()
-                        };
+                        let visible_bytes =
+                            visible_chars.map(|vis| crate::vn::prefix_chars(text, vis).len());
                         let max_card_h = (height - 310.0 - 38.0 * ctx_n as f32).clamp(88.0, 540.0);
 
                         let mut card_body = div()
@@ -4570,29 +4567,40 @@ fn render_stage(
                             .gap(px(14.0));
 
                         if *is_heading {
+                            let mut heading_opts = typo_opts;
+                            heading_opts.justify = false;
                             card_body = card_body.child(
                                 div()
+                                    .w_full()
                                     .pb(px(10.0))
                                     .border_b_1()
                                     .border_color(with_alpha(rth.accent(), 0.35))
-                                    .text_size(px(app.reader_font_size * 1.18))
-                                    .line_height(px(app.reader_font_size * 1.6))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rth.text())
-                                    .child(displayed),
+                                    .child(VnHeadingText {
+                                        text: SharedString::from(text.clone()),
+                                        font_family: reader_font.clone(),
+                                        font_weight: FontWeight::SEMIBOLD,
+                                        font_size: px(app.reader_font_size * 1.18),
+                                        line_height: px(app.reader_font_size * 1.6),
+                                        typo_opts: heading_opts,
+                                        ink: rth.text(),
+                                        reveal_bytes: visible_bytes,
+                                    }),
                             );
-                        } else if !displayed.is_empty() {
+                        } else {
                             for fragment in fragments {
-                                if fragment.display.start >= displayed.len() {
-                                    break;
-                                }
-                                let end = fragment.display.end.min(displayed.len());
-                                card_body = card_body.child(make_para(
-                                    fragment.para,
-                                    &displayed[fragment.display.start..end],
-                                    fragment.source_start,
-                                    false,
-                                ));
+                                let frag_reveal = crate::vn::fragment_reveal_bytes(
+                                    visible_bytes,
+                                    &fragment.display,
+                                );
+                                card_body = card_body.child(
+                                    make_para(
+                                        fragment.para,
+                                        &text[fragment.display.clone()],
+                                        fragment.source_start,
+                                        false,
+                                    )
+                                    .reveal_bytes(frag_reveal),
+                                );
                             }
                         }
 
@@ -4625,18 +4633,18 @@ fn render_stage(
                             card_body = card_body.child(sp_box);
                         }
 
-                        // Calm advance caret once typewriter finishes
-                        if !is_revealing {
-                            card_body = card_body.child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .justify_end()
-                                    .text_size(gpui::rems(12.0 / 16.0))
-                                    .text_color(with_alpha(rth.accent(), 0.72))
-                                    .child("▾"),
-                            );
-                        }
+                        // Calm advance caret once typewriter finishes (always reserve its height
+                        // so finishing the reveal never shifts the card layout).
+                        card_body = card_body.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .justify_end()
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .text_color(with_alpha(rth.accent(), 0.72))
+                                .when(is_revealing, |d| d.opacity(0.0))
+                                .child("▾"),
+                        );
 
                         if *is_dialogue && framed {
                             col = col.child(
@@ -4854,17 +4862,7 @@ fn render_stage(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(if app.reader_layout == ReaderLayoutMode::VisualNovel {
-                    sheet.into_any_element()
-                } else {
-                    sheet
-                        .with_animation(
-                            ("reader-turn", app.reader_turn_epoch),
-                            motion::snappy(reduce),
-                            move |el, t| el.opacity(t),
-                        )
-                        .into_any_element()
-                }),
+                .child(sheet),
         )
         .child(
             div()
@@ -6297,6 +6295,131 @@ struct ReaderParagraph {
     block_radius: f32,
     modifier: LookupModifier,
     hover_targets: ReaderModifierLookupTargets,
+    /// Optional UTF-8 byte prefix cutoff for paint-time VN typewriter reveal.
+    /// Layout always runs on the full `text` so line breaks and height never jump.
+    reveal_bytes: Option<usize>,
+}
+
+/// Pre-laid-out VN heading element that reveals characters at paint time without shifting layout.
+struct VnHeadingText {
+    text: SharedString,
+    font_family: SharedString,
+    font_weight: FontWeight,
+    font_size: Pixels,
+    line_height: Pixels,
+    typo_opts: TypographyOpts,
+    ink: Hsla,
+    reveal_bytes: Option<usize>,
+}
+
+impl IntoElement for VnHeadingText {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for VnHeadingText {
+    type RequestLayoutState = ();
+    type PrepaintState = Arc<TypesetParagraph>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let text = self.text.clone();
+        let font_family = self.font_family.clone();
+        let font_weight = self.font_weight;
+        let font_size = self.font_size;
+        let line_height = self.line_height;
+        let opts = self.typo_opts;
+
+        let mut style = Style::default();
+        style.size.width = gpui::relative(1.0).into();
+
+        let layout_id =
+            window.request_measured_layout(style, move |known, available, window, cx| {
+                let wrap_w = match known.width {
+                    Some(w) => w,
+                    None => match available.width {
+                        AvailableSpace::Definite(w) => w,
+                        AvailableSpace::MinContent => px(120.0),
+                        AvailableSpace::MaxContent => px(640.0),
+                    },
+                }
+                .max(px(80.0));
+                let mut f = font(font_family.clone());
+                f.weight = font_weight;
+                f.fallbacks = Some(typo_fallbacks(opts));
+                let ts = typeset_paragraph_cached(
+                    &text,
+                    &font_family,
+                    f,
+                    font_size,
+                    line_height,
+                    f32::from(wrap_w),
+                    0.0,
+                    opts,
+                    &[],
+                    window,
+                    cx,
+                );
+                size(wrap_w, ts.height().max(line_height))
+            });
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let wrap_w = f32::from(bounds.size.width).max(80.0);
+        let mut f = font(self.font_family.clone());
+        f.weight = self.font_weight;
+        f.fallbacks = Some(typo_fallbacks(self.typo_opts));
+        typeset_paragraph_cached(
+            &self.text,
+            &self.font_family,
+            f,
+            self.font_size,
+            self.line_height,
+            wrap_w,
+            0.0,
+            self.typo_opts,
+            &[],
+            window,
+            cx,
+        )
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _req: &mut Self::RequestLayoutState,
+        typeset: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        typeset.paint_prefix(bounds.origin, self.ink, self.reveal_bytes, window);
+    }
 }
 
 fn color32_to_argb(c: hanstat_reading_core::style::Color32) -> u32 {
@@ -6461,6 +6584,11 @@ fn takes_emphasis(c: char) -> bool {
 use hanstat_reading_core::typeset::{RubyRun, place_ruby, ruby_size, split_ruby};
 
 impl ReaderParagraph {
+    fn reveal_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.reveal_bytes = bytes;
+        self
+    }
+
     /// Ruby bases of more than one character and `sup`/`sub` spans bound to their base:
     /// kept on one line (JLREQ §3.3.6, KLREQ §7.1.4 #6).
     fn ruby_keep(&self) -> Vec<std::ops::Range<usize>> {
@@ -6619,6 +6747,15 @@ impl Element for ReaderParagraph {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let reveal_bytes = self.reveal_bytes;
+        if reveal_bytes == Some(0) {
+            return;
+        }
+        let clip_range = |r: &Range<usize>| -> Option<Range<usize>> {
+            let end = reveal_bytes.map_or(r.end, |lim| r.end.min(lim));
+            (r.start < end).then_some(r.start..end)
+        };
+
         if let Some(bg) = self.block_bg {
             let box_bounds = Bounds::new(
                 point(bounds.origin.x - px(4.0), bounds.origin.y - px(2.0)),
@@ -6652,6 +6789,9 @@ impl Element for ReaderParagraph {
 
         // Word-status crisp rounded underlines (unknown / Anki status)
         for mark in self.word_marks.iter() {
+            let Some(vis) = clip_range(&mark.byte_range) else {
+                continue;
+            };
             let col = match mark.status {
                 Status::NotInAnki => with_alpha(self.word_colors[0], 0.88),
                 Status::New => with_alpha(self.word_colors[1], 0.85),
@@ -6659,7 +6799,7 @@ impl Element for ReaderParagraph {
                 Status::Young => with_alpha(self.word_colors[3], 0.78),
                 Status::Mature | Status::Listed => with_alpha(self.word_colors[4], 0.65),
             };
-            for rect in typeset.highlight_rects(bounds, &mark.byte_range) {
+            for rect in typeset.highlight_rects(bounds, &vis) {
                 let ul = Bounds::new(
                     point(rect.origin.x + px(1.0), rect.bottom() - px(1.5)),
                     size((rect.size.width - px(2.0)).max(px(4.0)), px(2.0)),
@@ -6669,8 +6809,8 @@ impl Element for ReaderParagraph {
         }
 
         // Active TTS sentence highlight
-        if let Some(sr) = &self.tts_sent_range {
-            for rect in typeset.highlight_rects(bounds, sr) {
+        if let Some(sr) = self.tts_sent_range.as_ref().and_then(clip_range) {
+            for rect in typeset.highlight_rects(bounds, &sr) {
                 window.paint_quad(fill(rect, self.tts_sent_bg).corner_radii(px(4.0)));
             }
         }
@@ -6680,12 +6820,15 @@ impl Element for ReaderParagraph {
             if self.search_active_range.as_ref() == Some(range) {
                 continue;
             }
-            for rect in typeset.highlight_rects(bounds, range) {
+            let Some(vis) = clip_range(range) else {
+                continue;
+            };
+            for rect in typeset.highlight_rects(bounds, &vis) {
                 window.paint_quad(fill(rect, self.search_bg).corner_radii(px(3.0)));
             }
         }
-        if let Some(active) = &self.search_active_range {
-            for rect in typeset.highlight_rects(bounds, active) {
+        if let Some(active) = self.search_active_range.as_ref().and_then(clip_range) {
+            for rect in typeset.highlight_rects(bounds, &active) {
                 window.paint_quad(fill(rect, self.search_active_bg).corner_radii(px(4.0)));
                 let ul = Bounds::new(
                     point(rect.origin.x + px(1.0), rect.bottom() - px(2.0)),
@@ -6696,23 +6839,33 @@ impl Element for ReaderParagraph {
         }
 
         // Drag-selected text highlight
-        if let Some(sel) = &self.selection_range {
-            for rect in typeset.highlight_rects(bounds, sel) {
+        if let Some(sel) = self.selection_range.as_ref().and_then(clip_range) {
+            for rect in typeset.highlight_rects(bounds, &sel) {
                 window.paint_quad(fill(rect, self.selection_bg).corner_radii(px(3.0)));
             }
         }
 
         // Looked-up word highlight (ONLY the exact matched word!)
         for range in &self.highlights {
-            for rect in typeset.highlight_rects(bounds, range) {
+            let Some(vis) = clip_range(range) else {
+                continue;
+            };
+            for rect in typeset.highlight_rects(bounds, &vis) {
                 window.paint_quad(fill(rect, self.highlight_bg).corner_radii(px(4.0)));
             }
         }
 
-        typeset.paint_styled(bounds.origin, self.ink, &self.css_spans, window);
+        typeset.paint_styled_prefix(
+            bounds.origin,
+            self.ink,
+            &self.css_spans,
+            reveal_bytes,
+            window,
+        );
 
         // Ruby: drawn in the space above each line's em box; the text's own
-        // layout is untouched.
+        // layout is untouched. Place all runs on the line so settled positions never shift,
+        // then paint only runs whose base has been revealed.
         let fs = f32::from(self.font_size);
         let lh = f32::from(self.line_height);
         if !self.ruby.is_empty()
@@ -6736,9 +6889,11 @@ impl Element for ReaderParagraph {
                     .text_system()
                     .shape_line(SharedString::from(t), px(rs), &[run], None)
             };
-            // Per line: (line top, base runs, their reading characters).
-            let mut lines: Vec<(f32, Vec<RubyRun>, Vec<Vec<gpui::ShapedLine>>)> = Vec::new();
+            // Per line: (line top, base runs, their reading characters, whether revealed).
+            type RubyLine = (f32, Vec<RubyRun>, Vec<Vec<gpui::ShapedLine>>, Vec<bool>);
+            let mut lines: Vec<RubyLine> = Vec::new();
             for span in &self.ruby {
+                let span_revealed = reveal_bytes.is_none_or(|lim| span.bytes.end <= lim);
                 let rects = typeset.highlight_rects(bounds, &span.bytes);
                 let widths: Vec<f32> = rects.iter().map(|b| f32::from(b.size.width)).collect();
                 for (rect, part) in rects.iter().zip(split_ruby(&span.text, &widths)) {
@@ -6777,12 +6932,13 @@ impl Element for ReaderParagraph {
                         Some(l) => {
                             l.1.push(run);
                             l.2.push(glyphs);
+                            l.3.push(span_revealed);
                         }
-                        None => lines.push((top, vec![run], vec![glyphs])),
+                        None => lines.push((top, vec![run], vec![glyphs], vec![span_revealed])),
                     }
                 }
             }
-            for (top, mut runs, mut glyphs) in lines {
+            for (top, mut runs, mut glyphs, revealed_flags) in lines {
                 let mut order: Vec<usize> = (0..runs.len()).collect();
                 order.sort_by(|&a, &b| runs[a].b0.total_cmp(&runs[b].b0));
                 let sorted_runs: Vec<RubyRun> = order
@@ -6804,6 +6960,9 @@ impl Element for ReaderParagraph {
                 let em_top = top + (lh - fs) * 0.5;
                 let y = em_top - rs - 1.0;
                 for (pos, &k) in placed.iter().zip(&order) {
+                    if !revealed_flags[k] {
+                        continue;
+                    }
                     for (x, g) in pos.iter().zip(std::mem::take(&mut glyphs[k])) {
                         let _ = g.paint(point(px(*x), px(y)), px(rs), window, cx);
                     }
@@ -6848,6 +7007,9 @@ impl Element for ReaderParagraph {
                     let line_top = f32::from(bounds.origin.y) + row as f32 * lh;
                     for atom in &line.atoms {
                         let b = atom.byte_range.start;
+                        if reveal_bytes.is_some_and(|lim| b >= lim) {
+                            continue;
+                        }
                         if b < span.bytes.start || b >= span.bytes.end {
                             continue;
                         }
@@ -6917,6 +7079,9 @@ impl Element for ReaderParagraph {
             let Some(byte_idx) = ts_for_move.char_start_at(local) else {
                 return;
             };
+            if reveal_bytes.is_some_and(|lim| byte_idx >= lim) {
+                return;
+            }
 
             if ev.pressed_button == Some(MouseButton::Left) {
                 let end_b = text[byte_idx..]
@@ -6970,18 +7135,20 @@ impl Element for ReaderParagraph {
             });
         });
 
-        self.hover_targets.register_paragraph(
-            prepaint.hitbox.clone(),
-            bounds,
-            chapter_idx,
-            para_idx,
-            byte_offset,
-            self.text.clone(),
-            font_size,
-            line_height,
-            typeset.clone(),
-            ruby_above,
-        );
+        if reveal_bytes.is_none() {
+            self.hover_targets.register_paragraph(
+                prepaint.hitbox.clone(),
+                bounds,
+                chapter_idx,
+                para_idx,
+                byte_offset,
+                self.text.clone(),
+                font_size,
+                line_height,
+                typeset.clone(),
+                ruby_above,
+            );
+        }
 
         let entity_click = self.entity.clone();
         let hitbox_click = prepaint.hitbox.clone();
@@ -6997,6 +7164,9 @@ impl Element for ReaderParagraph {
                     ev.position.y - bounds.origin.y,
                 );
                 let byte_idx = ts_for_click.char_start_at(local);
+                if reveal_bytes.is_some_and(|lim| byte_idx.is_none_or(|b| b >= lim)) {
+                    return;
+                }
                 let (clicked_sentence, sent_ctx) =
                     sentence_and_context_at(&text_for_click, byte_idx);
                 let pos = ev.position;
@@ -7054,7 +7224,10 @@ impl Element for ReaderParagraph {
                 });
                 return;
             }
-            if ev.button == MouseButton::Left && !modifier.is_modifier_held(&ev.modifiers) {
+            if ev.button == MouseButton::Left
+                && reveal_bytes.is_none()
+                && !modifier.is_modifier_held(&ev.modifiers)
+            {
                 let local = point(
                     ev.position.x - bounds.origin.x,
                     ev.position.y - bounds.origin.y,
@@ -11951,6 +12124,9 @@ fn render_popup_row(
                             let freq_titles_for_anki = pctx.installed_freq_titles.clone();
                             let chapter_for_anki = pctx.source_chapter_idx;
                             let para_for_anki = pctx.source_para_idx;
+                            let anki_profile = pop_cfg.anki.profile(lang_for_word);
+                            let allow_dups = anki_profile.allow_duplicates;
+                            let scope_noun = anki_profile.duplicate_scope.location_noun();
                             let anki_state =
                                 app.popup_anki_state(&g.book_word, &g.headword, lang_for_word);
                             let w_browse = if !g.headword.is_empty() {
@@ -11959,49 +12135,57 @@ fn render_popup_row(
                                 g.book_word.clone()
                             };
                             let app_c = pctx.app_ent.clone();
+                            let add_action = std::rc::Rc::new(move |force_dup: bool, cx: &mut gpui::App| {
+                                app_c.update(cx, |this, cx| {
+                                    let (typed_r, typed_d) = if group_for_anki.unlisted {
+                                        this.popup_unlisted_typed
+                                            .get(&unlisted_key)
+                                            .cloned()
+                                            .unwrap_or_default()
+                                    } else {
+                                        (String::new(), String::new())
+                                    };
+                                    let data = crate::dict_popup::anki_card_data_from_group(
+                                        &group_for_anki,
+                                        lang_for_word,
+                                        typed_r,
+                                        typed_d,
+                                        freq_titles_for_anki.clone(),
+                                        cloze_for_anki.clone(),
+                                        title_for_anki.clone(),
+                                    );
+                                    this.anki_connect_add_lookup(
+                                        data,
+                                        chapter_for_anki,
+                                        para_for_anki,
+                                        force_dup,
+                                        cx,
+                                    );
+                                });
+                            });
+                            let app_browse = pctx.app_ent.clone();
                             d.child(match anki_state {
-                                PopupAnkiState::CanAdd => div()
-                                    .id(("pop-anki", id_base + gi))
-                                    .w(app_th.sz(26.0))
-                                    .h(app_th.sz(26.0))
-                                    .rounded(px(6.0))
-                                    .bg(with_alpha(app_th.mauve, 0.16))
-                                    .border_1()
-                                    .border_color(with_alpha(app_th.mauve, 0.38))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .tooltip(tip("Add word to Anki via AnkiConnect", app_th.dark))
-                                    .on_click(move |_, _, cx| {
-                                        app_c.update(cx, |this, cx| {
-                                            let (typed_r, typed_d) = if group_for_anki.unlisted {
-                                                this.popup_unlisted_typed
-                                                    .get(&unlisted_key)
-                                                    .cloned()
-                                                    .unwrap_or_default()
-                                            } else {
-                                                (String::new(), String::new())
-                                            };
-                                            let data = crate::dict_popup::anki_card_data_from_group(
-                                                &group_for_anki,
-                                                lang_for_word,
-                                                typed_r,
-                                                typed_d,
-                                                freq_titles_for_anki.clone(),
-                                                cloze_for_anki.clone(),
-                                                title_for_anki.clone(),
-                                            );
-                                            this.anki_connect_add_lookup(
-                                                data,
-                                                chapter_for_anki,
-                                                para_for_anki,
-                                                cx,
-                                            );
-                                        });
-                                    })
-                                    .child(icon(Icon::Cards, 13.0, false, app_th.mauve_ink))
-                                    .into_any_element(),
+                                PopupAnkiState::CanAdd => {
+                                    let add = add_action.clone();
+                                    div()
+                                        .id(("pop-anki", id_base + gi))
+                                        .w(app_th.sz(26.0))
+                                        .h(app_th.sz(26.0))
+                                        .rounded(px(6.0))
+                                        .bg(with_alpha(app_th.mauve, 0.16))
+                                        .border_1()
+                                        .border_color(with_alpha(app_th.mauve, 0.38))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .tooltip(tip("Add word to Anki via AnkiConnect", app_th.dark))
+                                        .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                                            add(ev.modifiers().shift, cx);
+                                        })
+                                        .child(icon(Icon::Cards, 13.0, false, app_th.mauve_ink))
+                                        .into_any_element()
+                                }
                                 PopupAnkiState::Adding => div()
                                     .id(("pop-anki-adding", id_base + gi))
                                     .w(app_th.sz(26.0))
@@ -12017,44 +12201,95 @@ fn render_popup_row(
                                     .tooltip(tip("Adding to Anki…", app_th.dark))
                                     .child(icon(Icon::Cards, 13.0, false, rth.muted()))
                                     .into_any_element(),
-                                PopupAnkiState::Duplicate => div()
-                                    .id(("pop-anki-dup", id_base + gi))
-                                    .w(app_th.sz(26.0))
-                                    .h(app_th.sz(26.0))
-                                    .rounded(px(6.0))
-                                    .bg(rth.desk())
-                                    .border_1()
-                                    .border_color(rth.border())
-                                    .opacity(0.42)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .tooltip(tip("Already in Anki", app_th.dark))
-                                    .child(icon(Icon::Cards, 13.0, true, rth.muted()))
-                                    .into_any_element(),
-                                PopupAnkiState::Added => div()
-                                    .id(("pop-anki-added", id_base + gi))
-                                    .w(app_th.sz(26.0))
-                                    .h(app_th.sz(26.0))
-                                    .rounded(px(6.0))
-                                    .bg(with_alpha(app_th.green, 0.16))
-                                    .border_1()
-                                    .border_color(with_alpha(app_th.green, 0.38))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .tooltip(tip(
-                                        "Added to Anki — click to view in Anki Browser",
-                                        app_th.dark,
-                                    ))
-                                    .on_click(move |_, _, cx| {
-                                        app_c.update(cx, |this, cx| {
-                                            this.open_anki_gui_browse(w_browse.clone(), cx);
-                                        });
-                                    })
-                                    .child(icon(Icon::Cards, 13.0, true, app_th.green_ink))
-                                    .into_any_element(),
+                                PopupAnkiState::Duplicate if allow_dups => {
+                                    let add = add_action.clone();
+                                    div()
+                                        .id(("pop-anki-dup-add", id_base + gi))
+                                        .w(app_th.sz(26.0))
+                                        .h(app_th.sz(26.0))
+                                        .rounded(px(6.0))
+                                        .bg(with_alpha(app_th.mauve, 0.10))
+                                        .border_1()
+                                        .border_color(with_alpha(app_th.mauve, 0.32))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .tooltip(tip(
+                                            format!("Already in {scope_noun} — click to add another card"),
+                                            app_th.dark,
+                                        ))
+                                        .on_click(move |_, _, cx| {
+                                            add(true, cx);
+                                        })
+                                        .child(icon(Icon::Cards, 13.0, true, app_th.mauve_ink))
+                                        .into_any_element()
+                                }
+                                PopupAnkiState::Duplicate => {
+                                    let add = add_action.clone();
+                                    div()
+                                        .id(("pop-anki-dup", id_base + gi))
+                                        .w(app_th.sz(26.0))
+                                        .h(app_th.sz(26.0))
+                                        .rounded(px(6.0))
+                                        .bg(rth.desk())
+                                        .border_1()
+                                        .border_color(rth.border())
+                                        .opacity(0.52)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .tooltip(tip(
+                                            format!("Already in {scope_noun} — click to view in Anki, Shift+click to add anyway"),
+                                            app_th.dark,
+                                        ))
+                                        .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                                            if ev.modifiers().shift {
+                                                add(true, cx);
+                                            } else {
+                                                app_browse.update(cx, |this, cx| {
+                                                    this.open_anki_gui_browse(w_browse.clone(), cx);
+                                                });
+                                            }
+                                        })
+                                        .child(icon(Icon::Cards, 13.0, true, rth.muted()))
+                                        .into_any_element()
+                                }
+                                PopupAnkiState::Added => {
+                                    let add = add_action.clone();
+                                    div()
+                                        .id(("pop-anki-added", id_base + gi))
+                                        .w(app_th.sz(26.0))
+                                        .h(app_th.sz(26.0))
+                                        .rounded(px(6.0))
+                                        .bg(with_alpha(app_th.green, 0.16))
+                                        .border_1()
+                                        .border_color(with_alpha(app_th.green, 0.38))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .tooltip(tip(
+                                            if allow_dups {
+                                                "Added to Anki — click to view in Anki Browser, Shift+click to add another"
+                                            } else {
+                                                "Added to Anki — click to view in Anki Browser, Shift+click to add anyway"
+                                            },
+                                            app_th.dark,
+                                        ))
+                                        .on_click(move |ev: &gpui::ClickEvent, _, cx| {
+                                            if ev.modifiers().shift {
+                                                add(true, cx);
+                                            } else {
+                                                app_browse.update(cx, |this, cx| {
+                                                    this.open_anki_gui_browse(w_browse.clone(), cx);
+                                                });
+                                            }
+                                        })
+                                        .child(icon(Icon::Cards, 13.0, true, app_th.green_ink))
+                                        .into_any_element()
+                                }
                             })
                         }),
                 );

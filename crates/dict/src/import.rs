@@ -125,8 +125,16 @@ impl Index {
 /// Read only `index.json` of a zip.
 pub fn read_index(zip_path: &Path) -> Result<Index, String> {
     let f = std::fs::File::open(zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
-    let mut z = zip::ZipArchive::new(std::io::BufReader::new(f))
-        .map_err(|e| format!("{}: not a zip ({e})", zip_path.display()))?;
+    read_index_reader(std::io::BufReader::new(f), &zip_path.display().to_string())
+}
+
+/// Read only `index.json` of a zip held as bytes (e.g. a memory-mapped file).
+pub fn read_index_bytes(zip_bytes: &[u8], label: &str) -> Result<Index, String> {
+    read_index_reader(Cursor::new(zip_bytes), label)
+}
+
+fn read_index_reader<R: Read + std::io::Seek>(reader: R, label: &str) -> Result<Index, String> {
+    let mut z = zip::ZipArchive::new(reader).map_err(|e| format!("{label}: not a zip ({e})"))?;
     let mut text = String::new();
     z.by_name("index.json")
         .map_err(|_| "the zip has no index.json: not a Yomitan dictionary".to_string())?
@@ -185,10 +193,39 @@ enum FreqValue<'a> {
 
 #[derive(Deserialize)]
 struct WithReading<'a> {
-    #[serde(borrow)]
-    reading: Cow<'a, str>,
+    #[serde(borrow, default)]
+    reading: Option<Cow<'a, str>>,
     #[serde(borrow)]
     frequency: FreqValue<'a>,
+}
+
+/// Extract the first numeric rank/count from a decorated frequency string
+/// (e.g. `"#42"`, `"1,234"`, `"42㋕"`). Returns `None` when there are no digits.
+fn extract_freq_number(s: &str) -> Option<i32> {
+    let bytes = s.as_bytes();
+    let start = bytes.iter().position(|b| b.is_ascii_digit())?;
+    let mut num = String::new();
+    if start > 0 && bytes[start - 1] == b'-' {
+        num.push('-');
+    }
+    let mut i = start;
+    let mut seen_dot = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            num.push(b as char);
+        } else if b == b',' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            // Skip thousands separator between digits.
+        } else if b == b'.' && !seen_dot && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            seen_dot = true;
+            num.push('.');
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    let n: f64 = num.parse().ok()?;
+    n.is_finite().then_some(n as i32)
 }
 
 /// A frequency entry's (reading, value, display): any of the value shapes,
@@ -198,12 +235,20 @@ pub fn parse_freq(data: &str) -> Option<(String, i32, String)> {
         match v {
             FreqValue::Num(n) => Some((n as i32, (n as i64).to_string())),
             FreqValue::Str(s) => {
-                let n: f64 = s.trim().parse().ok()?;
-                Some((n as i32, s.into_owned()))
+                let trimmed = s.trim();
+                let n = trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .map(|x| x as i32)
+                    .or_else(|| extract_freq_number(trimmed))?;
+                Some((n, s.into_owned()))
             }
             FreqValue::Obj { value, display } => Some((
                 value as i32,
-                display.map_or_else(|| (value as i64).to_string(), Cow::into_owned),
+                display
+                    .filter(|d| !d.is_empty())
+                    .map_or_else(|| (value as i64).to_string(), Cow::into_owned),
             )),
         }
     }
@@ -211,7 +256,7 @@ pub fn parse_freq(data: &str) -> Option<(String, i32, String)> {
     if s.starts_with('{') && s.contains("\"frequency\"") {
         let w: WithReading = serde_json::from_str(s).ok()?;
         let (v, d) = flat(w.frequency)?;
-        return Some((w.reading.into_owned(), v, d));
+        return Some((w.reading.map(Cow::into_owned).unwrap_or_default(), v, d));
     }
     let (v, d) = flat(serde_json::from_str(s).ok()?)?;
     Some((String::new(), v, d))
@@ -670,15 +715,52 @@ pub fn import(
     progress: &Progress,
     cancel: &AtomicBool,
 ) -> Result<Meta, String> {
-    let file = std::fs::File::open(zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
+    let label = zip_path.display().to_string();
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("{label}: {e}"))?;
     let file_meta = file.metadata().map_err(|e| e.to_string())?;
     // Safety: the zip is only read; a zip changed by another program while it
     // is imported gives a failed import, not undefined behaviour in practice
     // (the same risk as reading it).
-    let map =
-        unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("{}: {e}", zip_path.display()))?;
-    let mut z = zip::ZipArchive::new(Cursor::new(&map[..]))
-        .map_err(|e| format!("{}: not a zip ({e})", zip_path.display()))?;
+    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("{label}: {e}"))?;
+    import_bytes_sized(
+        &map[..],
+        &label,
+        Some(file_meta.len()),
+        out,
+        progress,
+        cancel,
+    )
+}
+
+/// Import a Yomitan dictionary zip from a byte slice (typically a memory-mapped
+/// open file) into the folder `out` (made empty first).
+pub fn import_bytes(
+    zip_bytes: &[u8],
+    label: &str,
+    out: &Path,
+    progress: &Progress,
+    cancel: &AtomicBool,
+) -> Result<Meta, String> {
+    import_bytes_sized(
+        zip_bytes,
+        label,
+        Some(zip_bytes.len() as u64),
+        out,
+        progress,
+        cancel,
+    )
+}
+
+fn import_bytes_sized(
+    zip_bytes: &[u8],
+    label: &str,
+    zip_size: Option<u64>,
+    out: &Path,
+    progress: &Progress,
+    cancel: &AtomicBool,
+) -> Result<Meta, String> {
+    let mut z = zip::ZipArchive::new(Cursor::new(zip_bytes))
+        .map_err(|e| format!("{label}: not a zip ({e})"))?;
 
     let mut index_text = String::new();
     z.by_name("index.json")
@@ -736,7 +818,7 @@ pub fn import(
             source: Source::Zip(z),
             banks,
             media,
-            zip_size: Some(file_meta.len()),
+            zip_size,
         },
         out,
         progress,
@@ -1051,6 +1133,22 @@ pub(crate) mod tests {
         assert_eq!(
             parse_freq(r#"{"reading":"xíng","frequency":{"value":12,"displayValue":"12★"}}"#),
             Some(("xíng".into(), 12, "12★".into()))
+        );
+        assert_eq!(
+            parse_freq(r#"{"frequency":{"value":42,"displayValue":"42"}}"#),
+            Some((String::new(), 42, "42".into()))
+        );
+        assert_eq!(
+            parse_freq(r##""#1,234""##),
+            Some((String::new(), 1234, "#1,234".into()))
+        );
+        assert_eq!(
+            parse_freq(r#""42㋕""#),
+            Some((String::new(), 42, "42㋕".into()))
+        );
+        assert_eq!(
+            parse_freq(r#"{"value":7,"displayValue":""}"#),
+            Some((String::new(), 7, "7".into()))
         );
         assert_eq!(parse_freq(r#"{"oops":1}"#), None);
         assert_eq!(parse_freq("\"many\""), None);

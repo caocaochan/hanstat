@@ -853,6 +853,66 @@ class ReaderNativeTest {
     }
 
     @Test
+    fun importZipFdHandlesUnlinkedRegularFileAndPipeFrequencyDict() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val dirName = "dict_fd_test_${UUID.randomUUID()}"
+        val zipA = File.createTempFile("yomitan-freq-unlinked-", ".zip", cacheDir)
+        val zipB = File.createTempFile("yomitan-freq-pipe-", ".zip", cacheDir)
+        try {
+            writeYomitanZip(
+                zipA,
+                title = "Unlinked Freq Dict",
+                termBank = null,
+                metaBank = """[["猫","freq",{"reading":"ねこ","frequency":{"value":412,"displayValue":"412"}}]]""",
+            )
+            writeYomitanZip(
+                zipB,
+                title = "Pipe Freq Dict",
+                termBank = null,
+                metaBank = """[["犬","freq",{"reading":"いぬ","frequency":{"value":515,"displayValue":"515"}}]]""",
+            )
+
+            val store = YomitanDictionaryStore(target, dirName)
+            try {
+                // Unlinking the file before import makes /proc/self/fd/N un-openable by path,
+                // mirroring Android scoped storage SAF descriptors where open("/proc/self/fd/N") fails.
+                val pfd = android.os.ParcelFileDescriptor.open(zipA, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                assertTrue(zipA.delete())
+                val d1 = store.importZipFd(pfd.detachFd())
+                assertEquals("Unlinked Freq Dict", d1.title)
+                assertEquals(0, d1.termCount)
+                assertEquals(1, d1.freqCount)
+
+                // A pipe descriptor is neither regular nor mappable and must fall back cleanly.
+                val pipeBytes = zipB.readBytes()
+                val pipe = android.os.ParcelFileDescriptor.createPipe()
+                val writer = Thread {
+                    android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
+                        out.write(pipeBytes)
+                    }
+                }
+                writer.start()
+                val d2 = store.importZipFd(pipe[0].detachFd())
+                writer.join(10_000)
+                assertEquals("Pipe Freq Dict", d2.title)
+                assertEquals(0, d2.termCount)
+                assertEquals(1, d2.freqCount)
+
+                // DictException errors should unwrap cleanly without a raw "detail=" prefix.
+                val err = runCatching { store.importZipFd(-1) }.exceptionOrNull() as Exception
+                val msg = bookError(err)
+                assertFalse("Unexpected raw UniFFI prefix: $msg", msg.startsWith("detail="))
+            } finally {
+                store.close()
+            }
+        } finally {
+            zipA.delete()
+            zipB.delete()
+            File(target.filesDir, dirName).deleteRecursively()
+        }
+    }
+
+    @Test
     fun stage2cLanSyncDictionariesSavedItemsAndIdempotentSessions() = runBlocking {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val dirName = "dict_sync_2c_${UUID.randomUUID()}"
@@ -1259,14 +1319,16 @@ class ReaderNativeTest {
         }
     }
 
-    private fun writeYomitanZip(file: File, title: String, termBank: String, metaBank: String?) {
+    private fun writeYomitanZip(file: File, title: String, termBank: String?, metaBank: String?) {
         ZipOutputStream(file.outputStream()).use { zip ->
             zip.putNextEntry(ZipEntry("index.json"))
             zip.write("""{"title":"$title","format":3,"revision":"2026.12","sourceLanguage":"zh"}""".toByteArray(Charsets.UTF_8))
             zip.closeEntry()
-            zip.putNextEntry(ZipEntry("term_bank_1.json"))
-            zip.write(termBank.toByteArray(Charsets.UTF_8))
-            zip.closeEntry()
+            if (termBank != null) {
+                zip.putNextEntry(ZipEntry("term_bank_1.json"))
+                zip.write(termBank.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
             if (metaBank != null) {
                 zip.putNextEntry(ZipEntry("term_meta_bank_1.json"))
                 zip.write(metaBank.toByteArray(Charsets.UTF_8))
@@ -3220,7 +3282,8 @@ class ReaderNativeTest {
             assertTrue(isWordAnkiStudied(WordKnowledgeStatus.ANKI_YOUNG))
             assertFalse(isWordAnkiStudied(WordKnowledgeStatus.ANKI_LEARNING))
             assertFalse(isWordAnkiStudied(WordKnowledgeStatus.KNOWN_LISTED))
-            assertTrue(isWordInAnki(WordKnowledgeStatus.ANKI_NEW, ankiDuplicate = false))
+            assertFalse(isWordInAnki(WordKnowledgeStatus.ANKI_NEW, ankiDuplicate = false))
+            assertTrue(isWordInAnki(WordKnowledgeStatus.ANKI_NEW, ankiDuplicate = true))
             assertTrue(isWordInAnki(WordKnowledgeStatus.UNKNOWN, ankiDuplicate = true))
             assertFalse(isWordInAnki(WordKnowledgeStatus.UNKNOWN, ankiDuplicate = false))
 
@@ -5002,6 +5065,7 @@ class ReaderNativeTest {
             val insertedNotes = mutableListOf<Triple<Long, String, String>>()
             val cardDecks = mutableMapOf<Int, Long>()
             val updatedUris = mutableListOf<String>()
+            val noteQueries = mutableListOf<String?>()
             val fakeGateway = object : AnkiContentGateway {
                 override fun query(
                     uri: Uri,
@@ -5010,6 +5074,7 @@ class ReaderNativeTest {
                 ): Cursor? {
                     val segs = uri.pathSegments
                     if (segs.size == 1 && segs[0] == "notes") {
+                        noteQueries.add(selection)
                         val cursor = MatrixCursor(arrayOf("mid", "flds", "sfld"))
                         for ((mid, flds, _) in insertedNotes) {
                             val first = flds.substringBefore('\u001f')
@@ -5086,10 +5151,39 @@ class ReaderNativeTest {
                 updatedUris,
             )
 
-            // Duplicate check should prevent inserting the same headword a second time.
+            // Duplicate check should prevent inserting the same headword a second time (deck-scoped by default).
             val dupRes = store.addNoteFields(profile, model, listOf("渡口", "dùkǒu", "ferry crossing"))
             assertEquals(AnkiAddResult.Duplicate, dupRes)
             assertEquals(1, insertedNotes.size)
+            assertEquals("deck:\"Chinese::Mining\" \"渡口\"", noteQueries.last())
+
+            // Collection scope omits the deck: prefix.
+            val collProfile = profile.copy(duplicateScope = AnkiDuplicateScope.Collection)
+            assertTrue(store.hasDuplicateForProfile("渡口", collProfile))
+            assertEquals("\"渡口\"", noteQueries.last())
+
+            // forceDuplicate and allowDuplicates both allow creating a duplicate note.
+            val forcedRes = store.addNoteFields(profile, model, listOf("渡口", "dùkǒu", "ferry crossing"), forceDuplicate = true)
+            assertEquals(AnkiAddResult.Added, forcedRes)
+            assertEquals(2, insertedNotes.size)
+
+            val allowDupProfile = profile.copy(allowDuplicates = true)
+            val allowedRes = store.addNoteFields(allowDupProfile, model, listOf("渡口", "dùkǒu", "another sentence"))
+            assertEquals(AnkiAddResult.Added, allowedRes)
+            assertEquals(3, insertedNotes.size)
+
+            // Config persistence round-trips duplicateScope and allowDuplicates.
+            store.saveConfig(
+                AnkiDroidConfig(
+                    chinese = collProfile.copy(allowDuplicates = true),
+                    japanese = profile.copy(duplicateScope = AnkiDuplicateScope.Deck, allowDuplicates = false),
+                ),
+            )
+            val reloaded = store.loadConfig()
+            assertEquals(AnkiDuplicateScope.Collection, reloaded.chinese.duplicateScope)
+            assertTrue(reloaded.chinese.allowDuplicates)
+            assertEquals(AnkiDuplicateScope.Deck, reloaded.japanese.duplicateScope)
+            assertFalse(reloaded.japanese.allowDuplicates)
 
             // Destination resolution & ready() check (including default-template empty fields).
             val deckZh = AnkiDeckInfo(42L, "Chinese::Mining")

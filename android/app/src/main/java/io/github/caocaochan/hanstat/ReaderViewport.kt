@@ -148,6 +148,7 @@ internal fun ReaderViewport(
     chapterReady: Boolean = true,
     nextChapter: ReaderChapter? = null,
     vnPanel: Boolean = false,
+    revealEndOffset: Int = Int.MAX_VALUE,
     loading: @Composable () -> Unit = {},
 ) {
     val density = LocalBaseDensity.current
@@ -276,6 +277,7 @@ internal fun ReaderViewport(
                             revealedSpoilers = revealedSpoilers,
                             links = links,
                             useImperativeLookupOverlay = useImperativeLookupOverlay,
+                            revealEndOffset = revealEndOffset,
                         )
                     } else {
                         view.pausePage(palette.base.toArgb())
@@ -347,6 +349,19 @@ internal class NativePageView(context: Context) : View(context) {
                 invalidate()
             }
         }
+    private var revealEndOffset: Int = Int.MAX_VALUE
+
+    private fun visibleLocalEnd(line: NativeTextLine): Int {
+        val cutoff = revealEndOffset
+        if (cutoff == Int.MAX_VALUE || line.utf16End <= line.utf16Start) return line.text.length
+        if (cutoff <= line.utf16Start) return 0
+        if (cutoff >= line.utf16End) return line.text.length
+        var len = (cutoff - line.utf16Start).coerceIn(0, line.text.length)
+        if (len > 0 && len < line.text.length && line.text[len - 1].isHighSurrogate()) {
+            len -= 1
+        }
+        return len
+    }
     private var baseArgb: Int = 0xFFFFFFFF.toInt()
     private var textArgb: Int = 0xFF1F1D2E.toInt()
     private var mutedArgb: Int = 0xFF6E6A86.toInt()
@@ -769,6 +784,7 @@ internal class NativePageView(context: Context) : View(context) {
         override fun onLongPress(e: MotionEvent) {
             if (!presenting) return
             val hit = hitTestOffset(e.x, e.y) ?: return
+            if (revealEndOffset != Int.MAX_VALUE && hit >= revealEndOffset) return
             if (isInUnrevealedSpoiler(hit)) return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             val (start, end) = initialSelectionRange(hit)
@@ -829,10 +845,12 @@ internal class NativePageView(context: Context) : View(context) {
         revealedSpoilers: Set<Int> = emptySet(),
         links: List<ReaderLink> = emptyList(),
         useImperativeLookupOverlay: Boolean = false,
+        revealEndOffset: Int = Int.MAX_VALUE,
     ) {
         val resumed = !presenting
         presenting = true
         val chapterChanged = laidOut !== chapter
+        val revealChanged = this.revealEndOffset != revealEndOffset
         val propChanged = appliedPropOffset != sourceOffset
         val moved = offset != sourceOffset
         val styleChanged = this.language != language || this.font != font || this.palette != palette
@@ -884,6 +902,7 @@ internal class NativePageView(context: Context) : View(context) {
         this.spoilerRanges = spoilerRanges
         this.revealedSpoilers = revealedSpoilers
         this.links = links
+        this.revealEndOffset = revealEndOffset
         if (appliedLocaleTag != language.tag) {
             appliedLocaleTag = language.tag
             val loc = Locale.forLanguageTag(language.tag)
@@ -913,7 +932,7 @@ internal class NativePageView(context: Context) : View(context) {
                 reportPage(chapter)
                 reportScrollProgress(chapter, settled = true, isUserScroll = false)
                 invalidate()
-            } else if (styleChanged || highlightsChanged) {
+            } else if (styleChanged || highlightsChanged || revealChanged) {
                 invalidate()
             }
         } else if (chapterChanged || moved || resumed) {
@@ -926,7 +945,7 @@ internal class NativePageView(context: Context) : View(context) {
             performance?.pendingId?.let { pendingPerfTrace = it }
             reportPage(chapter)
             invalidate()
-        } else if (styleChanged || highlightsChanged) {
+        } else if (styleChanged || highlightsChanged || revealChanged) {
             invalidate()
         }
     }
@@ -1005,8 +1024,10 @@ internal class NativePageView(context: Context) : View(context) {
                     if (sb.length >= 1_500) break
                     val line = page.lines[i]
                     if (unrevealedSpoilerFor(line) != null) continue
+                    val visEnd = visibleLocalEnd(line)
+                    if (visEnd <= 0) continue
                     if (sb.isNotEmpty()) sb.append(' ')
-                    sb.append(line.text)
+                    sb.append(if (visEnd >= line.text.length) line.text else line.text.substring(0, visEnd))
                 }
             }
         } else {
@@ -1016,8 +1037,10 @@ internal class NativePageView(context: Context) : View(context) {
                 for (line in chapter.pages[i].lines) {
                     if (sb.length >= 1_500) break
                     if (unrevealedSpoilerFor(line) != null) continue
+                    val visEnd = visibleLocalEnd(line)
+                    if (visEnd <= 0) continue
                     if (sb.isNotEmpty()) sb.append(' ')
-                    sb.append(line.text)
+                    sb.append(if (visEnd >= line.text.length) line.text else line.text.substring(0, visEnd))
                 }
             }
         }
@@ -1059,7 +1082,7 @@ internal class NativePageView(context: Context) : View(context) {
         val lookupHl = lookupHighlightRange
         val activeSel = hasSelection()
         val hasDynamic = hasSaved || spoken != null || match != null || lookupHl != null || activeSel
-        val useRenderNode = !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
+        val useRenderNode = revealEndOffset == Int.MAX_VALUE && !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
 
         for (slot in 0..(last - first)) {
             val pIdx = first + slot
@@ -1235,6 +1258,8 @@ internal class NativePageView(context: Context) : View(context) {
             var lastRubySize = -1f
             for (i in firstLine..lastLine) {
                 val line = page.lines[i]
+                val visEnd = visibleLocalEnd(line)
+                if (visEnd <= 0) continue
                 val hiddenSpoiler = unrevealedSpoilerFor(line)
                 if (hiddenSpoiler != null) {
                     drawSpoilerBlur(canvas, line, hiddenSpoiler)
@@ -1247,7 +1272,7 @@ internal class NativePageView(context: Context) : View(context) {
                     ) {
                         applyLineLook(line)
                         textPaint.textAlign = Paint.Align.LEFT
-                        if (line.runs != null) drawStyledRuns(canvas, line) else drawHorizontalWithDecorations(canvas, line)
+                        if (line.runs != null) drawStyledRuns(canvas, line, visEnd) else drawHorizontalWithDecorations(canvas, line, visEnd)
                         textPaint.letterSpacing = 0f
                         lastSize = -1f
                         lastBold = -1
@@ -1268,7 +1293,7 @@ internal class NativePageView(context: Context) : View(context) {
                             textPaint.color = if (line.muted) mutedArgb else textArgb
                             lastMuted = mutedFlag
                         }
-                        line.drawHorizontal(canvas, textPaint)
+                        line.drawHorizontalRange(canvas, textPaint, 0, visEnd, line.baseline)
                     }
                     if (line.ruby.isNotEmpty()) {
                         val gap = (line.height - line.fontSize).coerceAtLeast(line.fontSize * 0.55f)
@@ -1312,6 +1337,7 @@ internal class NativePageView(context: Context) : View(context) {
                         val prevAlign = rubyPaint.textAlign
                         rubyPaint.textAlign = Paint.Align.LEFT
                         for (ri in orderedRuns.indices) {
+                            if (orderedRuns[ri].baseEnd > visEnd) continue
                             val xs = placed.getOrNull(ri) ?: continue
                             val chars = charLists[ri]
                             for (ci in chars.indices) {
@@ -1323,7 +1349,7 @@ internal class NativePageView(context: Context) : View(context) {
                     }
                 } else {
                     applyLineLook(line)
-                    drawVerticalLine(canvas, line)
+                    drawVerticalLine(canvas, line, visEnd)
                     lastSize = -1f
                     lastBold = -1
                     lastMuted = -1
@@ -1363,6 +1389,8 @@ internal class NativePageView(context: Context) : View(context) {
             for (i in firstLine..lastLine) {
                 val line = lines[i]
                 if (line.utf16End <= line.utf16Start || unrevealedSpoilerFor(line) != null) continue
+                val visEnd = visibleLocalEnd(line)
+                if (visEnd <= 0) continue
                 var lo = 0
                 var hi = spans.size
                 while (lo < hi) {
@@ -1376,8 +1404,8 @@ internal class NativePageView(context: Context) : View(context) {
                 while (idx < spans.size) {
                     val span = spans[idx]
                     if (span.first >= line.utf16End) break
-                    val localStart = (span.first - line.utf16Start).coerceIn(0, line.text.length)
-                    val localEnd = (span.last + 1 - line.utf16Start).coerceIn(localStart, line.text.length)
+                    val localStart = (span.first - line.utf16Start).coerceIn(0, visEnd)
+                    val localEnd = (span.last + 1 - line.utf16Start).coerceIn(localStart, visEnd)
                     if (localEnd > localStart) {
                         val left = line.x + line.charOffsets[localStart] + inset
                         val right = max(left, line.x + line.charOffsets[localEnd] - inset)
@@ -1443,7 +1471,7 @@ internal class NativePageView(context: Context) : View(context) {
         }
 
         // 2. Static content tiled into 1024px vertical RenderNode bands for ~0.3ms 120Hz scrolling.
-        val useBands = !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
+        val useBands = revealEndOffset == Int.MAX_VALUE && !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
         if (useBands) {
             val bandH = CONTINUOUS_BAND_HEIGHT_PX
             val padX = CONTINUOUS_BAND_PAD_X_PX
@@ -1633,12 +1661,14 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun drawLinksForLine(canvas: Canvas, line: NativeTextLine) {
+        val visEnd = visibleLocalEnd(line)
+        if (visEnd <= 0) return
         rulePaint.color = withAlpha(accentArgb, 0.72f)
         rulePaint.strokeWidth = maxOf(1f * density, line.fontSize * 0.055f)
         for (link in links) {
             if (link.end <= line.utf16Start || link.start >= line.utf16End) continue
-            val s = (link.start - line.utf16Start).coerceIn(0, line.text.length)
-            val e = (link.end - line.utf16Start).coerceIn(s, line.text.length)
+            val s = (link.start - line.utf16Start).coerceIn(0, visEnd)
+            val e = (link.end - line.utf16Start).coerceIn(s, visEnd)
             if (e <= s) continue
             if (!line.vertical) {
                 val left = line.x + line.charOffsets[s]
@@ -1738,23 +1768,24 @@ internal class NativePageView(context: Context) : View(context) {
         }
     }
 
-    private fun drawHorizontalWithDecorations(canvas: Canvas, line: NativeTextLine) {
+    private fun drawHorizontalWithDecorations(canvas: Canvas, line: NativeTextLine, visEnd: Int) {
+        if (visEnd <= 0) return
         val yShift = when (line.valign) {
             1 -> -line.fontSize * 0.32f
             2 -> line.fontSize * 0.22f
             else -> 0f
         }
         if (yShift == 0f) {
-            line.drawHorizontal(canvas, textPaint)
+            line.drawHorizontalRange(canvas, textPaint, 0, visEnd, line.baseline)
         } else {
             canvas.save()
             canvas.translate(0f, yShift)
-            line.drawHorizontal(canvas, textPaint)
+            line.drawHorizontalRange(canvas, textPaint, 0, visEnd, line.baseline)
             canvas.restore()
         }
         if (line.underline || line.strike || line.emphasis.isNotEmpty()) {
             drawHorizontalDecorations(
-                canvas, line, 0, line.text.length, line.baseline + yShift, line.fontSize, textPaint.color,
+                canvas, line, 0, visEnd, line.baseline + yShift, line.fontSize, textPaint.color,
                 line.underline, line.underlineWavy, line.strike, line.emphasis, line.emphasisColorArgb, line.emphasisUnder,
             )
         }
@@ -1769,13 +1800,15 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     /** A line with inline runs in other looks (the book's `<b>`, `<span style>`), each drawn in its own. */
-    private fun drawStyledRuns(canvas: Canvas, line: NativeTextLine) {
+    private fun drawStyledRuns(canvas: Canvas, line: NativeTextLine, visEnd: Int) {
         val runList = line.runs.orEmpty()
         for (ri in runList.indices) {
             val run = runList[ri]
-            if (run.end <= run.start) continue
+            if (run.start >= visEnd) break
+            val runEnd = min(run.end, visEnd)
+            if (runEnd <= run.start) continue
             val runLeft = line.x + line.charOffsets[run.start]
-            val runRight = line.x + line.charOffsets[run.end]
+            val runRight = line.x + line.charOffsets[runEnd]
             if (!BuildConfig.EREADER_BUILD) {
                 run.backgroundArgb?.let { bg ->
                     fillPaint.color = BookColors.bookFill(bg, darkTheme)
@@ -1783,7 +1816,7 @@ internal class NativePageView(context: Context) : View(context) {
                     canvas.drawRoundRect(tmpRect, highlightRadius, highlightRadius, fillPaint)
                 }
             }
-            val isLinked = links.any { it.start < line.utf16Start + run.end && it.end > line.utf16Start + run.start }
+            val isLinked = links.any { it.start < line.utf16Start + runEnd && it.end > line.utf16Start + run.start }
             textPaint.textSize = run.fontSize
             textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, run.bold, run.italic, language, run.family)
             textPaint.color = if (isLinked && run.colorArgb == null) {
@@ -1797,12 +1830,12 @@ internal class NativePageView(context: Context) : View(context) {
                 2 -> line.fontSize * 0.22f
                 else -> 0f
             }
-            line.drawHorizontalRange(canvas, textPaint, run.start, run.end, line.baseline + yShift)
+            line.drawHorizontalRange(canvas, textPaint, run.start, runEnd, line.baseline + yShift)
             if (run.underline || run.strike || run.emphasis.isNotEmpty()) {
                 val adjL = run.underline && ri > 0 && runList[ri - 1].underline && runList[ri - 1].end == run.start
-                val adjR = run.underline && ri + 1 < runList.size && runList[ri + 1].underline && runList[ri + 1].start == run.end
+                val adjR = run.underline && runEnd == run.end && ri + 1 < runList.size && runList[ri + 1].underline && runList[ri + 1].start == run.end
                 drawHorizontalDecorations(
-                    canvas, line, run.start, run.end, line.baseline + yShift, run.fontSize, textPaint.color,
+                    canvas, line, run.start, runEnd, line.baseline + yShift, run.fontSize, textPaint.color,
                     run.underline, run.underlineWavy, run.strike, run.emphasis, run.emphasisColorArgb, run.emphasisUnder,
                     adjUnderlineLeft = adjL, adjUnderlineRight = adjR,
                 )
@@ -1819,7 +1852,7 @@ internal class NativePageView(context: Context) : View(context) {
         rulePaint.strokeWidth = 1f * density
     }
 
-    private fun drawVerticalLine(canvas: Canvas, line: NativeTextLine) {
+    private fun drawVerticalLine(canvas: Canvas, line: NativeTextLine, visEnd: Int) {
         textPaint.textAlign = Paint.Align.CENTER
         val text = line.text
         val runs = line.runs
@@ -1855,7 +1888,7 @@ internal class NativePageView(context: Context) : View(context) {
         }
 
         var i = 0
-        while (i < text.length) {
+        while (i < visEnd) {
             val run = if (runs != null) runAt(i) else null
             val effFontSize = run?.fontSize ?: line.fontSize
             val effBold = run?.bold ?: line.bold
@@ -1921,6 +1954,7 @@ internal class NativePageView(context: Context) : View(context) {
                 else -> -1
             }
             if (acrossEnd > i) {
+                if (acrossEnd > visEnd) break
                 setVert(false)
                 val top = line.y + line.charOffsets[i]
                 val bot = line.y + line.charOffsets[acrossEnd]
@@ -2138,6 +2172,7 @@ internal class NativePageView(context: Context) : View(context) {
             val prevAlign = rubyPaint.textAlign
             rubyPaint.textAlign = Paint.Align.CENTER
             for (ri in orderedRuns.indices) {
+                if (orderedRuns[ri].baseEnd > visEnd) continue
                 val ys = placed.getOrNull(ri) ?: continue
                 val chars = charLists[ri]
                 val advs = runInputs[ri].advances
@@ -2282,8 +2317,9 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun drawMonochromeDoubleUnderline(canvas: Canvas, line: NativeTextLine, rangeStart: Int, rangeEnd: Int) {
-        val localStart = (rangeStart - line.utf16Start).coerceIn(0, line.text.length)
-        val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, line.text.length)
+        val visEnd = visibleLocalEnd(line)
+        val localStart = (rangeStart - line.utf16Start).coerceIn(0, visEnd)
+        val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, visEnd)
         if (localEnd <= localStart) return
         einkPatternPaint.color = textArgb
         einkPatternPaint.pathEffect = null
@@ -2313,8 +2349,9 @@ internal class NativePageView(context: Context) : View(context) {
         strokeDp: Float,
         dashed: Boolean,
     ) {
-        val localStart = (rangeStart - line.utf16Start).coerceIn(0, line.text.length)
-        val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, line.text.length)
+        val visEnd = visibleLocalEnd(line)
+        val localStart = (rangeStart - line.utf16Start).coerceIn(0, visEnd)
+        val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, visEnd)
         if (localEnd <= localStart) return
         einkPatternPaint.color = textArgb
         einkPatternPaint.strokeWidth = strokeDp * density
@@ -2341,8 +2378,9 @@ internal class NativePageView(context: Context) : View(context) {
         paint: Paint,
         underline: Boolean,
     ) {
-        val localStart = (rangeStart - line.utf16Start).coerceIn(0, line.text.length)
-        val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, line.text.length)
+        val visEnd = visibleLocalEnd(line)
+        val localStart = (rangeStart - line.utf16Start).coerceIn(0, visEnd)
+        val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, visEnd)
         if (localEnd <= localStart) return
         // Words side by side keep a gap between their marks, so two read as two (the round cap
         // reaches half a stroke past each end).

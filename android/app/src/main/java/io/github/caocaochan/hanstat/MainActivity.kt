@@ -485,8 +485,10 @@ private fun YeduApp(
                     vocabVersion = offlineLibrary.vocabVersion,
                     ankiState = offlineLibrary.anki,
                     onRefreshAnki = offlineLibrary::refreshAnkiConnection,
-                    onCheckAnkiDuplicate = offlineLibrary::hasAnkiDuplicate,
-                    onAddAnkiNoteFields = offlineLibrary::addAnkiNoteFields,
+                    onCheckAnkiDuplicate = { word, lang -> offlineLibrary.hasAnkiDuplicate(word, lang) },
+                    onAddAnkiNoteFields = { k, f, h, ctx, lang, force ->
+                        offlineLibrary.addAnkiNoteFields(k, f, h, ctx, lang, force)
+                    },
                     onQuickAddAnkiCard = offlineLibrary::quickAddAnkiCard,
                     wordKnowledgeStatus = offlineLibrary::wordStatus,
                     onSetWordKnown = offlineLibrary::setWordKnown,

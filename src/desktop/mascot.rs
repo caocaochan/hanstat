@@ -1,4 +1,4 @@
-//! Floating pixel mascot overlay for GPUI: loads all 18 day/night sprite
+//! Floating pixel mascot overlay for GPUI: loads all 24 day/night sprite
 //! sheets from `assets/mascot/`, renders crisp 2× nearest-neighbour frames with
 //! gentle idle sway, night fireflies (囊萤夜读), and a Catppuccin speech bubble
 //! when clicked.
@@ -296,8 +296,131 @@ static FEMALE_NIGHT: &[(&str, &[u8])] = night_lines!("../../assets/mascot/female
 static JP_MALE_DAY: &[(&str, &[u8])] = jp_day_lines!("../../assets/mascot/japanese/male/line-");
 static JP_MALE_NIGHT: &[(&str, &[u8])] = jp_night_lines!("../../assets/mascot/japanese/male/line-");
 static JP_FEMALE_DAY: &[(&str, &[u8])] = jp_day_lines!("../../assets/mascot/japanese/female/line-");
+macro_rules! kr_day_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "화이팅!",
+                include_bytes!(concat!($prefix, "01.opus")) as &[u8],
+            ),
+            (
+                "정말 대단해요!",
+                include_bytes!(concat!($prefix, "02.opus")) as &[u8],
+            ),
+            (
+                "한 페이지 더 읽어봐요!",
+                include_bytes!(concat!($prefix, "03.opus")) as &[u8],
+            ),
+            (
+                "꾸준함이 힘이에요!",
+                include_bytes!(concat!($prefix, "04.opus")) as &[u8],
+            ),
+            (
+                "천천히, 서두르지 마세요.",
+                include_bytes!(concat!($prefix, "05.opus")) as &[u8],
+            ),
+            (
+                "오늘도 같이 힘내요!",
+                include_bytes!(concat!($prefix, "06.opus")) as &[u8],
+            ),
+            (
+                "어제보다 훨씬 잘하고 있어요!",
+                include_bytes!(concat!($prefix, "07.opus")) as &[u8],
+            ),
+            (
+                "전 당신을 믿어요!",
+                include_bytes!(concat!($prefix, "08.opus")) as &[u8],
+            ),
+            (
+                "포기하지 마세요, 할 수 있어요!",
+                include_bytes!(concat!($prefix, "09.opus")) as &[u8],
+            ),
+            (
+                "점점 더 실력이 늘고 있어요!",
+                include_bytes!(concat!($prefix, "10.opus")) as &[u8],
+            ),
+            (
+                "매일 조금씩 발전하고 있어요!",
+                include_bytes!(concat!($prefix, "11.opus")) as &[u8],
+            ),
+            (
+                "열심히 책 읽는 모습이 정말 멋져요!",
+                include_bytes!(concat!($prefix, "12.opus")) as &[u8],
+            ),
+            (
+                "피곤하면 잠깐 쉬어가요.",
+                include_bytes!(concat!($prefix, "13.opus")) as &[u8],
+            ),
+            (
+                "모르는 단어도 천천히 배워봐요.",
+                include_bytes!(concat!($prefix, "14.opus")) as &[u8],
+            ),
+            (
+                "와, 정말 멋지네요!",
+                include_bytes!(concat!($prefix, "15.opus")) as &[u8],
+            ),
+            (
+                "제가 곁에 있을게요.",
+                include_bytes!(concat!($prefix, "16.opus")) as &[u8],
+            ),
+            (
+                "우리 같이 책 읽어요!",
+                include_bytes!(concat!($prefix, "17.opus")) as &[u8],
+            ),
+            (
+                "아주 좋아요, 계속 가요!",
+                include_bytes!(concat!($prefix, "18.opus")) as &[u8],
+            ),
+            (
+                "천 리 길도 한 걸음부터예요.",
+                include_bytes!(concat!($prefix, "19.opus")) as &[u8],
+            ),
+            (
+                "연습하면 익숙해져요, 힘내요!",
+                include_bytes!(concat!($prefix, "20.opus")) as &[u8],
+            ),
+            (
+                "오늘도 즐거운 독서 시간 보내요!",
+                include_bytes!(concat!($prefix, "21.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+macro_rules! kr_night_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "오늘 밤 달빛이 참 고와서 책 읽기 딱 좋아요.",
+                include_bytes!(concat!($prefix, "22.opus")) as &[u8],
+            ),
+            (
+                "반딧불이도 같이 책 읽으러 왔어요!",
+                include_bytes!(concat!($prefix, "23.opus")) as &[u8],
+            ),
+            (
+                "반딧불이 빛 아래서 한 장 더 읽어봐요.",
+                include_bytes!(concat!($prefix, "24.opus")) as &[u8],
+            ),
+            (
+                "밤에 읽는 책은 또 다른 매력이 있죠.",
+                include_bytes!(concat!($prefix, "25.opus")) as &[u8],
+            ),
+            (
+                "너무 늦게까지 읽지 말고 일찍 쉬세요.",
+                include_bytes!(concat!($prefix, "26.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
 static JP_FEMALE_NIGHT: &[(&str, &[u8])] =
     jp_night_lines!("../../assets/mascot/japanese/female/line-");
+static KR_MALE_DAY: &[(&str, &[u8])] = kr_day_lines!("../../assets/mascot/korean/male/line-");
+static KR_MALE_NIGHT: &[(&str, &[u8])] = kr_night_lines!("../../assets/mascot/korean/male/line-");
+static KR_FEMALE_DAY: &[(&str, &[u8])] = kr_day_lines!("../../assets/mascot/korean/female/line-");
+static KR_FEMALE_NIGHT: &[(&str, &[u8])] =
+    kr_night_lines!("../../assets/mascot/korean/female/line-");
 static WANGLIN_LINES: &[(&str, &[u8])] = &[
     (
         "顺为凡，逆则仙，只在心中一念间。",
@@ -762,6 +885,42 @@ fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
         (MascotDesign::Design18, true) => {
             include_bytes!("../../assets/mascot/japanese/hinako-night.png")
         }
+        (MascotDesign::Design19, false) => {
+            include_bytes!("../../assets/mascot/korean/seonbi-day.png")
+        }
+        (MascotDesign::Design19, true) => {
+            include_bytes!("../../assets/mascot/korean/seonbi-night.png")
+        }
+        (MascotDesign::Design20, false) => {
+            include_bytes!("../../assets/mascot/korean/musa-day.png")
+        }
+        (MascotDesign::Design20, true) => {
+            include_bytes!("../../assets/mascot/korean/musa-night.png")
+        }
+        (MascotDesign::Design21, false) => {
+            include_bytes!("../../assets/mascot/korean/hwarang-day.png")
+        }
+        (MascotDesign::Design21, true) => {
+            include_bytes!("../../assets/mascot/korean/hwarang-night.png")
+        }
+        (MascotDesign::Design22, false) => {
+            include_bytes!("../../assets/mascot/korean/hwagwan-day.png")
+        }
+        (MascotDesign::Design22, true) => {
+            include_bytes!("../../assets/mascot/korean/hwagwan-night.png")
+        }
+        (MascotDesign::Design23, false) => {
+            include_bytes!("../../assets/mascot/korean/dangui-day.png")
+        }
+        (MascotDesign::Design23, true) => {
+            include_bytes!("../../assets/mascot/korean/dangui-night.png")
+        }
+        (MascotDesign::Design24, false) => {
+            include_bytes!("../../assets/mascot/korean/janggu-day.png")
+        }
+        (MascotDesign::Design24, true) => {
+            include_bytes!("../../assets/mascot/korean/janggu-night.png")
+        }
     }
 }
 
@@ -886,16 +1045,22 @@ fn is_japanese(design: MascotDesign) -> bool {
     core_mascot::is_japanese(design as u8 + 1)
 }
 
+fn is_korean(design: MascotDesign) -> bool {
+    core_mascot::is_korean(design as u8 + 1)
+}
+
 fn is_wanglin(design: MascotDesign) -> bool {
     core_mascot::is_wanglin(design as u8 + 1)
 }
 
 fn bundled_line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8]) {
-    let (day, night) = match (is_japanese(design), is_female(design)) {
-        (true, true) => (JP_FEMALE_DAY, JP_FEMALE_NIGHT),
-        (true, false) => (JP_MALE_DAY, JP_MALE_NIGHT),
-        (false, true) => (FEMALE_DAY, FEMALE_NIGHT),
-        (false, false) => (MALE_DAY, MALE_NIGHT),
+    let (day, night) = match (is_japanese(design), is_korean(design), is_female(design)) {
+        (true, _, true) => (JP_FEMALE_DAY, JP_FEMALE_NIGHT),
+        (true, _, false) => (JP_MALE_DAY, JP_MALE_NIGHT),
+        (_, true, true) => (KR_FEMALE_DAY, KR_FEMALE_NIGHT),
+        (_, true, false) => (KR_MALE_DAY, KR_MALE_NIGHT),
+        (_, _, true) => (FEMALE_DAY, FEMALE_NIGHT),
+        (_, _, false) => (MALE_DAY, MALE_NIGHT),
     };
     let exclusive: &[(&str, &[u8])] = if is_wanglin(design) {
         WANGLIN_LINES
@@ -2141,7 +2306,9 @@ fn render_mascot_overlay_inner(
                         MascotDesign::Design1
                         | MascotDesign::Design2
                         | MascotDesign::Design6
-                        | MascotDesign::Design15 => {
+                        | MascotDesign::Design15
+                        | MascotDesign::Design23
+                        | MascotDesign::Design24 => {
                             paint_notes(window, ox, oy, sprite_px, quiet_secs, accent);
                         }
                         _ => {
@@ -2300,6 +2467,25 @@ mod tests {
             bundled_line(MascotDesign::Design18, JP_FEMALE_DAY.len()),
             JP_FEMALE_NIGHT[0]
         );
+        assert_eq!(KR_MALE_DAY.len(), MALE_DAY.len());
+        assert_eq!(KR_MALE_NIGHT.len(), MALE_NIGHT.len());
+        assert_eq!(KR_FEMALE_DAY.len(), FEMALE_DAY.len());
+        assert_eq!(KR_FEMALE_NIGHT.len(), FEMALE_NIGHT.len());
+        for &(text, clip) in KR_MALE_DAY
+            .iter()
+            .chain(KR_MALE_NIGHT)
+            .chain(KR_FEMALE_DAY)
+            .chain(KR_FEMALE_NIGHT)
+        {
+            let s = clip_secs(clip);
+            assert!((0.3..=4.5).contains(&s), "kr {text}: {s}s");
+        }
+        assert_eq!(bundled_line(MascotDesign::Design19, 0), KR_MALE_DAY[0]);
+        assert_eq!(bundled_line(MascotDesign::Design22, 0), KR_FEMALE_DAY[0]);
+        assert_eq!(
+            bundled_line(MascotDesign::Design24, KR_FEMALE_DAY.len()),
+            KR_FEMALE_NIGHT[0]
+        );
     }
 
     #[test]
@@ -2312,6 +2498,12 @@ mod tests {
             MascotDesign::Design16,
             MascotDesign::Design17,
             MascotDesign::Design18,
+            MascotDesign::Design19,
+            MascotDesign::Design20,
+            MascotDesign::Design21,
+            MascotDesign::Design22,
+            MascotDesign::Design23,
+            MascotDesign::Design24,
         ] {
             for night in [false, true] {
                 let img = image::load_from_memory(sheet_bytes(design, night))
