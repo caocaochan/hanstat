@@ -152,6 +152,24 @@ private fun leadingLookupTrimOffset(text: String): Int {
     return i
 }
 
+internal fun resolveLatinHighlightRanges(
+    primary: DictionaryLookupGroup?,
+    sliceStart: Int,
+    chapterLength: Int,
+): List<IntRange> {
+    val flat = primary?.extraSpansUtf16 ?: return emptyList()
+    if (flat.size < 2 || chapterLength <= 0) return emptyList()
+    val out = ArrayList<IntRange>(flat.size / 2)
+    var i = 0
+    while (i + 1 < flat.size) {
+        val s = (sliceStart + flat[i]).coerceIn(0, chapterLength)
+        val e = (sliceStart + flat[i + 1]).coerceIn(s, chapterLength)
+        if (e > s) out.add(s until e)
+        i += 2
+    }
+    return out
+}
+
 /**
  * Isolated popup-dictionary state holder so tapping a word or dismissing the popup
  * recomposes ONLY [ReaderLookupOverlay], leaving the 2,500-line [ReaderScreen],
@@ -163,24 +181,28 @@ internal class ReaderLookupState {
     var selectedText by mutableStateOf("")
     var selectionPosition by mutableStateOf<ReaderPosition?>(null)
     var selectionEnd by mutableIntStateOf(0)
+    var highlightRanges by mutableStateOf<List<IntRange>>(emptyList())
     var wordSpan by mutableStateOf<ClosedFloatingPointRange<Float>?>(null)
     var wordX by mutableFloatStateOf(Float.NaN)
     var preloadedLookup by mutableStateOf<Pair<String, List<DictionaryLookupGroup>>?>(null)
     var performanceId by mutableStateOf<Int?>(null)
     var pendingJob: Job? = null
 
-    fun highlightRangeFor(chapter: Int): IntRange? {
-        if (!visible) return null
-        val pos = selectionPosition ?: return null
-        if (pos.chapter != chapter) return null
+    fun highlightRangesFor(chapter: Int): List<IntRange> {
+        if (!visible) return emptyList()
+        val pos = selectionPosition ?: return emptyList()
+        if (pos.chapter != chapter) return emptyList()
+        if (highlightRanges.isNotEmpty()) return highlightRanges
         val start = pos.offset
         val primary = preloadedLookup?.takeIf { it.first == selectedText }?.second?.firstOrNull()
         val matchedRange = matchedLookupUtf16Range(selectedText, primary)
         if (matchedRange != null) {
-            return (start + matchedRange.first) until (start + matchedRange.last + 1)
+            return listOf((start + matchedRange.first) until (start + matchedRange.last + 1))
         }
-        return if (selectionEnd > start) start until selectionEnd else null
+        return if (selectionEnd > start) listOf(start until selectionEnd) else emptyList()
     }
+
+    fun highlightRangeFor(chapter: Int): IntRange? = highlightRangesFor(chapter).firstOrNull()
 
     fun open(
         text: String,
@@ -190,11 +212,13 @@ internal class ReaderLookupState {
         results: List<DictionaryLookupGroup>,
         perfId: Int?,
         tapX: Float = Float.NaN,
+        resolvedHighlights: List<IntRange> = emptyList(),
     ) {
         performanceId = perfId
         selectedText = text
         selectionPosition = location
         selectionEnd = endOffset
+        highlightRanges = resolvedHighlights
         wordSpan = span
         wordX = tapX
         preloadedLookup = text to results
@@ -210,6 +234,7 @@ internal class ReaderLookupState {
         selectedText = text
         selectionPosition = location
         selectionEnd = endOffset
+        highlightRanges = emptyList()
         preloadedLookup = text to results
     }
 
@@ -851,7 +876,7 @@ internal fun ReaderScreen(
     val syncViewportLookupOverlay: () -> Unit = remember(viewportController, lookupState, currentChapterIndexRef) {
         {
             viewportController.setLookupOverlay(
-                range = lookupState.highlightRangeFor(currentChapterIndexRef[0]),
+                ranges = lookupState.highlightRangesFor(currentChapterIndexRef[0]),
                 covered = lookupState.visible,
             )
         }
@@ -1285,7 +1310,11 @@ internal fun ReaderScreen(
         cardTypedReading = typedR
         cardTypedDef = typedD
         cardChapterSpine = pos?.chapter ?: visible.chapter
-        val matchLen = group.matchedLength.takeIf { it > 0 } ?: group.term.length
+        val matchLen = if (pos != null && book.language.isLatin && selectionEnd > pos.offset) {
+            selectionEnd - pos.offset
+        } else {
+            group.matchedLength.takeIf { it > 0 } ?: group.term.length
+        }
         val cloze = pos?.let { extractSurroundingCloze(entry, it.offset, matchLen, group.term, book.language) }
             ?: AnkiSentenceCloze(body = group.term)
         cardCloze = cloze
@@ -1657,38 +1686,64 @@ internal fun ReaderScreen(
                     } else if (tapped.text.isNotBlank()) {
                         lookupState.pendingJob?.cancel()
                         val location = visible.copy(offset = tapped.offset)
-                        fun showLookup(results: List<DictionaryLookupGroup>) {
+                        fun showLookup(
+                            results: List<DictionaryLookupGroup>,
+                            resolvedText: String = tapped.text,
+                            resolvedLocation: ReaderPosition = location,
+                            resolvedEndOffset: Int = tapped.endOffset,
+                            resolvedHighlights: List<IntRange> = emptyList(),
+                        ) {
                             performanceId?.let { lookupPerformance.mark(it, "ready") }
                             lookupState.open(
-                                text = tapped.text,
-                                location = location,
-                                endOffset = tapped.endOffset,
+                                text = resolvedText,
+                                location = resolvedLocation,
+                                endOffset = resolvedEndOffset,
                                 span = tapped.wordTop..tapped.wordBottom,
                                 results = results,
                                 perfId = performanceId,
                                 tapX = tapped.wordX,
+                                resolvedHighlights = resolvedHighlights,
                             )
                             syncViewportLookupOverlay()
                             ReadAloudEngine.pauseForLookup()
                         }
-                        val cached = cachedLookup(tapped.text)
+                        val useLatinContext = book.language.isLatin && lookupLatinContext != null
+                        val cached = if (useLatinContext) null else cachedLookup(tapped.text)
                         if (cached != null) showLookup(cached)
                         // Dispatch immediately on Main.immediate instead of waiting two Choreographer VSyncs on AndroidUiDispatcher.
                         lookupState.pendingJob = lookupScope.launch(Dispatchers.Main.immediate) {
-                            if (book.language.isLatin && lookupLatinContext != null) {
+                            if (useLatinContext) {
                                 val raw = entry.source?.original
-                                val latinResults = if (raw != null && raw.isNotEmpty()) {
+                                if (raw != null && raw.isNotEmpty()) {
                                     val off = tapped.offset.coerceIn(0, raw.length)
-                                    val prevNl = raw.lastIndexOf('\n', (off - 1).coerceAtLeast(0))
+                                    val prevNl = if (off > 0) raw.lastIndexOf('\n', off - 1) else -1
                                     val sliceStart = maxOf(if (prevNl >= 0) prevNl + 1 else 0, off - 512)
                                     val nextNl = raw.indexOf('\n', off)
                                     val sliceEnd = minOf(if (nextNl >= 0) nextNl else raw.length, off + 512)
                                     val localSlice = raw.substring(sliceStart, sliceEnd)
-                                    lookupLatinContext(localSlice, (off - sliceStart).coerceAtLeast(0))
+                                    val latinResults = lookupLatinContext(localSlice, (off - sliceStart).coerceAtLeast(0))
+                                    val resolvedHighlights = resolveLatinHighlightRanges(
+                                        primary = latinResults.firstOrNull(),
+                                        sliceStart = sliceStart,
+                                        chapterLength = raw.length,
+                                    )
+                                    val primarySpan = resolvedHighlights.firstOrNull()
+                                    if (primarySpan != null) {
+                                        val spanStart = primarySpan.first
+                                        val spanEnd = primarySpan.last + 1
+                                        showLookup(
+                                            results = latinResults,
+                                            resolvedText = raw.substring(spanStart, spanEnd),
+                                            resolvedLocation = visible.copy(offset = spanStart),
+                                            resolvedEndOffset = spanEnd,
+                                            resolvedHighlights = resolvedHighlights,
+                                        )
+                                    } else {
+                                        showLookup(latinResults)
+                                    }
                                 } else {
-                                    lookupWord(tapped.text)
+                                    showLookup(lookupWord(tapped.text))
                                 }
-                                showLookup(latinResults)
                                 return@launch
                             }
                             val results = cached ?: lookupWord(tapped.text).also { showLookup(it) }
@@ -1769,7 +1824,7 @@ internal fun ReaderScreen(
                         vocabulary = wordMarks,
                         savedHighlights = highlights,
                         match = match,
-                        lookupHighlight = lookupState.highlightRangeFor(visible.chapter),
+                        lookupHighlights = lookupState.highlightRangesFor(visible.chapter),
                         revealedSpoilers = revealedSpoilers,
                         onToggleSpoiler = { idx ->
                             revealedSpoilers = if (idx in revealedSpoilers) revealedSpoilers - idx else revealedSpoilers + idx
@@ -1816,7 +1871,7 @@ internal fun ReaderScreen(
                     chapter = entry,
                     offset = if (peek != null) visible.offset else hud.liveOffset,
                     match = match,
-                    lookupHighlight = null,
+                    lookupHighlights = emptyList(),
                     savedHighlights = highlights,
                     spokenHighlight = spokenHighlightRange,
                     vocabulary = wordMarks,
@@ -3098,16 +3153,20 @@ private fun ReaderLookupOverlay(
     val selectionPosition = state.selectionPosition
     val tools: (() -> Unit)? = selectionPosition?.let { location ->
         {
-            val primary = groups?.firstOrNull()
-            val range = matchedLookupUtf16Range(selectedText, primary)
-            if (range != null && range.last + 1 <= selectedText.length) {
-                val matchedText = selectedText.substring(range.first, range.last + 1)
-                val startLoc = location.copy(offset = location.offset + range.first)
-                onOpenTools(matchedText, startLoc, location.offset + range.last + 1)
+            if (state.highlightRanges.isNotEmpty() && state.selectionEnd > location.offset) {
+                onOpenTools(selectedText, location, state.selectionEnd)
             } else {
-                val primaryTerm = primary?.term ?: selectedText
-                val end = if (primary?.term != null) location.offset + primaryTerm.length else state.selectionEnd
-                onOpenTools(primaryTerm, location, end)
+                val primary = groups?.firstOrNull()
+                val range = matchedLookupUtf16Range(selectedText, primary)
+                if (range != null && range.last + 1 <= selectedText.length) {
+                    val matchedText = selectedText.substring(range.first, range.last + 1)
+                    val startLoc = location.copy(offset = location.offset + range.first)
+                    onOpenTools(matchedText, startLoc, location.offset + range.last + 1)
+                } else {
+                    val primaryTerm = primary?.term ?: selectedText
+                    val end = if (primary?.term != null) location.offset + primaryTerm.length else state.selectionEnd
+                    onOpenTools(primaryTerm, location, end)
+                }
             }
         }
     }
@@ -3133,7 +3192,10 @@ private fun ReaderLookupOverlay(
         allowAnkiDuplicates = (ankiState.resolveCardDestination(book.language)?.profile ?: ankiState.config.profile(book.language)).allowDuplicates,
         ankiDuplicateScope = (ankiState.resolveCardDestination(book.language)?.profile ?: ankiState.config.profile(book.language)).duplicateScope,
         onQuickAddAnki = { grp, typedR, typedD ->
-            val matchLen = grp.matchedLength.takeIf { it > 0 } ?: grp.term.length
+            val matchLen = state.selectionPosition
+                ?.takeIf { book.language.isLatin && state.highlightRanges.isNotEmpty() && state.selectionEnd > it.offset }
+                ?.let { state.selectionEnd - it.offset }
+                ?: (grp.matchedLength.takeIf { it > 0 } ?: grp.term.length)
             val entry = currentEntry()
             val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term, book.language) }
                 ?: AnkiSentenceCloze(body = grp.term)

@@ -20,6 +20,7 @@ pub enum CurriculumKind {
     CefrEn,
     CefrDe,
     CefrFr,
+    CefrEs,
 }
 
 impl From<CurriculumKind> for Curriculum {
@@ -34,6 +35,7 @@ impl From<CurriculumKind> for Curriculum {
             CurriculumKind::CefrEn => Self::CefrEn,
             CurriculumKind::CefrDe => Self::CefrDe,
             CurriculumKind::CefrFr => Self::CefrFr,
+            CurriculumKind::CefrEs => Self::CefrEs,
         }
     }
 }
@@ -380,8 +382,9 @@ impl VocabMatcher {
             }
             match lang {
                 Lang::Zh if fold => fold_t2s(t),
-                Lang::En | Lang::Fr => vocab::normalize_european_list_entry(lang, t),
-                Lang::De => vocab::normalize_european_list_entry(lang, t),
+                Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+                    vocab::normalize_european_list_entry(lang, t)
+                }
                 _ => t.to_owned(),
             }
         };
@@ -684,7 +687,9 @@ impl VocabMatcher {
             }
             Lang::Zh => self.highlight_chinese(&text, mode, &mut out),
             Lang::Ja => self.highlight_japanese(&text, mode, &mut out),
-            Lang::En | Lang::De | Lang::Fr => self.highlight_european(l, &text, mode, &mut out),
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+                self.highlight_european(l, &text, mode, &mut out)
+            }
         }
         out
     }
@@ -728,7 +733,9 @@ impl VocabMatcher {
         let t = word.trim();
         match lang {
             Lang::Zh if self.match_script_variants => fold_t2s(t),
-            Lang::En | Lang::De | Lang::Fr => vocab::normalize_european_list_entry(lang, t),
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+                vocab::normalize_european_list_entry(lang, t)
+            }
             _ => t.to_owned(),
         }
     }
@@ -1003,7 +1010,7 @@ pub(crate) fn anki_words(
                     .chars()
                     .any(|c| c.is_ascii_alphabetic() || c.is_alphabetic())
             {
-                for eu in [Lang::En, Lang::De, Lang::Fr] {
+                for eu in [Lang::En, Lang::De, Lang::Fr, Lang::Es] {
                     let cleaned = vocab::normalize_european_list_entry(eu, &text);
                     if cleaned.is_empty() {
                         continue;
@@ -1872,7 +1879,7 @@ pub(crate) fn analyze_section(
                 total_words += 1;
             }
         }
-        Lang::En | Lang::De | Lang::Fr => {
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
             for (range, is_word) in hanstat_analysis::european::tokenize_european(lang, text) {
                 if !is_word {
                     continue;

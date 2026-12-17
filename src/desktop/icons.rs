@@ -121,7 +121,8 @@ pub fn cjk_fallbacks(lang: hanstat_reading_core::lang::Lang) -> gpui::FontFallba
         hanstat_reading_core::lang::Lang::Zh
         | hanstat_reading_core::lang::Lang::En
         | hanstat_reading_core::lang::Lang::De
-        | hanstat_reading_core::lang::Lang::Fr => ScriptLang::ZhHans,
+        | hanstat_reading_core::lang::Lang::Fr
+        | hanstat_reading_core::lang::Lang::Es => ScriptLang::ZhHans,
         hanstat_reading_core::lang::Lang::Ja => ScriptLang::Ja,
         hanstat_reading_core::lang::Lang::Ko => ScriptLang::Ko,
     })
@@ -137,7 +138,7 @@ pub fn popup_body_font(lang: hanstat_reading_core::lang::Lang) -> &'static str {
         match lang {
             Lang::Ko => "Malgun Gothic",
             Lang::Ja => "Yu Gothic",
-            Lang::En | Lang::De | Lang::Fr => FONT_UI,
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => FONT_UI,
             Lang::Zh => "Microsoft YaHei",
         }
     }
@@ -147,7 +148,7 @@ pub fn popup_body_font(lang: hanstat_reading_core::lang::Lang) -> &'static str {
         match lang {
             Lang::Ko => "Apple SD Gothic Neo",
             Lang::Ja => "Hiragino Sans",
-            Lang::En | Lang::De | Lang::Fr => FONT_UI,
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => FONT_UI,
             Lang::Zh => "PingFang SC",
         }
     }

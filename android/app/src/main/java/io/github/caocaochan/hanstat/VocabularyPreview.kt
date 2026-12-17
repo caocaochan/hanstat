@@ -96,6 +96,7 @@ private enum class CurriculumChoice(val label: String, val kind: CurriculumKind)
     CefrEn("CEFR English", CurriculumKind.CEFR_EN),
     CefrDe("CEFR German", CurriculumKind.CEFR_DE),
     CefrFr("CEFR French", CurriculumKind.CEFR_FR),
+    CefrEs("CEFR Spanish", CurriculumKind.CEFR_ES),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

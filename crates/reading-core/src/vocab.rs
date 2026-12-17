@@ -14,6 +14,7 @@ static JLPT_TSV: &str = include_str!("../../../data/JLPT-Waller.tsv");
 static CEFR_EN_TSV: &str = include_str!("../../../data/CEFR-en.tsv");
 static CEFR_DE_TSV: &str = include_str!("../../../data/CEFR-de.tsv");
 static CEFR_FR_TSV: &str = include_str!("../../../data/CEFR-fr.tsv");
+static CEFR_ES_TSV: &str = include_str!("../../../data/CEFR-es.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Curriculum {
@@ -30,6 +31,8 @@ pub enum Curriculum {
     CefrDe,
     /// French book-frequency CEFR bands (Lexique 3.83); level 1 = A1 … 6 = C2.
     CefrFr,
+    /// Spanish frequency-calibrated CEFR bands; level 1 = A1 … 6 = C2.
+    CefrEs,
 }
 
 impl Curriculum {
@@ -38,6 +41,7 @@ impl Curriculum {
             crate::lang::Lang::En => Some(Self::CefrEn),
             crate::lang::Lang::De => Some(Self::CefrDe),
             crate::lang::Lang::Fr => Some(Self::CefrFr),
+            crate::lang::Lang::Es => Some(Self::CefrEs),
             _ => None,
         }
     }
@@ -74,6 +78,7 @@ static JLPT: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(JLPT
 static CEFR_EN: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_EN_TSV));
 static CEFR_DE: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_DE_TSV));
 static CEFR_FR: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_FR_TSV));
+static CEFR_ES: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_ES_TSV));
 
 fn build_folded_map(entries: &[(u8, &'static str)], fold: bool) -> HashMap<String, u8> {
     let mut map = HashMap::with_capacity(entries.len());
@@ -104,6 +109,8 @@ static CEFR_DE_MAP: LazyLock<HashMap<String, u8>> =
     LazyLock::new(|| build_folded_map(&CEFR_DE, false));
 static CEFR_FR_MAP: LazyLock<HashMap<String, u8>> =
     LazyLock::new(|| build_folded_map(&CEFR_FR, false));
+static CEFR_ES_MAP: LazyLock<HashMap<String, u8>> =
+    LazyLock::new(|| build_folded_map(&CEFR_ES, false));
 
 /// `"A1"` .. `"C2"` for CEFR level 1..=6.
 pub const fn cefr_name(level: u8) -> &'static str {
@@ -156,7 +163,7 @@ pub fn level_label(curriculum: Curriculum, level: u8) -> String {
         Curriculum::Tocfl => format!("TOCFL {}", tocfl_level_name(level)),
         Curriculum::Korean => format!("TOPIK / Level {level}"),
         Curriculum::Jlpt => format!("JLPT {}", jlpt_name(level)),
-        Curriculum::CefrEn | Curriculum::CefrDe | Curriculum::CefrFr => {
+        Curriculum::CefrEn | Curriculum::CefrDe | Curriculum::CefrFr | Curriculum::CefrEs => {
             format!("CEFR {}", cefr_name(level))
         }
     }
@@ -175,7 +182,9 @@ pub fn short_level_label(curriculum: Curriculum, level: u8) -> String {
         Curriculum::Tocfl => tocfl_level_name(level).to_owned(),
         Curriculum::Korean => format!("Level {level}"),
         Curriculum::Jlpt => jlpt_name(level),
-        Curriculum::CefrEn | Curriculum::CefrDe | Curriculum::CefrFr => cefr_name(level).to_owned(),
+        Curriculum::CefrEn | Curriculum::CefrDe | Curriculum::CefrFr | Curriculum::CefrEs => {
+            cefr_name(level).to_owned()
+        }
     }
 }
 
@@ -196,6 +205,7 @@ fn raw_entries(curriculum: Curriculum) -> &'static [(u8, &'static str)] {
         Curriculum::CefrEn => &CEFR_EN,
         Curriculum::CefrDe => &CEFR_DE,
         Curriculum::CefrFr => &CEFR_FR,
+        Curriculum::CefrEs => &CEFR_ES,
     }
 }
 
@@ -206,7 +216,8 @@ pub fn curriculum_levels(curriculum: Curriculum) -> Vec<CurriculumLevel> {
         | Curriculum::Korean
         | Curriculum::CefrEn
         | Curriculum::CefrDe
-        | Curriculum::CefrFr => &[1, 2, 3, 4, 5, 6],
+        | Curriculum::CefrFr
+        | Curriculum::CefrEs => &[1, 2, 3, 4, 5, 6],
         Curriculum::Jlpt => &[1, 2, 3, 4, 5],
     };
     levels
@@ -273,6 +284,7 @@ pub fn word_level(curriculum: Curriculum, word: &str) -> Option<u8> {
             .copied()
             .or_else(|| CEFR_DE_MAP.get(&trimmed.to_lowercase()).copied()),
         Curriculum::CefrFr => CEFR_FR_MAP.get(&trimmed.to_lowercase()).copied(),
+        Curriculum::CefrEs => CEFR_ES_MAP.get(&trimmed.to_lowercase()).copied(),
     }
 }
 
@@ -426,6 +438,26 @@ pub fn normalize_european_list_entry(lang: crate::lang::Lang, raw: &str) -> Stri
             ] {
                 if lower.starts_with(art) && s.len() > art.len() {
                     s = s[art.len()..].trim().to_owned();
+                    break;
+                }
+            }
+            s.to_lowercase()
+        }
+        Lang::Es => {
+            for art in [
+                "el/la ", "la/el ", "el ", "la ", "los ", "las ", "un ", "una ", "unos ", "unas ",
+                "al ", "del ",
+            ] {
+                if lower.starts_with(art) && s.len() > art.len() {
+                    s = s[art.len()..].trim().to_owned();
+                    break;
+                }
+            }
+            // Strip optional trailing gender note like `(m)` / `(f)` / `(m.)` / `(f.)`
+            for suf in [" (m)", " (f)", " (m.)", " (f.)", " (m/f)", " (mf)"] {
+                if s.to_lowercase().ends_with(suf) && s.len() > suf.len() {
+                    s.truncate(s.len() - suf.len());
+                    s = s.trim().to_owned();
                     break;
                 }
             }
@@ -687,7 +719,12 @@ mod tests {
         assert_eq!(word_level(Curriculum::Korean, "가게"), Some(1));
 
         // European CEFR frequency-calibrated lists (CC BY-SA 4.0)
-        for curr in [Curriculum::CefrEn, Curriculum::CefrDe, Curriculum::CefrFr] {
+        for curr in [
+            Curriculum::CefrEn,
+            Curriculum::CefrDe,
+            Curriculum::CefrFr,
+            Curriculum::CefrEs,
+        ] {
             let lvls = curriculum_levels(curr);
             assert_eq!(lvls.len(), 6);
             assert_eq!(lvls.iter().map(|l| l.word_count).sum::<usize>(), 18_000);
@@ -704,6 +741,16 @@ mod tests {
         assert_eq!(word_level(Curriculum::CefrDe, "gehen"), Some(1));
         assert_eq!(word_level(Curriculum::CefrFr, "être"), Some(1));
         assert_eq!(word_level(Curriculum::CefrFr, "maison"), Some(1));
+        assert_eq!(word_level(Curriculum::CefrEs, "ser"), Some(1));
+        assert_eq!(word_level(Curriculum::CefrEs, "casa"), Some(1));
+        assert_eq!(
+            normalize_european_list_entry(crate::lang::Lang::Es, "el libro (m)"),
+            "libro"
+        );
+        assert_eq!(
+            normalize_european_list_entry(crate::lang::Lang::Es, "la casa; casas"),
+            "casa"
+        );
 
         // 6-language badge isolation: Latin never bleeds HSK/TOCFL and vice versa.
         assert_eq!(
@@ -716,6 +763,10 @@ mod tests {
         );
         assert_eq!(
             word_level_badges("être", crate::lang::Lang::Fr),
+            vec!["≈ CEFR A1".to_owned()]
+        );
+        assert_eq!(
+            word_level_badges("casa", crate::lang::Lang::Es),
             vec!["≈ CEFR A1".to_owned()]
         );
         assert!(word_level_badges("说话", crate::lang::Lang::En).is_empty());

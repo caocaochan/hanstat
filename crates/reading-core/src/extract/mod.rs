@@ -136,10 +136,11 @@ pub enum LanguageChoice {
     English,
     German,
     French,
+    Spanish,
 }
 
 impl LanguageChoice {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Auto,
         Self::Chinese,
         Self::Korean,
@@ -147,6 +148,7 @@ impl LanguageChoice {
         Self::English,
         Self::German,
         Self::French,
+        Self::Spanish,
     ];
 
     pub fn label(self) -> &'static str {
@@ -158,6 +160,7 @@ impl LanguageChoice {
             Self::English => "English",
             Self::German => "German",
             Self::French => "French",
+            Self::Spanish => "Spanish",
         }
     }
 
@@ -171,6 +174,7 @@ impl LanguageChoice {
             Self::English => Lang::En,
             Self::German => Lang::De,
             Self::French => Lang::Fr,
+            Self::Spanish => Lang::Es,
         }
     }
 }

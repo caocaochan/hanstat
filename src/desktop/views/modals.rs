@@ -30,6 +30,7 @@ use gpui::{
 use hanstat::plan::{DuChineseOut, Mode as PlanMode, Objective as PlanObjective};
 use hanstat::reading_stats as rs;
 use hanstat::settings::{MascotDesign, Theme as SavedTheme};
+use hanstat_reading_core::lang::Lang;
 
 pub fn render_modal_overlay(
     app: &mut YeduApp,
@@ -648,6 +649,7 @@ fn render_settings_modal(
                     this.reset_stats_armed = false;
                     this.chinese_ui_font_dropdown_open = false;
                     this.settings_dict_theme_open = false;
+                    this.settings_dict_lang_open = None;
                     this.settings_tts_lang_open = false;
                     this.settings_scroll
                         .set_offset(gpui::point(px(0.0), px(0.0)));
@@ -777,6 +779,30 @@ fn render_settings_appearance(
         (MascotDesign::Design22, "Hwagwan"),
         (MascotDesign::Design23, "Dangui"),
         (MascotDesign::Design24, "Janggu"),
+        (MascotDesign::Design25, "Detective"),
+        (MascotDesign::Design26, "Knight"),
+        (MascotDesign::Design27, "Bard"),
+        (MascotDesign::Design28, "Regency"),
+        (MascotDesign::Design29, "Wonderland"),
+        (MascotDesign::Design30, "Oxford"),
+        (MascotDesign::Design31, "Caballero"),
+        (MascotDesign::Design32, "Guitarrista"),
+        (MascotDesign::Design33, "Navegante"),
+        (MascotDesign::Design34, "Flamenca"),
+        (MascotDesign::Design35, "Fallera"),
+        (MascotDesign::Design36, "Mantilla"),
+        (MascotDesign::Design37, "Landsknecht"),
+        (MascotDesign::Design38, "Komponist"),
+        (MascotDesign::Design39, "Wanderer"),
+        (MascotDesign::Design40, "Dirndl"),
+        (MascotDesign::Design41, "Bollenhut"),
+        (MascotDesign::Design42, "Märchen"),
+        (MascotDesign::Design43, "Mousquetaire"),
+        (MascotDesign::Design44, "Peintre"),
+        (MascotDesign::Design45, "Pâtissier"),
+        (MascotDesign::Design46, "Versailles"),
+        (MascotDesign::Design47, "Parisienne"),
+        (MascotDesign::Design48, "Provençale"),
     ];
     let night_preview = mascot::is_night_now(&app.store.settings);
     let mut mascot_chips = div().flex().flex_wrap().gap(px(10.0));
@@ -2408,7 +2434,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 )
                 .child(setting_row(
                     "Latin hyphenation",
-                    "Language-aware hyphenation for English, German, and French books",
+                    "Language-aware hyphenation for English, German, French, and Spanish books",
                     hanstat_reading_core::typeset::HyphenationMode::ALL
                         .into_iter()
                         .fold(segmented_track(th), |track, mode| {
@@ -2780,50 +2806,92 @@ fn render_settings_dictionary(
             dicts.iter().filter(|d| d.lang.is_de()).cloned().collect();
         let fr_dicts: Vec<crate::dict_popup::DictMetaRow> =
             dicts.iter().filter(|d| d.lang.is_fr()).cloned().collect();
-        let groups: [(&str, &str, Vec<crate::dict_popup::DictMetaRow>); 6] = [
+        let es_dicts: Vec<crate::dict_popup::DictMetaRow> =
+            dicts.iter().filter(|d| d.lang.is_es()).cloned().collect();
+        let groups: [(Lang, &str, &str, Vec<crate::dict_popup::DictMetaRow>); 7] = [
             (
+                Lang::Zh,
                 "CHINESE DICTIONARIES (中文)",
                 "Used when looking up Chinese text in the Reader and Book Analysis",
                 zh_dicts,
             ),
             (
+                Lang::Ko,
                 "KOREAN DICTIONARIES (한국어)",
                 "Each language has its own dictionaries and order — Korean text is looked up in these only",
                 ko_dicts,
             ),
             (
+                Lang::Ja,
                 "JAPANESE DICTIONARIES (日本語)",
                 "Used when looking up Japanese text in the Reader and Book Analysis",
                 ja_dicts,
             ),
             (
+                Lang::En,
                 "ENGLISH DICTIONARIES",
                 "Used when looking up English text in the Reader and Book Analysis",
                 en_dicts,
             ),
             (
+                Lang::De,
                 "GERMAN DICTIONARIES (Deutsch)",
                 "Used when looking up German text (including separable verbs and compound nouns)",
                 de_dicts,
             ),
             (
+                Lang::Fr,
                 "FRENCH DICTIONARIES (Français)",
                 "Used when looking up French text (including elisions, enclitics, and literary tenses)",
                 fr_dicts,
             ),
+            (
+                Lang::Es,
+                "SPANISH DICTIONARIES (Español)",
+                "Used when looking up Spanish text (including enclitic pronouns, stem changes, and reflexives)",
+                es_dicts,
+            ),
         ];
 
-        for (g_idx, (g_title, g_help, rows)) in groups.into_iter().enumerate() {
+        for (g_idx, (group_lang, g_title, g_help, rows)) in groups.into_iter().enumerate() {
             if rows.is_empty() {
                 continue;
             }
+            let hdr_tint = with_alpha(th.mauve, if th.dark { 0.16 } else { 0.10 });
+            let hdr_mauve = th.mauve;
             list_card = list_card.child(
                 div()
                     .pt(if g_idx == 0 { px(2.0) } else { px(10.0) })
                     .pb(px(2.0))
+                    .px(px(4.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .flex()
                     .items_center()
                     .justify_between()
+                    .can_drop(move |v, _, _| {
+                        v.downcast_ref::<DraggedDict>()
+                            .is_some_and(|d| d.lang != group_lang)
+                    })
+                    .drag_over::<DraggedDict>(move |s, d, _, _| {
+                        if d.lang != group_lang {
+                            s.border_color(hdr_mauve).bg(hdr_tint)
+                        } else {
+                            s
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, d: &DraggedDict, _, cx| {
+                        if d.lang != group_lang {
+                            if let Err(e) =
+                                this.dict_engine.set_dict_language(&d.id, Some(group_lang))
+                            {
+                                this.push_toast(e, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }
+                    }))
                     .child(
                         div()
                             .id(("dict-grp-hdr", g_idx))
@@ -2834,10 +2902,13 @@ fn render_settings_dictionary(
             for (i, d) in rows.iter().enumerate() {
                 let uid = g_idx * 1000 + i;
                 let lang = d.lang;
+                let lang_override = d.lang_override;
+                let lang_open = app.settings_dict_lang_open.as_deref() == Some(d.id.as_str());
                 let prev_id = i.checked_sub(1).map(|p| rows[p].id.clone());
                 let next_id = rows.get(i + 1).map(|n| n.id.clone());
                 let id_tog = d.id.clone();
                 let id_col = d.id.clone();
+                let id_lang_btn = d.id.clone();
                 let id_up = d.id.clone();
                 let id_dn = d.id.clone();
                 let id_del = d.id.clone();
@@ -2926,7 +2997,7 @@ fn render_settings_dictionary(
                     );
                 }
 
-                // Drag the grip onto another row of the same language: it takes that row's place.
+                // Drag the grip onto another row (same language to reorder, or another language to move).
                 let drop_id = d.id.clone();
                 let drop_tint = with_alpha(th.mauve, if th.dark { 0.16 } else { 0.10 });
                 let mauve = th.mauve;
@@ -2938,7 +3009,10 @@ fn render_settings_dictionary(
                     .w(th.sz(16.0))
                     .h(th.sz(28.0))
                     .cursor(CursorStyle::OpenHand)
-                    .tooltip(tip("Drag to change the order", th.dark))
+                    .tooltip(tip(
+                        "Drag to reorder or drop onto another language",
+                        th.dark,
+                    ))
                     .child(icon(Icon::List, 14.0, false, th.muted))
                     .on_drag(
                         DraggedDict {
@@ -2960,12 +3034,82 @@ fn render_settings_dictionary(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(th.muted)
                     .child(format!("{}", i + 1));
+                let mut lang_picker = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(5.0))
+                    .pt(px(6.0));
+                if lang_open {
+                    for (li, &target_lang) in Lang::ALL.iter().enumerate() {
+                        let id_set = d.id.clone();
+                        let is_cur = target_lang == lang;
+                        lang_picker = lang_picker.child(
+                            button(
+                                ("d-lang-opt", uid * 16 + li),
+                                target_lang.name(),
+                                if is_cur { Some(Icon::Check) } else { None },
+                                if is_cur {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.settings_dict_lang_open = None;
+                                    if let Err(e) = this
+                                        .dict_engine
+                                        .set_dict_language(&id_set, Some(target_lang))
+                                    {
+                                        this.push_toast(e, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        );
+                    }
+                    if lang_override.is_some() {
+                        let id_auto = d.id.clone();
+                        lang_picker = lang_picker.child(
+                            button(
+                                ("d-lang-auto", uid),
+                                "Reset to auto",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.settings_dict_lang_open = None;
+                                    if let Err(e) =
+                                        this.dict_engine.set_dict_language(&id_auto, None)
+                                    {
+                                        this.push_toast(e, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        );
+                    }
+                }
+                let drop_id_check = drop_id.clone();
+                let drop_id_hover = drop_id.clone();
                 list_card = list_card.child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
+                        .flex_col()
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(8.0))
@@ -2973,17 +3117,25 @@ fn render_settings_dictionary(
                         .border_1()
                         .border_color(gpui::transparent_black())
                         .can_drop(move |v, _, _| {
-                            v.downcast_ref::<DraggedDict>().is_some_and(|d| d.lang == lang)
+                            v.downcast_ref::<DraggedDict>()
+                                .is_some_and(|d| d.id != drop_id_check)
                         })
                         .drag_over::<DraggedDict>(move |s, d, _, _| {
-                            if d.lang == lang {
+                            if d.id != drop_id_hover {
                                 s.border_color(mauve).bg(drop_tint)
                             } else {
                                 s
                             }
                         })
                         .on_drop(cx.listener(move |this, d: &DraggedDict, _, cx| {
-                            if d.lang == lang && d.id != drop_id {
+                            if d.id != drop_id {
+                                if d.lang != lang
+                                    && let Err(e) =
+                                        this.dict_engine.set_dict_language(&d.id, Some(lang))
+                                {
+                                    this.push_toast(e, cx);
+                                    return;
+                                }
                                 let _ = this.dict_engine.move_dict_to(&d.id, &drop_id);
                                 cx.notify();
                             }
@@ -2992,141 +3144,207 @@ fn render_settings_dictionary(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
-                                .child(grip)
-                                .child(position),
-                        )
-                        .child(
-                            div()
-                                .id(("d-info", uid))
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .tooltip(tip(desc_tip, th.dark))
+                                .justify_between()
+                                .gap(px(10.0))
                                 .child(
                                     div()
-                                        .min_w_0()
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
+                                        .child(grip)
+                                        .child(position),
+                                )
+                                .child(
+                                    div()
+                                        .id(("d-info", uid))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .tooltip(tip(desc_tip, th.dark))
                                         .child(
                                             div()
-                                                .flex_1()
                                                 .min_w_0()
-                                                .text_size(th.sz(13.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(if enabled { th.text } else { th.muted })
-                                                .truncate()
-                                                .child(d.title.clone()),
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(th.sz(13.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(if enabled {
+                                                            th.text
+                                                        } else {
+                                                            th.muted
+                                                        })
+                                                        .truncate()
+                                                        .child(d.title.clone()),
+                                                )
+                                                .child(pill_badge(
+                                                    d.kind,
+                                                    if d.kind.contains("Freq") {
+                                                        th.blue
+                                                    } else if d.kind == "Pronunciation" {
+                                                        th.teal
+                                                    } else {
+                                                        th.surface1
+                                                    },
+                                                    if d.kind.contains("Freq") {
+                                                        th.blue_ink
+                                                    } else if d.kind == "Pronunciation" {
+                                                        th.teal_ink
+                                                    } else {
+                                                        th.subtext1
+                                                    },
+                                                    th.dark,
+                                                )),
                                         )
-                                        .child(pill_badge(
-                                            d.kind,
-                                            if d.kind.contains("Freq") {
-                                                th.blue
-                                            } else if d.kind == "Pronunciation" {
-                                                th.teal
-                                            } else {
-                                                th.surface1
-                                            },
-                                            if d.kind.contains("Freq") {
-                                                th.blue_ink
-                                            } else if d.kind == "Pronunciation" {
-                                                th.teal_ink
-                                            } else {
-                                                th.subtext1
-                                            },
-                                            th.dark,
-                                        )),
-                                )
-                                .child(sub_row),
-                        )
-                        .child(
-                            row_controls
-                                .child(
-                                    button(
-                                        ("d-up", uid),
-                                        "▲",
-                                        None,
-                                        ButtonVariant::Ghost,
-                                        prev_id.is_none(),
-                                        th,
-                                    )
-                                    .h(th.sz(24.0))
-                                    .px(px(6.0))
-                                    .tooltip(tip("Move earlier in popup", th.dark))
-                                    .when_some(prev_id, |b, pid| {
-                                        b.on_click(cx.listener(move |this, _, _, cx| {
-                                            let _ = this.dict_engine.move_dict_to(&id_up, &pid);
-                                            cx.notify();
-                                        }))
-                                    }),
+                                        .child(sub_row),
                                 )
                                 .child(
-                                    button(
-                                        ("d-dn", uid),
-                                        "▼",
-                                        None,
-                                        ButtonVariant::Ghost,
-                                        next_id.is_none(),
-                                        th,
-                                    )
-                                    .h(th.sz(24.0))
-                                    .px(px(6.0))
-                                    .tooltip(tip("Move later in popup", th.dark))
-                                    .when_some(next_id, |b, nid| {
-                                        b.on_click(cx.listener(move |this, _, _, cx| {
-                                            let _ = this.dict_engine.move_dict_to(&id_dn, &nid);
-                                            cx.notify();
-                                        }))
-                                    }),
-                                )
-                                .child(
-                                    button(
-                                        ("d-col", uid),
-                                        if collapsed { "Collapsed" } else { "Expanded" },
-                                        None,
-                                        ButtonVariant::Ghost,
-                                        false,
-                                        th,
-                                    )
-                                    .h(th.sz(24.0))
-                                    .px(px(7.0))
-                                    .text_size(th.sz(11.0))
-                                    .tooltip(tip(
-                                        "Choose whether this dictionary starts collapsed or expanded in the popup",
-                                        th.dark,
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let _ = this.dict_engine.toggle_dict_collapsed(&id_col);
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    toggle_switch(("d-en", uid), enabled, th)
-                                        .tooltip(tip("Enable or disable this dictionary in the popup", th.dark))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let _ = this.dict_engine.toggle_dict_enabled(&id_tog);
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    button(("d-del", uid), "×", None, ButtonVariant::Ghost, is_updating, th)
-                                        .h(th.sz(24.0))
-                                        .px(px(6.0))
-                                        .tooltip(tip("Remove this dictionary from disk", th.dark))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            match this.dict_engine.delete_dict(&id_del) {
-                                                Ok(()) => this.push_toast(
-                                                    format!("Deleted dictionary “{title_del}”"),
-                                                    cx,
+                                    row_controls
+                                        .child(
+                                            button(
+                                                ("d-lang", uid),
+                                                format!(
+                                                    "{} {}",
+                                                    lang.name(),
+                                                    if lang_open { "▴" } else { "▾" }
                                                 ),
-                                                Err(e) => this.push_toast(e, cx),
-                                            }
-                                        })),
+                                                None,
+                                                if lang_override.is_some() {
+                                                    ButtonVariant::Secondary
+                                                } else {
+                                                    ButtonVariant::Ghost
+                                                },
+                                                false,
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(7.0))
+                                            .text_size(th.sz(11.0))
+                                            .tooltip(tip(
+                                                "Change the language category for this dictionary",
+                                                th.dark,
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if this.settings_dict_lang_open.as_deref()
+                                                    == Some(id_lang_btn.as_str())
+                                                {
+                                                    this.settings_dict_lang_open = None;
+                                                } else {
+                                                    this.settings_dict_lang_open =
+                                                        Some(id_lang_btn.clone());
+                                                }
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            button(
+                                                ("d-up", uid),
+                                                "▲",
+                                                None,
+                                                ButtonVariant::Ghost,
+                                                prev_id.is_none(),
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(6.0))
+                                            .tooltip(tip("Move earlier in popup", th.dark))
+                                            .when_some(prev_id, |b, pid| {
+                                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                                    let _ =
+                                                        this.dict_engine.move_dict_to(&id_up, &pid);
+                                                    cx.notify();
+                                                }))
+                                            }),
+                                        )
+                                        .child(
+                                            button(
+                                                ("d-dn", uid),
+                                                "▼",
+                                                None,
+                                                ButtonVariant::Ghost,
+                                                next_id.is_none(),
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(6.0))
+                                            .tooltip(tip("Move later in popup", th.dark))
+                                            .when_some(next_id, |b, nid| {
+                                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                                    let _ =
+                                                        this.dict_engine.move_dict_to(&id_dn, &nid);
+                                                    cx.notify();
+                                                }))
+                                            }),
+                                        )
+                                        .child(
+                                            button(
+                                                ("d-col", uid),
+                                                if collapsed { "Collapsed" } else { "Expanded" },
+                                                None,
+                                                ButtonVariant::Ghost,
+                                                false,
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(7.0))
+                                            .text_size(th.sz(11.0))
+                                            .tooltip(tip(
+                                                "Choose whether this dictionary starts collapsed or expanded in the popup",
+                                                th.dark,
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let _ =
+                                                    this.dict_engine.toggle_dict_collapsed(&id_col);
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            toggle_switch(("d-en", uid), enabled, th)
+                                                .tooltip(tip(
+                                                    "Enable or disable this dictionary in the popup",
+                                                    th.dark,
+                                                ))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let _ = this
+                                                        .dict_engine
+                                                        .toggle_dict_enabled(&id_tog);
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            button(
+                                                ("d-del", uid),
+                                                "×",
+                                                None,
+                                                ButtonVariant::Ghost,
+                                                is_updating,
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(6.0))
+                                            .tooltip(tip(
+                                                "Remove this dictionary from disk",
+                                                th.dark,
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                match this.dict_engine.delete_dict(&id_del) {
+                                                    Ok(()) => this.push_toast(
+                                                        format!("Deleted dictionary “{title_del}”"),
+                                                        cx,
+                                                    ),
+                                                    Err(e) => this.push_toast(e, cx),
+                                                }
+                                            })),
+                                        ),
                                 ),
-                        ),
+                        )
+                        .when(lang_open, |card| card.child(lang_picker)),
                 );
             }
         }
@@ -3144,6 +3362,7 @@ fn render_settings_dictionary(
             .on_click(cx.listener(|this, _, _, cx| {
                 this.settings_dict_tab = DictSettingsTab::Popup;
                 this.settings_dict_theme_open = false;
+                this.settings_dict_lang_open = None;
                 cx.notify();
             })),
         )
@@ -3489,8 +3708,8 @@ fn render_settings_dictionary(
                     th,
                 ))
                 .child(setting_row(
-                    "Noun gender colours (German / French)",
-                    "Colour der/die/das & le/la badges or headwords by grammatical gender (masculine, feminine, neuter)",
+                    "Noun gender colours (German / French / Spanish)",
+                    "Colour der/die/das, le/la & el/la badges or headwords by grammatical gender (masculine, feminine, neuter)",
                     div()
                         .flex()
                         .items_center()
@@ -4500,6 +4719,17 @@ fn render_settings_anki(
                                                 cx.listener(|this, _, _, cx| {
                                                     if this.anki_card_lang != Lang::Fr {
                                                         this.anki_card_lang = Lang::Fr;
+                                                        this.sync_anki_card_inputs(cx);
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            segmented_item("ac-es", "Español", lang == Lang::Es, th).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    if this.anki_card_lang != Lang::Es {
+                                                        this.anki_card_lang = Lang::Es;
                                                         this.sync_anki_card_inputs(cx);
                                                         cx.notify();
                                                     }
@@ -7722,7 +7952,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .text_size(th.sz(13.0))
                         .line_height(th.sz(20.0))
                         .text_color(th.subtext1)
-                        .child("Reading and vocabulary analysis for Chinese, Korean, Japanese, English, German, and French EPUB and TXT books, with Anki integration, popup dictionaries, Read aloud, and Android companion sync."),
+                        .child("Reading and vocabulary analysis for Chinese, Korean, Japanese, English, German, French, and Spanish EPUB and TXT books, with Anki integration, popup dictionaries, Read aloud, and Android companion sync."),
                 )
                 .child(
                     div()
@@ -7928,7 +8158,7 @@ fn render_settings_method(th: &YeduTheme) -> Div {
         ),
         (
             "3. Korean, Japanese & European Analysis",
-            "Korean uses Kiwi CoNg (matched against NIKL 1–6), Japanese uses Sudachi (matched against JLPT N5–N1 and kanji grades), and English, German, and French use language-aware deinflection matched against CEFR A1–C2.",
+            "Korean uses Kiwi CoNg (matched against NIKL 1–6), Japanese uses Sudachi (matched against JLPT N5–N1 and kanji grades), and English, German, French, and Spanish use language-aware deinflection matched against CEFR A1–C2.",
         ),
         (
             "4. Five Known-Vocabulary Sources",

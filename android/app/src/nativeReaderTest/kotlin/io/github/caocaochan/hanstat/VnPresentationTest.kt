@@ -262,7 +262,7 @@ class VnPresentationTest {
                         YeduTheme(Appearance.Dark) {
                             VisualNovelViewport(BookLanguage.Simplified, chapter, slides, 0, settings,
                                 ReaderLayout(visualNovel = true), LocalYedu.current, VocabularyOverlay(), emptyList(),
-                                null, null, emptySet(), {}, perf, perf, paused.value, false, false,
+                                null, emptyList(), emptySet(), {}, perf, perf, paused.value, false, false,
                                 onStepSlide = { if (it == 1) next.countDown() }, onChapterAdvance = {}, onWordTap = { _, _ -> },
                                 onSelection = {}, onLinkTap = {}, onBlankTap = null,
                                 onOpenBacklog = {}, onOpenVnSettings = {}, controller = controller,
@@ -324,7 +324,7 @@ class VnPresentationTest {
                                 }
                             } else VisualNovelViewport(BookLanguage.Simplified, chapter, slides, 1, settings,
                                 ReaderLayout(visualNovel = true), LocalYedu.current, VocabularyOverlay(), emptyList(),
-                                null, null, emptySet(), {}, perf, perf, false, false, false,
+                                null, emptyList(), emptySet(), {}, perf, perf, false, false, false,
                                 onStepSlide = { stepped.countDown() }, onChapterAdvance = {}, onWordTap = { _, _ -> },
                                 onSelection = {}, onLinkTap = {}, onBlankTap = null,
                                 onOpenBacklog = {}, onOpenVnSettings = {}, controller = controller,

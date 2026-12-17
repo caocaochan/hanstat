@@ -131,13 +131,14 @@ internal object EastAsianTypography {
         BookLanguage.Traditional -> 1
         BookLanguage.Japanese -> 2
         BookLanguage.Korean -> 3
-        BookLanguage.English, BookLanguage.German, BookLanguage.French -> 4
+        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> 4
     }
 
     fun latinLangCode(language: BookLanguage): Int = when (language) {
         BookLanguage.English -> 0
         BookLanguage.German -> 1
         BookLanguage.French -> 2
+        BookLanguage.Spanish -> 3
         else -> -1
     }
 

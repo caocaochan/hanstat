@@ -6,7 +6,7 @@
 pub const FRAME_W: u32 = 70;
 pub const FRAME_H: u32 = 78;
 pub const FRAMES: usize = 12;
-pub const DESIGNS: u8 = 24;
+pub const DESIGNS: u8 = 48;
 
 pub const SCALE_MIN: u8 = 1;
 pub const SCALE_MAX: u8 = 5;
@@ -35,6 +35,11 @@ pub const FLUTE_FOR: f64 = 7.0;
 pub const GOAL_MET_TEXT: &str = "宝贝！你好厉害哦！你完成今天的目标啦！";
 pub const GOAL_MET_TEXT_JP: &str = "やったね！すごいよ！今日の目標を達成したよ！";
 pub const GOAL_MET_TEXT_KR: &str = "해냈어요! 정말 대단해요! 오늘의 목표를 달성했어요!";
+pub const GOAL_MET_TEXT_EN: &str = "You did it! Amazing work! You hit today's reading goal!";
+pub const GOAL_MET_TEXT_ES: &str = "¡Lo lograste! ¡Qué maravilla! ¡Cumpliste tu meta de hoy!";
+pub const GOAL_MET_TEXT_DE: &str = "Geschafft! Großartig gemacht! Du hast dein Tagesziel erreicht!";
+pub const GOAL_MET_TEXT_FR: &str =
+    "Bravo ! C'est magnifique ! Tu as atteint ton objectif du jour !";
 
 pub const ZH_DAY_LINES: [&str; DAY_LINES] = [
     "加油！",
@@ -140,7 +145,135 @@ pub const KR_NIGHT_LINES: [&str; NIGHT_LINES] = [
     "너무 늦게까지 읽지 말고 일찍 쉬세요.",
 ];
 
-/// Design ids are 1-based (`1..=24`).
+pub const EN_DAY_LINES: [&str; DAY_LINES] = [
+    "You've got this!",
+    "You're doing great!",
+    "Let's read one more page!",
+    "Consistency is key!",
+    "Take it slow, no rush.",
+    "Let's do our best today too!",
+    "You're even better than yesterday!",
+    "I believe in you!",
+    "Don't give up, you can do it!",
+    "You're getting better and better!",
+    "A little progress every single day!",
+    "You look wonderful when you're focused on a book!",
+    "Take a little break if you're tired.",
+    "New words take time—learn them gently.",
+    "Whoa, that's truly impressive!",
+    "I'm right here with you.",
+    "Let's read together!",
+    "Brilliant! Keep it up!",
+    "A journey of a thousand miles begins with a single step.",
+    "Practice makes progress—keep going!",
+    "Wishing you a lovely reading session today!",
+];
+
+pub const EN_NIGHT_LINES: [&str; NIGHT_LINES] = [
+    "What a peaceful night—perfect weather for reading.",
+    "Even the fireflies came out to read with you!",
+    "Let's read one more chapter by firefly light.",
+    "Reading at night has its own quiet magic.",
+    "Don't stay up too late—get some rest soon.",
+];
+
+pub const ES_DAY_LINES: [&str; DAY_LINES] = [
+    "¡Tú puedes!",
+    "¡Lo estás haciendo genial!",
+    "¡Leamos una página más!",
+    "¡La constancia es la clave!",
+    "Poco a poco, sin prisa.",
+    "¡A darlo todo hoy también!",
+    "¡Hoy lo haces aún mejor que ayer!",
+    "¡Confío en ti!",
+    "¡No te rindas, claro que puedes!",
+    "¡Cada vez se te da mejor!",
+    "¡Un poquito de avance cada día!",
+    "¡Qué bien te ves leyendo con tantas ganas!",
+    "Si te cansas, descansa un ratito.",
+    "Las palabras nuevas se aprenden despacito.",
+    "¡Guau, de verdad impresionante!",
+    "Aquí estoy contigo.",
+    "¡Leamos juntos!",
+    "¡Estupendo, sigue así!",
+    "Un viaje de mil millas comienza con un solo paso.",
+    "La práctica hace al maestro, ¡ánimo!",
+    "¡Que disfrutes mucho la lectura de hoy!",
+];
+
+pub const ES_NIGHT_LINES: [&str; NIGHT_LINES] = [
+    "Qué noche tan tranquila, perfecta para leer.",
+    "¡Hasta las luciérnagas vinieron a leer contigo!",
+    "Leamos un capítulo más a la luz de las luciérnagas.",
+    "Leer de noche tiene una magia especial.",
+    "No te desveles demasiado, descansa pronto.",
+];
+
+pub const DE_DAY_LINES: [&str; DAY_LINES] = [
+    "Du schaffst das!",
+    "Das machst du toll!",
+    "Lesen wir noch eine Seite!",
+    "Dranbleiben lohnt sich!",
+    "Ganz in Ruhe, ohne Eile.",
+    "Heute geben wir wieder unser Bestes!",
+    "Du bist noch besser als gestern!",
+    "Ich glaube an dich!",
+    "Gib nicht auf, du kannst das!",
+    "Du wirst immer besser!",
+    "Jeden Tag ein kleiner Fortschritt!",
+    "Wie schön du beim Lesen konzentriert bist!",
+    "Wenn du müde bist, mach eine kleine Pause.",
+    "Neue Wörter lernt man ganz in Ruhe.",
+    "Wow, wirklich beeindruckend!",
+    "Ich bin direkt bei dir.",
+    "Lesen wir zusammen!",
+    "Wunderbar, weiter so!",
+    "Auch der längste Weg beginnt mit dem ersten Schritt.",
+    "Übung macht den Meister, weiter so!",
+    "Ich wünsche dir eine schöne Lesezeit heute!",
+];
+
+pub const DE_NIGHT_LINES: [&str; NIGHT_LINES] = [
+    "Was für eine ruhige Nacht—perfekt zum Lesen.",
+    "Sogar die Glühwürmchen lesen mit dir!",
+    "Lesen wir im Glühwürmchenlicht noch ein Kapitel.",
+    "Nachts zu lesen hat seinen ganz eigenen Zauber.",
+    "Lies nicht zu lange, ruh dich bald aus.",
+];
+
+pub const FR_DAY_LINES: [&str; DAY_LINES] = [
+    "Allez, courage !",
+    "Tu te débrouilles super bien !",
+    "Allez, encore une page !",
+    "La persévérance finit toujours par payer !",
+    "Prends ton temps, sans te presser.",
+    "Faisons de notre mieux aujourd'hui aussi !",
+    "Tu fais encore mieux qu'hier !",
+    "Je crois en toi !",
+    "Ne lâche rien, tu peux y arriver !",
+    "Tu progresses de jour en jour !",
+    "Un petit pas en avant chaque jour !",
+    "C'est beau de te voir lire avec tant d'attention !",
+    "Si la fatigue arrive, fais une petite pause.",
+    "Les nouveaux mots s'apprennent doucement.",
+    "Waouh, c'est vraiment impressionnant !",
+    "Je suis juste là, à tes côtés.",
+    "Lisons ensemble !",
+    "Super, continue comme ça !",
+    "Petit à petit, l'oiseau fait son nid.",
+    "C'est en forgeant qu'on devient forgeron !",
+    "Je te souhaite une belle lecture aujourd'hui !",
+];
+
+pub const FR_NIGHT_LINES: [&str; NIGHT_LINES] = [
+    "La nuit est si belle, parfaite pour lire.",
+    "Les lucioles sont venues lire avec toi !",
+    "À la lueur des lucioles, encore un chapitre.",
+    "Lire la nuit a vraiment un charme particulier.",
+    "Ne lis pas trop tard, repose-toi bien.",
+];
+
+/// Design ids are 1-based (`1..=48`).
 pub const fn is_wanglin(design: u8) -> bool {
     design >= 8 && design <= 11
 }
@@ -153,8 +286,27 @@ pub const fn is_korean(design: u8) -> bool {
     design >= 19 && design <= 24
 }
 
+pub const fn is_english(design: u8) -> bool {
+    design >= 25 && design <= 30
+}
+
+pub const fn is_spanish(design: u8) -> bool {
+    design >= 31 && design <= 36
+}
+
+pub const fn is_german(design: u8) -> bool {
+    design >= 37 && design <= 42
+}
+
+pub const fn is_french(design: u8) -> bool {
+    design >= 43 && design <= 48
+}
+
 pub const fn is_female(design: u8) -> bool {
-    matches!(design, 2 | 6 | 7 | 15..=18 | 22..=24)
+    matches!(
+        design,
+        2 | 6 | 7 | 15..=18 | 22..=24 | 28..=30 | 34..=36 | 40..=42 | 46..=48
+    )
 }
 
 pub fn line_text(design: u8, idx: usize) -> &'static str {
@@ -174,6 +326,38 @@ pub fn line_text(design: u8, idx: usize) -> &'static str {
         } else {
             KR_DAY_LINES[0]
         }
+    } else if is_english(design) {
+        if idx < DAY_LINES {
+            EN_DAY_LINES[idx]
+        } else if idx < DAY_LINES + NIGHT_LINES {
+            EN_NIGHT_LINES[idx - DAY_LINES]
+        } else {
+            EN_DAY_LINES[0]
+        }
+    } else if is_spanish(design) {
+        if idx < DAY_LINES {
+            ES_DAY_LINES[idx]
+        } else if idx < DAY_LINES + NIGHT_LINES {
+            ES_NIGHT_LINES[idx - DAY_LINES]
+        } else {
+            ES_DAY_LINES[0]
+        }
+    } else if is_german(design) {
+        if idx < DAY_LINES {
+            DE_DAY_LINES[idx]
+        } else if idx < DAY_LINES + NIGHT_LINES {
+            DE_NIGHT_LINES[idx - DAY_LINES]
+        } else {
+            DE_DAY_LINES[0]
+        }
+    } else if is_french(design) {
+        if idx < DAY_LINES {
+            FR_DAY_LINES[idx]
+        } else if idx < DAY_LINES + NIGHT_LINES {
+            FR_NIGHT_LINES[idx - DAY_LINES]
+        } else {
+            FR_DAY_LINES[0]
+        }
     } else if idx < DAY_LINES {
         ZH_DAY_LINES[idx]
     } else if idx < DAY_LINES + NIGHT_LINES {
@@ -190,6 +374,14 @@ pub fn goal_met_text(design: u8) -> &'static str {
         GOAL_MET_TEXT_JP
     } else if is_korean(design) {
         GOAL_MET_TEXT_KR
+    } else if is_english(design) {
+        GOAL_MET_TEXT_EN
+    } else if is_spanish(design) {
+        GOAL_MET_TEXT_ES
+    } else if is_german(design) {
+        GOAL_MET_TEXT_DE
+    } else if is_french(design) {
+        GOAL_MET_TEXT_FR
     } else {
         GOAL_MET_TEXT
     }
@@ -350,5 +542,71 @@ mod tests {
             assert_ne!(Some(cur), prev);
             prev = Some(cur);
         }
+    }
+
+    #[test]
+    fn english_designs_route_gender_lines_and_goal_text() {
+        for d in 25..=30 {
+            assert!(is_english(d));
+            assert!(!is_japanese(d));
+            assert!(!is_korean(d));
+            assert_eq!(is_female(d), d >= 28);
+            assert_eq!(line_text(d, 0), EN_DAY_LINES[0]);
+            assert_eq!(line_text(d, DAY_LINES), EN_NIGHT_LINES[0]);
+            assert_eq!(goal_met_text(d), GOAL_MET_TEXT_EN);
+        }
+        assert!(!is_english(24));
+        assert!(!is_english(31));
+    }
+
+    #[test]
+    fn spanish_designs_route_gender_lines_and_goal_text() {
+        for d in 31..=36 {
+            assert!(is_spanish(d));
+            assert!(!is_english(d));
+            assert!(!is_japanese(d));
+            assert!(!is_korean(d));
+            assert_eq!(is_female(d), d >= 34);
+            assert_eq!(line_text(d, 0), ES_DAY_LINES[0]);
+            assert_eq!(line_text(d, DAY_LINES), ES_NIGHT_LINES[0]);
+            assert_eq!(goal_met_text(d), GOAL_MET_TEXT_ES);
+        }
+        assert!(!is_spanish(30));
+        assert!(!is_spanish(37));
+    }
+
+    #[test]
+    fn german_designs_route_gender_lines_and_goal_text() {
+        for d in 37..=42 {
+            assert!(is_german(d));
+            assert!(!is_spanish(d));
+            assert!(!is_english(d));
+            assert!(!is_japanese(d));
+            assert!(!is_korean(d));
+            assert_eq!(is_female(d), d >= 40);
+            assert_eq!(line_text(d, 0), DE_DAY_LINES[0]);
+            assert_eq!(line_text(d, DAY_LINES), DE_NIGHT_LINES[0]);
+            assert_eq!(goal_met_text(d), GOAL_MET_TEXT_DE);
+        }
+        assert!(!is_german(36));
+        assert!(!is_german(43));
+    }
+
+    #[test]
+    fn french_designs_route_gender_lines_and_goal_text() {
+        for d in 43..=48 {
+            assert!(is_french(d));
+            assert!(!is_german(d));
+            assert!(!is_spanish(d));
+            assert!(!is_english(d));
+            assert!(!is_japanese(d));
+            assert!(!is_korean(d));
+            assert_eq!(is_female(d), d >= 46);
+            assert_eq!(line_text(d, 0), FR_DAY_LINES[0]);
+            assert_eq!(line_text(d, DAY_LINES), FR_NIGHT_LINES[0]);
+            assert_eq!(goal_met_text(d), GOAL_MET_TEXT_FR);
+        }
+        assert!(!is_french(42));
+        assert!(!is_french(49));
     }
 }

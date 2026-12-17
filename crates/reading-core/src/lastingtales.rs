@@ -475,6 +475,7 @@ pub fn guess_suggestion_language(
         Lang::En => return "en",
         Lang::De => return "de",
         Lang::Fr => return "fr",
+        Lang::Es => return "es",
         Lang::Zh => {}
     }
     if let Some(v) = script_variant {
@@ -501,6 +502,9 @@ pub fn guess_suggestion_language(
         }
         if lower.starts_with("fr") {
             return "fr";
+        }
+        if lower.starts_with("es") {
+            return "es";
         }
         if lower.contains("hant") || lower.contains("tw") || lower.contains("hk") {
             return "zh-Hant";

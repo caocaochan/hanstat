@@ -2,17 +2,24 @@ package io.github.caocaochan.hanstat
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LookupHighlightTest {
-    private fun group(term: String, matchedLength: Int) = DictionaryLookupGroup(
+    private fun group(
+        term: String,
+        matchedLength: Int,
+        extraSpansUtf16: List<Int> = emptyList(),
+    ) = DictionaryLookupGroup(
         term = term,
         matchedLength = matchedLength,
         readings = emptyList(),
         freqs = emptyList(),
         senses = emptyList(),
+        extraSpansUtf16 = extraSpansUtf16,
     )
 
     @Test
@@ -78,5 +85,73 @@ class LookupHighlightTest {
             perfId = null,
         )
         assertEquals(31 until 35, state.highlightRangeFor(0))
+    }
+
+    @Test
+    fun latinContextExtraSpansAlignAccentedHyphenatedAndDiscontinuousHighlights() {
+        val state = ReaderLookupState()
+
+        // Accented French word tapped mid-word ("Médor" at sliceStart=40, extraSpans=[0, 5])
+        val medorGroup = group(term = "Médor", matchedLength = 5, extraSpansUtf16 = listOf(0, 5))
+        val medorSpans = resolveLatinHighlightRanges(medorGroup, sliceStart = 40, chapterLength = 200)
+        assertEquals(listOf(40 until 45), medorSpans)
+        state.open(
+            text = "Médor",
+            location = ReaderPosition(chapter = 1, offset = 40),
+            endOffset = 45,
+            span = null,
+            results = listOf(medorGroup),
+            perfId = null,
+            resolvedHighlights = medorSpans,
+        )
+        assertEquals(listOf(40 until 45), state.highlightRangesFor(1))
+        assertEquals(40 until 45, state.highlightRangeFor(1))
+
+        // Hyphenated French word ("Yvonne, est-ce aussi", sliceStart=100, "est-ce" at 8..14)
+        val estCeGroup = group(term = "être", matchedLength = 6, extraSpansUtf16 = listOf(8, 14))
+        val estCeSpans = resolveLatinHighlightRanges(estCeGroup, sliceStart = 100, chapterLength = 300)
+        assertEquals(listOf(108 until 114), estCeSpans)
+        state.open(
+            text = "est-ce",
+            location = ReaderPosition(chapter = 1, offset = 108),
+            endOffset = 114,
+            span = null,
+            results = listOf(estCeGroup),
+            perfId = null,
+            resolvedHighlights = estCeSpans,
+        )
+        assertEquals(listOf(108 until 114), state.highlightRangesFor(1))
+
+        // Discontinuous German separable verb ("Er ruft mich an.", sliceStart=200, "ruft" 3..7 & "an" 13..15)
+        val sepGroup = group(term = "anrufen", matchedLength = 2, extraSpansUtf16 = listOf(3, 7, 13, 15))
+        val sepSpans = resolveLatinHighlightRanges(sepGroup, sliceStart = 200, chapterLength = 400)
+        assertEquals(listOf(203 until 207, 213 until 215), sepSpans)
+        state.open(
+            text = "ruft",
+            location = ReaderPosition(chapter = 1, offset = 203),
+            endOffset = 207,
+            span = null,
+            results = listOf(sepGroup),
+            perfId = null,
+            resolvedHighlights = sepSpans,
+        )
+        assertEquals(listOf(203 until 207, 213 until 215), state.highlightRangesFor(1))
+        assertEquals(emptyList<IntRange>(), state.highlightRangesFor(0))
+    }
+
+    @Test
+    fun wordTokenRecognizesAccentedLatinWhileSeparatingPunctuationAndCjk() {
+        for (ch in listOf('M', 'é', 'ç', 'ü', 'ß', 'ñ', 'œ', '0', '먹', '\u0301', '\u00AD')) {
+            assertTrue("expected word token: $ch", NativePageView.isWordToken(ch.code))
+            assertTrue("expected lookup char: $ch", NativePageView.isLookupChar(ch.code))
+        }
+        for (ch in listOf('-', '\'', '’', ' ', '.', ',', '?', '«', '»')) {
+            assertFalse("expected non-word token: $ch", NativePageView.isWordToken(ch.code))
+            assertFalse("expected non-lookup char: $ch", NativePageView.isLookupChar(ch.code))
+        }
+        for (ch in listOf('汉', '座', 'り', 'カ', 'ー', '々')) {
+            assertFalse("CJK should not walk as word token: $ch", NativePageView.isWordToken(ch.code))
+            assertTrue("CJK should be lookup char: $ch", NativePageView.isLookupChar(ch.code))
+        }
     }
 }

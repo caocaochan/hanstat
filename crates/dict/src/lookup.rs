@@ -81,7 +81,7 @@ pub enum GrammaticalGender {
 }
 
 impl GrammaticalGender {
-    /// Definite article badge for the language (`der`/`die`/`das` in German, `le`/`la` in French).
+    /// Definite article badge for the language (`der`/`die`/`das` in German, `le`/`la` in French, `el`/`la` in Spanish).
     pub const fn article(self, lang: Lang) -> Option<&'static str> {
         match (lang, self) {
             (Lang::De, Self::Masculine) => Some("der"),
@@ -91,6 +91,9 @@ impl GrammaticalGender {
             (Lang::Fr, Self::Masculine) => Some("le"),
             (Lang::Fr, Self::Feminine) => Some("la"),
             (Lang::Fr, Self::MasculineFeminine) => Some("le/la"),
+            (Lang::Es, Self::Masculine) => Some("el"),
+            (Lang::Es, Self::Feminine) => Some("la"),
+            (Lang::Es, Self::MasculineFeminine) => Some("el/la"),
             _ => None,
         }
     }
@@ -109,7 +112,7 @@ impl GrammaticalGender {
 /// Extract grammatical gender from Yomitan/Kaikki tags (`def_tags`, `term_tags`) or
 /// opening glossary markers (`m`, `f`, `n`, `masc`, `fem`, `neut`, `der`/`die`/`das`).
 pub fn extract_gender(lang: Lang, parts: &[Part]) -> Option<GrammaticalGender> {
-    if !matches!(lang, Lang::De | Lang::Fr) {
+    if !matches!(lang, Lang::De | Lang::Fr | Lang::Es) {
         return None;
     }
     let mut m = false;
@@ -453,6 +456,7 @@ pub struct Engine {
     en_longest: usize,
     de_longest: usize,
     fr_longest: usize,
+    es_longest: usize,
     /// The language of the book being read: text that could be Chinese or
     /// Japanese (kanji) is looked up as this ([`Engine::set_book_lang`]).
     book_lang: Lang,
@@ -471,6 +475,7 @@ impl Engine {
             en_longest: 0,
             de_longest: 0,
             fr_longest: 0,
+            es_longest: 0,
             book_lang: Lang::Zh,
             cache: Vec::new(),
         }
@@ -484,7 +489,10 @@ impl Engine {
         let mut errors = Vec::new();
         for entry in manifest.dicts.iter().filter(|d| d.enabled) {
             match Store::open(&root.join(&entry.id)) {
-                Ok(s) => {
+                Ok(mut s) => {
+                    if let Some(lang) = entry.lang {
+                        s.lang = lang;
+                    }
                     e.dicts.push(DictInfo {
                         id: entry.id.clone(),
                         title: s.meta.title.clone(),
@@ -522,6 +530,7 @@ impl Engine {
         e.en_longest = longest(Lang::En).min(LATIN_MAX_SCAN);
         e.de_longest = longest(Lang::De).min(LATIN_MAX_SCAN);
         e.fr_longest = longest(Lang::Fr).min(LATIN_MAX_SCAN);
+        e.es_longest = longest(Lang::Es).min(LATIN_MAX_SCAN);
         e.freq_sort = freq_sort.and_then(|key| {
             e.dicts
                 .iter()
@@ -635,6 +644,13 @@ impl Engine {
                     0
                 }
             }
+            Lang::Es => {
+                if self.es_longest > 0 {
+                    LATIN_MAX_SCAN
+                } else {
+                    0
+                }
+            }
         }
     }
 
@@ -654,7 +670,7 @@ impl Engine {
             Lang::Ko => self.lookup_ko_limit(&chars, MAX_GROUPS, false),
             Lang::Ja => self.lookup_ja_limit(&chars, MAX_GROUPS, false, None),
             Lang::Zh => self.lookup_uncached_min(&chars, 1, MAX_GROUPS, false),
-            Lang::En | Lang::De | Lang::Fr => {
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
                 self.lookup_latin_limit(lang, &chars, MAX_GROUPS, false)
             }
         });
@@ -683,7 +699,7 @@ impl Engine {
             Lang::Ko => self.lookup_ko_limit(&chars, limit, skip_form_strip),
             Lang::Ja => self.lookup_ja_limit(&chars, limit, skip_form_strip, None),
             Lang::Zh => self.lookup_uncached_min(&chars, 1, limit, skip_form_strip),
-            Lang::En | Lang::De | Lang::Fr => {
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
                 self.lookup_latin_limit(lang, &chars, limit, skip_form_strip)
             }
         })
@@ -734,7 +750,7 @@ impl Engine {
         max_groups: usize,
         skip_form_strip: bool,
     ) -> Arc<Lookup> {
-        use hanstat_reading_core::{de_split, en, eu_morph, fr};
+        use hanstat_reading_core::{de_split, en, es, eu_morph, fr};
         if !lang.is_latin() || sentence.is_empty() {
             return self.lookup_limit(sentence, max_groups, skip_form_strip);
         }
@@ -846,6 +862,27 @@ impl Engine {
             }
             Lang::Fr => {
                 if let Some(m) = fr::find_fr_discontinuous(sentence, full_tok_span.clone(), |w| {
+                    stores.iter().any(|&si| self.stores[si].has_latin_lemma(w))
+                }) {
+                    let matched_c = sentence[hovered_span.clone()].chars().count();
+                    let mut spans_pair = vec![m.primary_span.clone(), m.secondary_span.clone()];
+                    spans_pair.sort_by_key(|r| r.start);
+                    state.probe(
+                        &mut self.stores,
+                        &m.lemma,
+                        eu_morph::pos::ANY,
+                        matched_c,
+                        0,
+                        false,
+                        Vec::new(),
+                        Some(m.trace),
+                        spans_pair,
+                        None,
+                    );
+                }
+            }
+            Lang::Es => {
+                if let Some(m) = es::find_es_discontinuous(sentence, full_tok_span.clone(), |w| {
                     stores.iter().any(|&si| self.stores[si].has_latin_lemma(w))
                 }) {
                     let matched_c = sentence[hovered_span.clone()].chars().count();
@@ -1971,6 +2008,16 @@ impl Engine {
     /// A headword's IPA pronunciations from every pronunciation dictionary for `lang`.
     pub fn pron_in(&self, lang: Lang, headword: &str) -> Vec<String> {
         let key = xxh64::key(headword);
+        let latin_lower = if lang.is_latin() {
+            let norm = hanstat_reading_core::eu_morph::normalize_apostrophes(headword);
+            let lower = norm.to_lowercase();
+            (lower != headword).then(|| {
+                let k = xxh64::key(&lower);
+                (lower, k)
+            })
+        } else {
+            None
+        };
         let mut exact: Vec<String> = Vec::new();
         let mut fallback: Vec<String> = Vec::new();
         for s in self
@@ -1978,7 +2025,13 @@ impl Engine {
             .iter()
             .filter(|s| s.lang == lang && s.meta.has_pron())
         {
-            for f in s.freq(headword, key) {
+            let mut entries = s.freq(headword, key);
+            if entries.is_empty()
+                && let Some((ref lower, lower_key)) = latin_lower
+            {
+                entries = s.freq(lower, lower_key);
+            }
+            for f in entries {
                 let target = if !lang.is_latin()
                     || f.reading.is_empty()
                     || f.reading.eq_ignore_ascii_case(headword)
@@ -2151,7 +2204,11 @@ impl Engine {
                 .collect();
         }
         let headword_key = xxh64::key(headword);
-        let folded = hanstat_reading_core::script::fold_t2s(headword);
+        let folded: String = if lang.is_latin() {
+            hanstat_reading_core::eu_morph::normalize_apostrophes(headword).to_lowercase()
+        } else {
+            hanstat_reading_core::script::fold_t2s(headword)
+        };
         let folded_ref = (folded != headword).then(|| (folded.as_str(), xxh64::key(&folded)));
         let mut out = Vec::new();
         for si in 0..self.stores.len() {
@@ -2389,6 +2446,7 @@ fn deinflect_for_lang(lang: Lang, word: &str) -> Vec<hanstat_reading_core::eu_mo
         Lang::En => hanstat_reading_core::en::deinflect(word),
         Lang::De => hanstat_reading_core::de::deinflect(word),
         Lang::Fr => hanstat_reading_core::fr::deinflect(word),
+        Lang::Es => hanstat_reading_core::es::deinflect(word),
         _ => Vec::new(),
     }
 }
@@ -2935,5 +2993,64 @@ mod latin_tests {
         let l = eng.lookup_limit("환경보호", 5, true);
         assert_eq!(l.groups.len(), 1);
         assert_eq!(l.groups[0].headword, "환경");
+    }
+
+    #[test]
+    fn spanish_enclitics_gender_reflexives_and_pos_hint() {
+        let (_dir, mut eng) = engine_with(
+            Lang::Es,
+            "es",
+            &[
+                ("casa", "n fem", "n", "house"),
+                ("libro", "n masc", "n", "book"),
+                ("decir", "v", "v", "to say, tell"),
+                ("darse cuenta", "v", "v", "to realize"),
+                ("vino", "n masc", "n", "wine"),
+                ("venir", "v", "v", "to come"),
+            ],
+        );
+
+        let s1 = "Ella estaba diciéndoselo en la casa.";
+        let l_encl =
+            eng.lookup_latin_in_context(Lang::Es, s1, s1.find("diciéndoselo").unwrap(), 5, true);
+        assert_eq!(l_encl.groups[0].headword, "decir");
+
+        let l_casa = eng.lookup_latin_in_context(Lang::Es, s1, s1.find("casa").unwrap(), 5, true);
+        assert_eq!(l_casa.groups[0].headword, "casa");
+        assert_eq!(l_casa.groups[0].gender, Some(GrammaticalGender::Feminine));
+        assert_eq!(
+            l_casa.groups[0].gender.unwrap().article(Lang::Es),
+            Some("la")
+        );
+
+        let s2 = "Juan se dio cuenta pronto.";
+        let l_refl = eng.lookup_latin_in_context(Lang::Es, s2, s2.find("dio").unwrap(), 5, true);
+        assert_eq!(l_refl.groups[0].headword, "darse cuenta");
+        assert_eq!(l_refl.groups[0].extra_spans.len(), 2);
+
+        let s3 = "El vino bueno vino ayer.";
+        let l_noun = eng.lookup_latin_in_context_hinted(
+            Lang::Es,
+            s3,
+            s3.find("vino").unwrap(),
+            Some(hanstat_reading_core::eu_morph::pos::NOUN),
+            5,
+            true,
+        );
+        assert_eq!(l_noun.groups[0].headword, "vino");
+        assert_eq!(
+            l_noun.groups[0].gender.unwrap().article(Lang::Es),
+            Some("el")
+        );
+
+        let l_verb = eng.lookup_latin_in_context_hinted(
+            Lang::Es,
+            s3,
+            s3.rfind("vino").unwrap(),
+            Some(hanstat_reading_core::eu_morph::pos::VERB),
+            5,
+            true,
+        );
+        assert_eq!(l_verb.groups[0].headword, "venir");
     }
 }

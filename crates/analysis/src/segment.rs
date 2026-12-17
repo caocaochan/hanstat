@@ -134,7 +134,8 @@ impl SegmenterKind {
             hanstat_reading_core::lang::Lang::Zh => self.resolve(variant),
             hanstat_reading_core::lang::Lang::En
             | hanstat_reading_core::lang::Lang::De
-            | hanstat_reading_core::lang::Lang::Fr => Self::European,
+            | hanstat_reading_core::lang::Lang::Fr
+            | hanstat_reading_core::lang::Lang::Es => Self::European,
         }
     }
 

@@ -117,6 +117,7 @@ impl LocalSettings {
             Some(Lang::En) => "english",
             Some(Lang::De) => "german",
             Some(Lang::Fr) => "french",
+            Some(Lang::Es) => "spanish",
             Some(Lang::Ja) => "japanese",
             Some(Lang::Ko) => "korean",
             Some(Lang::Zh) => "chinese",
@@ -502,6 +503,10 @@ impl AzureVoice {
         self.locale.starts_with("fr-")
     }
 
+    pub fn is_spanish(&self) -> bool {
+        self.locale.starts_with("es-")
+    }
+
     pub fn is_chinese(&self) -> bool {
         self.locale_name.starts_with("Chinese")
             || self.locale.starts_with("zh-")
@@ -543,7 +548,12 @@ fn azure_locale_rank(v: &AzureVoice) -> u8 {
         "de-CH" => 11,
         "fr-FR" => 12,
         "fr-CA" => 13,
-        _ => 14,
+        "es-ES" => 14,
+        "es-MX" => 15,
+        "es-US" => 16,
+        "es-AR" => 17,
+        "es-CO" => 18,
+        _ => 19,
     }
 }
 
@@ -559,6 +569,7 @@ pub fn available_azure_voices_for(all: Vec<AzureVoice>, lang: Lang) -> Vec<Azure
                 Lang::En => v.is_english(),
                 Lang::De => v.is_german(),
                 Lang::Fr => v.is_french(),
+                Lang::Es => v.is_spanish(),
             };
             lang_ok && v.voice_type.contains("Neural") && v.status.eq_ignore_ascii_case("GA")
         })
@@ -583,7 +594,8 @@ pub fn available_azure_voices_all_cjk(all: Vec<AzureVoice>) -> Vec<AzureVoice> {
                 || v.is_japanese()
                 || v.is_english()
                 || v.is_german()
-                || v.is_french())
+                || v.is_french()
+                || v.is_spanish())
                 && v.voice_type.contains("Neural")
                 && v.status.eq_ignore_ascii_case("GA")
         })
@@ -872,6 +884,54 @@ pub fn default_azure_voices() -> Vec<AzureVoice> {
             "Female",
             "fr-CA",
             "French (Canada)",
+        ),
+        (
+            "es-ES-ElviraNeural",
+            "Elvira",
+            "Elvira",
+            "Female",
+            "es-ES",
+            "Spanish (Spain)",
+        ),
+        (
+            "es-ES-AlvaroNeural",
+            "Alvaro",
+            "Álvaro",
+            "Male",
+            "es-ES",
+            "Spanish (Spain)",
+        ),
+        (
+            "es-ES-ArabellaMultilingualNeural",
+            "Arabella Multilingual",
+            "Arabella",
+            "Female",
+            "es-ES",
+            "Spanish (Spain)",
+        ),
+        (
+            "es-MX-DaliaNeural",
+            "Dalia",
+            "Dalia",
+            "Female",
+            "es-MX",
+            "Spanish (Mexico)",
+        ),
+        (
+            "es-MX-JorgeNeural",
+            "Jorge",
+            "Jorge",
+            "Male",
+            "es-MX",
+            "Spanish (Mexico)",
+        ),
+        (
+            "es-US-PalomaNeural",
+            "Paloma",
+            "Paloma",
+            "Female",
+            "es-US",
+            "Spanish (United States)",
         ),
     ];
     rows.iter()
@@ -3467,8 +3527,10 @@ mod tests {
         // 2) Local Qwen3-TTS Opus cache (auto-detected & exported as .opus + .srt)
         let opus_dir = dir.join("audio_opus");
         fs::create_dir_all(&opus_dir).unwrap();
-        let mut ls = LocalSettings::default();
-        ls.lang = Some(Lang::En);
+        let ls = LocalSettings {
+            lang: Some(Lang::En),
+            ..Default::default()
+        };
         let local_speech = Speech::local(ls);
         save_speech_profile(&opus_dir, &local_speech, true, true).unwrap();
         let opus_bytes = make_test_ogg_opus_clip(5);

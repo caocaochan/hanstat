@@ -24,7 +24,7 @@ static KOREAN_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static EUROPEAN_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(?:(?:chapter|part|book|kapitel|teil|buch|abschnitt|chapitre|partie|livre)\s+(?:\d+|[ivxlcdm]+|[a-zäöüßéèêàç]+)(?:\s*[:.\-–—]\s*\S.*|\s+\S.*)?|(?:prologue|epilogue|preface|introduction|afterword|appendix|vorwort|nachwort|prolog|epilog|einleitung|anhang|préface|épilogue|avant-propos|conclusion)|(?:(?:erstes|zweites|drittes|viertes|fünftes|sechstes|siebtes|achtes|neuntes|zehntes)\s+kapitel|(?:premier|deuxième|troisième|quatrième|cinquième)\s+chapitre)(?:\s*[:.\-–—]\s*\S.*)?)$",
+        r"(?i)^(?:(?:chapter|part|book|kapitel|teil|buch|abschnitt|chapitre|partie|livre|capítulo|capitulo|parte|libro|tratado|jornada|acto|escena)\s+(?:\d+|[ivxlcdm]+|[a-zäöüßéèêàçáíóúüñ]+)(?:\s*[:.\-–—]\s*\S.*|\s+\S.*)?|(?:prologue|epilogue|preface|introduction|afterword|appendix|vorwort|nachwort|prolog|epilog|einleitung|anhang|préface|épilogue|avant-propos|conclusion|prólogo|prologo|epílogo|epilogo|prefacio|introducción|introduccion|apéndice|apendice)|(?:(?:erstes|zweites|drittes|viertes|fünftes|sechstes|siebtes|achtes|neuntes|zehntes)\s+kapitel|(?:premier|deuxième|troisième|quatrième|cinquième)\s+chapitre|(?:primer|primero|segundo|tercer|tercero|cuarto|quinto|sexto|séptimo|octavo|noveno|décimo)\s+(?:capítulo|capitulo|tratado))(?:\s*[:.\-–—]\s*\S.*)?)$",
     )
     .unwrap()
 });
@@ -288,7 +288,13 @@ fn load_with_encoding(
         }
         let indented = line.starts_with(|c: char| c.is_whitespace());
         if hard_wrapped_latin {
-            let starts_dialogue = trimmed.starts_with(['—', '–']);
+            let starts_dialogue = trimmed.starts_with(['—', '–'])
+                || (lang.is_es()
+                    && trimmed.starts_with(['«', '¿', '¡'])
+                    && para
+                        .chars()
+                        .last()
+                        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '…' | '»' | '”' | '"')));
             let joinable = !para.is_empty() && !indented && !starts_dialogue;
             if joinable {
                 para.push(' ');
@@ -475,6 +481,27 @@ mod tests {
         assert_eq!(
             crate::tree::count_units(Lang::De, &book.sections[1].paragraphs[1]),
             20
+        );
+
+        let es = "Prólogo\n\nCapítulo 1: El viaje\nEn un lugar de la Mancha, de cuyo\nnombre no quiero acordarme, no ha mucho\ntiempo que vivía un hidalgo de los de\nlanza en astillero.\n—Buenos días —dijo Sancho.\n¿Cómo está usted hoy?\n\nCapítulo 2: La salida\nY así caminaron hacia el valle bajo el\nsol de la mañana.\n";
+        let es_book = load(es.as_bytes(), EncodingChoice::Auto);
+        assert_eq!(es_book.lang, Lang::Es);
+        let es_labels: Vec<_> = es_book.sections.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            es_labels,
+            ["Prólogo", "Capítulo 1: El viaje", "Capítulo 2: La salida"]
+        );
+        assert!(
+            es_book.sections[1]
+                .paragraphs
+                .iter()
+                .any(|p| p.starts_with("—Buenos días"))
+        );
+        assert!(
+            es_book.sections[1]
+                .paragraphs
+                .iter()
+                .any(|p| p.starts_with("¿Cómo está usted hoy?"))
         );
     }
 }

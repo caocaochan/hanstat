@@ -3,7 +3,7 @@
 [![CI](https://github.com/caocaochan/hanstat/actions/workflows/ci.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/caocaochan/hanstat)](https://github.com/caocaochan/hanstat/releases/latest)
 
-**夜读** (*Yedu*, "night reading") is an ebook reader and book-difficulty analyser for Chinese, Korean, Japanese, English, German, and French learners. Drop in `.epub` or `.txt` books to see how hard they are for you, read with pop-up dictionaries and Anki, and track your reading across devices.
+**夜读** (*Yedu*, "night reading") is an ebook reader and book-difficulty analyser for Chinese, Korean, Japanese, English, German, French, and Spanish learners. Drop in `.epub` or `.txt` books to see how hard they are for you, read with pop-up dictionaries and Anki, and track your reading across devices.
 
 *(Formerly called **hanstat** — downloads and some files still use that name.)*
 

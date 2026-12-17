@@ -89,11 +89,15 @@ private const val DAY_LINES = 21
 private const val BASE_LINES = 26
 private const val TOTAL_ZH_LINES = 31
 
-/** The desktop's designs 1–24 (`MascotDesign`): sheets `mascot_dN_day/night`. */
-internal const val MASCOT_DESIGNS = 24
+/** The desktop's designs 1–48 (`MascotDesign`): sheets `mascot_dN_day/night`. */
+internal const val MASCOT_DESIGNS = 48
 private fun isWanglin(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsWanglin(design.toUByte())
 private fun isJapanese(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsJapanese(design.toUByte())
 private fun isKorean(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsKorean(design.toUByte())
+private fun isEnglish(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsEnglish(design.toUByte())
+private fun isSpanish(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsSpanish(design.toUByte())
+private fun isGerman(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsGerman(design.toUByte())
+private fun isFrench(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFrench(design.toUByte())
 private fun isFemale(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFemale(design.toUByte())
 
 private fun lineText(design: Int, i: Int): String =
@@ -293,6 +297,14 @@ private fun lineResource(context: Context, design: Int, i: Int): Int {
         isJapanese(design) -> "mascot_jp_male_%02d".format(i + 1)
         isKorean(design) && isFemale(design) -> "mascot_kr_female_%02d".format(i + 1)
         isKorean(design) -> "mascot_kr_male_%02d".format(i + 1)
+        isEnglish(design) && isFemale(design) -> "mascot_en_female_%02d".format(i + 1)
+        isEnglish(design) -> "mascot_en_male_%02d".format(i + 1)
+        isSpanish(design) && isFemale(design) -> "mascot_es_female_%02d".format(i + 1)
+        isSpanish(design) -> "mascot_es_male_%02d".format(i + 1)
+        isGerman(design) && isFemale(design) -> "mascot_de_female_%02d".format(i + 1)
+        isGerman(design) -> "mascot_de_male_%02d".format(i + 1)
+        isFrench(design) && isFemale(design) -> "mascot_fr_female_%02d".format(i + 1)
+        isFrench(design) -> "mascot_fr_male_%02d".format(i + 1)
         i >= BASE_LINES -> "mascot_wanglin_%02d".format(i - BASE_LINES + 1)
         isFemale(design) -> "mascot_female_%02d".format(i + 1)
         else -> "mascot_line_%02d".format(i + 1)

@@ -421,6 +421,502 @@ static KR_MALE_NIGHT: &[(&str, &[u8])] = kr_night_lines!("../../assets/mascot/ko
 static KR_FEMALE_DAY: &[(&str, &[u8])] = kr_day_lines!("../../assets/mascot/korean/female/line-");
 static KR_FEMALE_NIGHT: &[(&str, &[u8])] =
     kr_night_lines!("../../assets/mascot/korean/female/line-");
+
+macro_rules! en_day_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "You've got this!",
+                include_bytes!(concat!($prefix, "01.opus")) as &[u8],
+            ),
+            (
+                "You're doing great!",
+                include_bytes!(concat!($prefix, "02.opus")) as &[u8],
+            ),
+            (
+                "Let's read one more page!",
+                include_bytes!(concat!($prefix, "03.opus")) as &[u8],
+            ),
+            (
+                "Consistency is key!",
+                include_bytes!(concat!($prefix, "04.opus")) as &[u8],
+            ),
+            (
+                "Take it slow, no rush.",
+                include_bytes!(concat!($prefix, "05.opus")) as &[u8],
+            ),
+            (
+                "Let's do our best today too!",
+                include_bytes!(concat!($prefix, "06.opus")) as &[u8],
+            ),
+            (
+                "You're even better than yesterday!",
+                include_bytes!(concat!($prefix, "07.opus")) as &[u8],
+            ),
+            (
+                "I believe in you!",
+                include_bytes!(concat!($prefix, "08.opus")) as &[u8],
+            ),
+            (
+                "Don't give up, you can do it!",
+                include_bytes!(concat!($prefix, "09.opus")) as &[u8],
+            ),
+            (
+                "You're getting better and better!",
+                include_bytes!(concat!($prefix, "10.opus")) as &[u8],
+            ),
+            (
+                "A little progress every single day!",
+                include_bytes!(concat!($prefix, "11.opus")) as &[u8],
+            ),
+            (
+                "You look wonderful when you're focused on a book!",
+                include_bytes!(concat!($prefix, "12.opus")) as &[u8],
+            ),
+            (
+                "Take a little break if you're tired.",
+                include_bytes!(concat!($prefix, "13.opus")) as &[u8],
+            ),
+            (
+                "New words take time—learn them gently.",
+                include_bytes!(concat!($prefix, "14.opus")) as &[u8],
+            ),
+            (
+                "Whoa, that's truly impressive!",
+                include_bytes!(concat!($prefix, "15.opus")) as &[u8],
+            ),
+            (
+                "I'm right here with you.",
+                include_bytes!(concat!($prefix, "16.opus")) as &[u8],
+            ),
+            (
+                "Let's read together!",
+                include_bytes!(concat!($prefix, "17.opus")) as &[u8],
+            ),
+            (
+                "Brilliant! Keep it up!",
+                include_bytes!(concat!($prefix, "18.opus")) as &[u8],
+            ),
+            (
+                "A journey of a thousand miles begins with a single step.",
+                include_bytes!(concat!($prefix, "19.opus")) as &[u8],
+            ),
+            (
+                "Practice makes progress—keep going!",
+                include_bytes!(concat!($prefix, "20.opus")) as &[u8],
+            ),
+            (
+                "Wishing you a lovely reading session today!",
+                include_bytes!(concat!($prefix, "21.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+macro_rules! en_night_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "What a peaceful night—perfect weather for reading.",
+                include_bytes!(concat!($prefix, "22.opus")) as &[u8],
+            ),
+            (
+                "Even the fireflies came out to read with you!",
+                include_bytes!(concat!($prefix, "23.opus")) as &[u8],
+            ),
+            (
+                "Let's read one more chapter by firefly light.",
+                include_bytes!(concat!($prefix, "24.opus")) as &[u8],
+            ),
+            (
+                "Reading at night has its own quiet magic.",
+                include_bytes!(concat!($prefix, "25.opus")) as &[u8],
+            ),
+            (
+                "Don't stay up too late—get some rest soon.",
+                include_bytes!(concat!($prefix, "26.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+static EN_MALE_DAY: &[(&str, &[u8])] = en_day_lines!("../../assets/mascot/english/male/line-");
+static EN_MALE_NIGHT: &[(&str, &[u8])] = en_night_lines!("../../assets/mascot/english/male/line-");
+static EN_FEMALE_DAY: &[(&str, &[u8])] = en_day_lines!("../../assets/mascot/english/female/line-");
+static EN_FEMALE_NIGHT: &[(&str, &[u8])] =
+    en_night_lines!("../../assets/mascot/english/female/line-");
+
+macro_rules! es_day_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "¡Tú puedes!",
+                include_bytes!(concat!($prefix, "01.opus")) as &[u8],
+            ),
+            (
+                "¡Lo estás haciendo genial!",
+                include_bytes!(concat!($prefix, "02.opus")) as &[u8],
+            ),
+            (
+                "¡Leamos una página más!",
+                include_bytes!(concat!($prefix, "03.opus")) as &[u8],
+            ),
+            (
+                "¡La constancia es la clave!",
+                include_bytes!(concat!($prefix, "04.opus")) as &[u8],
+            ),
+            (
+                "Poco a poco, sin prisa.",
+                include_bytes!(concat!($prefix, "05.opus")) as &[u8],
+            ),
+            (
+                "¡A darlo todo hoy también!",
+                include_bytes!(concat!($prefix, "06.opus")) as &[u8],
+            ),
+            (
+                "¡Hoy lo haces aún mejor que ayer!",
+                include_bytes!(concat!($prefix, "07.opus")) as &[u8],
+            ),
+            (
+                "¡Confío en ti!",
+                include_bytes!(concat!($prefix, "08.opus")) as &[u8],
+            ),
+            (
+                "¡No te rindas, claro que puedes!",
+                include_bytes!(concat!($prefix, "09.opus")) as &[u8],
+            ),
+            (
+                "¡Cada vez se te da mejor!",
+                include_bytes!(concat!($prefix, "10.opus")) as &[u8],
+            ),
+            (
+                "¡Un poquito de avance cada día!",
+                include_bytes!(concat!($prefix, "11.opus")) as &[u8],
+            ),
+            (
+                "¡Qué bien te ves leyendo con tantas ganas!",
+                include_bytes!(concat!($prefix, "12.opus")) as &[u8],
+            ),
+            (
+                "Si te cansas, descansa un ratito.",
+                include_bytes!(concat!($prefix, "13.opus")) as &[u8],
+            ),
+            (
+                "Las palabras nuevas se aprenden despacito.",
+                include_bytes!(concat!($prefix, "14.opus")) as &[u8],
+            ),
+            (
+                "¡Guau, de verdad impresionante!",
+                include_bytes!(concat!($prefix, "15.opus")) as &[u8],
+            ),
+            (
+                "Aquí estoy contigo.",
+                include_bytes!(concat!($prefix, "16.opus")) as &[u8],
+            ),
+            (
+                "¡Leamos juntos!",
+                include_bytes!(concat!($prefix, "17.opus")) as &[u8],
+            ),
+            (
+                "¡Estupendo, sigue así!",
+                include_bytes!(concat!($prefix, "18.opus")) as &[u8],
+            ),
+            (
+                "Un viaje de mil millas comienza con un solo paso.",
+                include_bytes!(concat!($prefix, "19.opus")) as &[u8],
+            ),
+            (
+                "La práctica hace al maestro, ¡ánimo!",
+                include_bytes!(concat!($prefix, "20.opus")) as &[u8],
+            ),
+            (
+                "¡Que disfrutes mucho la lectura de hoy!",
+                include_bytes!(concat!($prefix, "21.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+macro_rules! es_night_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "Qué noche tan tranquila, perfecta para leer.",
+                include_bytes!(concat!($prefix, "22.opus")) as &[u8],
+            ),
+            (
+                "¡Hasta las luciérnagas vinieron a leer contigo!",
+                include_bytes!(concat!($prefix, "23.opus")) as &[u8],
+            ),
+            (
+                "Leamos un capítulo más a la luz de las luciérnagas.",
+                include_bytes!(concat!($prefix, "24.opus")) as &[u8],
+            ),
+            (
+                "Leer de noche tiene una magia especial.",
+                include_bytes!(concat!($prefix, "25.opus")) as &[u8],
+            ),
+            (
+                "No te desveles demasiado, descansa pronto.",
+                include_bytes!(concat!($prefix, "26.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+static ES_MALE_DAY: &[(&str, &[u8])] = es_day_lines!("../../assets/mascot/spanish/male/line-");
+static ES_MALE_NIGHT: &[(&str, &[u8])] = es_night_lines!("../../assets/mascot/spanish/male/line-");
+static ES_FEMALE_DAY: &[(&str, &[u8])] = es_day_lines!("../../assets/mascot/spanish/female/line-");
+static ES_FEMALE_NIGHT: &[(&str, &[u8])] =
+    es_night_lines!("../../assets/mascot/spanish/female/line-");
+
+macro_rules! de_day_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "Du schaffst das!",
+                include_bytes!(concat!($prefix, "01.opus")) as &[u8],
+            ),
+            (
+                "Das machst du toll!",
+                include_bytes!(concat!($prefix, "02.opus")) as &[u8],
+            ),
+            (
+                "Lesen wir noch eine Seite!",
+                include_bytes!(concat!($prefix, "03.opus")) as &[u8],
+            ),
+            (
+                "Dranbleiben lohnt sich!",
+                include_bytes!(concat!($prefix, "04.opus")) as &[u8],
+            ),
+            (
+                "Ganz in Ruhe, ohne Eile.",
+                include_bytes!(concat!($prefix, "05.opus")) as &[u8],
+            ),
+            (
+                "Heute geben wir wieder unser Bestes!",
+                include_bytes!(concat!($prefix, "06.opus")) as &[u8],
+            ),
+            (
+                "Du bist noch besser als gestern!",
+                include_bytes!(concat!($prefix, "07.opus")) as &[u8],
+            ),
+            (
+                "Ich glaube an dich!",
+                include_bytes!(concat!($prefix, "08.opus")) as &[u8],
+            ),
+            (
+                "Gib nicht auf, du kannst das!",
+                include_bytes!(concat!($prefix, "09.opus")) as &[u8],
+            ),
+            (
+                "Du wirst immer besser!",
+                include_bytes!(concat!($prefix, "10.opus")) as &[u8],
+            ),
+            (
+                "Jeden Tag ein kleiner Fortschritt!",
+                include_bytes!(concat!($prefix, "11.opus")) as &[u8],
+            ),
+            (
+                "Wie schön du beim Lesen konzentriert bist!",
+                include_bytes!(concat!($prefix, "12.opus")) as &[u8],
+            ),
+            (
+                "Wenn du müde bist, mach eine kleine Pause.",
+                include_bytes!(concat!($prefix, "13.opus")) as &[u8],
+            ),
+            (
+                "Neue Wörter lernt man ganz in Ruhe.",
+                include_bytes!(concat!($prefix, "14.opus")) as &[u8],
+            ),
+            (
+                "Wow, wirklich beeindruckend!",
+                include_bytes!(concat!($prefix, "15.opus")) as &[u8],
+            ),
+            (
+                "Ich bin direkt bei dir.",
+                include_bytes!(concat!($prefix, "16.opus")) as &[u8],
+            ),
+            (
+                "Lesen wir zusammen!",
+                include_bytes!(concat!($prefix, "17.opus")) as &[u8],
+            ),
+            (
+                "Wunderbar, weiter so!",
+                include_bytes!(concat!($prefix, "18.opus")) as &[u8],
+            ),
+            (
+                "Auch der längste Weg beginnt mit dem ersten Schritt.",
+                include_bytes!(concat!($prefix, "19.opus")) as &[u8],
+            ),
+            (
+                "Übung macht den Meister, weiter so!",
+                include_bytes!(concat!($prefix, "20.opus")) as &[u8],
+            ),
+            (
+                "Ich wünsche dir eine schöne Lesezeit heute!",
+                include_bytes!(concat!($prefix, "21.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+macro_rules! de_night_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "Was für eine ruhige Nacht—perfekt zum Lesen.",
+                include_bytes!(concat!($prefix, "22.opus")) as &[u8],
+            ),
+            (
+                "Sogar die Glühwürmchen lesen mit dir!",
+                include_bytes!(concat!($prefix, "23.opus")) as &[u8],
+            ),
+            (
+                "Lesen wir im Glühwürmchenlicht noch ein Kapitel.",
+                include_bytes!(concat!($prefix, "24.opus")) as &[u8],
+            ),
+            (
+                "Nachts zu lesen hat seinen ganz eigenen Zauber.",
+                include_bytes!(concat!($prefix, "25.opus")) as &[u8],
+            ),
+            (
+                "Lies nicht zu lange, ruh dich bald aus.",
+                include_bytes!(concat!($prefix, "26.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+static DE_MALE_DAY: &[(&str, &[u8])] = de_day_lines!("../../assets/mascot/german/male/line-");
+static DE_MALE_NIGHT: &[(&str, &[u8])] = de_night_lines!("../../assets/mascot/german/male/line-");
+static DE_FEMALE_DAY: &[(&str, &[u8])] = de_day_lines!("../../assets/mascot/german/female/line-");
+static DE_FEMALE_NIGHT: &[(&str, &[u8])] =
+    de_night_lines!("../../assets/mascot/german/female/line-");
+
+macro_rules! fr_day_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "Allez, courage !",
+                include_bytes!(concat!($prefix, "01.opus")) as &[u8],
+            ),
+            (
+                "Tu te débrouilles super bien !",
+                include_bytes!(concat!($prefix, "02.opus")) as &[u8],
+            ),
+            (
+                "Allez, encore une page !",
+                include_bytes!(concat!($prefix, "03.opus")) as &[u8],
+            ),
+            (
+                "La persévérance finit toujours par payer !",
+                include_bytes!(concat!($prefix, "04.opus")) as &[u8],
+            ),
+            (
+                "Prends ton temps, sans te presser.",
+                include_bytes!(concat!($prefix, "05.opus")) as &[u8],
+            ),
+            (
+                "Faisons de notre mieux aujourd'hui aussi !",
+                include_bytes!(concat!($prefix, "06.opus")) as &[u8],
+            ),
+            (
+                "Tu fais encore mieux qu'hier !",
+                include_bytes!(concat!($prefix, "07.opus")) as &[u8],
+            ),
+            (
+                "Je crois en toi !",
+                include_bytes!(concat!($prefix, "08.opus")) as &[u8],
+            ),
+            (
+                "Ne lâche rien, tu peux y arriver !",
+                include_bytes!(concat!($prefix, "09.opus")) as &[u8],
+            ),
+            (
+                "Tu progresses de jour en jour !",
+                include_bytes!(concat!($prefix, "10.opus")) as &[u8],
+            ),
+            (
+                "Un petit pas en avant chaque jour !",
+                include_bytes!(concat!($prefix, "11.opus")) as &[u8],
+            ),
+            (
+                "C'est beau de te voir lire avec tant d'attention !",
+                include_bytes!(concat!($prefix, "12.opus")) as &[u8],
+            ),
+            (
+                "Si la fatigue arrive, fais une petite pause.",
+                include_bytes!(concat!($prefix, "13.opus")) as &[u8],
+            ),
+            (
+                "Les nouveaux mots s'apprennent doucement.",
+                include_bytes!(concat!($prefix, "14.opus")) as &[u8],
+            ),
+            (
+                "Waouh, c'est vraiment impressionnant !",
+                include_bytes!(concat!($prefix, "15.opus")) as &[u8],
+            ),
+            (
+                "Je suis juste là, à tes côtés.",
+                include_bytes!(concat!($prefix, "16.opus")) as &[u8],
+            ),
+            (
+                "Lisons ensemble !",
+                include_bytes!(concat!($prefix, "17.opus")) as &[u8],
+            ),
+            (
+                "Super, continue comme ça !",
+                include_bytes!(concat!($prefix, "18.opus")) as &[u8],
+            ),
+            (
+                "Petit à petit, l'oiseau fait son nid.",
+                include_bytes!(concat!($prefix, "19.opus")) as &[u8],
+            ),
+            (
+                "C'est en forgeant qu'on devient forgeron !",
+                include_bytes!(concat!($prefix, "20.opus")) as &[u8],
+            ),
+            (
+                "Je te souhaite une belle lecture aujourd'hui !",
+                include_bytes!(concat!($prefix, "21.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+macro_rules! fr_night_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "La nuit est si belle, parfaite pour lire.",
+                include_bytes!(concat!($prefix, "22.opus")) as &[u8],
+            ),
+            (
+                "Les lucioles sont venues lire avec toi !",
+                include_bytes!(concat!($prefix, "23.opus")) as &[u8],
+            ),
+            (
+                "À la lueur des lucioles, encore un chapitre.",
+                include_bytes!(concat!($prefix, "24.opus")) as &[u8],
+            ),
+            (
+                "Lire la nuit a vraiment un charme particulier.",
+                include_bytes!(concat!($prefix, "25.opus")) as &[u8],
+            ),
+            (
+                "Ne lis pas trop tard, repose-toi bien.",
+                include_bytes!(concat!($prefix, "26.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+static FR_MALE_DAY: &[(&str, &[u8])] = fr_day_lines!("../../assets/mascot/french/male/line-");
+static FR_MALE_NIGHT: &[(&str, &[u8])] = fr_night_lines!("../../assets/mascot/french/male/line-");
+static FR_FEMALE_DAY: &[(&str, &[u8])] = fr_day_lines!("../../assets/mascot/french/female/line-");
+static FR_FEMALE_NIGHT: &[(&str, &[u8])] =
+    fr_night_lines!("../../assets/mascot/french/female/line-");
 static WANGLIN_LINES: &[(&str, &[u8])] = &[
     (
         "顺为凡，逆则仙，只在心中一念间。",
@@ -921,6 +1417,150 @@ fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
         (MascotDesign::Design24, true) => {
             include_bytes!("../../assets/mascot/korean/janggu-night.png")
         }
+        (MascotDesign::Design25, false) => {
+            include_bytes!("../../assets/mascot/english/detective-day.png")
+        }
+        (MascotDesign::Design25, true) => {
+            include_bytes!("../../assets/mascot/english/detective-night.png")
+        }
+        (MascotDesign::Design26, false) => {
+            include_bytes!("../../assets/mascot/english/knight-day.png")
+        }
+        (MascotDesign::Design26, true) => {
+            include_bytes!("../../assets/mascot/english/knight-night.png")
+        }
+        (MascotDesign::Design27, false) => {
+            include_bytes!("../../assets/mascot/english/bard-day.png")
+        }
+        (MascotDesign::Design27, true) => {
+            include_bytes!("../../assets/mascot/english/bard-night.png")
+        }
+        (MascotDesign::Design28, false) => {
+            include_bytes!("../../assets/mascot/english/regency-day.png")
+        }
+        (MascotDesign::Design28, true) => {
+            include_bytes!("../../assets/mascot/english/regency-night.png")
+        }
+        (MascotDesign::Design29, false) => {
+            include_bytes!("../../assets/mascot/english/wonderland-day.png")
+        }
+        (MascotDesign::Design29, true) => {
+            include_bytes!("../../assets/mascot/english/wonderland-night.png")
+        }
+        (MascotDesign::Design30, false) => {
+            include_bytes!("../../assets/mascot/english/oxford-day.png")
+        }
+        (MascotDesign::Design30, true) => {
+            include_bytes!("../../assets/mascot/english/oxford-night.png")
+        }
+        (MascotDesign::Design31, false) => {
+            include_bytes!("../../assets/mascot/spanish/caballero-day.png")
+        }
+        (MascotDesign::Design31, true) => {
+            include_bytes!("../../assets/mascot/spanish/caballero-night.png")
+        }
+        (MascotDesign::Design32, false) => {
+            include_bytes!("../../assets/mascot/spanish/guitarrista-day.png")
+        }
+        (MascotDesign::Design32, true) => {
+            include_bytes!("../../assets/mascot/spanish/guitarrista-night.png")
+        }
+        (MascotDesign::Design33, false) => {
+            include_bytes!("../../assets/mascot/spanish/navegante-day.png")
+        }
+        (MascotDesign::Design33, true) => {
+            include_bytes!("../../assets/mascot/spanish/navegante-night.png")
+        }
+        (MascotDesign::Design34, false) => {
+            include_bytes!("../../assets/mascot/spanish/flamenca-day.png")
+        }
+        (MascotDesign::Design34, true) => {
+            include_bytes!("../../assets/mascot/spanish/flamenca-night.png")
+        }
+        (MascotDesign::Design35, false) => {
+            include_bytes!("../../assets/mascot/spanish/fallera-day.png")
+        }
+        (MascotDesign::Design35, true) => {
+            include_bytes!("../../assets/mascot/spanish/fallera-night.png")
+        }
+        (MascotDesign::Design36, false) => {
+            include_bytes!("../../assets/mascot/spanish/mantilla-day.png")
+        }
+        (MascotDesign::Design36, true) => {
+            include_bytes!("../../assets/mascot/spanish/mantilla-night.png")
+        }
+        (MascotDesign::Design37, false) => {
+            include_bytes!("../../assets/mascot/german/landsknecht-day.png")
+        }
+        (MascotDesign::Design37, true) => {
+            include_bytes!("../../assets/mascot/german/landsknecht-night.png")
+        }
+        (MascotDesign::Design38, false) => {
+            include_bytes!("../../assets/mascot/german/komponist-day.png")
+        }
+        (MascotDesign::Design38, true) => {
+            include_bytes!("../../assets/mascot/german/komponist-night.png")
+        }
+        (MascotDesign::Design39, false) => {
+            include_bytes!("../../assets/mascot/german/wanderer-day.png")
+        }
+        (MascotDesign::Design39, true) => {
+            include_bytes!("../../assets/mascot/german/wanderer-night.png")
+        }
+        (MascotDesign::Design40, false) => {
+            include_bytes!("../../assets/mascot/german/dirndl-day.png")
+        }
+        (MascotDesign::Design40, true) => {
+            include_bytes!("../../assets/mascot/german/dirndl-night.png")
+        }
+        (MascotDesign::Design41, false) => {
+            include_bytes!("../../assets/mascot/german/bollenhut-day.png")
+        }
+        (MascotDesign::Design41, true) => {
+            include_bytes!("../../assets/mascot/german/bollenhut-night.png")
+        }
+        (MascotDesign::Design42, false) => {
+            include_bytes!("../../assets/mascot/german/maerchen-day.png")
+        }
+        (MascotDesign::Design42, true) => {
+            include_bytes!("../../assets/mascot/german/maerchen-night.png")
+        }
+        (MascotDesign::Design43, false) => {
+            include_bytes!("../../assets/mascot/french/musketeer-day.png")
+        }
+        (MascotDesign::Design43, true) => {
+            include_bytes!("../../assets/mascot/french/musketeer-night.png")
+        }
+        (MascotDesign::Design44, false) => {
+            include_bytes!("../../assets/mascot/french/peintre-day.png")
+        }
+        (MascotDesign::Design44, true) => {
+            include_bytes!("../../assets/mascot/french/peintre-night.png")
+        }
+        (MascotDesign::Design45, false) => {
+            include_bytes!("../../assets/mascot/french/patissier-day.png")
+        }
+        (MascotDesign::Design45, true) => {
+            include_bytes!("../../assets/mascot/french/patissier-night.png")
+        }
+        (MascotDesign::Design46, false) => {
+            include_bytes!("../../assets/mascot/french/versailles-day.png")
+        }
+        (MascotDesign::Design46, true) => {
+            include_bytes!("../../assets/mascot/french/versailles-night.png")
+        }
+        (MascotDesign::Design47, false) => {
+            include_bytes!("../../assets/mascot/french/parisienne-day.png")
+        }
+        (MascotDesign::Design47, true) => {
+            include_bytes!("../../assets/mascot/french/parisienne-night.png")
+        }
+        (MascotDesign::Design48, false) => {
+            include_bytes!("../../assets/mascot/french/provencale-day.png")
+        }
+        (MascotDesign::Design48, true) => {
+            include_bytes!("../../assets/mascot/french/provencale-night.png")
+        }
     }
 }
 
@@ -1049,18 +1689,50 @@ fn is_korean(design: MascotDesign) -> bool {
     core_mascot::is_korean(design as u8 + 1)
 }
 
+fn is_english(design: MascotDesign) -> bool {
+    core_mascot::is_english(design as u8 + 1)
+}
+
+fn is_spanish(design: MascotDesign) -> bool {
+    core_mascot::is_spanish(design as u8 + 1)
+}
+
+fn is_german(design: MascotDesign) -> bool {
+    core_mascot::is_german(design as u8 + 1)
+}
+
+fn is_french(design: MascotDesign) -> bool {
+    core_mascot::is_french(design as u8 + 1)
+}
+
 fn is_wanglin(design: MascotDesign) -> bool {
     core_mascot::is_wanglin(design as u8 + 1)
 }
 
 fn bundled_line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8]) {
-    let (day, night) = match (is_japanese(design), is_korean(design), is_female(design)) {
-        (true, _, true) => (JP_FEMALE_DAY, JP_FEMALE_NIGHT),
-        (true, _, false) => (JP_MALE_DAY, JP_MALE_NIGHT),
-        (_, true, true) => (KR_FEMALE_DAY, KR_FEMALE_NIGHT),
-        (_, true, false) => (KR_MALE_DAY, KR_MALE_NIGHT),
-        (_, _, true) => (FEMALE_DAY, FEMALE_NIGHT),
-        (_, _, false) => (MALE_DAY, MALE_NIGHT),
+    let (day, night) = match (
+        is_japanese(design),
+        is_korean(design),
+        is_english(design),
+        is_spanish(design),
+        is_german(design),
+        is_french(design),
+        is_female(design),
+    ) {
+        (true, _, _, _, _, _, true) => (JP_FEMALE_DAY, JP_FEMALE_NIGHT),
+        (true, _, _, _, _, _, false) => (JP_MALE_DAY, JP_MALE_NIGHT),
+        (_, true, _, _, _, _, true) => (KR_FEMALE_DAY, KR_FEMALE_NIGHT),
+        (_, true, _, _, _, _, false) => (KR_MALE_DAY, KR_MALE_NIGHT),
+        (_, _, true, _, _, _, true) => (EN_FEMALE_DAY, EN_FEMALE_NIGHT),
+        (_, _, true, _, _, _, false) => (EN_MALE_DAY, EN_MALE_NIGHT),
+        (_, _, _, true, _, _, true) => (ES_FEMALE_DAY, ES_FEMALE_NIGHT),
+        (_, _, _, true, _, _, false) => (ES_MALE_DAY, ES_MALE_NIGHT),
+        (_, _, _, _, true, _, true) => (DE_FEMALE_DAY, DE_FEMALE_NIGHT),
+        (_, _, _, _, true, _, false) => (DE_MALE_DAY, DE_MALE_NIGHT),
+        (_, _, _, _, _, true, true) => (FR_FEMALE_DAY, FR_FEMALE_NIGHT),
+        (_, _, _, _, _, true, false) => (FR_MALE_DAY, FR_MALE_NIGHT),
+        (_, _, _, _, _, _, true) => (FEMALE_DAY, FEMALE_NIGHT),
+        (_, _, _, _, _, _, false) => (MALE_DAY, MALE_NIGHT),
     };
     let exclusive: &[(&str, &[u8])] = if is_wanglin(design) {
         WANGLIN_LINES
@@ -2308,7 +2980,10 @@ fn render_mascot_overlay_inner(
                         | MascotDesign::Design6
                         | MascotDesign::Design15
                         | MascotDesign::Design23
-                        | MascotDesign::Design24 => {
+                        | MascotDesign::Design24
+                        | MascotDesign::Design32
+                        | MascotDesign::Design36
+                        | MascotDesign::Design38 => {
                             paint_notes(window, ox, oy, sprite_px, quiet_secs, accent);
                         }
                         _ => {
@@ -2486,6 +3161,82 @@ mod tests {
             bundled_line(MascotDesign::Design24, KR_FEMALE_DAY.len()),
             KR_FEMALE_NIGHT[0]
         );
+        assert_eq!(EN_MALE_DAY.len(), MALE_DAY.len());
+        assert_eq!(EN_MALE_NIGHT.len(), MALE_NIGHT.len());
+        assert_eq!(EN_FEMALE_DAY.len(), FEMALE_DAY.len());
+        assert_eq!(EN_FEMALE_NIGHT.len(), FEMALE_NIGHT.len());
+        for &(text, clip) in EN_MALE_DAY
+            .iter()
+            .chain(EN_MALE_NIGHT)
+            .chain(EN_FEMALE_DAY)
+            .chain(EN_FEMALE_NIGHT)
+        {
+            let s = clip_secs(clip);
+            assert!((0.3..=4.5).contains(&s), "en {text}: {s}s");
+        }
+        assert_eq!(bundled_line(MascotDesign::Design25, 0), EN_MALE_DAY[0]);
+        assert_eq!(bundled_line(MascotDesign::Design28, 0), EN_FEMALE_DAY[0]);
+        assert_eq!(
+            bundled_line(MascotDesign::Design30, EN_FEMALE_DAY.len()),
+            EN_FEMALE_NIGHT[0]
+        );
+        assert_eq!(ES_MALE_DAY.len(), MALE_DAY.len());
+        assert_eq!(ES_MALE_NIGHT.len(), MALE_NIGHT.len());
+        assert_eq!(ES_FEMALE_DAY.len(), FEMALE_DAY.len());
+        assert_eq!(ES_FEMALE_NIGHT.len(), FEMALE_NIGHT.len());
+        for &(text, clip) in ES_MALE_DAY
+            .iter()
+            .chain(ES_MALE_NIGHT)
+            .chain(ES_FEMALE_DAY)
+            .chain(ES_FEMALE_NIGHT)
+        {
+            let s = clip_secs(clip);
+            assert!((0.3..=4.5).contains(&s), "es {text}: {s}s");
+        }
+        assert_eq!(bundled_line(MascotDesign::Design31, 0), ES_MALE_DAY[0]);
+        assert_eq!(bundled_line(MascotDesign::Design34, 0), ES_FEMALE_DAY[0]);
+        assert_eq!(
+            bundled_line(MascotDesign::Design36, ES_FEMALE_DAY.len()),
+            ES_FEMALE_NIGHT[0]
+        );
+        assert_eq!(DE_MALE_DAY.len(), MALE_DAY.len());
+        assert_eq!(DE_MALE_NIGHT.len(), MALE_NIGHT.len());
+        assert_eq!(DE_FEMALE_DAY.len(), FEMALE_DAY.len());
+        assert_eq!(DE_FEMALE_NIGHT.len(), FEMALE_NIGHT.len());
+        for &(text, clip) in DE_MALE_DAY
+            .iter()
+            .chain(DE_MALE_NIGHT)
+            .chain(DE_FEMALE_DAY)
+            .chain(DE_FEMALE_NIGHT)
+        {
+            let s = clip_secs(clip);
+            assert!((0.3..=4.5).contains(&s), "de {text}: {s}s");
+        }
+        assert_eq!(bundled_line(MascotDesign::Design37, 0), DE_MALE_DAY[0]);
+        assert_eq!(bundled_line(MascotDesign::Design40, 0), DE_FEMALE_DAY[0]);
+        assert_eq!(
+            bundled_line(MascotDesign::Design42, DE_FEMALE_DAY.len()),
+            DE_FEMALE_NIGHT[0]
+        );
+        assert_eq!(FR_MALE_DAY.len(), MALE_DAY.len());
+        assert_eq!(FR_MALE_NIGHT.len(), MALE_NIGHT.len());
+        assert_eq!(FR_FEMALE_DAY.len(), FEMALE_DAY.len());
+        assert_eq!(FR_FEMALE_NIGHT.len(), FEMALE_NIGHT.len());
+        for &(text, clip) in FR_MALE_DAY
+            .iter()
+            .chain(FR_MALE_NIGHT)
+            .chain(FR_FEMALE_DAY)
+            .chain(FR_FEMALE_NIGHT)
+        {
+            let s = clip_secs(clip);
+            assert!((0.3..=4.5).contains(&s), "fr {text}: {s}s");
+        }
+        assert_eq!(bundled_line(MascotDesign::Design43, 0), FR_MALE_DAY[0]);
+        assert_eq!(bundled_line(MascotDesign::Design46, 0), FR_FEMALE_DAY[0]);
+        assert_eq!(
+            bundled_line(MascotDesign::Design48, FR_FEMALE_DAY.len()),
+            FR_FEMALE_NIGHT[0]
+        );
     }
 
     #[test]
@@ -2504,6 +3255,30 @@ mod tests {
             MascotDesign::Design22,
             MascotDesign::Design23,
             MascotDesign::Design24,
+            MascotDesign::Design25,
+            MascotDesign::Design26,
+            MascotDesign::Design27,
+            MascotDesign::Design28,
+            MascotDesign::Design29,
+            MascotDesign::Design30,
+            MascotDesign::Design31,
+            MascotDesign::Design32,
+            MascotDesign::Design33,
+            MascotDesign::Design34,
+            MascotDesign::Design35,
+            MascotDesign::Design36,
+            MascotDesign::Design37,
+            MascotDesign::Design38,
+            MascotDesign::Design39,
+            MascotDesign::Design40,
+            MascotDesign::Design41,
+            MascotDesign::Design42,
+            MascotDesign::Design43,
+            MascotDesign::Design44,
+            MascotDesign::Design45,
+            MascotDesign::Design46,
+            MascotDesign::Design47,
+            MascotDesign::Design48,
         ] {
             for night in [false, true] {
                 let img = image::load_from_memory(sheet_bytes(design, night))

@@ -89,8 +89,8 @@ internal class ReaderViewportController {
 
     fun currentPageHasIllustration(): Boolean = view?.currentPageHasIllustration() == true
 
-    fun setLookupOverlay(range: IntRange?, covered: Boolean) {
-        view?.setLookupOverlay(range, covered)
+    fun setLookupOverlay(ranges: List<IntRange>, covered: Boolean) {
+        view?.setLookupOverlay(ranges, covered)
     }
 }
 
@@ -119,7 +119,7 @@ internal fun ReaderViewport(
     chapter: ReaderChapter,
     offset: Int,
     match: IntRange?,
-    lookupHighlight: IntRange? = null,
+    lookupHighlights: List<IntRange> = emptyList(),
     savedHighlights: List<IntRange>,
     spokenHighlight: IntRange?,
     vocabulary: VocabularyOverlay,
@@ -271,7 +271,7 @@ internal fun ReaderViewport(
                             font = layout.font,
                             palette = palette,
                             match = match,
-                            lookupHighlight = lookupHighlight,
+                            lookupHighlights = lookupHighlights,
                             saved = savedHighlights,
                             spoken = spokenHighlight,
                             vocabulary = vocabulary,
@@ -385,7 +385,7 @@ internal class NativePageView(context: Context) : View(context) {
     private var pageIndex = 0
     private var lastReportedPage: ReaderPage? = null
     private var matchRange: IntRange? = null
-    private var lookupHighlightRange: IntRange? = null
+    private var lookupHighlightRanges: List<IntRange> = emptyList()
     private var savedHighlights: List<IntRange> = emptyList()
     private var spokenHighlight: IntRange? = null
     private var vocabulary: VocabularyOverlay = VocabularyOverlay()
@@ -820,9 +820,9 @@ internal class NativePageView(context: Context) : View(context) {
         return true
     }
 
-    fun setLookupOverlay(range: IntRange?, covered: Boolean) {
-        val changed = lookupHighlightRange != range
-        lookupHighlightRange = range
+    fun setLookupOverlay(ranges: List<IntRange>, covered: Boolean) {
+        val changed = lookupHighlightRanges != ranges
+        lookupHighlightRanges = ranges
         isFocusable = !covered
         importantForAccessibility = if (covered) {
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -842,7 +842,7 @@ internal class NativePageView(context: Context) : View(context) {
         saved: List<IntRange>,
         spoken: IntRange?,
         vocabulary: VocabularyOverlay,
-        lookupHighlight: IntRange? = null,
+        lookupHighlights: List<IntRange> = emptyList(),
         spoilerRanges: List<IntRange> = emptyList(),
         revealedSpoilers: Set<Int> = emptySet(),
         links: List<ReaderLink> = emptyList(),
@@ -859,13 +859,13 @@ internal class NativePageView(context: Context) : View(context) {
         val staticContentChanged = chapterChanged || styleChanged ||
             this.vocabulary != vocabulary || this.spoilerRanges != spoilerRanges ||
             this.revealedSpoilers != revealedSpoilers || this.links != links
-        val effectiveLookupHighlight = if (useImperativeLookupOverlay) {
-            if (chapterChanged) null else lookupHighlightRange
+        val effectiveLookupHighlights = if (useImperativeLookupOverlay) {
+            if (chapterChanged) emptyList() else lookupHighlightRanges
         } else {
-            lookupHighlight
+            lookupHighlights
         }
         val highlightsChanged = staticContentChanged || matchRange != match ||
-            lookupHighlightRange != effectiveLookupHighlight || savedHighlights != saved ||
+            lookupHighlightRanges != effectiveLookupHighlights || savedHighlights != saved ||
             spokenHighlight != spoken
         if (staticContentChanged) clearRenderNodeCaches()
 
@@ -897,7 +897,7 @@ internal class NativePageView(context: Context) : View(context) {
         youngArgb = words[3].toArgb()
         greenArgb = words[4].toArgb()
         matchRange = match
-        lookupHighlightRange = effectiveLookupHighlight
+        lookupHighlightRanges = effectiveLookupHighlights
         savedHighlights = saved
         spokenHighlight = spoken
         this.vocabulary = vocabulary
@@ -1081,9 +1081,9 @@ internal class NativePageView(context: Context) : View(context) {
         val hasSaved = savedHighlights.isNotEmpty()
         val spoken = spokenHighlight
         val match = matchRange
-        val lookupHl = lookupHighlightRange
+        val lookupHls = lookupHighlightRanges
         val activeSel = hasSelection()
-        val hasDynamic = hasSaved || spoken != null || match != null || lookupHl != null || activeSel
+        val hasDynamic = hasSaved || spoken != null || match != null || lookupHls.isNotEmpty() || activeSel
         val useRenderNode = revealEndOffset == Int.MAX_VALUE && !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
 
         for (slot in 0..(last - first)) {
@@ -1102,7 +1102,7 @@ internal class NativePageView(context: Context) : View(context) {
                 for (line in page.lines) {
                     if (line.utf16End <= line.utf16Start) continue
                     if (unrevealedSpoilerFor(line) != null) continue
-                    drawDynamicHighlightsForLine(canvas, line, hasSaved, spoken, match, lookupHl, activeSel)
+                    drawDynamicHighlightsForLine(canvas, line, hasSaved, spoken, match, lookupHls, activeSel)
                 }
             }
 
@@ -1148,7 +1148,7 @@ internal class NativePageView(context: Context) : View(context) {
         hasSaved: Boolean,
         spoken: IntRange?,
         match: IntRange?,
-        lookupHl: IntRange?,
+        lookupHls: List<IntRange>,
         activeSel: Boolean,
     ) {
         if (hasSaved) {
@@ -1181,15 +1181,21 @@ internal class NativePageView(context: Context) : View(context) {
                 drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
             }
         }
-        if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
+        if (lookupHls.isNotEmpty()) {
             if (BuildConfig.EREADER_BUILD) {
                 einkPatternPaint.color = textArgb
                 einkPatternPaint.pathEffect = null
                 einkPatternPaint.strokeWidth = 2.2f * density
-                drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, einkPatternPaint, true)
+                for (span in lookupHls) {
+                    if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                    drawRangeHighlight(canvas, line, span.first, span.last + 1, einkPatternPaint, true)
+                }
             } else {
                 fillPaint.color = withAlpha(lookupHighlightArgb, 0.35f)
-                drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
+                for (span in lookupHls) {
+                    if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                    drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
+                }
             }
         }
         if (activeSel && selectionEnd > line.utf16Start && selectionStart < line.utf16End) {
@@ -1447,9 +1453,9 @@ internal class NativePageView(context: Context) : View(context) {
         val hasSaved = savedHighlights.isNotEmpty()
         val spoken = spokenHighlight
         val match = matchRange
-        val lookupHl = lookupHighlightRange
+        val lookupHls = lookupHighlightRanges
         val activeSel = hasSelection()
-        val hasDynamic = hasSaved || spoken != null || match != null || lookupHl != null || activeSel
+        val hasDynamic = hasSaved || spoken != null || match != null || lookupHls.isNotEmpty() || activeSel
 
         val firstLine = chapter.firstVisibleLineIndex(sy)
         val lastLine = if (firstLine >= 0) chapter.lastVisibleLineIndex(firstLine, sy, viewH) else -1
@@ -1472,7 +1478,7 @@ internal class NativePageView(context: Context) : View(context) {
                 val line = page.lines[i]
                 if (line.utf16End <= line.utf16Start) continue
                 if (unrevealedSpoilerFor(line) != null) continue
-                drawDynamicHighlightsForLine(canvas, line, hasSaved, spoken, match, lookupHl, activeSel)
+                drawDynamicHighlightsForLine(canvas, line, hasSaved, spoken, match, lookupHls, activeSel)
             }
         }
 
@@ -2902,15 +2908,20 @@ internal class NativePageView(context: Context) : View(context) {
             return (a shl 24) or (argb and 0x00FFFFFF)
         }
 
-        private fun isWordToken(cp: Int): Boolean =
-            cp in 'a'.code..'z'.code || cp in 'A'.code..'Z'.code || cp in '0'.code..'9'.code ||
-                cp in 0xAC00..0xD7A3 || cp in 0x1100..0x11FF || cp in 0x3130..0x318F
+        internal fun isWordToken(cp: Int): Boolean =
+            !isHanOrKana(cp) && (
+                Character.isLetterOrDigit(cp) ||
+                    Character.getType(cp) == Character.NON_SPACING_MARK.toInt() ||
+                    cp == 0x00AD ||
+                    cp in 0xAC00..0xD7A3 || cp in 0x1100..0x11FF || cp in 0x3130..0x318F
+                )
 
         private fun isHanOrKana(cp: Int): Boolean =
-            cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x20000..0x2EBEF ||
-                cp in 0x3040..0x30FF
+            cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x20000..0x323AF ||
+                cp in 0xF900..0xFAFF || cp in 0x3040..0x30FF || cp in 0x31F0..0x31FF ||
+                cp in 0xFF66..0xFF9F || cp == 0x3005 || cp == 0x3006 || cp == 0x3007 || cp == 0x303B
 
-        private fun isLookupChar(cp: Int): Boolean = isHanOrKana(cp) || isWordToken(cp)
+        internal fun isLookupChar(cp: Int): Boolean = isHanOrKana(cp) || isWordToken(cp)
 
         /**
          * Returns the code-point start index whose visual glyph box `[offsets[i], offsets[i + len])`

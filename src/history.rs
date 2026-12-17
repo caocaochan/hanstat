@@ -81,7 +81,7 @@ impl History {
                             Lang::Ja => {
                                 e.stats.segmenter == crate::segment::SegmenterKind::Sudachi.label()
                             }
-                            Lang::En | Lang::De | Lang::Fr => {
+                            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
                                 e.stats.segmenter == crate::segment::SegmenterKind::European.label()
                             }
                         };

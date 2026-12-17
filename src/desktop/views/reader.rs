@@ -7,8 +7,9 @@
 //! - Slide-in Contents Drawer (`Chapters | Bookmarks | Passages`) & live Reading Stats popover
 
 use crate::app::{
-    AaTab, PopupAnkiState, PopupResizeDrag, ReaderContextMenu, ReaderLayoutMode, ReaderSelection,
-    ReaderTranslation, Route, SettingsPage, WordKnownState, YeduApp,
+    AaTab, AboutTab, ActiveModal, PopupAnkiState, PopupResizeDrag, ReaderContextMenu,
+    ReaderLayoutMode, ReaderSelection, ReaderTranslation, Route, SettingsPage, WordKnownState,
+    YeduApp, format_update_tag,
 };
 use crate::charts::progress_ring;
 use crate::components::{
@@ -555,7 +556,7 @@ const V_SQUEEZE_LEN: usize = 38;
 /// Maps desktop [`Lang`] to shared [`hanstat_reading_core::typeset::ScriptLang`].
 fn vertical_script_lang(lang: Lang) -> hanstat_reading_core::typeset::ScriptLang {
     match lang {
-        Lang::Zh | Lang::En | Lang::De | Lang::Fr => {
+        Lang::Zh | Lang::En | Lang::De | Lang::Fr | Lang::Es => {
             hanstat_reading_core::typeset::ScriptLang::ZhHans
         }
         Lang::Ja => hanstat_reading_core::typeset::ScriptLang::Ja,
@@ -1154,7 +1155,7 @@ fn cached_vertical_columns(
                     Lang::Ja => chapter.ja_indent_em(*para_idx),
                     Lang::Ko => chapter.ko_indent_em(*para_idx, typo.ko_indent),
                     Lang::Zh => chapter.zh_indent_em(*para_idx),
-                    Lang::En | Lang::De | Lang::Fr => lay.indent_em,
+                    Lang::En | Lang::De | Lang::Fr | Lang::Es => lay.indent_em,
                 };
                 let indent = indent_f.round() as isize;
                 let start = lay.start_em.round().max(0.0) as usize;
@@ -1897,7 +1898,8 @@ fn reader_popover_right(linux_csd: bool, app_th: &YeduTheme, extra_px: f32) -> P
     } else {
         14.0
     };
-    px(base + extra_px * app_th.ui_scale)
+    // Shift left by the width of the trailing Settings gear button to the right of More.
+    px(base + (extra_px + 34.0) * app_th.ui_scale)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1941,7 +1943,8 @@ fn render_reader_bar(
                 FontWeight::MEDIUM
             })
             .text_color(fg)
-            .hover(move |s| s.bg(hover));
+            .hover(move |s| s.bg(hover))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if let Some(i) = ic {
             b = b.child(icon(i, 15.0, active, fg));
         }
@@ -2220,6 +2223,71 @@ fn render_reader_bar(
                         )
                     }),
                 )
+                .child({
+                    let settings_dot = if app.installed_update.is_some() {
+                        Some(app_th.green)
+                    } else if app.pending_update.is_some() {
+                        Some(app_th.blue)
+                    } else {
+                        None
+                    };
+                    r_btn(
+                        "reader-settings-btn",
+                        None,
+                        Some(Icon::Gear),
+                        app.active_modal == Some(ActiveModal::Settings),
+                    )
+                    .relative()
+                    .tooltip(tip(
+                        if let Some((_, tag)) = &app.installed_update {
+                            format!(
+                                "Settings — Update {} ready to restart (Ctrl+,)",
+                                format_update_tag(tag)
+                            )
+                        } else if let Some(rel) = &app.pending_update {
+                            format!(
+                                "Settings — Update available ({}) (Ctrl+,)",
+                                format_update_tag(&rel.tag)
+                            )
+                        } else {
+                            "Settings — Appearance, Reader, Dictionary, Anki & Read aloud (Ctrl+,)"
+                                .to_owned()
+                        },
+                        app_th.dark,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.active_modal == Some(ActiveModal::Settings) {
+                            this.modal_return = None;
+                            this.close_active_modal(None, cx);
+                        } else {
+                            this.close_reader_overlays();
+                            this.modal_return = None;
+                            let target = if this.installed_update.is_some()
+                                || this.pending_update.is_some()
+                            {
+                                this.settings_about_tab = AboutTab::Updates;
+                                SettingsPage::About
+                            } else {
+                                this.settings_page
+                            };
+                            this.open_settings(target, cx);
+                        }
+                    }))
+                    .when_some(settings_dot, |btn, dot| {
+                        btn.child(
+                            div()
+                                .absolute()
+                                .top(app_th.sz(4.0))
+                                .right(app_th.sz(4.0))
+                                .w(app_th.sz(6.0))
+                                .h(app_th.sz(6.0))
+                                .rounded_full()
+                                .bg(dot)
+                                .border_1()
+                                .border_color(rth.bar()),
+                        )
+                    })
+                })
                 .when(cfg!(windows), |d| {
                     d.child(divider_v(16.0, app_th))
                         .child(
@@ -2546,6 +2614,7 @@ fn render_reader_footer(
                     "Click to open live reading session & daily goal stats",
                     app_th.dark,
                 ))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
                     let next = !this.reader_stats_open;
                     this.close_reader_overlays();

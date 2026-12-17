@@ -88,6 +88,7 @@ internal data class AnkiDroidConfig(
     val english: AnkiCardProfile = AnkiCardProfile(),
     val german: AnkiCardProfile = AnkiCardProfile(),
     val french: AnkiCardProfile = AnkiCardProfile(),
+    val spanish: AnkiCardProfile = AnkiCardProfile(),
     val deckId: Long = -1L,
     val deckName: String = "",
     val modelId: Long = -1L,
@@ -103,6 +104,7 @@ internal data class AnkiDroidConfig(
         BookLanguage.English -> english
         BookLanguage.German -> german
         BookLanguage.French -> french
+        BookLanguage.Spanish -> spanish
         BookLanguage.Simplified, BookLanguage.Traditional -> chinese
     }
 
@@ -113,6 +115,7 @@ internal data class AnkiDroidConfig(
             BookLanguage.English -> copy(english = transform(this.english))
             BookLanguage.German -> copy(german = transform(this.german))
             BookLanguage.French -> copy(french = transform(this.french))
+            BookLanguage.Spanish -> copy(spanish = transform(this.spanish))
             BookLanguage.Simplified, BookLanguage.Traditional -> {
                 val next = transform(chinese)
                 copy(
@@ -332,6 +335,7 @@ internal class AnkiDroidStore(
         val english = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("english")) else AnkiCardProfile()
         val german = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("german")) else AnkiCardProfile()
         val french = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("french")) else AnkiCardProfile()
+        val spanish = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("spanish")) else AnkiCardProfile()
 
         return AnkiDroidConfig(
             includeSuspended = prefs.getBoolean("include_suspended", false),
@@ -343,6 +347,7 @@ internal class AnkiDroidStore(
             english = english,
             german = german,
             french = french,
+            spanish = spanish,
             deckId = chinese.deckId.takeIf { it > 0L } ?: legacyDeckId,
             deckName = chinese.deckName.ifBlank { legacyDeckName },
             modelId = chinese.modelId.takeIf { it > 0L } ?: legacyModelId,
@@ -366,6 +371,7 @@ internal class AnkiDroidStore(
             put("english", serializeProfile(config.english))
             put("german", serializeProfile(config.german))
             put("french", serializeProfile(config.french))
+            put("spanish", serializeProfile(config.spanish))
         }
         prefs.edit {
             putString("scan_sources", sources.toString())

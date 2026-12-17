@@ -1916,6 +1916,7 @@ mod tests {
             (hanstat_reading_core::lang::Lang::En, "english"),
             (hanstat_reading_core::lang::Lang::De, "german"),
             (hanstat_reading_core::lang::Lang::Fr, "french"),
+            (hanstat_reading_core::lang::Lang::Es, "spanish"),
         ] {
             let eu = LocalSettings {
                 lang: Some(lang),

@@ -1,5 +1,5 @@
-//! Print-grade Latin paragraph composition for English, German, and French,
-//! shared by the desktop (GPUI) and Android readers.
+//! Print-grade Latin paragraph composition for English, German, French, and
+//! Spanish, shared by the desktop (GPUI) and Android readers.
 //!
 //! Specifications (local copies in `docs/specs/`):
 //! - W3C *Requirements for Latin Text Layout and Pagination* (`latinreq.html`
@@ -38,7 +38,7 @@ struct BreakPoint {
 fn is_opening_quote(ch: char, lang: Lang) -> bool {
     match lang {
         Lang::De => matches!(ch, '„' | '‚' | '»' | '›' | '“' | '‘'),
-        Lang::Fr => matches!(ch, '«' | '‹' | '“' | '‘'),
+        Lang::Fr | Lang::Es => matches!(ch, '«' | '‹' | '“' | '‘'),
         _ => matches!(ch, '“' | '‘' | '«' | '„'),
     }
 }
@@ -48,7 +48,7 @@ fn is_opening_quote(ch: char, lang: Lang) -> bool {
 fn is_closing_quote(ch: char, lang: Lang) -> bool {
     match lang {
         Lang::De => matches!(ch, '“' | '‘' | '”' | '’' | '«' | '‹'),
-        Lang::Fr => matches!(ch, '»' | '›' | '”' | '’'),
+        Lang::Fr | Lang::Es => matches!(ch, '»' | '›' | '”' | '’'),
         _ => matches!(ch, '”' | '’' | '»'),
     }
 }
@@ -60,6 +60,8 @@ fn left_hang(cell: &Cell, lang: Lang, optical: bool) -> f32 {
     }
     if is_opening_quote(cell.ch, lang) || matches!(cell.ch, '"' | '\'') {
         cell.w * 0.55
+    } else if lang.is_es() && matches!(cell.ch, '¿' | '¡') {
+        cell.w * 0.35
     } else {
         0.0
     }
@@ -103,6 +105,7 @@ fn hypher_lang(lang: Lang) -> Option<hypher::Lang> {
         Lang::En => Some(hypher::Lang::English),
         Lang::De => Some(hypher::Lang::German),
         Lang::Fr => Some(hypher::Lang::French),
+        Lang::Es => Some(hypher::Lang::Spanish),
         _ => None,
     }
 }
@@ -132,7 +135,7 @@ fn may_auto_hyphenate(cells: &[Cell], word_start: usize, word_end: usize, lang: 
         while prev > 0
             && (cells[prev - 1].ch.is_whitespace()
                 || is_opening_quote(cells[prev - 1].ch, lang)
-                || matches!(cells[prev - 1].ch, '"' | '\'' | '(' | '—' | '–'))
+                || matches!(cells[prev - 1].ch, '"' | '\'' | '(' | '—' | '–' | '¿' | '¡'))
         {
             prev -= 1;
         }
@@ -490,7 +493,15 @@ fn collect_latin_breaks(
             && (b.is_alphabetic() || is_opening_quote(b, latin.lang))
         {
             // Keep leading hyphen of negative number or standalone dash attached.
-            if !(a == '-' && (at == seg_start + 1 || cells[at - 2].ch == ' ')) {
+            let leading_hyphen = a == '-' && (at == seg_start + 1 || cells[at - 2].ch == ' ');
+            // In Spanish, an opening dialogue/parenthetical raya (`—Buenos`, ` —dijo`)
+            // binds directly to the following word and must never be stranded at line end.
+            let es_opening_raya = latin.lang.is_es()
+                && matches!(a, '—' | '–')
+                && (at == seg_start + 1
+                    || cells[at - 2].ch.is_whitespace()
+                    || is_opening_quote(cells[at - 2].ch, latin.lang));
+            if !leading_hyphen && !es_opening_raya {
                 breaks.push(BreakPoint {
                     idx: at,
                     kind: BreakKind::Normal,
@@ -726,10 +737,11 @@ fn plan_latin_segment(
     out
 }
 
-/// Estimate syllable count for an English, German, or French word using `hypher`
-/// TeX hyphenation patterns with a vowel-nucleus fallback for short words (which
-/// TeX suppresses via left/right hyphenmin). Used by E5 readability formulas
-/// (Flesch–Kincaid, Amstad, Wiener Sachtextformel, Kandel–Moles).
+/// Estimate syllable count for an English, German, French, or Spanish word
+/// using `hypher` TeX hyphenation patterns with a vowel-nucleus fallback for
+/// short words (which TeX suppresses via left/right hyphenmin). Used by
+/// readability formulas (Flesch–Kincaid, Amstad, Wiener Sachtextformel,
+/// Kandel–Moles, Fernández–Huerta, Szigriszt–Pazos).
 pub fn count_syllables(lang: Lang, word: &str) -> usize {
     let lower: String = word
         .chars()
@@ -743,11 +755,16 @@ pub fn count_syllables(lang: Lang, word: &str) -> usize {
         Lang::En => Some(hypher::Lang::English),
         Lang::De => Some(hypher::Lang::German),
         Lang::Fr => Some(hypher::Lang::French),
+        Lang::Es => Some(hypher::Lang::Spanish),
         _ => None,
     };
     let hyph_parts = hyph_lang
         .map(|hl| hypher::hyphenate(&lower, hl).count())
         .unwrap_or(1);
+
+    if lang == Lang::Es {
+        return count_spanish_syllables(&lower).max(hyph_parts).max(1);
+    }
 
     // Vowel-nucleus estimate (handles 2-syllable words shorter than TeX's min-len, e.g. "open", "über", "été").
     let is_vowel = |c: char| {
@@ -758,6 +775,10 @@ pub fn count_syllables(lang: Lang, word: &str) -> usize {
                 | 'o'
                 | 'u'
                 | 'y'
+                | 'á'
+                | 'í'
+                | 'ó'
+                | 'ú'
                 | 'ä'
                 | 'ö'
                 | 'ü'
@@ -797,6 +818,65 @@ pub fn count_syllables(lang: Lang, word: &str) -> usize {
     }
     // German/French/English: prefer hypher count when it found multiple syllables, else vowel nuclei.
     hyph_parts.max(nuclei).max(1)
+}
+
+/// Spanish phonological syllable counter handling silent `u` in `que/qui/gue/gui`,
+/// strong+strong hiatus (`po-e-ta`, `le-er`), and stressed weak-vowel hiatus
+/// (`dí-a`, `pa-ís`, `a-ún`, `frí-o`).
+fn count_spanish_syllables(lower: &str) -> usize {
+    let chars: Vec<char> = lower.chars().collect();
+    if chars.is_empty() {
+        return 0;
+    }
+    let is_strong = |c: char| matches!(c, 'a' | 'e' | 'o' | 'á' | 'é' | 'ó');
+    let is_stressed_weak = |c: char| matches!(c, 'í' | 'ú');
+    let is_weak = |c: char| matches!(c, 'i' | 'u' | 'ü');
+    let is_es_vowel = |c: char| is_strong(c) || is_stressed_weak(c) || is_weak(c);
+
+    // Filter out silent 'u' in `que`/`qui`/`gue`/`gui` (but keep `ü` in `pingüino`)
+    // and treat standalone/final 'y' (e.g. `y`, `rey`, `muy`) as vocalic when needed.
+    let mut vowels_mask: Vec<Option<char>> = Vec::with_capacity(chars.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == 'u'
+            && i > 0
+            && matches!(chars[i - 1], 'q' | 'g')
+            && matches!(chars.get(i + 1), Some('e' | 'i' | 'é' | 'í'))
+        {
+            vowels_mask.push(None);
+        } else if is_es_vowel(c) {
+            vowels_mask.push(Some(c));
+        } else if c == 'y'
+            && (i == chars.len() - 1 || !chars.get(i + 1).is_some_and(|&n| is_es_vowel(n)))
+        {
+            vowels_mask.push(Some('i'));
+        } else {
+            vowels_mask.push(None);
+        }
+    }
+
+    let mut syllables = 0usize;
+    let mut prev: Option<char> = None;
+    for v in vowels_mask {
+        match (prev, v) {
+            (None, Some(_)) => syllables += 1,
+            (Some(a), Some(b)) => {
+                // Hiatus splits into a new syllable when:
+                // 1) both are strong vowels (`po-e-ta`, `ca-er`, `le-er`), or
+                // 2) either is a stressed weak vowel (`dí-a`, `pa-ís`, `a-ún`, `frí-o`), or
+                // 3) identical weak vowels (`chi-i-ta`).
+                let hiatus = (is_strong(a) && is_strong(b))
+                    || is_stressed_weak(a)
+                    || is_stressed_weak(b)
+                    || (a == b && is_weak(a));
+                if hiatus {
+                    syllables += 1;
+                }
+            }
+            _ => {}
+        }
+        prev = v;
+    }
+    syllables.max(1)
 }
 
 #[cfg(test)]
@@ -953,5 +1033,48 @@ mod tests {
                 run = 0;
             }
         }
+    }
+
+    #[test]
+    fn spanish_dialogue_rayas_inverted_marks_and_syllables() {
+        let text = "—Buenos días —dijo don Quijote—. ¿Cómo está usted? ¡Extraordinario encuentro en la Mancha!";
+        let em = 16.0;
+        let cells = cells_of(text, em);
+        for width in [165.0, 190.0, 220.0, 260.0] {
+            let c = compose(
+                &cells,
+                width,
+                0.0,
+                em,
+                Opts {
+                    justify: true,
+                    latin: Some(LatinOpts::new(Lang::Es)),
+                    ..Default::default()
+                },
+                &[],
+            );
+            let lines = line_strings(text, &c);
+            for line in &lines {
+                let last = line.chars().last().unwrap_or(' ');
+                assert!(
+                    !matches!(last, '¿' | '¡' | '«'),
+                    "Spanish opening mark stranded at line end at width {width}: {lines:?}"
+                );
+                // Opening raya (`—` after space or at start) must never end a line.
+                if line.ends_with('—') {
+                    let before = line.chars().rev().nth(1);
+                    assert!(
+                        before.is_some_and(|ch| !ch.is_whitespace()),
+                        "Spanish opening dialogue raya stranded at line end at width {width}: {lines:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(count_syllables(Lang::Es, "país"), 2);
+        assert_eq!(count_syllables(Lang::Es, "día"), 2);
+        assert_eq!(count_syllables(Lang::Es, "poeta"), 3);
+        assert_eq!(count_syllables(Lang::Es, "queso"), 2);
+        assert_eq!(count_syllables(Lang::Es, "pingüino"), 3);
+        assert_eq!(count_syllables(Lang::Es, "murciélago"), 4);
     }
 }

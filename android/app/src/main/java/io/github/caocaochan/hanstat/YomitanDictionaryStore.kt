@@ -34,6 +34,7 @@ internal data class InstalledDictionary(
     val kanjiCount: Int = 0,
     val collapsed: Boolean = false,
     val effectiveLanguage: String = "",
+    val languageOverride: String = "",
     val kindLabel: String = "",
 ) {
     val isUpdatable: Boolean
@@ -54,6 +55,7 @@ internal data class InstalledDictionary(
                 sourceLanguage.equals("en", ignoreCase = true) -> "English"
                 sourceLanguage.equals("de", ignoreCase = true) -> "German"
                 sourceLanguage.equals("fr", ignoreCase = true) -> "French"
+                sourceLanguage.equals("es", ignoreCase = true) -> "Spanish"
                 sourceLanguage.isNotBlank() -> sourceLanguage
                 else -> "Chinese"
             }
@@ -266,6 +268,11 @@ internal class YomitanDictionaryStore(
     fun setCollapsed(id: String, collapsed: Boolean): List<InstalledDictionary> =
         openEngine().setCollapsed(id, collapsed).map { it.toModel() }
 
+    fun setLanguage(id: String, code: String?): List<InstalledDictionary> {
+        clearCache()
+        return openEngine().setLanguage(id, code).map { it.toModel() }
+    }
+
     /**
      * The open book's language: kanji are looked up as Japanese in a
      * Japanese book and as Chinese otherwise. Lookups cached for another
@@ -413,6 +420,7 @@ internal class YomitanDictionaryStore(
         kanjiCount = kanjiCount.toInt(),
         collapsed = collapsed,
         effectiveLanguage = effectiveLanguage,
+        languageOverride = languageOverride,
         kindLabel = kindLabel,
     )
 

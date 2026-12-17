@@ -2003,6 +2003,7 @@ mod tests {
             (Lang::En, "English", "LETTERS", "English letters"),
             (Lang::De, "German", "LETTERS", "German letters"),
             (Lang::Fr, "French", "LETTERS", "French letters"),
+            (Lang::Es, "Spanish", "LETTERS", "Spanish letters"),
         ] {
             let mut d = sample();
             let r = Arc::make_mut(&mut d.report);

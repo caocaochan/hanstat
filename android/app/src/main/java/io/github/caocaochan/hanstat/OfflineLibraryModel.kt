@@ -147,7 +147,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun measuredCpm(language: BookLanguage): Int? = measuredCpmByLang[language.dictCode]
 
     private fun loadMeasuredSpeeds(speedAudio: Boolean, todayEpoch: Long): Map<String, Int?> =
-        listOf("zh", "ko", "ja", "en", "de", "fr").associateWith { code ->
+        listOf("zh", "ko", "ja", "en", "de", "fr", "es").associateWith { code ->
             stats.measuredSpeedCpm(code, speedAudio, todayEpoch)
         }
     var customColumns by mutableStateOf(CustomColumnsState())
@@ -2464,6 +2464,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         english = cfg.english,
                         german = cfg.german,
                         french = cfg.french,
+                        spanish = cfg.spanish,
                         deckId = cfg.chinese.deckId.takeIf { it > 0 } ?: cfg.deckId.takeIf { it > 0 } ?: fresh.config.deckId,
                         deckName = cfg.chinese.deckName.ifBlank { cfg.deckName.ifBlank { fresh.config.deckName } },
                         modelId = cfg.chinese.modelId.takeIf { it > 0 } ?: cfg.modelId.takeIf { it > 0 } ?: fresh.config.modelId,
@@ -2879,6 +2880,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             touchSyncSettingTs("dict_order")
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
+        }
+    }
+
+    fun setDictionaryLanguage(id: String, code: String?) {
+        viewModelScope.launch {
+            dictionaries = withContext(Dispatchers.IO) {
+                dictStore.setLanguage(id, code)
+            }
         }
     }
 
@@ -3802,6 +3811,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 putLang("en", v.cefrEnLevels)
                 putLang("de", v.cefrDeLevels)
                 putLang("fr", v.cefrFrLevels)
+                putLang("es", v.cefrEsLevels)
             }
             LanVocabularyConfig(
                 hsk2025 = v.hsk2025Levels.sorted(),

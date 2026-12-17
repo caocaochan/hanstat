@@ -94,6 +94,14 @@ pub struct Meta {
     /// かく finds 書く, as Yomitan matches readings).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub by_reading: bool,
+    /// Its headword index also holds apostrophe-normalized & case-folded keys
+    /// (European Latin-script dictionaries).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub latin_keys: bool,
+    /// Language inferred from headwords and title at import time when
+    /// `source_language` was omitted or unrecognized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_lang: Option<Lang>,
 }
 
 impl Meta {
@@ -125,14 +133,12 @@ impl Meta {
         Lang::from_code(l)
     }
 
-    /// Best-guess language combining `sourceLanguage` metadata with title heuristics
-    /// (supporting Korean, Japanese incl. `jitendex`/`jmdict`, and defaulting legacy
-    /// unspecified non-Korean/non-Japanese dictionaries to Chinese).
+    /// Best-guess language combining `sourceLanguage` metadata, import-time
+    /// detection, and title heuristics.
     pub fn effective_lang(&self) -> Lang {
-        if let Some(lang) = self.declared_lang() {
-            return lang;
-        }
-        infer_lang_from_title(&self.title)
+        self.declared_lang()
+            .or(self.detected_lang)
+            .unwrap_or_else(|| infer_lang_from_title(&self.title))
     }
 
     /// Human-readable kind label for dictionary managers (Pronunciation, Pitch,
@@ -156,34 +162,7 @@ impl Meta {
 
 /// Infer a dictionary's language from its title when `sourceLanguage` is omitted.
 pub fn infer_lang_from_title(title: &str) -> Lang {
-    let lower = title.to_lowercase();
-    if title.chars().any(|c| {
-        ('\u{AC00}'..='\u{D7AF}').contains(&c)
-            || ('\u{1100}'..='\u{11FF}').contains(&c)
-            || ('\u{3130}'..='\u{318F}').contains(&c)
-    }) || lower.contains("krdict")
-        || lower.contains("korean")
-        || lower.contains("nikl")
-        || lower.contains("topik")
-    {
-        return Lang::Ko;
-    }
-    if title
-        .chars()
-        .any(|c| ('\u{3040}'..='\u{30FF}').contains(&c))
-        || lower.contains("jmdict")
-        || lower.contains("jitendex")
-        || lower.contains("kanjidic")
-        || lower.contains("japanese")
-        || lower.contains("jpdb")
-        || lower.contains("bccwj")
-        || lower.contains("jlpt")
-        || lower.contains("narou")
-        || lower.contains("jiten")
-    {
-        return Lang::Ja;
-    }
-    Lang::Zh
+    super::lang_detect::infer_lang_from_title(title)
 }
 
 /// Where a newer revision is announced (`indexUrl`) and downloaded.
@@ -246,6 +225,10 @@ pub struct Entry {
     /// Its entries start collapsed in the popup.
     #[serde(default)]
     pub collapsed: bool,
+    /// User-chosen language override (takes precedence over `Meta::source_language`
+    /// and automatic detection; preserved across dictionary updates).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Lang>,
 }
 
 /// The last update check of a dictionary.

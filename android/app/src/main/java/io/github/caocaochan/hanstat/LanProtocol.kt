@@ -1536,6 +1536,7 @@ internal fun JSONObject.readOptions(): ImportOptions {
         "english" -> ImportLanguage.English
         "german" -> ImportLanguage.German
         "french" -> ImportLanguage.French
+        "spanish" -> ImportLanguage.Spanish
         "chinese" -> if (optBoolean("traditional")) ImportLanguage.Traditional else ImportLanguage.Simplified
         else -> throw IOException("The desktop offered an unsupported language.")
     }

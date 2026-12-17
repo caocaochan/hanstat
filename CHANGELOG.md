@@ -1,5 +1,27 @@
 # Changelog
 
+## [2026.12.17.05] - 2026-12-17
+
+### Added
+
+- **Spanish (`es`) reading, typography, dictionaries, and analysis across desktop and Android.**
+  - **Language detection, word counting & extraction:** Auto-detects Spanish (`es` / `spa` / regional `es-ES`, `es-MX`, etc.) EPUB and TXT books alongside EN/DE/FR while keeping Portuguese/Italian/Dutch guards intact, with Spanish chapter heading detection (`Capítulo`, `Parte`, `Libro`, `Tratado`, `Prólogo`, `Epílogo`), word counting, and WPM reading speeds.
+  - **Spanish Latin typography:** Enabled `hypher` Spanish hyphenation, Spanish dialogue *raya* (`—`) opening line-break protection (never stranding an opening dialogue dash at line end), `¿`/`¡` optical left hanging & non-splitting, angular quotes `«…»` without French inner spacing, and phonological Spanish hiatus/diphthong syllable counting.
+  - **Clean-room Spanish deinflection, starter packs & gender badges:** Implemented `crates/reading-core/src/es.rs` with fused single/double enclitic pronoun stripping + orthographic accent restoration (`diciéndoselo` → `decir`, `dímelo` → `decir`, `vámonos` → `ir`/`irse`, `sentaos` → `sentar`), full regular/irregular/stem-changing/orthographic verb paradigms (including *vos*, *vosotros*, and imperfect/future subjunctive) with productive prefix projection, plural/gender/apocope/superlative/diminutive/`-mente` rules, reflexive multi-span lookup (`se dio cuenta` → `darse cuenta`, `se ha ido` → `irse`), `el`/`la` grammatical gender badges + optional gender colouring, and 3 `CC BY-SA 4.0` Kaikki starter packs (`Kaikki ES→EN`, `Kaikki ES→ES`, `Kaikki ES IPA`).
+  - **Analysis, POS tagging, CEFR & readability:** Bundled quantized `UD_Spanish-GSD` int8 POS tagger (`data/es-pos-v1.hpos.gz`, 96.22% test UPOS), 18,000-lemma `CC BY-SA 4.0` Spanish CEFR list (`data/CEFR-es.tsv`), Spanish inflection supplement in `data/eu-forms.tsv.gz`, **Fernández-Huerta** + **Szigriszt-Pazos (INFLESZ)** / **LIX** readability scores, calibrated Qwen3.5-4B Spanish writing-style rubric, lemma-aware `Ctrl+F` search, and word highlights.
+  - **Read Aloud, translation, Anki & Android parity:** Added Spanish abbreviation-safe TTS splitting, Azure Neural voices for Spain and Latin America (`es-ES`, `es-MX`, `es-US`, plus all GA `es-*`), Desktop Qwen3-TTS `"spanish"` + Castilian & Latin American VoiceDesign presets, user-selectable Android Device TTS Spanish accent (`Auto / es-ES / es-MX / es-AR / es-CO / es-US`), Hy-MT3 `TranslationTarget::Spanish`, `"Español"` Anki profile with `{gender}`/`{article}` (`el`/`la`) and article-stripping on import, and full Android Kotlin + UniFFI parity.
+- **English, German, French, and Spanish mascots (Designs 25–48) with voice clips & encouragement lines.** Added 24 new mascot designs (day/night artwork) with English, German, French, and Spanish encouragement, late-night, and daily goal-met lines plus male and female voice clips across desktop and Android.
+- **Automatic Yomitan dictionary language detection & manual language override across desktop and Android.** Infers the source language of unspecified-language term and frequency dictionaries using sampled headwords/readings, a Latin vocabulary classifier, and `SRC-TGT` title heuristics at import time, and adds a per-dictionary language override in Settings that rebuilds lookup/reading indices in place without re-importing and persists across dictionary updates.
+
+### Changed
+
+- **One-time Library re-analysis.** Because `crates/analysis/src/european.rs`, `crates/analysis/src/reader_words.rs`, and `crates/reading-core/src/extract/` were updated for Spanish support and European word-highlight fixes, your Library will automatically re-analyse once after updating.
+
+### Fixed
+
+- **Android & desktop Latin lookup highlight alignment and multi-span highlighting.** Android now uses Rust's `extraSpansUtf16` (supporting multi-span discontinuous verbs like `ruft … an`), updates `selectionPosition`/Tools/Anki cloze offsets to the resolved span, and recognizes non-ASCII Latin letters (`é`, `ç`, `ü`, `ß`, `ñ`, etc.) in `NativePageView.isWordToken` — fixing shifted highlights on accented words (`Médor`), hyphenated words (`est-ce`), apostrophe words, and line-wrapped hyphenated words (`chil-`/`dren`). On desktop, skipped the non-context lookup cache for Latin hover lookups and routed nested Latin child-popup lookups through `lookup_latin_context_coalesced`.
+- **European reader vocabulary underlining (`highlight_european`).** Split multi-paragraph chapter text on paragraph boundaries so each paragraph starts a fresh sentence context and German separable verbs never pair across paragraphs, kept spelled-out numbers (`deux`, `trois`, `six`), stopped skipping words on POS-tagger `PROPN` predictions, and tightened European hyphen/underscore tokenization.
+
 ## [2026.12.17.04] - 2026-12-17
 
 ### Added

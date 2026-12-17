@@ -953,6 +953,13 @@ private fun LookupTerm(
                     language == BookLanguage.French -> when (group.gender) {
                         "m" -> "le"
                         "f" -> "la"
+                        "mf" -> "le/la"
+                        else -> null
+                    }
+                    language == BookLanguage.Spanish -> when (group.gender) {
+                        "m" -> "el"
+                        "f" -> "la"
+                        "mf" -> "el/la"
                         else -> null
                     }
                     else -> null

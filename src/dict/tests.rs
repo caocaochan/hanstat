@@ -117,6 +117,7 @@ fn real_dictionaries() {
             enabled: true,
             check: None,
             collapsed: false,
+            lang: None,
         });
     }
     m.save(&root).unwrap();
@@ -229,6 +230,7 @@ fn import_and_look_up() {
             enabled: true,
             check: None,
             collapsed: false,
+            lang: None,
         }],
         last_auto_check: 0,
         default_installed: false,
@@ -419,6 +421,7 @@ fn save_manifest(root: &std::path::Path, ids: &[&str]) {
                 enabled: true,
                 check: None,
                 collapsed: false,
+                lang: None,
             })
             .collect(),
         last_auto_check: 0,
@@ -808,6 +811,7 @@ fn merged_readings_prefer_explicit_separators_and_match_freqs() {
             enabled: true,
             check: None,
             collapsed: false,
+            lang: None,
         }],
         ..Manifest::default()
     }

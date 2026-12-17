@@ -140,6 +140,26 @@ pub fn mascot_is_korean(design: u8) -> bool {
 }
 
 #[uniffi::export]
+pub fn mascot_is_english(design: u8) -> bool {
+    mascot::is_english(design)
+}
+
+#[uniffi::export]
+pub fn mascot_is_spanish(design: u8) -> bool {
+    mascot::is_spanish(design)
+}
+
+#[uniffi::export]
+pub fn mascot_is_german(design: u8) -> bool {
+    mascot::is_german(design)
+}
+
+#[uniffi::export]
+pub fn mascot_is_french(design: u8) -> bool {
+    mascot::is_french(design)
+}
+
+#[uniffi::export]
 pub fn mascot_is_female(design: u8) -> bool {
     mascot::is_female(design)
 }

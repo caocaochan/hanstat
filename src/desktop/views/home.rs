@@ -1123,7 +1123,7 @@ fn render_empty_welcome(_app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 .text_size(gpui::rems(13.5 / 16.0))
                 .line_height(th.sz(21.0))
                 .text_color(th.subtext1)
-                .child("Open a Chinese, Korean, Japanese, English, German, or French EPUB or TXT book to measure vocabulary coverage, plan your reading path, and read with dictionary lookups."),
+                .child("Open a Chinese, Korean, Japanese, English, German, French, or Spanish EPUB or TXT book to measure vocabulary coverage, plan your reading path, and read with dictionary lookups."),
         )
         .child(
             div()

@@ -224,7 +224,7 @@ internal object ReaderTypefaces {
         BookLanguage.Traditional -> "zh_hant_"
         BookLanguage.Korean -> "ko_"
         BookLanguage.Japanese -> "ja_"
-        BookLanguage.English, BookLanguage.German, BookLanguage.French -> "latin_"
+        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> "latin_"
     }
 
     fun slotKey(slot: ReaderFontSlot, language: BookLanguage): String =
@@ -236,7 +236,7 @@ internal object ReaderTypefaces {
             ReaderFontSlot.Sans -> "zh_sans"
             ReaderFontSlot.Kai -> null
         }
-        BookLanguage.Korean, BookLanguage.Japanese, BookLanguage.English, BookLanguage.German, BookLanguage.French -> null
+        BookLanguage.Korean, BookLanguage.Japanese, BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> null
     }
 
     fun chosen(slot: ReaderFontSlot, language: BookLanguage): ChosenFont? =
@@ -610,7 +610,7 @@ internal fun ReaderFontPanel(
         BookLanguage.Japanese -> SAMPLE_JA
         BookLanguage.Traditional -> SAMPLE_ZH_TC
         BookLanguage.Simplified -> SAMPLE_ZH
-        BookLanguage.English, BookLanguage.German, BookLanguage.French -> SAMPLE_LATIN
+        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> SAMPLE_LATIN
     }
 
     SectionHeading("Fonts", "Back", onBack)
@@ -619,7 +619,7 @@ internal fun ReaderFontPanel(
         FilterChip(selectedLang == BookLanguage.Traditional, { selectedLang = BookLanguage.Traditional }, { Text("Traditional") })
         FilterChip(selectedLang == BookLanguage.Korean, { selectedLang = BookLanguage.Korean }, { Text("Korean") })
         FilterChip(selectedLang == BookLanguage.Japanese, { selectedLang = BookLanguage.Japanese }, { Text("Japanese") })
-        FilterChip(selectedLang.isLatin, { selectedLang = BookLanguage.English }, { Text("EN / DE / FR") })
+        FilterChip(selectedLang.isLatin, { selectedLang = BookLanguage.English }, { Text("EN / DE / FR / ES") })
     }
     Text("Font slot", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -644,7 +644,7 @@ internal fun ReaderFontPanel(
         BookLanguage.Traditional -> "Traditional Chinese"
         BookLanguage.Korean -> "Korean"
         BookLanguage.Japanese -> "Japanese"
-        BookLanguage.English, BookLanguage.German, BookLanguage.French -> "English, German & French"
+        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> "English, German, French & Spanish"
     }
     val slotDesc = if (selectedSlot == ReaderFontSlot.Kai) {
         "Used for EPUB Kai / FangSong passages (letters, epigraphs, citations) in $langLabel books."
@@ -721,7 +721,7 @@ internal fun ReaderFontPanel(
     val selectedLangCode = when (selectedLang) {
         BookLanguage.Korean -> "ko"
         BookLanguage.Japanese -> "ja"
-        BookLanguage.English, BookLanguage.German, BookLanguage.French -> "en"
+        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> "en"
         else -> "zh"
     }
     val installedNames = list.orEmpty().map { it.name.lowercase() }.toSet()

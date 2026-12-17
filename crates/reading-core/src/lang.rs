@@ -16,6 +16,7 @@ pub enum Lang {
     En,
     De,
     Fr,
+    Es,
 }
 
 /// What is counted as a book's length and reading speed.
@@ -27,7 +28,7 @@ pub enum CountUnit {
     Syllables,
     /// Kana and kanji (Japanese 文字).
     KanaKanji,
-    /// Lexical words (English, German, French).
+    /// Lexical words (English, German, French, Spanish).
     Words,
 }
 
@@ -134,12 +135,28 @@ pub static LANGS: [LangSpec; Lang::COUNT] = [
         count_unit: CountUnit::Words,
         default_speed: 210.0,
     },
+    LangSpec {
+        lang: Lang::Es,
+        tag: "es",
+        name: "Spanish",
+        native: "Español",
+        other_codes: &["spa"],
+        count_unit: CountUnit::Words,
+        default_speed: 210.0,
+    },
 ];
 
 impl Lang {
-    pub const COUNT: usize = 6;
-    pub const ALL: [Lang; Lang::COUNT] =
-        [Lang::Zh, Lang::Ko, Lang::Ja, Lang::En, Lang::De, Lang::Fr];
+    pub const COUNT: usize = 7;
+    pub const ALL: [Lang; Lang::COUNT] = [
+        Lang::Zh,
+        Lang::Ko,
+        Lang::Ja,
+        Lang::En,
+        Lang::De,
+        Lang::Fr,
+        Lang::Es,
+    ];
 
     pub const fn index(self) -> usize {
         self as usize
@@ -181,9 +198,13 @@ impl Lang {
         matches!(self, Lang::Fr)
     }
 
-    /// True for Latin-script European languages (`En`, `De`, `Fr`).
+    pub const fn is_es(self) -> bool {
+        matches!(self, Lang::Es)
+    }
+
+    /// True for Latin-script European languages (`En`, `De`, `Fr`, `Es`).
     pub const fn is_latin(self) -> bool {
-        matches!(self, Lang::En | Lang::De | Lang::Fr)
+        matches!(self, Lang::En | Lang::De | Lang::Fr | Lang::Es)
     }
 
     /// True for East Asian languages (`Zh`, `Ko`, `Ja`).
@@ -303,11 +324,15 @@ mod tests {
         assert_eq!(Lang::from_code("ger"), Some(Lang::De));
         assert_eq!(Lang::from_code("fr-CA"), Some(Lang::Fr));
         assert_eq!(Lang::from_code("fre"), Some(Lang::Fr));
-        assert_eq!(Lang::from_code("es"), None);
+        assert_eq!(Lang::from_code("es"), Some(Lang::Es));
+        assert_eq!(Lang::from_code("es-MX"), Some(Lang::Es));
+        assert_eq!(Lang::from_code("spa"), Some(Lang::Es));
+        assert_eq!(Lang::from_code("it"), None);
         assert_eq!(Lang::from_code("und"), None);
         assert_eq!(Lang::from_name("Japanese"), Some(Lang::Ja));
         assert_eq!(Lang::from_name("German"), Some(Lang::De));
         assert_eq!(Lang::from_name("French"), Some(Lang::Fr));
+        assert_eq!(Lang::from_name("Spanish"), Some(Lang::Es));
         assert_eq!(Lang::from_name("English"), Some(Lang::En));
         let l: Lang = serde_json::from_str("\"Korean\"").unwrap();
         assert_eq!(l, Lang::Ko);

@@ -14,6 +14,7 @@ pub mod format;
 pub mod forms;
 pub mod gloss;
 pub mod import;
+pub mod lang_detect;
 pub mod lookup;
 pub mod manage;
 pub mod revision;

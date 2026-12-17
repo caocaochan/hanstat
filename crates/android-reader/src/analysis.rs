@@ -131,7 +131,7 @@ pub(crate) fn book_sections_full_with_segmenter(
                 return full;
             }
         }
-        Lang::En | Lang::De | Lang::Fr => {
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
             if let Ok(full) = european_sections(book, lang, matcher) {
                 return full;
             }
@@ -197,6 +197,7 @@ fn european_sections(
         Lang::En => LanguageChoice::English,
         Lang::De => LanguageChoice::German,
         Lang::Fr => LanguageChoice::French,
+        Lang::Es => LanguageChoice::Spanish,
         _ => LanguageChoice::Auto,
     };
     let parsed = extract::load_for_language(path, *encoding, choice)?;

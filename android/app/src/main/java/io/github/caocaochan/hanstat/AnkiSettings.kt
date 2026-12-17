@@ -47,6 +47,7 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
         "en" -> BookLanguage.English
         "de" -> BookLanguage.German
         "fr" -> BookLanguage.French
+        "es" -> BookLanguage.Spanish
         else -> BookLanguage.Simplified
     }
     var markerTargetField by remember { mutableStateOf<String?>(null) }
@@ -129,6 +130,7 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
         FilterChip(selected = editingLang == "en", onClick = { editingLang = "en" }, label = { Text("English") })
         FilterChip(selected = editingLang == "de", onClick = { editingLang = "de" }, label = { Text("Deutsch") })
         FilterChip(selected = editingLang == "fr", onClick = { editingLang = "fr" }, label = { Text("Français") })
+        FilterChip(selected = editingLang == "es", onClick = { editingLang = "es" }, label = { Text("Español") })
     }
 
     val profile = config.profile(editingBookLang)

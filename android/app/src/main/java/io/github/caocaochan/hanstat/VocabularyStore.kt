@@ -11,7 +11,7 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val ALL_VOCAB_LANGS = listOf("zh", "ko", "ja", "en", "de", "fr")
+private val ALL_VOCAB_LANGS = listOf("zh", "ko", "ja", "en", "de", "fr", "es")
 
 internal fun normalizeVocabLang(code: String?): String = when (code?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
     "ko", "kor" -> "ko"
@@ -19,6 +19,7 @@ internal fun normalizeVocabLang(code: String?): String = when (code?.lowercase()
     "en", "eng" -> "en"
     "de", "deu", "ger" -> "de"
     "fr", "fra", "fre" -> "fr"
+    "es", "spa" -> "es"
     else -> "zh"
 }
 
@@ -57,6 +58,7 @@ internal data class VocabularyState(
     val cefrEnLevels: Set<Int> = emptySet(),
     val cefrDeLevels: Set<Int> = emptySet(),
     val cefrFrLevels: Set<Int> = emptySet(),
+    val cefrEsLevels: Set<Int> = emptySet(),
     val markedKnownByLang: Map<String, List<String>> = emptyMap(),
     val markedUnknownByLang: Map<String, List<String>> = emptyMap(),
     val namesByLang: Map<String, List<String>> = emptyMap(),
@@ -83,6 +85,7 @@ internal data class VocabularyState(
         CurriculumKind.CEFR_EN -> cefrEnLevels
         CurriculumKind.CEFR_DE -> cefrDeLevels
         CurriculumKind.CEFR_FR -> cefrFrLevels
+        CurriculumKind.CEFR_ES -> cefrEsLevels
     }
 
     fun levelsForLang(lang: String): Set<Int> = when (normalizeVocabLang(lang)) {
@@ -91,6 +94,7 @@ internal data class VocabularyState(
         "en" -> cefrEnLevels
         "de" -> cefrDeLevels
         "fr" -> cefrFrLevels
+        "es" -> cefrEsLevels
         else -> emptySet()
     }
 
@@ -213,6 +217,7 @@ internal class VocabularyStore(context: Context) {
             CurriculumKind.CEFR_EN -> cur.copy(cefrEnLevels = cur.cefrEnLevels.applyToggle())
             CurriculumKind.CEFR_DE -> cur.copy(cefrDeLevels = cur.cefrDeLevels.applyToggle())
             CurriculumKind.CEFR_FR -> cur.copy(cefrFrLevels = cur.cefrFrLevels.applyToggle())
+            CurriculumKind.CEFR_ES -> cur.copy(cefrEsLevels = cur.cefrEsLevels.applyToggle())
         }
         save(updated)
         updated
@@ -230,6 +235,7 @@ internal class VocabularyStore(context: Context) {
             CurriculumKind.CEFR_EN -> cur.copy(cefrEnLevels = levels)
             CurriculumKind.CEFR_DE -> cur.copy(cefrDeLevels = levels)
             CurriculumKind.CEFR_FR -> cur.copy(cefrFrLevels = levels)
+            CurriculumKind.CEFR_ES -> cur.copy(cefrEsLevels = levels)
         }
         save(updated)
         updated
@@ -512,6 +518,7 @@ internal class VocabularyStore(context: Context) {
         var cefrEn = cur.cefrEnLevels
         var cefrDe = cur.cefrDeLevels
         var cefrFr = cur.cefrFrLevels
+        var cefrEs = cur.cefrEsLevels
         langs.forEach { (rawCode, bucket) ->
             val code = normalizeVocabLang(rawCode)
             if (code == "zh" || code == "ko") return@forEach
@@ -521,6 +528,7 @@ internal class VocabularyStore(context: Context) {
                 "en" -> cefrEn = cefrEn + bucket.levels
                 "de" -> cefrDe = cefrDe + bucket.levels
                 "fr" -> cefrFr = cefrFr + bucket.levels
+                "es" -> cefrEs = cefrEs + bucket.levels
             }
         }
         val existingByName = cur.wordLists.associateBy { it.name to it.lang }.toMutableMap()
@@ -544,6 +552,7 @@ internal class VocabularyStore(context: Context) {
             cefrEnLevels = cefrEn,
             cefrDeLevels = cefrDe,
             cefrFrLevels = cefrFr,
+            cefrEsLevels = cefrEs,
             markedKnownByLang = nextKnown,
             markedUnknownByLang = nextUnknown,
             namesByLang = nextNames,
@@ -564,6 +573,7 @@ internal class VocabularyStore(context: Context) {
         put("cefrEnLevels", JSONArray(state.cefrEnLevels.sorted()))
         put("cefrDeLevels", JSONArray(state.cefrDeLevels.sorted()))
         put("cefrFrLevels", JSONArray(state.cefrFrLevels.sorted()))
+        put("cefrEsLevels", JSONArray(state.cefrEsLevels.sorted()))
         // Keep legacy Zh/Ko top-level keys written alongside per-lang maps.
         put("markedKnownZh", JSONArray(state.markedKnown("zh")))
         put("markedUnknownZh", JSONArray(state.markedUnknown("zh")))
@@ -739,6 +749,7 @@ internal class VocabularyStore(context: Context) {
             cefrEnLevels = intSet("cefrEnLevels"),
             cefrDeLevels = intSet("cefrDeLevels"),
             cefrFrLevels = intSet("cefrFrLevels"),
+            cefrEsLevels = intSet("cefrEsLevels"),
             markedKnownByLang = markedKnownByLang,
             markedUnknownByLang = markedUnknownByLang,
             namesByLang = namesByLang,

@@ -70,8 +70,8 @@ pub struct ParsedFace {
     /// cut, not Korean-first unless explicitly JP, and OS/2 JIS code page 932
     /// when CJK code-page bits are set.
     pub japanese: bool,
-    /// Draws Western European Latin (English, German, French: Basic Latin +
-    /// `äöüßéèç«»—`).
+    /// Draws Western European Latin (English, German, French, Spanish: Basic
+    /// Latin + `äöüßéèçñá¿¡«»—`).
     #[serde(default)]
     pub latin: bool,
     /// Normalized `OS/2` `usWeightClass` (1..=9 scaled by 100; default 400).
@@ -167,7 +167,7 @@ fn read_face(f: &mut File, index: u32, off: u64) -> Option<ParsedFace> {
     let hangul = has(&['가', '한', '글']);
     let kana = has(&['あ', 'の', 'ア']);
     let latin = has(&[
-        'A', 'a', 'e', 'ä', 'ö', 'ü', 'ß', 'é', 'è', 'ç', '«', '»', '—',
+        'A', 'a', 'e', 'ä', 'ö', 'ü', 'ß', 'é', 'è', 'ç', 'ñ', 'á', '¿', '¡', '«', '»', '—',
     ]);
     if !chinese && !hangul && !kana && !latin {
         return None;
@@ -530,7 +530,10 @@ pub fn fits_language_family_full(
                 .as_deref()
                 .is_none_or(|s| !matches!(s, "JP" | "KR" | "J" | "K"))
         }
-        crate::lang::Lang::En | crate::lang::Lang::De | crate::lang::Lang::Fr => {
+        crate::lang::Lang::En
+        | crate::lang::Lang::De
+        | crate::lang::Lang::Fr
+        | crate::lang::Lang::Es => {
             // Prefer dedicated Latin / multilingual faces; skip CJK-only cuts whose
             // proportional Latin metrics are cramped or lack true italics.
             latin && !chinese && !hangul && !japanese && region_suffix.is_none()

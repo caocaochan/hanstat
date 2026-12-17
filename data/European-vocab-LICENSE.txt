@@ -1,7 +1,7 @@
 European Languages — Third-Party Data, Models, Patterns & Font Notices
 ======================================================================
 
-1. CEFR-en.tsv & CEFR-de.tsv
+1. CEFR-en.tsv, CEFR-de.tsv & CEFR-es.tsv
    Derived from wordfreq (Robyn Speer, https://github.com/rspeer/wordfreq,
    data licensed under CC BY-SA 4.0) and Wiktionary/Kaikki lemma headwords
    (https://kaikki.org / https://wiktionary.org, CC BY-SA 4.0).
@@ -15,22 +15,24 @@ European Languages — Third-Party Data, Models, Patterns & Font Notices
    with French CEFR bands ranked by book corpus frequency (freqlivres).
    Redistributed under CC BY-SA 4.0.
 
-3. en-pos-v1.hpos.gz, de-pos-v1.hpos.gz, fr-pos-v1.hpos.gz
+3. en-pos-v1.hpos.gz, de-pos-v1.hpos.gz, fr-pos-v1.hpos.gz, es-pos-v1.hpos.gz
    Quantized int8 averaged-perceptron POS tagger weights trained on Universal
    Dependencies treebanks (https://universaldependencies.org):
    - UD_English-EWT (CC BY-SA 4.0)
    - UD_German-GSD (CC BY-SA 4.0)
    - UD_French-GSD (CC BY-SA 4.0)
+   - UD_Spanish-GSD (CC BY-SA 4.0)
    Redistributed under CC BY-SA 4.0.
 
 4. Starter Dictionaries (downloaded on demand via Yomitan format)
    Wiktionary / Kaikki builds from yomidevs/wiktionary-to-yomitan
    (daxida/wty-release, CC BY-SA 4.0): EN->EN, EN IPA, DE->EN, DE->DE,
-   DE IPA, FR->EN, FR->FR, FR IPA.
+   DE IPA, FR->EN, FR->FR, FR IPA, ES->EN, ES->ES, ES IPA.
 
 5. Hyphenation Patterns (`hypher` crate, MIT OR Apache-2.0)
    Compiled TeX hyphenation pattern tries from tex-hyphen (LPPL / MIT):
-   English (`en`), German reformed orthography (`de-1996`), French (`fr`).
+   English (`en`), German reformed orthography (`de-1996`), French (`fr`),
+   Spanish (`es`).
 
 6. Downloadable Latin Reader Fonts (downloaded on demand, SIL OFL-1.1)
    - Literata (TypeTogether / Google Fonts, SIL OFL-1.1)

@@ -178,7 +178,7 @@ fn compose_flat(
 /// (English, German, French) with `hypher` hyphenation, optical margin hanging,
 /// French narrow no-break punctuation spacing, and German inward guillemets.
 ///
-/// - `lang_code`: `0` = English, `1` = German, `2` = French
+/// - `lang_code`: `0` = English, `1` = German, `2` = French, `3` = Spanish
 /// - `hyphen_mode`: `0` = Auto, `1` = Manual, `2` = Off
 /// - `flags`: bit 0 = justify, bit 1 = optical margins, bit 2 = fr-CA locale
 /// - `align`: `0` = Start, `1` = Center, `2` = End
@@ -256,6 +256,7 @@ pub fn compose_latin_flat(
     let lang = match lang_code {
         1 => Lang::De,
         2 => Lang::Fr,
+        3 => Lang::Es,
         _ => Lang::En,
     };
     let hyphenate = match hyphen_mode {

@@ -333,7 +333,7 @@ mod preview {
                         && match d.lang.as_str() {
                             "ko" => f.hangul,
                             "ja" => f.japanese,
-                            "en" | "de" | "fr" => f.latin,
+                            "en" | "de" | "fr" | "es" => f.latin,
                             _ => f.chinese,
                         }
                 }),

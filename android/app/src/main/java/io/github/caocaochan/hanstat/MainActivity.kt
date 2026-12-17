@@ -87,6 +87,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.caocaochan.hanstat.jjwxc.JjwxcFlow
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
@@ -776,6 +778,7 @@ private fun YeduApp(
                     onImportDictionary = pickDictionary,
                     onToggleDictionary = offlineLibrary::setDictionaryEnabled,
                     onMoveDictionary = offlineLibrary::moveDictionary,
+                    onSetDictionaryLanguage = offlineLibrary::setDictionaryLanguage,
                     onRemoveDictionary = offlineLibrary::removeDictionary,
                     installingDefaultDictId = offlineLibrary.installingDefaultDictId,
                     defaultDictProgress = offlineLibrary.defaultDictProgress,
@@ -1087,25 +1090,21 @@ private fun YeduApp(
                 LaunchedEffect(navKey, motion.enabled) {
                     val wasDetail = previousDetail
                     previousDetail = effectiveDetail
-                    if (!motion.enabled) {
+                    val enteringDetail = effectiveDetail != null && wasDetail == null
+                    if (!motion.enabled || enteringDetail) {
                         enterAlpha.snapTo(1f)
                         enterOffsetX.snapTo(0f)
                     } else {
-                        val enteringDetail = effectiveDetail != null && wasDetail == null
                         val exitingDetail = effectiveDetail == null && wasDetail != null
-                        val startOffset = when {
-                            enteringDetail -> 28f
-                            exitingDetail -> -22f
-                            else -> 0f
-                        }
+                        val startOffset = if (exitingDetail) -22f else 0f
                         enterAlpha.snapTo(0.84f)
                         enterOffsetX.snapTo(startOffset)
-                        enterAlpha.animateTo(1f, tween(150, easing = FastOutSlowInEasing))
-                    }
-                }
-                LaunchedEffect(navKey, motion.enabled) {
-                    if (motion.enabled && enterOffsetX.value != 0f) {
-                        enterOffsetX.animateTo(0f, tween(190, easing = FastOutSlowInEasing))
+                        coroutineScope {
+                            launch { enterAlpha.animateTo(1f, tween(150, easing = FastOutSlowInEasing)) }
+                            if (startOffset != 0f) {
+                                launch { enterOffsetX.animateTo(0f, tween(190, easing = FastOutSlowInEasing)) }
+                            }
+                        }
                     }
                 }
                 val contentMaxWidth = if (twoPaneLibrary || twoPaneSettings) 1440.dp else 1060.dp

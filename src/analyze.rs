@@ -571,7 +571,7 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
                 Lang::Ko => crate::korean::is_syllable(c),
                 Lang::Ja => crate::japanese::is_counted_char(c),
                 Lang::Zh => chars::is_han(c),
-                Lang::En | Lang::De | Lang::Fr => c.is_alphabetic(),
+                Lang::En | Lang::De | Lang::Fr | Lang::Es => c.is_alphabetic(),
             })
             .count();
         han_in_words += count as u64 * *n as u64;
@@ -670,6 +670,7 @@ mod tests {
             (Lang::En, "Sherlock likes reading books in London."),
             (Lang::De, "Er liest gerne alte Bücher in Berlin."),
             (Lang::Fr, "Il aime lire des livres anciens à Paris."),
+            (Lang::Es, "A él le gusta leer libros antiguos en Madrid."),
         ] {
             let book = Book {
                 title: Some(format!("Sample {}", lang.name())),

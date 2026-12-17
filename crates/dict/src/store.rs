@@ -94,81 +94,27 @@ impl Store {
             lang: Lang::Zh,
             meta,
         };
-        s.lang = match s.meta.declared_lang() {
-            Some(l) => l,
-            None => s.guess_lang(),
-        };
+        s.lang = s
+            .meta
+            .declared_lang()
+            .or(s.meta.detected_lang)
+            .unwrap_or_else(|| s.guess_lang());
         Ok(s)
     }
 
-    /// The language of a dictionary that names none: sample up to 64 entries
-    /// from its terms or frequencies (indexes are hash-sorted, so the first
-    /// `N` entries are an unbiased sample across the whole dictionary) rather
-    /// than relying on a single entry, falling back to title heuristics.
+    /// The language of a dictionary that names none: sample up to
+    /// [`super::lang_detect::SAMPLE_LIMIT`] entries from its terms or frequencies
+    /// (indexes are hash-sorted, so the first `N` entries are an unbiased sample
+    /// across the whole dictionary) and combine script, Latin vocabulary, and
+    /// title heuristics.
     fn guess_lang(&self) -> Lang {
-        const SAMPLE: usize = 64;
-        let mut total = 0usize;
-        let mut ko_hits = 0usize;
-        let mut ja_hits = 0usize;
-        fn inspect(
-            expr: &str,
-            reading: &str,
-            total: &mut usize,
-            ko_hits: &mut usize,
-            ja_hits: &mut usize,
-        ) {
-            *total += 1;
-            if expr
-                .chars()
-                .chain(reading.chars())
-                .any(super::hangul::is_hangul)
-            {
-                *ko_hits += 1;
-            } else if expr
-                .chars()
-                .chain(reading.chars())
-                .any(hanstat_reading_core::chars::is_kana)
-            {
-                *ja_hits += 1;
-            }
-        }
-
-        let key_count = (self.keys.len() / 16).min(SAMPLE);
-        for i in 0..key_count {
-            if let Some(at) = u64_at(&self.keys, i * 16 + 8)
-                && let Some(r) = TermRecord::read(&self.terms, at as usize)
-            {
-                inspect(r.expr, r.reading, &mut total, &mut ko_hits, &mut ja_hits);
-            }
-        }
-        if total == 0 {
-            let freq_count = (self.freq_idx.len() / 16).min(SAMPLE);
-            for i in 0..freq_count {
-                if let Some(at) = u64_at(&self.freq_idx, i * 16 + 8) {
-                    let mut p = at as usize;
-                    if let (Some(expr), Some(reading)) =
-                        (get_str(&self.freq, &mut p), get_str(&self.freq, &mut p))
-                    {
-                        inspect(expr, reading, &mut total, &mut ko_hits, &mut ja_hits);
-                    }
-                }
-            }
-        }
-
-        if total == 0 {
-            return if self.meta.kanji > 0 {
-                Lang::Ja
-            } else {
-                format::infer_lang_from_title(&self.meta.title)
-            };
-        }
-        if ko_hits > 0 && (ko_hits * 4 >= total || (total < 16 && ko_hits >= 1)) {
-            return Lang::Ko;
-        }
-        if ja_hits > 0 && (ja_hits >= 3 || (total < 16 && ja_hits >= 1)) {
-            return Lang::Ja;
-        }
-        format::infer_lang_from_title(&self.meta.title)
+        guess_lang_from_mapped(
+            &self.meta,
+            &self.keys,
+            &self.terms,
+            &self.freq_idx,
+            &self.freq,
+        )
     }
 
     /// The dictionary's entry for the kanji `c`, if it has kanji entries.
@@ -462,4 +408,52 @@ pub fn read_media(dir: &Path, path: &str) -> Option<Vec<u8>> {
     let mut b = vec![0; len as usize];
     f.read_exact(&mut b).ok()?;
     Some(b)
+}
+
+fn guess_lang_from_mapped(
+    meta: &Meta,
+    keys: &[u8],
+    terms: &[u8],
+    freq_idx: &[u8],
+    freq: &[u8],
+) -> Lang {
+    let limit = super::lang_detect::SAMPLE_LIMIT;
+    let mut samples: Vec<(&str, &str)> = Vec::new();
+    let key_count = (keys.len() / 16).min(limit);
+    for i in 0..key_count {
+        if let Some(at) = u64_at(keys, i * 16 + 8)
+            && let Some(r) = TermRecord::read(terms, at as usize)
+        {
+            samples.push((r.expr, r.reading));
+        }
+    }
+    if samples.is_empty() {
+        let freq_count = (freq_idx.len() / 16).min(limit);
+        for i in 0..freq_count {
+            if let Some(at) = u64_at(freq_idx, i * 16 + 8) {
+                let mut p = at as usize;
+                if let (Some(expr), Some(reading)) = (get_str(freq, &mut p), get_str(freq, &mut p))
+                {
+                    samples.push((expr, reading));
+                }
+            }
+        }
+    }
+    super::lang_detect::guess_lang_from_entries(&meta.title, samples, meta.kanji > 0)
+}
+
+/// Infer the language of an imported dictionary folder on disk without opening
+/// its full `Store` (used for disabled dictionaries and right after import).
+pub fn guess_lang_at_dir(dir: &Path, meta: &Meta) -> Lang {
+    let keys = Bytes::map(&dir.join(format::KEYS)).unwrap_or(Bytes::Empty);
+    if !keys.is_empty() {
+        let terms = Bytes::map(&dir.join(format::TERMS)).unwrap_or(Bytes::Empty);
+        return guess_lang_from_mapped(meta, &keys, &terms, &[], &[]);
+    }
+    let freq_idx = Bytes::map(&dir.join(format::FREQ_IDX)).unwrap_or(Bytes::Empty);
+    if !freq_idx.is_empty() {
+        let freq = Bytes::map(&dir.join(format::FREQ)).unwrap_or(Bytes::Empty);
+        return guess_lang_from_mapped(meta, &[], &[], &freq_idx, &freq);
+    }
+    super::lang_detect::guess_lang_from_entries(&meta.title, std::iter::empty(), meta.kanji > 0)
 }

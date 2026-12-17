@@ -113,6 +113,13 @@ pub fn find_european_lemma_ranges(
                 }
             }
         }
+        crate::lang::Lang::Es => {
+            for c in crate::es::deinflect(&q_lower) {
+                if !targets.contains(&c.text) {
+                    targets.push(c.text);
+                }
+            }
+        }
         _ => return Vec::new(),
     }
 
@@ -127,6 +134,9 @@ pub fn find_european_lemma_ranges(
                 .iter()
                 .any(|c| targets.contains(&c.text.to_lowercase())),
             crate::lang::Lang::Fr => crate::fr::deinflect(tok)
+                .iter()
+                .any(|c| targets.contains(&c.text)),
+            crate::lang::Lang::Es => crate::es::deinflect(tok)
                 .iter()
                 .any(|c| targets.contains(&c.text)),
             _ => false,
@@ -335,5 +345,12 @@ mod tests {
             .map(|r| &fr_p[r])
             .collect();
         assert_eq!(fr_hits, vec!["vais", "iront"]);
+
+        let es_p = "Ayer fui a casa, hoy voy al parque y mañana vámonos temprano.";
+        let es_hits: Vec<&str> = find_european_lemma_ranges(Lang::Es, es_p, "ir")
+            .into_iter()
+            .map(|r| &es_p[r])
+            .collect();
+        assert_eq!(es_hits, vec!["fui", "voy", "vámonos"]);
     }
 }

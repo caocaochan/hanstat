@@ -236,7 +236,7 @@ pub fn counted(lang: Lang, c: char) -> bool {
         // Kana and kanji (ruby annotations are not counted: see `rt`).
         Lang::Ja => crate::chars::is_kana(c) || crate::chars::is_han(c),
         Lang::Zh => crate::chars::is_han(c),
-        Lang::En | Lang::De | Lang::Fr => c.is_alphabetic(),
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => c.is_alphabetic(),
     }
 }
 

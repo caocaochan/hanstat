@@ -75,6 +75,9 @@ internal data class ReadAloudConfig(
     val voiceEn: String = "en-US-AndrewMultilingualNeural",
     val voiceDe: String = "de-DE-KatjaNeural",
     val voiceFr: String = "fr-FR-DeniseNeural",
+    val voiceEs: String = "es-ES-ElviraNeural",
+    /** Optional BCP 47 regional accent for Android Device TTS in Spanish (`""` = Auto, `"es-ES"`, `"es-MX"`, `"es-AR"`, `"es-CO"`, `"es-US"`). */
+    val systemTtsLocaleEs: String = "",
     val azureRate: Int = 0,
     val azureRateKo: Int = 0,
     val playbackSpeed: Float = 1.0f,
@@ -93,6 +96,7 @@ internal data class ReadAloudConfig(
         BookLanguage.English -> voiceEn.ifBlank { "en-US-AndrewMultilingualNeural" }
         BookLanguage.German -> voiceDe.ifBlank { "de-DE-KatjaNeural" }
         BookLanguage.French -> voiceFr.ifBlank { "fr-FR-DeniseNeural" }
+        BookLanguage.Spanish -> voiceEs.ifBlank { "es-ES-ElviraNeural" }
     }
 
     fun rateFor(language: BookLanguage): Int =
@@ -240,6 +244,8 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             voiceEn = prefs.getString("voice_en", "en-US-AndrewMultilingualNeural").orEmpty().ifBlank { "en-US-AndrewMultilingualNeural" },
             voiceDe = prefs.getString("voice_de", "de-DE-KatjaNeural").orEmpty().ifBlank { "de-DE-KatjaNeural" },
             voiceFr = prefs.getString("voice_fr", "fr-FR-DeniseNeural").orEmpty().ifBlank { "fr-FR-DeniseNeural" },
+            voiceEs = prefs.getString("voice_es", "es-ES-ElviraNeural").orEmpty().ifBlank { "es-ES-ElviraNeural" },
+            systemTtsLocaleEs = prefs.getString("system_tts_locale_es", "").orEmpty().trim(),
             azureRate = baseRate,
             azureRateKo = koRate,
             playbackSpeed = baseSpeed,
@@ -268,6 +274,8 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             putString("voice_en", config.voiceEn.trim())
             putString("voice_de", config.voiceDe.trim())
             putString("voice_fr", config.voiceFr.trim())
+            putString("voice_es", config.voiceEs.trim())
+            putString("system_tts_locale_es", config.systemTtsLocaleEs.trim())
             putInt("azure_rate", config.azureRate.coerceIn(-50, 100))
             putInt("azure_rate_ko", config.azureRateKo.coerceIn(-50, 100))
             putFloat("playback_speed", config.playbackSpeed.coerceIn(0.5f, 2.5f))

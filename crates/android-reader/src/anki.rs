@@ -63,6 +63,10 @@ pub struct AnkiTemplateInput {
     pub reading: String,
     pub pron: Vec<String>,
     pub pitch: Vec<u8>,
+    /// Optional grammatical gender code (`"m"`, `"f"`, `"n"`, `"mf"`, or `""`).
+    pub gender: String,
+    /// Optional comma-separated deinflection trace (e.g. `"past, enclitic"`).
+    pub inflection_trace: String,
     pub unlisted: bool,
     pub lang_code: String,
     pub forms: Vec<String>,
@@ -156,6 +160,20 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
     };
     let furigana_plain = (!input.reading.is_empty() && input.reading != headword)
         .then(|| hanstat_analysis::japanese::format_anki_furigana(headword, &input.reading));
+    let parsed_gender = match input.gender.trim() {
+        "m" => Some(hanstat_dict::lookup::GrammaticalGender::Masculine),
+        "f" => Some(hanstat_dict::lookup::GrammaticalGender::Feminine),
+        "n" => Some(hanstat_dict::lookup::GrammaticalGender::Neuter),
+        "mf" => Some(hanstat_dict::lookup::GrammaticalGender::MasculineFeminine),
+        _ => None,
+    };
+    let gender = parsed_gender
+        .map(|gd| gd.short_label().to_owned())
+        .unwrap_or_default();
+    let article = parsed_gender
+        .and_then(|gd| gd.article(lang))
+        .unwrap_or("")
+        .to_owned();
     let data = anki_template::AnkiCardData {
         headword: input.headword,
         book_word: input.book_word,
@@ -163,9 +181,9 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
         furigana_plain,
         pron: input.pron,
         pitch: input.pitch,
-        gender: String::new(),
-        article: String::new(),
-        inflection_trace: String::new(),
+        gender,
+        article,
+        inflection_trace: input.inflection_trace,
         unlisted: input.unlisted,
         lang,
         scripts_simp: None,
@@ -206,4 +224,37 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
         sentence: input.sentence_audio_tag,
     };
     anki_template::expand_template_for_card(&template, &data, &audio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anki_expand_template_expands_spanish_gender_and_article() {
+        let input = AnkiTemplateInput {
+            headword: "casa".into(),
+            book_word: "casas".into(),
+            reading: String::new(),
+            pron: vec!["ˈkasa".into()],
+            pitch: Vec::new(),
+            gender: "f".into(),
+            inflection_trace: "plural".into(),
+            unlisted: false,
+            lang_code: "es".into(),
+            forms: Vec::new(),
+            typed_reading: String::new(),
+            typed_definition: String::new(),
+            glossaries: Vec::new(),
+            freqs: Vec::new(),
+            cloze_prefix: "En la ".into(),
+            cloze_body: "casas".into(),
+            cloze_suffix: ".".into(),
+            book_title: "Platero y yo".into(),
+            word_audio_tag: String::new(),
+            sentence_audio_tag: String::new(),
+        };
+        let expanded = anki_expand_template("{article} {expression} ({gender})".into(), input);
+        assert_eq!(expanded, "la casa (f.)");
+    }
 }

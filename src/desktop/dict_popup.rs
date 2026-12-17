@@ -180,6 +180,7 @@ pub struct AnkiCardSettings {
     pub english: AnkiCardProfile,
     pub german: AnkiCardProfile,
     pub french: AnkiCardProfile,
+    pub spanish: AnkiCardProfile,
     /// Legacy pre-2026.12.09.01 Korean deck field before Korean had its own profile.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub korean_deck: String,
@@ -197,6 +198,7 @@ impl Default for AnkiCardSettings {
             english: AnkiCardProfile::default(),
             german: AnkiCardProfile::default(),
             french: AnkiCardProfile::default(),
+            spanish: AnkiCardProfile::default(),
             korean_deck: String::new(),
         }
     }
@@ -231,6 +233,7 @@ impl AnkiCardSettings {
             Lang::En => &self.english,
             Lang::De => &self.german,
             Lang::Fr => &self.french,
+            Lang::Es => &self.spanish,
         }
     }
 
@@ -243,6 +246,7 @@ impl AnkiCardSettings {
             Lang::En => &mut self.english,
             Lang::De => &mut self.german,
             Lang::Fr => &mut self.french,
+            Lang::Es => &mut self.spanish,
         }
     }
 }
@@ -632,6 +636,7 @@ pub struct DictMetaRow {
     pub kind: &'static str,
     pub rev: String,
     pub lang: Lang,
+    pub lang_override: Option<Lang>,
     pub description: Option<String>,
     pub has_update_url: bool,
     pub update_check: Option<dict_format::CheckResult>,
@@ -674,7 +679,10 @@ pub struct DictPopupEngine {
     pub dict_count: usize,
 }
 
-fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String)>) {
+fn build_meta_and_markers(
+    root: &Path,
+    loaded_langs: Option<&std::collections::HashMap<String, Lang>>,
+) -> (Vec<DictMetaRow>, Vec<(String, String)>) {
     let mut markers: Vec<(String, String)> = ANKI_MARKERS
         .iter()
         .map(|&(m, d)| (m.to_owned(), d.to_owned()))
@@ -693,11 +701,25 @@ fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String
                     }
                 }
                 let kind = m.kind_label();
-                let lang = m.effective_lang();
+                let lang = dict_manage::resolved_lang(
+                    root,
+                    &entry,
+                    &m,
+                    loaded_langs.and_then(|map| map.get(&entry.id).copied()),
+                );
                 let mut tip_parts = Vec::new();
                 if !m.revision.is_empty() {
                     tip_parts.push(format!("Revision {}", m.revision));
                 }
+                let lang_src = if entry.lang.is_some() {
+                    "manual"
+                } else {
+                    m.source_language
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("auto-detected")
+                };
+                tip_parts.push(format!("Language: {} ({lang_src})", lang.name()));
                 if let Some(a) = &m.author {
                     tip_parts.push(format!("By: {a}"));
                 }
@@ -713,6 +735,7 @@ fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String
                     kind,
                     rev: m.revision.clone(),
                     lang,
+                    lang_override: entry.lang,
                     description: (!tip_parts.is_empty()).then(|| tip_parts.join("\n")),
                     has_update_url: m.update.is_some(),
                     update_check: entry.check.map(|c| c.result),
@@ -726,7 +749,8 @@ fn build_meta_and_markers(root: &Path) -> (Vec<DictMetaRow>, Vec<(String, String
                 count: 0,
                 kind: "Terms",
                 rev: String::new(),
-                lang: Lang::Zh,
+                lang: entry.lang.unwrap_or(Lang::Zh),
+                lang_override: entry.lang,
                 description: None,
                 has_update_url: false,
                 update_check: entry.check.map(|c| c.result),
@@ -763,7 +787,12 @@ pub fn load_dict_engine_blocking(freq_sort: Option<&str>) -> LoadedDictEngine {
         .map(|d| (d.id.clone(), d.title.clone()))
         .collect();
     let installed_titles: Vec<String> = engine.dicts.iter().map(|d| d.title.clone()).collect();
-    let (meta_rows, anki_markers) = build_meta_and_markers(&root);
+    let loaded_langs: std::collections::HashMap<String, Lang> = engine
+        .dicts
+        .iter()
+        .map(|d| (d.id.clone(), d.lang))
+        .collect();
+    let (meta_rows, anki_markers) = build_meta_and_markers(&root, Some(&loaded_langs));
     LoadedDictEngine {
         inner: DictEngineInner {
             engine,
@@ -878,7 +907,17 @@ impl DictPopupEngine {
     /// Re-read `dictionaries.json` metadata rows (e.g. after checking for updates) without
     /// reloading all memory-mapped dictionary files.
     pub fn refresh_meta_rows(&mut self) {
-        let (meta_rows, anki_markers) = build_meta_and_markers(&hanstat::dict::root());
+        let loaded_langs: Option<std::collections::HashMap<String, Lang>> =
+            self.inner.lock().ok().map(|guard| {
+                guard
+                    .engine
+                    .dicts
+                    .iter()
+                    .map(|d| (d.id.clone(), d.lang))
+                    .collect()
+            });
+        let (meta_rows, anki_markers) =
+            build_meta_and_markers(&hanstat::dict::root(), loaded_langs.as_ref());
         self.meta_rows = meta_rows;
         self.anki_markers = anki_markers;
     }
@@ -984,6 +1023,19 @@ impl DictPopupEngine {
         self.reload();
         crate::sync_backend::touch_sync_settings(&["dict_order"]);
         Ok(())
+    }
+
+    pub fn set_dict_language(&mut self, id: &str, lang: Option<Lang>) -> Result<(), String> {
+        let root = hanstat::dict::root();
+        let res = dict_manage::set_language(&root, id, lang, |unload_id| {
+            hanstat::dict::service::stop_prefetch_threads();
+            if let Ok(mut guard) = self.inner.lock() {
+                guard.engine.unload(&[unload_id.to_owned()]);
+            }
+            Ok(())
+        });
+        self.reload();
+        res
     }
 
     pub fn delete_dict(&mut self, id: &str) -> Result<(), String> {
@@ -3187,6 +3239,7 @@ mod lookup_key_close_tests {
                 enabled: true,
                 check: None,
                 collapsed: false,
+                lang: None,
             });
         }
         dict_format::Manifest {

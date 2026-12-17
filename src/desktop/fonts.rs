@@ -573,10 +573,13 @@ pub fn slot_pref(prefs: &ReaderPrefs, slot: ReaderFontSlot, lang: Lang) -> Optio
         (ReaderFontSlot::Serif, Lang::Ja) => prefs.ja_serif.as_deref(),
         (ReaderFontSlot::Sans, Lang::Ja) => prefs.ja_sans.as_deref(),
         (ReaderFontSlot::Kai, Lang::Ja) => prefs.ja_kai.as_deref(),
-        (ReaderFontSlot::Serif | ReaderFontSlot::Kai, Lang::En | Lang::De | Lang::Fr) => {
-            prefs.latin_serif.as_deref()
+        (
+            ReaderFontSlot::Serif | ReaderFontSlot::Kai,
+            Lang::En | Lang::De | Lang::Fr | Lang::Es,
+        ) => prefs.latin_serif.as_deref(),
+        (ReaderFontSlot::Sans, Lang::En | Lang::De | Lang::Fr | Lang::Es) => {
+            prefs.latin_sans.as_deref()
         }
-        (ReaderFontSlot::Sans, Lang::En | Lang::De | Lang::Fr) => prefs.latin_sans.as_deref(),
         (ReaderFontSlot::Serif, _) => prefs.serif.as_deref(),
         (ReaderFontSlot::Sans, _) => prefs.sans.as_deref(),
         (ReaderFontSlot::Kai, _) => prefs.kai.as_deref(),
@@ -597,10 +600,11 @@ pub fn slot_pref_mut(
         (ReaderFontSlot::Serif, Lang::Ja) => &mut prefs.ja_serif,
         (ReaderFontSlot::Sans, Lang::Ja) => &mut prefs.ja_sans,
         (ReaderFontSlot::Kai, Lang::Ja) => &mut prefs.ja_kai,
-        (ReaderFontSlot::Serif | ReaderFontSlot::Kai, Lang::En | Lang::De | Lang::Fr) => {
-            &mut prefs.latin_serif
-        }
-        (ReaderFontSlot::Sans, Lang::En | Lang::De | Lang::Fr) => &mut prefs.latin_sans,
+        (
+            ReaderFontSlot::Serif | ReaderFontSlot::Kai,
+            Lang::En | Lang::De | Lang::Fr | Lang::Es,
+        ) => &mut prefs.latin_serif,
+        (ReaderFontSlot::Sans, Lang::En | Lang::De | Lang::Fr | Lang::Es) => &mut prefs.latin_sans,
         (ReaderFontSlot::Serif, _) => &mut prefs.serif,
         (ReaderFontSlot::Sans, _) => &mut prefs.sans,
         (ReaderFontSlot::Kai, _) => &mut prefs.kai,
@@ -1152,6 +1156,7 @@ mod tests {
         assert!(inter_fam.fits(Lang::En));
         assert!(inter_fam.fits(Lang::De));
         assert!(inter_fam.fits(Lang::Fr));
+        assert!(inter_fam.fits(Lang::Es));
         assert!(!inter_fam.fits(Lang::Zh));
         assert!(!inter_fam.fits(Lang::Ko));
         assert!(!inter_fam.fits(Lang::Ja));
@@ -1322,7 +1327,8 @@ mod tests {
                 && f.has_italic
                 && f.fits(Lang::En)
                 && f.fits(Lang::De)
-                && f.fits(Lang::Fr)));
+                && f.fits(Lang::Fr)
+                && f.fits(Lang::Es)));
             assert!(georgia.is_some_and(|f| !f.fits(Lang::Zh) && !f.fits(Lang::Ja)));
         }
     }

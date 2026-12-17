@@ -309,7 +309,7 @@ impl OpenBook {
         match self.lang {
             Lang::Ja => ScriptLang::Ja,
             Lang::Ko => ScriptLang::Ko,
-            Lang::En | Lang::De | Lang::Fr => ScriptLang::Latin,
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => ScriptLang::Latin,
             Lang::Zh => {
                 let dir = match &self.script.conversion {
                     Some(c) => hanconv::Direction::parse(&c.direction).ok(),

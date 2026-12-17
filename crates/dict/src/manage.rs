@@ -9,6 +9,7 @@
 
 use super::format::{self, Entry, Manifest, Meta};
 use super::import::Index;
+use hanstat_reading_core::lang::Lang;
 use std::path::{Path, PathBuf};
 
 pub fn tmp_dir(root: &Path, id: &str) -> PathBuf {
@@ -165,6 +166,7 @@ pub fn add_to_manifest(root: &Path, id: &str) -> Result<(), String> {
                 enabled: true,
                 check: None,
                 collapsed: false,
+                lang: None,
             });
         }
     })
@@ -233,7 +235,7 @@ fn install_with(
         .or_else(|| existing(root, index))
         .unwrap_or_else(format::new_id);
     let tmp = tmp_dir(root, &id);
-    let meta = match run_import(&tmp) {
+    let mut meta = match run_import(&tmp) {
         Ok(m) => m,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -246,6 +248,17 @@ fn install_with(
     if let Err(e) = placed {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
+    }
+    if let Some(override_lang) = Manifest::load(root)
+        .dicts
+        .into_iter()
+        .find(|d| d.id == id)
+        .and_then(|d| d.lang)
+        && meta.terms > 0
+        && ((override_lang == Lang::Ja && !meta.by_reading)
+            || (override_lang.is_latin() && !meta.latin_keys))
+    {
+        super::import::rebuild_term_index(&root.join(&id), &mut meta, override_lang)?;
     }
     Ok((id, meta))
 }
@@ -306,6 +319,70 @@ pub fn set_collapsed(root: &Path, id: &str, collapsed: bool) -> Result<(), Strin
             d.collapsed = collapsed;
         }
     })
+}
+
+/// The effective language of a dictionary, consistently shared by desktop and
+/// Android (enabled and disabled dictionaries alike):
+/// 1. User manual override (`entry.lang`)
+/// 2. Declared `index.json` `sourceLanguage` (`meta.declared_lang()`)
+/// 3. Already-loaded `Store` language (`loaded_lang`)
+/// 4. Import-time detected language (`meta.detected_lang`)
+/// 5. Fast on-disk sample + title detection for legacy dictionaries (`store::guess_lang_at_dir`)
+pub fn resolved_lang(root: &Path, entry: &Entry, meta: &Meta, loaded_lang: Option<Lang>) -> Lang {
+    if let Some(lang) = entry.lang {
+        return lang;
+    }
+    if let Some(lang) = meta.declared_lang() {
+        return lang;
+    }
+    if let Some(lang) = loaded_lang {
+        return lang;
+    }
+    if let Some(lang) = meta.detected_lang {
+        return lang;
+    }
+    super::store::guess_lang_at_dir(&root.join(&entry.id), meta)
+}
+
+/// Set (or clear with `None` to return to automatic detection) a dictionary's
+/// manual language override in `dictionaries.json`.
+///
+/// When moving a term dictionary into Japanese (without `by_reading`) or into a
+/// Latin language (without `latin_keys`), drops active maps via `unload` and
+/// rebuilds `keys.idx` + `keys.bloom` from `terms.bin` so reading and
+/// case-folded lookups work immediately without re-importing the original zip.
+pub fn set_language(
+    root: &Path,
+    id: &str,
+    lang: Option<Lang>,
+    unload: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut found = false;
+    edit_manifest(root, |m| {
+        if let Some(d) = m.dicts.iter_mut().find(|d| d.id == id) {
+            d.lang = lang;
+            found = true;
+        }
+    })?;
+    if !found {
+        return Ok(());
+    }
+    let dir = root.join(id);
+    let Some(mut meta) = read_meta(&dir) else {
+        return Ok(());
+    };
+    let target = lang.unwrap_or_else(|| {
+        meta.declared_lang()
+            .or(meta.detected_lang)
+            .unwrap_or_else(|| super::store::guess_lang_at_dir(&dir, &meta))
+    });
+    let need_reindex = meta.terms > 0
+        && ((target == Lang::Ja && !meta.by_reading) || (target.is_latin() && !meta.latin_keys));
+    if need_reindex {
+        unload(id)?;
+        super::import::rebuild_term_index(&dir, &mut meta, target)?;
+    }
+    Ok(())
 }
 
 /// Apply synced dictionary order and/or enabled flags independently, matching
@@ -429,5 +506,186 @@ mod tests {
         if cfg!(any(windows, target_os = "linux")) {
             assert!(free_space(&std::env::temp_dir()).unwrap() > 0);
         }
+    }
+
+    #[test]
+    fn unspecified_french_term_and_freq_dicts_auto_detect_and_lookup() {
+        use crate::lookup::Engine;
+        use crate::testing::make_zip;
+        use std::sync::atomic::AtomicBool;
+
+        let root = temp_dir("fr-auto-detect");
+        let term_zip = root.join("vicon.zip");
+        make_zip(
+            &term_zip,
+            &[
+                (
+                    "index.json",
+                    br#"{"title":"Vicon_FR-EN","revision":"3_7_2023","format":3}"#,
+                ),
+                (
+                    "term_bank_1.json",
+                    r#"[
+                        ["Maison","","","n",0,["house"],1,""],
+                        ["être","","","v",0,["to be"],2,""],
+                        ["château","","","n",0,["castle"],3,""],
+                        ["l'homme","","","n",0,["the man"],4,""]
+                    ]"#
+                    .as_bytes(),
+                ),
+            ],
+        );
+        let freq_zip = root.join("flelex.zip");
+        make_zip(
+            &freq_zip,
+            &[
+                (
+                    "index.json",
+                    br#"{"title":"FleLex_B","revision":"1","format":3}"#,
+                ),
+                (
+                    "term_meta_bank_1.json",
+                    r#"[
+                        ["maison","freq",42],
+                        ["être","freq",1],
+                        ["château","freq",880],
+                        ["garçon","freq",310],
+                        ["fenêtre","freq",420],
+                        ["bibliothèque","freq",950]
+                    ]"#
+                    .as_bytes(),
+                ),
+            ],
+        );
+
+        let (term_id, term_meta) = install(
+            &root,
+            &term_zip,
+            None,
+            &super::super::import::Progress::default(),
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(term_meta.detected_lang, Some(Lang::Fr));
+        assert!(term_meta.latin_keys);
+
+        let (freq_id, freq_meta) = install(
+            &root,
+            &freq_zip,
+            None,
+            &super::super::import::Progress::default(),
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(freq_meta.detected_lang, Some(Lang::Fr));
+
+        let (mut eng, errs) = Engine::load(&root, None);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(
+            eng.dicts.iter().find(|d| d.id == term_id).unwrap().lang,
+            Lang::Fr
+        );
+        assert_eq!(
+            eng.dicts.iter().find(|d| d.id == freq_id).unwrap().lang,
+            Lang::Fr
+        );
+
+        // Lowercase query finds capitalized `"Maison"` (latin_keys built at import)
+        // and attaches lowercase freq `"maison"` = 42 from FleLex_B!
+        let found = eng.lookup_latin_in_context(Lang::Fr, "une maison blanche", 4, 5, true);
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(found.groups[0].headword, "Maison");
+        assert_eq!(found.groups[0].freqs.len(), 1);
+        assert_eq!(found.groups[0].freqs[0].values[0].value, 42);
+
+        drop(eng);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn manual_language_override_reindexes_and_survives_update() {
+        use crate::lookup::Engine;
+        use crate::testing::make_zip;
+        use std::sync::atomic::AtomicBool;
+
+        let root = temp_dir("manual-lang-override");
+        let zip_v1 = root.join("ambig_v1.zip");
+        // Deliberately declare wrong sourceLanguage = "zh" on a German dict
+        // so latin_keys is initially false!
+        make_zip(
+            &zip_v1,
+            &[
+                (
+                    "index.json",
+                    br#"{"title":"Custom Dict","revision":"1","format":3,"sourceLanguage":"zh"}"#,
+                ),
+                (
+                    "term_bank_1.json",
+                    r#"[["Haus","","","",0,["house"],1,""]]"#.as_bytes(),
+                ),
+            ],
+        );
+
+        let (id, meta) = install(
+            &root,
+            &zip_v1,
+            None,
+            &super::super::import::Progress::default(),
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!meta.latin_keys);
+
+        // Manually move it to German: rebuilds keys.idx so lowercase "haus" finds "Haus"!
+        set_language(&root, &id, Some(Lang::De), |_| Ok(())).unwrap();
+        let updated_meta = read_meta(&root.join(&id)).unwrap();
+        assert!(updated_meta.latin_keys);
+
+        let (mut eng, errs) = Engine::load(&root, None);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(eng.dicts[0].lang, Lang::De);
+        let found = eng.lookup_latin_in_context(Lang::De, "ein haus", 4, 5, true);
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(found.groups[0].headword, "Haus");
+        drop(eng);
+
+        // Updating the dictionary keeps the manual German override.
+        let zip_v2 = root.join("ambig_v2.zip");
+        make_zip(
+            &zip_v2,
+            &[
+                (
+                    "index.json",
+                    br#"{"title":"Custom Dict","revision":"2","format":3,"sourceLanguage":"zh"}"#,
+                ),
+                (
+                    "term_bank_1.json",
+                    r#"[["Haus","","","",0,["house v2"],1,""]]"#.as_bytes(),
+                ),
+            ],
+        );
+        install(
+            &root,
+            &zip_v2,
+            Some(&id),
+            &super::super::import::Progress::default(),
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        let entry = Manifest::load(&root).dicts.into_iter().next().unwrap();
+        assert_eq!(entry.lang, Some(Lang::De));
+
+        // Clearing the override returns it to its declared language (Chinese).
+        set_language(&root, &id, None, |_| Ok(())).unwrap();
+        let entry = Manifest::load(&root).dicts.into_iter().next().unwrap();
+        assert_eq!(entry.lang, None);
+        let meta = read_meta(&root.join(&id)).unwrap();
+        assert_eq!(resolved_lang(&root, &entry, &meta, None), Lang::Zh);
+
+        std::fs::remove_dir_all(&root).ok();
     }
 }

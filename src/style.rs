@@ -85,12 +85,14 @@ pub fn method_for(lang: Lang) -> &'static str {
     static ENGLISH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static GERMAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static FRENCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static SPANISH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     match lang {
         Lang::Ko => KOREAN.get_or_init(|| format!("{}/ko/v1", STYLE_LLM.id)),
         Lang::Ja => JAPANESE.get_or_init(|| format!("{}/ja/v1", STYLE_LLM.id)),
         Lang::En => ENGLISH.get_or_init(|| format!("{}/en/v1", STYLE_LLM.id)),
         Lang::De => GERMAN.get_or_init(|| format!("{}/de/v1", STYLE_LLM.id)),
         Lang::Fr => FRENCH.get_or_init(|| format!("{}/fr/v1", STYLE_LLM.id)),
+        Lang::Es => SPANISH.get_or_init(|| format!("{}/es/v1", STYLE_LLM.id)),
         Lang::Zh => method(),
     }
 }
@@ -130,7 +132,7 @@ pub fn samples(book: &Book) -> Option<Vec<String>> {
         Lang::Ko => crate::korean::is_syllable,
         Lang::Ja => crate::japanese::is_counted_char,
         Lang::Zh => is_han,
-        Lang::En | Lang::De | Lang::Fr => char::is_alphabetic,
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => char::is_alphabetic,
     };
     let count = |s: &str| s.chars().filter(|&c| letter(c)).count();
     let body: Vec<&Vec<String>> = book
@@ -488,6 +490,22 @@ const FRENCH_QUESTIONS: [&str; 5] = [
     "Implicite uniquement : ellipses, changements de point de vue, allusions et sous-entendus (1 = explicite et linéaire, 9 = fortement implicite). Note ?",
 ];
 
+const SPANISH_SYSTEM: &str = "Evalúas la dificultad estilística de un texto literario en español en una escala del 1 (muy sencillo) al 9 (extremadamente complejo). Juzga la sintaxis, el registro y los tiempos literarios (subjuntivo imperfecto/futuro, hipérbaton, arcaísmos), la retórica y lo implícito, suponiendo que el lector conoce todas las palabras.\n\
+1: Frases muy breves, lenguaje cotidiano sencillo y diálogo directo.\n\
+3: Ficción moderna clara y fluida, sintaxis accesible.\n\
+5: Novela literaria contemporánea o clásica con oraciones subordinadas variadas y estilo cuidado.\n\
+7: Prosa literaria o filosófica densa, períodos largos, subjuntivo literario, metáforas elaboradas o regionalismos marcados.\n\
+9: Prosa barroca, del Siglo de Oro, experimental o altamente alusiva que exige lectura muy atenta.\n\
+Responde únicamente con un solo dígito del 1 al 9.";
+
+const SPANISH_QUESTIONS: [&str; 5] = [
+    "Según esta escala, ¿cuál es la dificultad estilística general de este fragmento?",
+    "Solo sintaxis: longitud de las oraciones, subordinación, incisos e hipérbaton (1 = frases cortas simples, 9 = períodos largos complejos). ¿Nota?",
+    "Solo registro y gramática literaria: prosa culta, subjuntivo literario, enclíticos y giros clásicos o arcaicos (1 = coloquial/sencillo, 9 = muy culto/arcaico). ¿Nota?",
+    "Solo retórica y descripción: metáforas, ironía, densidad psicológica y poca proporción de diálogo (1 = directo y dialogado, 9 = muy denso). ¿Nota?",
+    "Solo lo implícito: elipsis, cambios de perspectiva, alusiones y sobreentendidos (1 = explícito y lineal, 9 = muy implícito). ¿Nota?",
+];
+
 fn request(sample: &str, question: &str, lang: Lang) -> serde_json::Value {
     let (system, prompt) = match lang {
         Lang::Ko => (
@@ -509,6 +527,10 @@ fn request(sample: &str, question: &str, lang: Lang) -> serde_json::Value {
         Lang::Fr => (
             FRENCH_SYSTEM,
             format!("Extrait :\n{sample}\n\n{question} Répondez par un seul chiffre (1–9)."),
+        ),
+        Lang::Es => (
+            SPANISH_SYSTEM,
+            format!("Fragmento:\n{sample}\n\n{question} Responde solo con un dígito (1–9)."),
         ),
         Lang::Zh => (
             SYSTEM,
@@ -594,6 +616,7 @@ impl Server {
             Lang::En => &ENGLISH_QUESTIONS,
             Lang::De => &GERMAN_QUESTIONS,
             Lang::Fr => &FRENCH_QUESTIONS,
+            Lang::Es => &SPANISH_QUESTIONS,
             Lang::Zh => &QUESTIONS,
         };
         let mut answers = Vec::with_capacity(questions.len());

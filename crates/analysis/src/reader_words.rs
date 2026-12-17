@@ -628,12 +628,15 @@ fn han_run_at_utf16(text: &str, utf16_offset: u32) -> Option<(&str, usize, u32)>
         .map(|(sb, su)| (&text[sb..], sb, su))
 }
 
-/// Reader word highlights for English, German, and French paragraphs (E4).
+/// Reader word highlights for English, German, French, and Spanish text (E4).
 ///
+/// - Splits multi-paragraph chapter text (`\0` / `\n`) so every paragraph starts a
+///   fresh sentence context and German separable verbs never pair across paragraphs.
 /// - Pairs German separable verbs (`ruft … an` → `anrufen`) so BOTH spans
 ///   receive the knowledge status of the combined lemma.
 /// - Credits English US↔UK spelling variants (`color` ↔ `colour`).
-/// - Skips proper names, numbers, and punctuation.
+/// - Keeps spelled-out numbers (`deux`, `trois`, `six`) and only skips non-alphabetic
+///   tokens and explicit names (`names`), never suppressing words on POS-tagger `Propn`.
 pub fn highlight_european(
     lang: hanstat_reading_core::lang::Lang,
     text: &str,
@@ -645,48 +648,51 @@ pub fn highlight_european(
         return Vec::new();
     }
     let forced = rustc_hash::FxHashSet::default();
-    let toks = crate::european::analyze_paragraph(lang, text, &forced, None);
     let mut out = Vec::new();
-    for tok in toks {
-        let surface_norm =
-            hanstat_reading_core::vocab::normalize_european_list_entry(lang, &tok.surface);
-        if tok.is_proper_name
-            || matches!(
-                tok.upos,
-                crate::european::Upos::Num
-                    | crate::european::Upos::Punct
-                    | crate::european::Upos::Sym
-            )
-            || names.is_name(&tok.lemma)
-            || names.is_name(&tok.surface)
-            || (!surface_norm.is_empty() && names.is_name(&surface_norm))
-        {
-            continue;
-        }
-        let mut st = knowledge.word(&tok.lemma);
-        if !surface_norm.is_empty() && surface_norm != tok.lemma {
-            st = st.max(knowledge.word(&surface_norm));
-        }
-        if lang == hanstat_reading_core::lang::Lang::En {
-            let folded = hanstat_reading_core::en::canonical_spelling_key(&tok.lemma);
-            if folded != tok.lemma {
-                st = st.max(knowledge.word(&folded));
-            }
-            for var in hanstat_reading_core::en::us_uk_variants(&tok.lemma) {
-                st = st.max(knowledge.word(&var));
-            }
-        }
-        if show(st) {
-            for span in tok.spans {
-                if span.end > span.start {
-                    out.push(HighlightMark {
-                        start: span.start,
-                        end: span.end,
-                        status: st,
-                    });
+    let mut base = 0usize;
+    for seg in text.split(['\0', '\n']) {
+        if !seg.is_empty() {
+            let toks = crate::european::analyze_paragraph(lang, seg, &forced, None);
+            for tok in toks {
+                if !tok.surface.chars().any(char::is_alphabetic) {
+                    continue;
+                }
+                let surface_norm =
+                    hanstat_reading_core::vocab::normalize_european_list_entry(lang, &tok.surface);
+                if tok.is_proper_name
+                    || names.is_name(&tok.lemma)
+                    || names.is_name(&tok.surface)
+                    || (!surface_norm.is_empty() && names.is_name(&surface_norm))
+                {
+                    continue;
+                }
+                let mut st = knowledge.word(&tok.lemma);
+                if !surface_norm.is_empty() && surface_norm != tok.lemma {
+                    st = st.max(knowledge.word(&surface_norm));
+                }
+                if lang == hanstat_reading_core::lang::Lang::En {
+                    let folded = hanstat_reading_core::en::canonical_spelling_key(&tok.lemma);
+                    if folded != tok.lemma {
+                        st = st.max(knowledge.word(&folded));
+                    }
+                    for var in hanstat_reading_core::en::us_uk_variants(&tok.lemma) {
+                        st = st.max(knowledge.word(&var));
+                    }
+                }
+                if show(st) {
+                    for span in tok.spans {
+                        if span.end > span.start {
+                            out.push(HighlightMark {
+                                start: base + span.start,
+                                end: base + span.end,
+                                status: st,
+                            });
+                        }
+                    }
                 }
             }
         }
+        base += seg.len() + 1;
     }
     out.sort_by_key(|m| (m.start, m.end));
     out
@@ -953,6 +959,100 @@ mod tests {
         assert!(
             w_lemma.contains(&"books"),
             "unknown word should be highlighted: {w_lemma:?}"
+        );
+    }
+
+    #[test]
+    fn spanish_highlights_handle_enclitics_and_proper_names() {
+        use hanstat_reading_core::lang::Lang;
+        let text = "Sancho estaba diciéndoselo al molino.";
+        let names = Names::new(["Sancho"], false);
+
+        // Before knowing "decir", the enclitic form "diciéndoselo" is highlighted; "Sancho" is excluded.
+        let mut k = Knowledge::new(false);
+        k.add_listed(["estar", "a", "el"]);
+        let m1 = highlight_european(Lang::Es, text, &k, &names, |s| !s.is_known());
+        let w1: Vec<&str> = m1.iter().map(|m| &text[m.start..m.end]).collect();
+        assert!(
+            !w1.contains(&"Sancho"),
+            "proper name should be skipped: {w1:?}"
+        );
+        assert!(
+            w1.contains(&"diciéndoselo"),
+            "unknown enclitic should be highlighted: {w1:?}"
+        );
+        assert!(
+            w1.contains(&"molino"),
+            "unknown noun should be highlighted: {w1:?}"
+        );
+
+        // Knowing lemma "decir" suppresses the highlight on "diciéndoselo".
+        k.add_listed(["decir"]);
+        let m2 = highlight_european(Lang::Es, text, &k, &names, |s| !s.is_known());
+        let w2: Vec<&str> = m2.iter().map(|m| &text[m.start..m.end]).collect();
+        assert!(
+            !w2.contains(&"diciéndoselo"),
+            "lemma decir should credit enclitic form: {w2:?}"
+        );
+        assert!(
+            w2.contains(&"molino"),
+            "unknown noun should remain highlighted: {w2:?}"
+        );
+    }
+
+    #[test]
+    fn european_highlights_preserve_nul_paragraphs_numbers_and_unlisted_names() {
+        use hanstat_reading_core::lang::Lang;
+        let text = [
+            "Jean et Henri sont deux (2) garçons. Chapitre_1",
+            "Puis, Yvonne appelle Paul et Louise, et tous les six vont dans le jardin. Chapitre_15",
+            "« Nous avons le temps de jouer trois quarts d'heure, » dit Nicole. Chapitre_15",
+            "Alors, Soudain, Maisons ont une voix.",
+        ]
+        .join("\0");
+
+        // With 0 known words and empty Names, every alphabetic word is highlighted (including
+        // names, spelled-out numbers, `Puis`, `Alors`, `Chapitre`, `Soudain`, `voix`), while
+        // pure digits like `2`, `1`, `15` are not.
+        let empty_k = Knowledge::new(false);
+        let empty_names = Names::default();
+        let marks = highlight_european(Lang::Fr, &text, &empty_k, &empty_names, |s| !s.is_known());
+        let words: Vec<&str> = marks.iter().map(|m| &text[m.start..m.end]).collect();
+        for expected in [
+            "Jean", "Henri", "deux", "Chapitre", "Puis", "Yvonne", "Paul", "Louise", "six", "Nous",
+            "trois", "Nicole", "Alors", "Soudain", "Maisons", "voix",
+        ] {
+            assert!(
+                words.contains(&expected),
+                "expected {expected:?} to be highlighted: {words:?}"
+            );
+        }
+        assert!(!words.contains(&"2") && !words.contains(&"1") && !words.contains(&"15"));
+
+        // Explicit user Names skip only those names; knowing lowercased lemmas credits
+        // sentence-initial words even if the POS tagger tags them as Propn.
+        let mut k = Knowledge::new(false);
+        k.add_listed(["soudain", "maison", "deux"]);
+        let names = Names::new(["Jean", "Nicole"], false);
+        let marks2 = highlight_european(Lang::Fr, &text, &k, &names, |s| !s.is_known());
+        let words2: Vec<&str> = marks2.iter().map(|m| &text[m.start..m.end]).collect();
+        assert!(!words2.contains(&"Jean") && !words2.contains(&"Nicole"));
+        assert!(
+            !words2.contains(&"Soudain")
+                && !words2.contains(&"Maisons")
+                && !words2.contains(&"deux")
+        );
+        assert!(words2.contains(&"Henri") && words2.contains(&"Puis") && words2.contains(&"Alors"));
+
+        // German separable verbs must not pair across `\0` paragraph boundaries.
+        let de = "Er ruft seine Mutter.\0Dann kommt er an.";
+        let mut kde = Knowledge::new(false);
+        kde.add_listed(["er", "sein", "Mutter", "dann", "kommen", "anrufen"]);
+        let mde = highlight_european(Lang::De, de, &kde, &empty_names, |s| !s.is_known());
+        let wde: Vec<&str> = mde.iter().map(|m| &de[m.start..m.end]).collect();
+        assert!(
+            wde.contains(&"ruft"),
+            "ruft in paragraph 1 must not pair with an in paragraph 2: {wde:?}"
         );
     }
 }

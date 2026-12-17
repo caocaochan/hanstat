@@ -10,15 +10,16 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     Japanese("Japanese", "ja"),
     English("English", "en"),
     German("German", "de"),
-    French("French", "fr");
+    French("French", "fr"),
+    Spanish("Spanish", "es");
 
     /** True for Chinese books (Simplified or Traditional). */
     val isChinese: Boolean
         get() = this == Simplified || this == Traditional
 
-    /** True for Latin-script European books (English, German, French). */
+    /** True for Latin-script European books (English, German, French, Spanish). */
     val isLatin: Boolean
-        get() = this == English || this == German || this == French
+        get() = this == English || this == German || this == French || this == Spanish
 
     /** Speed unit label (`WPM` for word-counted European languages, `CPM` for CJK). */
     val speedUnit: String
@@ -57,6 +58,7 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             English -> "English"
             German -> "German"
             French -> "French"
+            Spanish -> "Spanish"
         }
 
     /** The dictionary engine's language code for books in this language. */
@@ -67,13 +69,14 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             English -> "en"
             German -> "de"
             French -> "fr"
+            Spanish -> "es"
             Simplified, Traditional -> "zh"
         }
 
     companion object {
-        /** Canonical 6-language shelf/tool groups (Simplified + Traditional share Chinese). */
+        /** Canonical 7-language shelf/tool groups (Simplified + Traditional share Chinese). */
         val languageGroups: List<BookLanguage> = listOf(
-            Simplified, Korean, Japanese, English, German, French,
+            Simplified, Korean, Japanese, English, German, French, Spanish,
         )
 
         fun fromTag(tag: String?): BookLanguage = when (tag?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
@@ -82,6 +85,7 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             "en", "eng" -> English
             "de", "deu", "ger" -> German
             "fr", "fra", "fre" -> French
+            "es", "spa" -> Spanish
             "zh" -> if (tag.contains("hant", ignoreCase = true) || tag.contains("tw", ignoreCase = true) || tag.contains("hk", ignoreCase = true)) {
                 Traditional
             } else {
@@ -96,6 +100,7 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             "English" -> English
             "German" -> German
             "French" -> French
+            "Spanish" -> Spanish
             else -> Simplified
         }
     }

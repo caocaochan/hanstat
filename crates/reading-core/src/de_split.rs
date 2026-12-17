@@ -168,7 +168,7 @@ fn has_hard_clause_punct(between: &str) -> bool {
     let bytes = between.as_bytes();
     for (idx, c) in between.char_indices() {
         match c {
-            ',' | ';' | '.' | '!' | '?' | '–' | '—' | '\n' => return true,
+            ',' | ';' | '.' | '!' | '?' | '–' | '—' | '\n' | '\r' | '\0' => return true,
             ':' => {
                 // Don't split on time colons (`8:00`, `14:30`).
                 let prev_digit = idx > 0 && bytes[idx - 1].is_ascii_digit();

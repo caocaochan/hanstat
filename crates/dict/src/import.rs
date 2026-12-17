@@ -421,10 +421,10 @@ fn term_bank(
             &r.reading
         };
         let at = o.terms.len() as u64;
-        // Rules for Korean, Japanese, and European (EN/DE/FR) deinflection.
+        // Rules for Korean, Japanese, and European (EN/DE/FR/ES) deinflection.
         let rules: Cow<str> = if matches!(
             lang,
-            Some(Lang::Ko | Lang::Ja | Lang::En | Lang::De | Lang::Fr)
+            Some(Lang::Ko | Lang::Ja | Lang::En | Lang::De | Lang::Fr | Lang::Es)
         ) {
             serde_json::from_str(r.rules.get()).unwrap_or_default()
         } else {
@@ -874,12 +874,43 @@ fn build(
 
     let timing = std::env::var_os("HANSTAT_DICT_TIMING").is_some();
     let t0 = std::time::Instant::now();
+    let declared_lang = index.source_language.as_deref().and_then(Lang::from_code);
+    let has_kanji_bank = banks.iter().any(|b| matches!(b.1, Kind::Kanji));
+    let mut pre_lang: Option<Lang> = declared_lang;
+
     let zdict = match banks.iter().find(|b| matches!(b.1, Kind::Term)) {
         Some(&(i, _)) => {
             let (name, b) = source.bank(i)?;
+            if pre_lang.is_none() {
+                pre_lang = Some(sample_lang_from_term_bank(
+                    &index.title,
+                    &name,
+                    &b,
+                    has_kanji_bank,
+                ));
+            }
             train(&name, &b)?
         }
-        None => Vec::new(),
+        None => {
+            if pre_lang.is_none() {
+                if let Some(&(i, _)) = banks.iter().find(|b| matches!(b.1, Kind::Meta)) {
+                    let (name, b) = source.bank(i)?;
+                    pre_lang = Some(sample_lang_from_meta_bank(
+                        &index.title,
+                        &name,
+                        &b,
+                        has_kanji_bank,
+                    ));
+                } else {
+                    pre_lang = Some(super::lang_detect::guess_lang_from_entries(
+                        &index.title,
+                        std::iter::empty(),
+                        has_kanji_bank,
+                    ));
+                }
+            }
+            Vec::new()
+        }
     };
     write(&out.join(format::ZDICT), &zdict)?;
     let t_train = t0.elapsed();
@@ -912,8 +943,9 @@ fn build(
         source_language: index.source_language.clone(),
         ..Default::default()
     };
-    let lang = meta.declared_lang();
+    let lang = pre_lang;
     meta.by_reading = lang == Some(Lang::Ja);
+    meta.latin_keys = lang.is_some_and(Lang::is_latin);
     let stop = AtomicBool::new(false);
     let (send, recv) = std::sync::mpsc::sync_channel::<Result<BankOut, String>>(32);
     let mut failed: Option<String> = None;
@@ -1074,6 +1106,20 @@ fn build(
     }
     drop((keys, freq_keys, slots));
 
+    if meta.declared_lang().is_none() {
+        let detected = super::store::guess_lang_at_dir(out, &meta);
+        meta.detected_lang = Some(detected);
+        // If bank-1 pre-detection differed from the full-dict unbiased sample
+        // in a way that affects keys (e.g. bank 1 looked non-Latin/non-Ja),
+        // rebuild keys.idx/keys.bloom before finalizing meta.json.
+        if meta.terms > 0
+            && ((detected == Lang::Ja && !meta.by_reading)
+                || (detected.is_latin() && !meta.latin_keys))
+        {
+            rebuild_term_index(out, &mut meta, detected)?;
+        }
+    }
+
     let t_index = t0.elapsed();
     // Media.
     if !media.is_empty() {
@@ -1123,6 +1169,154 @@ fn build(
         &serde_json::to_vec_pretty(&meta).unwrap(),
     )?;
     Ok(meta)
+}
+
+fn sample_lang_from_term_bank(title: &str, name: &str, b: &Bank, has_kanji_bank: bool) -> Lang {
+    let Ok(rows) = b.rows::<TermRow>(name) else {
+        return super::lang_detect::guess_lang_from_entries(
+            title,
+            std::iter::empty(),
+            has_kanji_bank,
+        );
+    };
+    let step = (rows.len() / super::lang_detect::SAMPLE_LIMIT).max(1);
+    let samples = rows
+        .iter()
+        .step_by(step)
+        .take(super::lang_detect::SAMPLE_LIMIT)
+        .map(|r| (r.expr.as_ref(), r.reading.as_ref()));
+    super::lang_detect::guess_lang_from_entries(title, samples, has_kanji_bank)
+}
+
+fn sample_lang_from_meta_bank(title: &str, name: &str, b: &Bank, has_kanji_bank: bool) -> Lang {
+    let Ok(rows) = b.rows::<MetaRow>(name) else {
+        return super::lang_detect::guess_lang_from_entries(
+            title,
+            std::iter::empty(),
+            has_kanji_bank,
+        );
+    };
+    let step = (rows.len() / super::lang_detect::SAMPLE_LIMIT).max(1);
+    let samples: Vec<(String, String)> = rows
+        .iter()
+        .step_by(step)
+        .take(super::lang_detect::SAMPLE_LIMIT)
+        .map(|r| {
+            let reading = match r.mode.as_ref() {
+                "freq" => parse_freq(r.data.get()).map(|f| f.0).unwrap_or_default(),
+                "ipa" => parse_ipa(r.data.get()).map(|f| f.0).unwrap_or_default(),
+                "pitch" => parse_pitch(r.data.get()).map(|f| f.0).unwrap_or_default(),
+                _ => String::new(),
+            };
+            (r.expr.to_string(), reading)
+        })
+        .collect();
+    super::lang_detect::guess_lang_from_entries(
+        title,
+        samples.iter().map(|(e, r)| (e.as_str(), r.as_str())),
+        has_kanji_bank,
+    )
+}
+
+/// Rebuild `keys.idx` and `keys.bloom` from `terms.bin` for `lang` (adding
+/// Japanese reading keys or Latin apostrophe-normalized & case-folded keys)
+/// without needing the original `.zip`. Callers must drop any memory maps of
+/// `dir` first on Windows.
+pub fn rebuild_term_index(dir: &Path, meta: &mut Meta, lang: Lang) -> Result<(), String> {
+    let terms_path = dir.join(format::TERMS);
+    let terms = std::fs::read(&terms_path).map_err(|e| format!("{}: {e}", terms_path.display()))?;
+    if terms.is_empty() {
+        return Ok(());
+    }
+    let japanese = lang == Lang::Ja;
+    let latin = lang.is_latin();
+    let mut keys: Vec<(u64, u64)> = Vec::with_capacity(meta.terms.min(1 << 22) as usize);
+    let mut max_len = 0u32;
+    let mut p = 0usize;
+    while p < terms.len() {
+        let at = p as u64;
+        let Some(expr) = format::get_str(&terms, &mut p) else {
+            break;
+        };
+        let Some(reading) = format::get_str(&terms, &mut p) else {
+            break;
+        };
+        let Some(_def_tags) = format::get_str(&terms, &mut p) else {
+            break;
+        };
+        let Some(_rules) = format::get_str(&terms, &mut p) else {
+            break;
+        };
+        let Some(_term_tags) = format::get_str(&terms, &mut p) else {
+            break;
+        };
+        if p + 16 > terms.len() {
+            break;
+        }
+        p += 16;
+
+        keys.push((xxh64::key(expr), at));
+        max_len = max_len.max(expr.chars().count() as u32);
+        if japanese && !reading.is_empty() && reading != expr {
+            keys.push((xxh64::key(reading), at));
+            max_len = max_len.max(reading.chars().count() as u32);
+        }
+        if latin {
+            let norm = hanstat_reading_core::eu_morph::normalize_apostrophes(expr);
+            if norm != expr {
+                keys.push((xxh64::key(&norm), at));
+            }
+            let lower = norm.to_lowercase();
+            if lower != norm && lower != expr {
+                keys.push((xxh64::key(&lower), at));
+            }
+        }
+    }
+    keys.sort_unstable();
+
+    let keys_path = dir.join(format::KEYS);
+    let keys_tmp = keys_path.with_extension("tmp");
+    {
+        let f =
+            std::fs::File::create(&keys_tmp).map_err(|e| format!("{}: {e}", keys_tmp.display()))?;
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
+        for (h, o) in &keys {
+            let mut rec = [0u8; 16];
+            rec[..8].copy_from_slice(&h.to_le_bytes());
+            rec[8..].copy_from_slice(&o.to_le_bytes());
+            w.write_all(&rec)
+                .map_err(|e| format!("{}: {e}", keys_tmp.display()))?;
+        }
+        w.flush()
+            .map_err(|e| format!("{}: {e}", keys_tmp.display()))?;
+    }
+    std::fs::rename(&keys_tmp, &keys_path).map_err(|e| format!("{}: {e}", keys_path.display()))?;
+
+    let mut bloom = Bloom::with_keys(keys.len());
+    let mut last = None;
+    for (h, _) in &keys {
+        if last != Some(*h) {
+            bloom.insert(*h);
+            last = Some(*h);
+        }
+    }
+    format::write_atomic(&dir.join(format::BLOOM), &bloom.to_bytes())?;
+
+    meta.by_reading = japanese;
+    meta.latin_keys = latin;
+    meta.max_len = max_len;
+    meta.bytes = std::fs::read_dir(dir)
+        .map(|d| {
+            d.filter_map(|e| e.ok()?.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(meta.bytes);
+    format::write_atomic(
+        &dir.join(format::META),
+        &serde_json::to_vec_pretty(meta).unwrap(),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

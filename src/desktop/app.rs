@@ -1080,6 +1080,7 @@ pub struct YeduApp {
     pub settings_tts_engine_open: bool,
     pub settings_models_open: [bool; 4],
     pub settings_dict_theme_open: bool,
+    pub settings_dict_lang_open: Option<String>,
     pub settings_tts_lang_open: bool,
     pub anki_deck_search: Entity<TextInput>,
     pub anki_model_search: Entity<TextInput>,
@@ -2359,6 +2360,7 @@ impl YeduApp {
             settings_tts_engine_open: false,
             settings_models_open: [true, true, true, false],
             settings_dict_theme_open: false,
+            settings_dict_lang_open: None,
             settings_tts_lang_open: false,
             anki_deck_search,
             anki_model_search,
@@ -8025,7 +8027,9 @@ impl YeduApp {
         // Japanese and Latin: no CJK book word (ranked by Sudachi / Latin context instead).
         let word_len = crate::reader_state::segmented_word_len_at(text, byte_idx, book_lang);
 
-        if let Some(hit) = self.dict_engine.lookup_cache_get(text, byte_idx, word_len) {
+        if !book_lang.is_latin()
+            && let Some(hit) = self.dict_engine.lookup_cache_get(text, byte_idx, word_len)
+        {
             self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
             self.popup_lookup_latest
                 .store(self.popup_lookup_seq, std::sync::atomic::Ordering::Release);
@@ -8285,6 +8289,56 @@ impl YeduApp {
             return;
         }
         let source_len = source_text.len();
+        let child_lang = self.popup_lang(Lang::Zh);
+        if child_lang.is_latin() {
+            let para_owned = source_text.to_owned();
+            let shared = self.dict_engine.shared_inner();
+            self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
+            let seq = self.popup_child_lookup_seq;
+            self.popup_child_lookup_latest
+                .store(seq, std::sync::atomic::Ordering::Release);
+            let latest = std::sync::Arc::clone(&self.popup_child_lookup_latest);
+            cx.spawn(async move |this, cx| {
+                let Some(abs_hit) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::dict_popup::lookup_latin_context_coalesced(
+                            &shared,
+                            &para_owned,
+                            byte_start,
+                            child_lang,
+                            &latest,
+                            seq,
+                        )
+                    })
+                    .await
+                else {
+                    return;
+                };
+                let _ = this.update(cx, |app, cx| {
+                    if app.popup_child_lookup_seq != seq
+                        || app.active_lookup.is_none()
+                        || app.route != Route::Reader
+                    {
+                        return;
+                    }
+                    if let Some((ranges, groups_arc)) = abs_hit {
+                        let first_start = ranges.first().map_or(byte_start, |r| r.start);
+                        app.install_child_popup(
+                            parent_level,
+                            source_len,
+                            first_start,
+                            anchor_pos,
+                            ranges,
+                            (*groups_arc).clone(),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         if let Some(hit) = self
             .dict_engine
             .lookup_cache_get(source_text, byte_start, 0)
@@ -11666,6 +11720,7 @@ impl YeduApp {
         self.capturing_shortcut = None;
         self.chinese_ui_font_dropdown_open = false;
         self.settings_dict_theme_open = false;
+        self.settings_dict_lang_open = None;
         self.settings_tts_lang_open = false;
         self.anki_marker_picker_idx = None;
         self.audiobook_export = None;
@@ -12286,6 +12341,7 @@ impl YeduApp {
             Lang::En => crate::tts_engine::VoiceLangSlot::English,
             Lang::De => crate::tts_engine::VoiceLangSlot::German,
             Lang::Fr => crate::tts_engine::VoiceLangSlot::French,
+            Lang::Es => crate::tts_engine::VoiceLangSlot::Spanish,
             Lang::Zh => match self.tts.config.active_slot {
                 crate::tts_engine::VoiceLangSlot::Simplified
                 | crate::tts_engine::VoiceLangSlot::Traditional => self.tts.config.active_slot,

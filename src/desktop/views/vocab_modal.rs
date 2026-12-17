@@ -32,7 +32,7 @@ fn level_words(lang: Lang) -> Box<dyn Iterator<Item = (u8, &'static str)>> {
     match lang {
         Lang::Ko => Box::new(korean::curriculum_words()),
         Lang::Ja => Box::new(japanese::curriculum_words()),
-        Lang::En | Lang::De | Lang::Fr => {
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
             if let Some(curr) = hanstat_reading_core::vocab::Curriculum::for_european(lang) {
                 Box::new(hanstat_reading_core::vocab::entries(curr).iter().copied())
             } else {
@@ -47,7 +47,7 @@ fn level_list(lang: Lang) -> &'static [u8] {
     match lang {
         Lang::Ko => &korean::LEVELS,
         Lang::Ja => &japanese::LEVELS,
-        Lang::En | Lang::De | Lang::Fr => &[1, 2, 3, 4, 5, 6],
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => &[1, 2, 3, 4, 5, 6],
         Lang::Zh => &[],
     }
 }
@@ -63,7 +63,7 @@ fn level_count(lang: Lang, level: u8) -> usize {
 fn level_chip(lang: Lang, level: u8) -> String {
     match lang {
         Lang::Ja => format!("JLPT {}", japanese::level_name(level)),
-        Lang::En | Lang::De | Lang::Fr => {
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
             format!("CEFR {}", hanstat_reading_core::vocab::cefr_name(level))
         }
         _ => format!("NIKL Level {level}"),
@@ -256,6 +256,7 @@ pub fn render_vocab_modal(
             Lang::En => th.blue,
             Lang::De => th.yellow,
             Lang::Fr => th.green,
+            Lang::Es => th.red,
         },
         match lang {
             Lang::Zh => th.mauve_ink,
@@ -264,6 +265,7 @@ pub fn render_vocab_modal(
             Lang::En => th.blue_ink,
             Lang::De => th.yellow_ink,
             Lang::Fr => th.green_ink,
+            Lang::Es => th.red_ink,
         },
         th.dark,
     )

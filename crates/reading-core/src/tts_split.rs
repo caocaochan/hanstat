@@ -10,8 +10,9 @@ pub const HARD_SPLIT: usize = 300;
 const LATIN_SOFT_SPLIT: usize = 160;
 const LATIN_HARD_SPLIT: usize = 320;
 
-/// Common English, German, and French abbreviations ending in `.` that do not
-/// end a sentence. Checked case-insensitively on the word immediately preceding `.`.
+/// Common English, German, French, and Spanish abbreviations ending in `.`
+/// that do not end a sentence. Checked case-insensitively on the word
+/// immediately preceding `.`.
 const ABBREVIATIONS: &[&str] = &[
     // English
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "rev", "gen", "col", "lt", "sgt", "capt",
@@ -22,7 +23,11 @@ const ABBREVIATIONS: &[&str] = &[
     "s.o", "s.u", "v.a", "u.u", "i.d.r", "abs", "art", "bd", "kap", "s", "abb", "tab", "mio",
     "mrd", "jh", "geb", "gest", // French
     "m", "mme", "mmes", "mlle", "mlles", "mm", "av", "cf", "env", "ex", "p", "ch", "chap", "éd",
-    "vol", "art", "t", "n", "ste", "mgr",
+    "vol", "art", "t", "n", "ste", "mgr", // Spanish
+    "sra", "srta", "dra", "ud", "uds", "vd", "vds", "dña", "gral", "lic", "ing", "arq", "avda",
+    "pág", "págs", "cap", "núm", "ej", "p.ej", "aprox", "d.c", "a.c", "s.a", "s.l", "ee.uu",
+    "atte", "coord", "depto", "dpto", "gob", "hnos", "máx", "mín", "obs", "pár", "pról", "sig",
+    "sigs", "sta", "sto", "v.gr",
 ];
 
 pub fn ends_sentence(c: char) -> bool {
@@ -353,6 +358,20 @@ mod tests {
             vec![
                 "M. Dupont dit : « Bonjour ! »",
                 "Mme. Martin répondit aussitôt.",
+            ]
+        );
+
+        let es = "El Sr. García visitó a la Dra. López en la pág. 12. ¡Qué sorpresa! ¿Cómo está Ud. hoy?";
+        let es_s: Vec<String> = split_spoken_sentences(es, Lang::Es)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(
+            es_s,
+            vec![
+                "El Sr. García visitó a la Dra. López en la pág. 12.",
+                "¡Qué sorpresa!",
+                "¿Cómo está Ud. hoy?",
             ]
         );
 

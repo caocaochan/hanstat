@@ -331,13 +331,13 @@ internal fun PopupDictionarySettingsSection(
 
         AnalysisCheckRow(
             "Colour noun gender badge (DE/FR)",
-            "Optional colours for der / die / das and le / la badges",
+            "Optional colours for der / die / das, le / la & el / la badges",
             settings.genderColors,
         ) { on -> onUpdate { it.copy(genderColors = on) } }
 
         AnalysisCheckRow(
             "Colour headword by gender (DE/FR)",
-            "Colour German and French noun headwords by grammatical gender",
+            "Colour German, French, and Spanish noun headwords by grammatical gender",
             settings.genderColorsWord,
         ) { on -> onUpdate { it.copy(genderColorsWord = on) } }
 

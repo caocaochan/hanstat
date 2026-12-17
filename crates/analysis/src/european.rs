@@ -17,7 +17,7 @@ use hanstat_reading_core::chars::{self, Class};
 use hanstat_reading_core::extract::Book;
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::typeset_latin::count_syllables;
-use hanstat_reading_core::{de, de_compound, de_split, en, eu_morph, fr};
+use hanstat_reading_core::{de, de_compound, de_split, en, es, eu_morph, fr};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::io::Read;
@@ -112,6 +112,7 @@ impl Upos {
             Self::Det => eu_morph::pos::DET,
             Self::Adp => eu_morph::pos::PREP,
             Self::Cconj | Self::Sconj => eu_morph::pos::CONJ,
+            Self::Num => eu_morph::pos::NOUN | eu_morph::pos::ADJ,
             _ => eu_morph::pos::ANY,
         }
     }
@@ -353,6 +354,7 @@ struct BundledEuForms {
     en: FxHashMap<String, String>,
     de: FxHashMap<String, String>,
     fr: FxHashMap<String, String>,
+    es: FxHashMap<String, String>,
 }
 
 static BUNDLED_EU_FORMS: OnceLock<BundledEuForms> = OnceLock::new();
@@ -365,6 +367,7 @@ fn bundled_form_lemma(lang: Lang, lower: &str) -> Option<&'static str> {
         let mut en = FxHashMap::default();
         let mut de = FxHashMap::default();
         let mut fr = FxHashMap::default();
+        let mut es = FxHashMap::default();
         let mut dec = GzDecoder::new(BUNDLED_EU_FORMS_GZ);
         let mut text = String::new();
         if dec.read_to_string(&mut text).is_ok() {
@@ -388,29 +391,35 @@ fn bundled_form_lemma(lang: Lang, lower: &str) -> Option<&'static str> {
                     "fr" => {
                         fr.insert(surf.to_owned(), lem.to_owned());
                     }
+                    "es" => {
+                        es.insert(surf.to_owned(), lem.to_owned());
+                    }
                     _ => {}
                 }
             }
         }
-        BundledEuForms { en, de, fr }
+        BundledEuForms { en, de, fr, es }
     });
     match lang {
         Lang::En => tables.en.get(lower).map(String::as_str),
         Lang::De => tables.de.get(lower).map(String::as_str),
         Lang::Fr => tables.fr.get(lower).map(String::as_str),
+        Lang::Es => tables.es.get(lower).map(String::as_str),
         _ => None,
     }
 }
 
 /// Bundled UD-trained int8 POS models (CC BY-SA 4.0), decompressed lazily per
-/// language on first EN/DE/FR analysis so non-European users pay zero cost.
+/// language on first EN/DE/FR/ES analysis so non-European users pay zero cost.
 static BUNDLED_EN_POS_GZ: &[u8] = include_bytes!("../../../data/en-pos-v1.hpos.gz");
 static BUNDLED_DE_POS_GZ: &[u8] = include_bytes!("../../../data/de-pos-v1.hpos.gz");
 static BUNDLED_FR_POS_GZ: &[u8] = include_bytes!("../../../data/fr-pos-v1.hpos.gz");
+static BUNDLED_ES_POS_GZ: &[u8] = include_bytes!("../../../data/es-pos-v1.hpos.gz");
 
 static BUNDLED_EN_POS: OnceLock<Option<PosModel>> = OnceLock::new();
 static BUNDLED_DE_POS: OnceLock<Option<PosModel>> = OnceLock::new();
 static BUNDLED_FR_POS: OnceLock<Option<PosModel>> = OnceLock::new();
+static BUNDLED_ES_POS: OnceLock<Option<PosModel>> = OnceLock::new();
 
 fn bundled_pos_model(lang: Lang) -> Option<&'static PosModel> {
     match lang {
@@ -423,27 +432,31 @@ fn bundled_pos_model(lang: Lang) -> Option<&'static PosModel> {
         Lang::Fr => BUNDLED_FR_POS
             .get_or_init(|| PosModel::from_gzip_or_raw(BUNDLED_FR_POS_GZ).ok())
             .as_ref(),
+        Lang::Es => BUNDLED_ES_POS
+            .get_or_init(|| PosModel::from_gzip_or_raw(BUNDLED_ES_POS_GZ).ok())
+            .as_ref(),
         _ => None,
     }
 }
 
 /// Global optional overridden POS models per European language.
-static POS_MODELS: OnceLock<RwLock<[Option<PosModel>; 3]>> = OnceLock::new();
+static POS_MODELS: OnceLock<RwLock<[Option<PosModel>; 4]>> = OnceLock::new();
 
 fn pos_slot(lang: Lang) -> Option<usize> {
     match lang {
         Lang::En => Some(0),
         Lang::De => Some(1),
         Lang::Fr => Some(2),
+        Lang::Es => Some(3),
         _ => None,
     }
 }
 
 /// Load a custom UD-trained `.hpos.gz` model override for `lang` (desktop & Android).
 pub fn load_pos_model(lang: Lang, path: &Path) -> Result<(), String> {
-    let slot = pos_slot(lang).ok_or("POS model only supported for En/De/Fr")?;
+    let slot = pos_slot(lang).ok_or("POS model only supported for En/De/Fr/Es")?;
     let model = PosModel::load(path)?;
-    let lock = POS_MODELS.get_or_init(|| RwLock::new([None, None, None]));
+    let lock = POS_MODELS.get_or_init(|| RwLock::new([None, None, None, None]));
     let mut guard = lock.write().unwrap_or_else(|e| e.into_inner());
     guard[slot] = Some(model);
     Ok(())
@@ -501,35 +514,52 @@ fn tag_with_punct(model: &PosModel, text: &str, tok_spans: &[(Range<usize>, bool
     let mut cursor = 0usize;
     for (wi, (span, is_sent_start)) in tok_spans.iter().enumerate() {
         let gap = &text[cursor..span.start];
-        for (off, ch) in gap.char_indices() {
-            if matches!(
-                ch,
-                ',' | ';'
-                    | ':'
-                    | '('
-                    | ')'
-                    | '['
-                    | ']'
-                    | '"'
-                    | '«'
-                    | '»'
-                    | '„'
-                    | '“'
-                    | '”'
-                    | '—'
-                    | '–'
-            ) {
-                sent_toks.push(&gap[off..off + ch.len_utf8()]);
-                sent_map.push(None);
+        let mut flushed = false;
+        let mut chars = gap.char_indices().peekable();
+        while let Some((off, ch)) = chars.next() {
+            if matches!(ch, '\n' | '\r' | '\0') {
+                if !sent_toks.is_empty() {
+                    flush(&mut sent_toks, &mut sent_map, &mut out);
+                }
+                flushed = true;
             } else if matches!(ch, '.' | '!' | '?' | '…') {
                 sent_toks.push(&gap[off..off + ch.len_utf8()]);
                 sent_map.push(None);
                 if *is_sent_start {
+                    // Attach immediately following closing punctuation (e.g. `."`, `. »`, `!)`)
+                    // to the ending sentence before flushing.
+                    while let Some(&(next_off, next_ch)) = chars.peek() {
+                        if matches!(next_ch, '»' | '”' | '"' | ')' | ']') {
+                            sent_toks.push(&gap[next_off..next_off + next_ch.len_utf8()]);
+                            sent_map.push(None);
+                            chars.next();
+                        } else if matches!(next_ch, ' ' | '\u{00A0}' | '\u{202F}')
+                            && gap[next_off + next_ch.len_utf8()..].starts_with('»')
+                        {
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
                     flush(&mut sent_toks, &mut sent_map, &mut out);
+                    flushed = true;
                 }
+            } else if matches!(ch, '«' | '„' | '“' | '¿' | '¡' | '—') {
+                if *is_sent_start && !flushed && !sent_toks.is_empty() {
+                    flush(&mut sent_toks, &mut sent_map, &mut out);
+                    flushed = true;
+                }
+                sent_toks.push(&gap[off..off + ch.len_utf8()]);
+                sent_map.push(None);
+            } else if matches!(
+                ch,
+                ',' | ';' | ':' | '(' | ')' | '[' | ']' | '"' | '»' | '”' | '–'
+            ) {
+                sent_toks.push(&gap[off..off + ch.len_utf8()]);
+                sent_map.push(None);
             }
         }
-        if *is_sent_start && !sent_toks.is_empty() {
+        if *is_sent_start && !flushed && !sent_toks.is_empty() {
             flush(&mut sent_toks, &mut sent_map, &mut out);
         }
         sent_toks.push(&text[span.clone()]);
@@ -607,6 +637,155 @@ const FR_CLOSED: &[&str] = &[
     "ne", "n'", "pas", "plus", "jamais", "rien", "guère", "point", "est", "suis", "es", "sommes",
     "êtes", "sont", "était", "étaient", "fut", "furent", "être", "ai", "as", "a", "avons", "avez",
     "ont", "avait", "avaient", "eut", "eurent", "avoir",
+];
+
+const ES_CLOSED: &[&str] = &[
+    "el",
+    "la",
+    "los",
+    "las",
+    "un",
+    "una",
+    "unos",
+    "unas",
+    "lo",
+    "de",
+    "del",
+    "a",
+    "al",
+    "en",
+    "con",
+    "sin",
+    "por",
+    "para",
+    "sobre",
+    "entre",
+    "desde",
+    "hacia",
+    "hasta",
+    "según",
+    "contra",
+    "durante",
+    "bajo",
+    "ante",
+    "tras",
+    "y",
+    "e",
+    "o",
+    "u",
+    "pero",
+    "sino",
+    "mas",
+    "ni",
+    "que",
+    "porque",
+    "aunque",
+    "mientras",
+    "cuando",
+    "donde",
+    "como",
+    "si",
+    "pues",
+    "yo",
+    "tú",
+    "vos",
+    "él",
+    "ella",
+    "ello",
+    "nosotros",
+    "nosotras",
+    "vosotros",
+    "vosotras",
+    "ellos",
+    "ellas",
+    "usted",
+    "ustedes",
+    "me",
+    "te",
+    "se",
+    "nos",
+    "os",
+    "le",
+    "les",
+    "mi",
+    "mis",
+    "tu",
+    "tus",
+    "su",
+    "sus",
+    "nuestro",
+    "nuestra",
+    "nuestros",
+    "nuestras",
+    "este",
+    "esta",
+    "estos",
+    "estas",
+    "esto",
+    "ese",
+    "esa",
+    "esos",
+    "esas",
+    "eso",
+    "aquel",
+    "aquella",
+    "aquellos",
+    "aquellas",
+    "aquello",
+    "quien",
+    "quienes",
+    "cuyo",
+    "cuya",
+    "cuyos",
+    "cuyas",
+    "no",
+    "sí",
+    "ya",
+    "muy",
+    "más",
+    "menos",
+    "también",
+    "tampoco",
+    "ser",
+    "soy",
+    "eres",
+    "sos",
+    "es",
+    "somos",
+    "sois",
+    "son",
+    "era",
+    "eras",
+    "éramos",
+    "eran",
+    "fui",
+    "fuiste",
+    "fue",
+    "fuimos",
+    "fueron",
+    "estar",
+    "estoy",
+    "estás",
+    "está",
+    "estamos",
+    "estáis",
+    "están",
+    "estaba",
+    "estaban",
+    "estuvo",
+    "estuvieron",
+    "haber",
+    "he",
+    "has",
+    "ha",
+    "hay",
+    "hemos",
+    "habéis",
+    "han",
+    "había",
+    "habían",
+    "hubo",
+    "hubieron",
 ];
 
 /// Built-in core attested German separable verbs used by the analyzer even when no
@@ -1173,9 +1352,12 @@ pub fn tokenize_european(lang: Lang, text: &str) -> Vec<(Range<usize>, bool)> {
     for (idx, span) in raw_spans.into_iter().enumerate() {
         let between = &text[prev_end..span.start];
         let is_sent_start = idx == 0
-            || between
-                .chars()
-                .any(|c| matches!(c, '.' | '!' | '?' | '…' | '\n' | '«' | '„' | '“' | '—'));
+            || between.chars().any(|c| {
+                matches!(
+                    c,
+                    '.' | '!' | '?' | '…' | '\n' | '\r' | '\0' | '«' | '„' | '“' | '—' | '¿' | '¡'
+                )
+            });
         prev_end = span.end;
 
         let tok = &text[span.clone()];
@@ -1216,6 +1398,7 @@ fn is_closed_word(lang: Lang, lower: &str) -> bool {
         Lang::En => EN_CLOSED.contains(&lower),
         Lang::De => DE_CLOSED.contains(&lower),
         Lang::Fr => FR_CLOSED.contains(&lower),
+        Lang::Es => ES_CLOSED.contains(&lower),
         _ => false,
     }
 }
@@ -1232,23 +1415,27 @@ fn heuristic_tag(lang: Lang, tokens: &[(&str, bool)], idx: usize) -> Upos {
     if is_closed_word(lang, &lower) {
         return match lower.as_str() {
             "the" | "a" | "an" | "der" | "die" | "das" | "den" | "dem" | "des" | "ein" | "eine"
-            | "einen" | "einem" | "einer" | "le" | "la" | "les" | "l'" | "un" | "une" => Upos::Det,
-            "and" | "or" | "but" | "und" | "oder" | "aber" | "denn" | "et" | "ou" | "mais" => {
-                Upos::Cconj
-            }
+            | "einen" | "einem" | "einer" | "le" | "la" | "les" | "l'" | "un" | "une" | "el"
+            | "los" | "las" | "una" | "unos" | "unas" => Upos::Det,
+            "and" | "or" | "but" | "und" | "oder" | "aber" | "denn" | "et" | "ou" | "mais"
+            | "y" | "e" | "o" | "u" | "pero" | "sino" => Upos::Cconj,
             "because" | "although" | "while" | "if" | "weil" | "dass" | "daß" | "ob" | "wenn"
-            | "obwohl" | "que" | "qu'" | "quand" | "lorsque" => Upos::Sconj,
+            | "obwohl" | "que" | "qu'" | "quand" | "lorsque" | "porque" | "aunque" | "mientras"
+            | "cuando" => Upos::Sconj,
             "is" | "am" | "are" | "was" | "were" | "be" | "been" | "have" | "has" | "had"
             | "will" | "would" | "can" | "could" | "must" | "should" | "ist" | "sind" | "war"
             | "hat" | "haben" | "wird" | "werden" | "kann" | "muss" | "est" | "sont" | "était"
-            | "fut" | "ai" | "avons" | "ont" | "avait" => Upos::Aux,
+            | "fut" | "ai" | "avons" | "ont" | "avait" | "es" | "son" | "era" | "fue"
+            | "fueron" | "está" | "están" | "estaba" | "he" | "ha" | "han" | "había" | "hay" => {
+                Upos::Aux
+            }
             _ => Upos::Adp,
         };
     }
 
     let starts_upper = tok.chars().next().is_some_and(char::is_uppercase);
     match lang {
-        Lang::En | Lang::Fr => {
+        Lang::En | Lang::Fr | Lang::Es => {
             if starts_upper && !is_sent_start && tok.chars().count() >= 2 {
                 return Upos::Propn;
             }
@@ -1311,6 +1498,28 @@ fn heuristic_tag(lang: Lang, tokens: &[(&str, bool)], idx: usize) -> Upos {
                 Upos::Noun
             }
         }
+        Lang::Es => {
+            if lower.ends_with("mente") && lower.len() >= 7 {
+                Upos::Adv
+            } else if lower.ends_with("ando")
+                || lower.ends_with("iendo")
+                || lower.ends_with("aron")
+                || lower.ends_with("ieron")
+                || lower.ends_with("aba")
+                || lower.ends_with("aban")
+                || lower.ends_with("ían")
+                || lower.ends_with("ar")
+                || lower.ends_with("er")
+                || lower.ends_with("ir")
+                || es::deinflect(&lower)
+                    .iter()
+                    .any(|c| !c.fallback && c.trace.first().copied() == Some("irregular verb"))
+            {
+                Upos::Verb
+            } else {
+                Upos::Noun
+            }
+        }
         _ => Upos::X,
     }
 }
@@ -1360,27 +1569,46 @@ fn lemmatize_token(
             (Lang::Fr, "m'") => "me".into(),
             (Lang::Fr, "t'") => "te".into(),
             (Lang::Fr, "qu'") => "que".into(),
+            (
+                Lang::Es,
+                "soy" | "eres" | "sos" | "es" | "somos" | "sois" | "son" | "era" | "eras"
+                | "éramos" | "eran" | "fui" | "fuiste" | "fue" | "fuimos" | "fueron",
+            ) => "ser".into(),
+            (
+                Lang::Es,
+                "estoy" | "estás" | "está" | "estamos" | "estáis" | "están" | "estaba" | "estaban"
+                | "estuvo" | "estuvieron",
+            ) => "estar".into(),
+            (
+                Lang::Es,
+                "he" | "has" | "ha" | "hay" | "hemos" | "habéis" | "han" | "había" | "habían"
+                | "hubo" | "hubieron",
+            ) => "haber".into(),
+            (Lang::Es, "del") => "de".into(),
+            (Lang::Es, "al") => "a".into(),
             _ => lower,
         };
-    }
-
-    if upos == Upos::Propn {
-        return norm;
     }
 
     let cands = match lang {
         Lang::En => en::deinflect(&norm),
         Lang::De => de::deinflect(&norm),
         Lang::Fr => fr::deinflect(&norm),
+        Lang::Es => es::deinflect(&norm),
         _ => Vec::new(),
     };
 
     let want_mask = upos.to_morph_mask();
+    let known_mask = if upos == Upos::Propn {
+        eu_morph::pos::ANY
+    } else {
+        want_mask
+    };
 
     // 1. If a known-lemma set is provided, prefer the highest-ranked non-fallback candidate matching POS & set.
     if let Some(known) = known_lemmas {
         for c in &cands {
-            if !c.fallback && (c.pos_mask & want_mask) != 0 && known.contains(&c.text) {
+            if !c.fallback && (c.pos_mask & known_mask) != 0 && known.contains(&c.text) {
                 return c.text.clone();
             }
         }
@@ -1390,10 +1618,11 @@ fn lemmatize_token(
     //    - If an irregular/strong paradigm matched (first candidate with non-empty trace & matching POS), prefer it!
     for c in &cands {
         if !c.fallback && !c.trace.is_empty() && (c.pos_mask & want_mask) != 0 {
-            let is_strong = matches!(
-                c.trace.first().copied(),
-                Some(
+            let is_strong = c.trace.iter().any(|t| {
+                matches!(
+                    *t,
                     "irregular verb"
+                        | "prefixed irregular verb"
                         | "irregular plural"
                         | "strong verb"
                         | "prefixed strong verb"
@@ -1404,7 +1633,7 @@ fn lemmatize_token(
                         | "imp. subj."
                         | "irregular"
                 )
-            );
+            });
             if is_strong {
                 return c.text.clone();
             }
@@ -1417,8 +1646,22 @@ fn lemmatize_token(
     if let Some(lem) = bundled_form_lemma(lang, &lower) {
         let lem_is_cap = lem.chars().next().is_some_and(char::is_uppercase);
         let ok = if lang == Lang::De {
-            // Only map a German noun to a capitalized noun lemma, and non-nouns to lowercase lemmas.
-            (upos == Upos::Noun && lem_is_cap) || (upos != Upos::Noun && !lem_is_cap)
+            // Only map a German noun to a capitalized noun lemma, and non-nouns to lowercase lemmas
+            // (accepting either when the tagger fell back to `Propn`).
+            upos == Upos::Propn
+                || (upos == Upos::Noun && lem_is_cap)
+                || (upos != Upos::Noun && !lem_is_cap)
+        } else if lang == Lang::Fr && !matches!(upos, Upos::Verb | Upos::Aux) {
+            // `eu-forms.tsv.gz` is POS-less; don't overwrite French nouns/conjunctions like
+            // `chapitre`→`chapitrer`, `puis`→`pouvoir`, `lit`→`lire`, `chambre`→`chambrer`
+            // with verb infinitives when the token is not tagged as a verb (still allow
+            // noun plurals like `cahiers`→`cahier` where `lower` starts with `lem`).
+            let looks_like_verb_remap = (lem.ends_with("er")
+                || lem.ends_with("ir")
+                || lem.ends_with("re")
+                || lem.ends_with("oir"))
+                && !lower.starts_with(lem);
+            !looks_like_verb_remap
         } else {
             true
         };
@@ -1429,7 +1672,8 @@ fn lemmatize_token(
 
     // 3. For German, preserve noun capitalization (`Haus`) while lowercasing sentence-initial non-nouns.
     if lang == Lang::De {
-        if upos == Upos::Noun && norm.chars().next().is_some_and(char::is_uppercase) {
+        let starts_upper = norm.chars().next().is_some_and(char::is_uppercase);
+        if (upos == Upos::Noun || (upos == Upos::Propn && !is_sent_start)) && starts_upper {
             return norm;
         }
         if is_sent_start && upos != Upos::Noun {
@@ -1438,10 +1682,41 @@ fn lemmatize_token(
         return if upos == Upos::Noun { norm } else { lower };
     }
 
-    // 4. For English/French verbs & regular inflections, pick the first clean verb/plural stem if clearly inflected.
+    // 4. For English/French/Spanish verbs & regular inflections, pick the first clean verb stem if clearly inflected.
     if matches!(upos, Upos::Verb | Upos::Aux) {
         for c in &cands {
             if !c.fallback && !c.trace.is_empty() && (c.pos_mask & eu_morph::pos::VERB) != 0 {
+                return c.text.clone();
+            }
+        }
+    }
+
+    // 4b. Spanish accented enclitic verb forms (`diciéndoselo`, `hablándome`, `decírselo`,
+    //     `dímelo`, `vámonos`) are often OOV to the UD perceptron tagger and tagged as NOUN/ADJ
+    //     due to `-o`/`-a` clitic endings; resolve them to their bare verb infinitive when the
+    //     surface itself is not a standalone CEFR headword.
+    if lang == Lang::Es
+        && lower
+            .chars()
+            .any(|c| matches!(c, 'á' | 'é' | 'í' | 'ó' | 'ú'))
+        && hanstat_reading_core::vocab::word_level(
+            hanstat_reading_core::vocab::Curriculum::CefrEs,
+            &lower,
+        )
+        .is_none()
+    {
+        for c in &cands {
+            if !c.fallback
+                && (c.pos_mask & eu_morph::pos::VERB) != 0
+                && c.trace.first() == Some(&"enclitic")
+                && !c.text.ends_with("se")
+                && matches!(
+                    c.trace.get(1).copied(),
+                    None | Some(
+                        "irregular verb" | "prefixed irregular verb" | "gerund" | "imperative"
+                    )
+                )
+            {
                 return c.text.clone();
             }
         }
@@ -1546,7 +1821,6 @@ pub fn analyze_paragraph(
         let upos = tags[i];
         let is_forced_name =
             forced_names.contains(surf) || forced_names.contains(&surf.to_lowercase());
-        let is_propn = is_forced_name || upos == Upos::Propn;
         let lemma = if is_forced_name {
             eu_morph::normalize_apostrophes(surf)
         } else {
@@ -1558,7 +1832,7 @@ pub fn analyze_paragraph(
             lemma,
             surface: surf.to_owned(),
             upos: if is_forced_name { Upos::Propn } else { upos },
-            is_proper_name: is_propn,
+            is_proper_name: is_forced_name,
             is_function_word: is_func,
         });
     }
@@ -1600,6 +1874,10 @@ pub fn discover_european_names(book: &Book, known_common: &FxHashSet<String>) ->
                         if between.trim().is_empty()
                             && w2.chars().next().is_some_and(char::is_uppercase)
                             && w2.chars().count() >= 2
+                            && !is_closed_word(
+                                book.lang,
+                                &eu_morph::normalize_apostrophes(w2).to_lowercase(),
+                            )
                         {
                             let pair = format!("{w} {w2}");
                             *multi_cap_counts.entry(pair).or_default() += 1;
@@ -1676,7 +1954,7 @@ pub fn analyze_european(
     for n in &auto_names {
         forced_names.insert(n.clone());
         for part in n.split_whitespace() {
-            if part.chars().count() >= 2 {
+            if part.chars().count() >= 2 && !is_closed_word(book.lang, &part.to_lowercase()) {
                 forced_names.insert(part.to_owned());
             }
         }
@@ -1714,7 +1992,7 @@ pub fn analyze_european(
 
                 let toks = analyze_paragraph(book.lang, &norm, &forced_names, Some(&known_set));
                 for tok in toks {
-                    if tok.upos == Upos::Num || tok.upos == Upos::Punct || tok.upos == Upos::Sym {
+                    if !tok.surface.chars().any(char::is_alphabetic) {
                         continue;
                     }
                     if tok.is_proper_name {
@@ -1724,8 +2002,8 @@ pub fn analyze_european(
                     if tok.is_function_word {
                         *st.grammar.entry(tok.lemma.clone()).or_default() += 1;
                     }
-                    // Running-word coverage includes all lexical words (excluding PUNCT/NUM/PROPN)
-                    // matching Nation's standard European L2 reading coverage benchmark.
+                    // Running-word coverage includes all alphabetic lexical words (including
+                    // spelled-out numbers; excluding explicit/discovered book names).
                     *st.words.entry(tok.lemma).or_default() += 1;
                 }
                 let d = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -1841,6 +2119,13 @@ pub fn compute_readability(lang: Lang, paragraphs: &[&str]) -> ReadabilityMetric
             // Kandel & Moles (1958): 207 - 1.015 * ASL - 73.6 * ASW
             let km = 207.0 - 1.015 * asl - 73.6 * asw;
             ("Kandel–Moles", km, "LIX", lix)
+        }
+        Lang::Es => {
+            // Fernández-Huerta (1959): 206.84 - 60 * ASW - 1.02 * ASL
+            let fh = 206.84 - 60.0 * asw - 1.02 * asl;
+            // Szigriszt-Pazos / INFLESZ (1993): 206.835 - 62.3 * ASW - ASL
+            let sp = 206.835 - 62.3 * asw - asl;
+            ("Fernández-Huerta", fh, "Szigriszt-Pazos (INFLESZ)", sp)
         }
         _ => ("LIX", lix, "", 0.0),
     };
@@ -1997,6 +2282,21 @@ mod tests {
         // Kandel-Moles is higher for easier text; LIX is higher for harder text.
         assert!(fr_easy.primary_score > fr_hard.primary_score);
         assert!(fr_easy.lix < fr_hard.lix);
+
+        let es_easy = compute_readability(
+            Lang::Es,
+            &["El gato duerme en la cama. El sol brilla hoy. Es un buen día."],
+        );
+        let es_hard = compute_readability(
+            Lang::Es,
+            &[
+                "No obstante las extraordinarias consideraciones epistemológicas contemporáneas, la interpretación metodológica interdisciplinaria resulta fundamentalmente incomprensible.",
+            ],
+        );
+        // Fernández-Huerta & Szigriszt-Pazos are higher for easier text; LIX is higher for harder text.
+        assert!(es_easy.primary_score > es_hard.primary_score);
+        assert!(es_easy.secondary_score > es_hard.secondary_score);
+        assert!(es_easy.lix < es_hard.lix);
     }
 
     #[test]
@@ -2054,6 +2354,19 @@ mod tests {
             fr_tags[2],
             Upos::Verb,
             "'mange' should be VERB: {fr_tags:?}"
+        );
+
+        let es = bundled_pos_model(Lang::Es).expect("bundled ES POS model");
+        let es_tags = es.tag(&["El", "vino", "bueno", "vino", "ayer", "."]);
+        assert_eq!(
+            es_tags[1],
+            Upos::Noun,
+            "first 'vino' should be NOUN: {es_tags:?}"
+        );
+        assert_eq!(
+            es_tags[3],
+            Upos::Verb,
+            "second 'vino' should be VERB: {es_tags:?}"
         );
     }
 
@@ -2167,15 +2480,17 @@ mod tests {
                         })
                         .collect();
                     for &width in &[560.0f32, 320.0f32] {
-                        let mut opts = Opts::default();
-                        opts.justify = true;
-                        opts.latin = Some(LatinOpts {
-                            lang: book.lang,
-                            hyphenate: HyphenationMode::Auto,
-                            optical_margins: true,
-                            hyphen_w: em * 0.34,
-                            fr_canadian: false,
-                        });
+                        let opts = Opts {
+                            justify: true,
+                            latin: Some(LatinOpts {
+                                lang: book.lang,
+                                hyphenate: HyphenationMode::Auto,
+                                optical_margins: true,
+                                hyphen_w: em * 0.34,
+                                fr_canadian: false,
+                            }),
+                            ..Default::default()
+                        };
                         let para_out = typeset::compose(&cells, width, em * 1.25, em, opts, &[]);
                         let mut streak = 0usize;
                         for line in &para_out.lines {
@@ -2204,8 +2519,19 @@ mod tests {
                                 if (book.lang == Lang::En && last == '“')
                                     || (book.lang == Lang::Fr && last == '«')
                                     || (book.lang == Lang::De && matches!(last, '„' | '»'))
+                                    || (book.lang == Lang::Es && matches!(last, '«' | '¿' | '¡'))
                                 {
                                     forbidden_end += 1;
+                                }
+                                if book.lang == Lang::Es && last == '—' {
+                                    let prev_ch = line
+                                        .end
+                                        .checked_sub(2)
+                                        .filter(|&k| k >= line.start)
+                                        .map(|k| chars[k]);
+                                    if prev_ch.is_none_or(char::is_whitespace) {
+                                        forbidden_end += 1;
+                                    }
                                 }
                                 for c_idx in line.start..line.end {
                                     if chars[c_idx] == ' ' {
@@ -2255,6 +2581,24 @@ mod tests {
         assert_eq!(bundled_form_lemma(Lang::De, "häuser"), Some("Haus"));
         assert_eq!(bundled_form_lemma(Lang::De, "bücher"), Some("Buch"));
         assert_eq!(bundled_form_lemma(Lang::Fr, "chevaux"), Some("cheval"));
+        assert_eq!(bundled_form_lemma(Lang::Es, "dijeron"), Some("decir"));
+        assert_eq!(bundled_form_lemma(Lang::Es, "hicieron"), Some("hacer"));
+
+        let es_toks = analyze_paragraph(
+            Lang::Es,
+            "Ella estaba diciéndoselo en las casas mientras ellos dijeron la verdad.",
+            &FxHashSet::default(),
+            None,
+        );
+        let es_lemmas: Vec<&str> = es_toks.iter().map(|t| t.lemma.as_str()).collect();
+        assert!(
+            es_lemmas.contains(&"decir"),
+            "expected decir in {es_lemmas:?}"
+        );
+        assert!(
+            es_lemmas.contains(&"casa"),
+            "expected casa in {es_lemmas:?}"
+        );
 
         let s = "I saw the saw.";
         let first_saw = s.find("saw").unwrap();
@@ -2266,6 +2610,90 @@ mod tests {
         assert_eq!(
             pos_hint_at_byte(Lang::En, s, second_saw),
             Some(hanstat_reading_core::eu_morph::pos::NOUN)
+        );
+    }
+
+    #[test]
+    fn nul_paragraph_breaks_and_propn_num_do_not_drop_french_words() {
+        // Multi-paragraph text separated by `\0` (Android chapter format):
+        // paragraph-initial `Puis`, `Alors`, `Chapitre`, `Soudain` must not flip to proper names,
+        // and spelled-out numbers (`deux`, `six`, `trois`) + `voix` must stay in `words`.
+        let nul_text = [
+            "« Oui, nous venons, » répondent les autres. Chapitre_15",
+            "Puis, Yvonne appelle Paul et Louise, et tous les six vont dans le jardin. Chapitre_15",
+            "« Nous avons le temps de jouer trois quarts d'heure, » dit Nicole. Chapitre_15",
+            "Alors, il entend une voix. Soudain, Maisons sont là.",
+        ]
+        .join("\0");
+        let toks = analyze_paragraph(Lang::Fr, &nul_text, &FxHashSet::default(), None);
+        assert!(
+            toks.iter().all(|t| !t.is_proper_name),
+            "without forced_names, no token should be marked proper_name: {:?}",
+            toks.iter()
+                .filter(|t| t.is_proper_name)
+                .map(|t| (&t.surface, t.upos))
+                .collect::<Vec<_>>()
+        );
+        let puis = toks.iter().find(|t| t.surface == "Puis").unwrap();
+        assert_eq!(
+            puis.upos,
+            Upos::Cconj,
+            "Puis after \\0 must start a fresh sentence"
+        );
+        let alors = toks.iter().find(|t| t.surface == "Alors").unwrap();
+        assert_eq!(
+            alors.upos,
+            Upos::Adv,
+            "Alors after \\0 must start a fresh sentence"
+        );
+        let soudain = toks.iter().find(|t| t.surface == "Soudain").unwrap();
+        assert_eq!(
+            soudain.lemma, "soudain",
+            "sentence-start Soudain must lowercase"
+        );
+        let maisons = toks.iter().find(|t| t.surface == "Maisons").unwrap();
+        assert_eq!(
+            maisons.lemma, "maison",
+            "sentence-start Maisons must lemmatize"
+        );
+
+        // In `analyze_european`, spelled-out numbers (`deux`, `six`, `trois`), `voix`, and
+        // sentence-initial common words (`Soudain`, `Alors`, `Puis`) are counted in `words`,
+        // while only explicit `user_words` or book-level `discover_european_names` go to `proper_names`.
+        let book = Book {
+            title: Some("Fr Test".into()),
+            format: "txt",
+            lang: Lang::Fr,
+            locale: Some("fr-FR".into()),
+            notes: Vec::new(),
+            cover: None,
+            sections: vec![Section {
+                label: "Ch 1".into(),
+                href: None,
+                kind: SectionKind::Body,
+                paragraphs: vec![
+                    "Jean et Henri sont deux (2) garçons. Chapitre_1".into(),
+                    "Puis, ils entendent une voix et trois cris. Chapitre_1".into(),
+                    "Alors, Soudain, six oiseaux arrivent. Chapitre_1".into(),
+                ],
+            }],
+        };
+        let (stats, _auto) = analyze_european(&book, &["Henri".into()], &[], &|_, _| {}, &|| false)
+            .expect("ok")
+            .expect("not cancelled");
+        let words = &stats[0].words;
+        let pnames = &stats[0].proper_names;
+        for expected in [
+            "deux", "trois", "six", "voix", "puis", "alors", "soudain", "chapitre", "jean",
+        ] {
+            assert!(
+                words.contains_key(expected),
+                "expected {expected:?} in words; words={words:?}, proper_names={pnames:?}"
+            );
+        }
+        assert!(
+            pnames.contains_key("Henri") && !words.contains_key("henri"),
+            "explicit user name Henri should go to proper_names: words={words:?}, proper_names={pnames:?}"
         );
     }
 }

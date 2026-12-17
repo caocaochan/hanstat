@@ -114,6 +114,8 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
         reading = reading,
         pron = group?.pronunciations.orEmpty(),
         pitch = group?.pitch.orEmpty().map { it.coerceIn(0, 255).toByte() }.toByteArray(),
+        gender = group?.gender.orEmpty(),
+        inflectionTrace = group?.trace.orEmpty().joinToString(", "),
         unlisted = unlisted,
         langCode = langCode,
         forms = group?.forms.orEmpty(),

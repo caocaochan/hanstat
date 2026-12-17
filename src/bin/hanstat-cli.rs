@@ -1007,9 +1007,10 @@ fn main() {
                     Some("english") | Some("en") => LanguageChoice::English,
                     Some("german") | Some("de") => LanguageChoice::German,
                     Some("french") | Some("fr") => LanguageChoice::French,
+                    Some("spanish") | Some("es") => LanguageChoice::Spanish,
                     _ => {
                         eprintln!(
-                            "--language expects auto, chinese, korean, japanese, english, german or french"
+                            "--language expects auto, chinese, korean, japanese, english, german, french or spanish"
                         );
                         std::process::exit(2);
                     }
@@ -1196,8 +1197,8 @@ fn main() {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: hanstat-cli <file.epub|file.txt> [--language auto|chinese|korean|japanese|english|german|french] [--encoding ENCODING] [--korean-level 1..6] [--jlpt N5..N1] [--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
-                     \x20      hanstat-cli --plan [--language chinese|korean|japanese|english|german|french] [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
+                    "usage: hanstat-cli <file.epub|file.txt> [--language auto|chinese|korean|japanese|english|german|french|spanish] [--encoding ENCODING] [--korean-level 1..6] [--jlpt N5..N1] [--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
+                     \x20      hanstat-cli --plan [--language chinese|korean|japanese|english|german|french|spanish] [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
                      \x20      [--anki] [--anki-list] [--anki-collection collection.anki2] [--anki-deck NAME]... [--anki-field \"NOTE TYPE:FIELD\"]... [--anki-mature-stability DAYS] [--anki-save]\n\
                      \x20      [--known] [--level N] [--hsk2021 N] [--hsk2 N] [--tocfl N] [--known-list words.txt]...\n\
                      \n\
@@ -1265,12 +1266,13 @@ fn main() {
             Some(LanguageChoice::English) => Lang::En,
             Some(LanguageChoice::German) => Lang::De,
             Some(LanguageChoice::French) => Lang::Fr,
+            Some(LanguageChoice::Spanish) => Lang::Es,
             _ => Lang::Zh,
         };
         let kind = match plan_lang {
             Lang::Ko => SegmenterKind::Kiwi,
             Lang::Ja => SegmenterKind::Sudachi,
-            Lang::En | Lang::De | Lang::Fr => SegmenterKind::European,
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => SegmenterKind::European,
             Lang::Zh => kind,
         };
         let anki_col = open_anki();
@@ -1772,7 +1774,7 @@ fn print_text(r: &Report, top: usize) {
             match lang {
                 Lang::Ko => "hangul",
                 Lang::Ja => "chars",
-                Lang::En | Lang::De | Lang::Fr => "letters",
+                Lang::En | Lang::De | Lang::Fr | Lang::Es => "letters",
                 Lang::Zh => "han",
             },
             s.han,

@@ -121,7 +121,11 @@ internal class SystemTtsSynthesizer(context: Context) {
         }
     }
 
-    suspend fun synthesizeToTempWav(text: String, language: BookLanguage): File? {
+    suspend fun synthesizeToTempWav(
+        text: String,
+        language: BookLanguage,
+        spanishLocaleTag: String = "",
+    ): File? {
         val ok = withTimeoutOrNull(4_000L) { ready.await() } ?: false
         val engine = tts ?: return null
         if (!ok) return null
@@ -133,6 +137,15 @@ internal class SystemTtsSynthesizer(context: Context) {
             BookLanguage.English -> Locale.US
             BookLanguage.German -> Locale.GERMANY
             BookLanguage.French -> Locale.FRANCE
+            BookLanguage.Spanish -> {
+                val chosen = spanishLocaleTag.trim()
+                if (chosen.isNotEmpty()) {
+                    Locale.forLanguageTag(chosen)
+                } else {
+                    Locale.getDefault().takeIf { it.language.equals("es", ignoreCase = true) }
+                        ?: Locale.forLanguageTag("es")
+                }
+            }
         }
         val utteranceId = UUID.randomUUID().toString()
         val outFile = File(cacheDir, "utt_$utteranceId.wav")
@@ -143,6 +156,11 @@ internal class SystemTtsSynthesizer(context: Context) {
             if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                 if (language == BookLanguage.Traditional) {
                     engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                } else if (language == BookLanguage.Spanish) {
+                    val esRes = engine.setLanguage(Locale.forLanguageTag("es-ES"))
+                    if (esRes == TextToSpeech.LANG_MISSING_DATA || esRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine.setLanguage(Locale.forLanguageTag("es-MX"))
+                    }
                 }
             }
             engine.synthesizeToFile(text, Bundle(), outFile, utteranceId) == TextToSpeech.SUCCESS
@@ -649,7 +667,11 @@ internal object ReadAloudEngine {
         val app = appContext ?: return null
         val tts = systemTts ?: SystemTtsSynthesizer(app).also { systemTts = it }
         tts.cleanupOldTemps()
-        val wav = tts.synthesizeToTempWav(sentence.text, book.language) ?: return null
+        val wav = tts.synthesizeToTempWav(
+            sentence.text,
+            book.language,
+            activeConfig.systemTtsLocaleEs,
+        ) ?: return null
         return wav to "Device TTS"
     }
 

@@ -4273,6 +4273,7 @@ mod tests {
             (Lang::En, "reading", "Sherlock", "Core EN", "ephemeral"),
             (Lang::De, "lesen", "Faust", "Core DE", "Fernweh"),
             (Lang::Fr, "lire", "Valjean", "Core FR", "flâner"),
+            (Lang::Es, "leer", "Quijote", "Core ES", "madrugada"),
         ] {
             let bucket = source.lang_words_mut(lang).unwrap();
             bucket.levels = vec![1, 2];
@@ -4315,6 +4316,7 @@ mod tests {
             (Lang::En, "reading", "Sherlock", "Core EN", "ephemeral"),
             (Lang::De, "lesen", "Faust", "Core DE", "Fernweh"),
             (Lang::Fr, "lire", "Valjean", "Core FR", "flâner"),
+            (Lang::Es, "leer", "Quijote", "Core ES", "madrugada"),
         ] {
             let bucket = dest.lang_words(lang).expect("bucket should be merged");
             assert_eq!(bucket.levels, vec![1, 2]);

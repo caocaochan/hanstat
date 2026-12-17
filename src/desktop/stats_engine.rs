@@ -333,7 +333,7 @@ pub fn lang_inputs_digest(
         Lang::Zh => {}
         Lang::Ko => text(&mut h, &segment::model_identity(SegmenterKind::Kiwi)),
         Lang::Ja => text(&mut h, &segment::model_identity(SegmenterKind::Sudachi)),
-        Lang::En | Lang::De | Lang::Fr => {
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
             text(&mut h, &segment::model_identity(SegmenterKind::European))
         }
     }
@@ -511,7 +511,7 @@ pub fn compute_library_stats_and_plan(
             Lang::Ko => hanstat::korean::is_syllable,
             Lang::Ja => hanstat::japanese::is_counted_char,
             Lang::Zh => hanstat::chars::is_han,
-            Lang::En | Lang::De | Lang::Fr => char::is_alphabetic,
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => char::is_alphabetic,
         };
         let mut collector = libstats::Collector::new(lang, counted, fold);
         for (entry, prof) in &loaded_profiles {

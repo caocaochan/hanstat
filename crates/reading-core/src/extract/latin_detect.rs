@@ -1,6 +1,6 @@
 //! Fast, zero-dependency language identification for Latin-script books
-//! (English, German, French), with a guard against unsupported Latin languages
-//! (Spanish, Italian, Portuguese, Dutch) so they are not misclassified.
+//! (English, German, French, Spanish), with a guard against unsupported Latin
+//! languages (Italian, Portuguese, Dutch) so they are not misclassified.
 
 use crate::lang::Lang;
 use unicode_segmentation::UnicodeSegmentation;
@@ -122,48 +122,76 @@ const FR_WORDS: &[&str] = &[
     "mes", "ton", "ta", "tes", "notre", "votre", "nos", "vos", "et", "ou", "en",
 ];
 
-/// Guard words for common unsupported Western European languages (ES/IT/PT/NL)
-/// so books in those languages return `None` instead of guessing EN/DE/FR.
-const OTHER_LATIN_WORDS: &[&str] = &[
-    // Spanish
-    "el", "los", "las", "una", "pero", "como", "más", "para", "por", "con", "del", "qué", "está",
-    "estaba", "también", "cuando", "porque", "todo", "todos", "había", "desde", "hacia", "y",
-    "cuyo", "cuya", "sin", "sobre", "entre", "mucho", "mucha", "muy", "era", "fue", "fueron",
-    "tiene", "tenía", "puede", "podía", "dijo", "hacer", "tiempo", "lugar", "nombre", "donde",
-    "quien", "este", "esta", "estos", "estas", "ese", "esa", "aquel", "aquella", "ni", "ya",
-    // Italian
-    "gli", "della", "delle", "degli", "nella", "nelle", "dalla", "sono", "anche", "perché", "tutto",
-    "tutti", "questo", "questa", "quello", "quella", "essere", "che", "non", "per", "una", "uno",
-    "con", "suo", "sua", "loro", "aveva", "erano", "stato", "stata", // Portuguese
-    "não", "uma", "para", "com", "dos", "das", "pelo", "pela", "mais", "mas", "também", "quando",
-    "muito", "está", "estava", "tinha", "foram", "isso", "esse", "essa", "pela", "pelos", "pelas",
-    "você", "eles", "elas", "nosso", "nossa", // Dutch
-    "het", "een", "van", "dat", "niet", "voor", "maar", "zijn", "haar", "naar", "ook", "nog",
-    "wel", "geen", "deze", "toen", "waar", "heeft", "werd", "worden", "hebben", "zich", "werd",
-    "werd", "bij", "uit", "met", "op", "aan",
+/// High-frequency closed-class function words distinctive of Spanish.
+const ES_WORDS: &[&str] = &[
+    "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "al", "en", "y", "e", "o",
+    "u", "que", "qué", "pero", "sino", "como", "cómo", "más", "menos", "para", "por", "con", "sin",
+    "sobre", "entre", "desde", "hacia", "hasta", "según", "contra", "durante", "mediante", "es",
+    "son", "era", "eran", "fue", "fueron", "ser", "está", "están", "estaba", "estaban", "estuvo",
+    "estar", "hay", "había", "habían", "hubo", "haber", "ha", "han", "he", "hemos", "tiene",
+    "tienen", "tenía", "tenían", "tuvo", "tener", "puede", "pueden", "podía", "hace", "hacía",
+    "hizo", "hacer", "dijo", "decía", "también", "tampoco", "cuando", "cuándo", "porque", "porqué",
+    "aunque", "mientras", "donde", "dónde", "quien", "quién", "cuyo", "cuya", "cuyos", "cuyas",
+    "todo", "toda", "todos", "todas", "otro", "otra", "otros", "otras", "mismo", "misma", "mucho",
+    "mucha", "muchos", "muchas", "muy", "poco", "cada", "algún", "alguno", "ningún", "ninguno",
+    "este", "esta", "estos", "estas", "esto", "ese", "esa", "esos", "esas", "eso", "aquel",
+    "aquella", "aquellos", "aquellas", "yo", "tú", "él", "ella", "nosotros", "vosotros", "ellos",
+    "ellas", "usted", "ustedes", "me", "te", "se", "nos", "os", "le", "les", "lo", "mi", "mis",
+    "tu", "tus", "su", "sus", "nuestro", "nuestra", "ni", "ya", "aún", "todavía", "siempre",
+    "nunca", "jamás", "nada", "nadie", "algo", "alguien", "aquí", "allí", "así", "entonces",
+    "después", "antes", "ahora", "luego", "tiempo", "lugar", "nombre", "vida", "día", "días",
 ];
 
-/// Identify English, German, or French from Latin-script text.
+/// Guard words for common unsupported Western European languages (IT/PT/NL)
+/// so books in those languages return `None` instead of guessing EN/DE/FR/ES.
+const OTHER_LATIN_WORDS: &[&str] = &[
+    // Italian
+    "gli", "della", "delle", "degli", "nella", "nelle", "dalla", "dalle", "sono", "anche", "perché",
+    "tutto", "tutti", "tutte", "questo", "questa", "questi", "queste", "quello", "quella",
+    "quelli", "quelle", "essere", "che", "non", "per", "uno", "suo", "sua", "suoi", "loro",
+    "aveva", "avevano", "erano", "stato", "stata", "stati", "fatto", "molto", "sempre", "ancora",
+    "dopo", "prima", "dove", "quando", "come", "più", "così", "senza", "sotto", "sopra",
+    // Portuguese
+    "não", "uma", "umas", "uns", "com", "dos", "das", "pelo", "pela", "pelos", "pelas", "mais",
+    "mas", "também", "quando", "muito", "muita", "muitos", "estava", "tinha", "tinham", "foram",
+    "isso", "isto", "esse", "essa", "esses", "essas", "este", "esta", "você", "vocês", "eles",
+    "elas", "nosso", "nossa", "seu", "sua", "seus", "suas", "num", "numa", "aos", "às", "fazer",
+    "disse", "pode", "podia", "ainda", "sempre", "nunca", "depois", "antes", "onde", "então",
+    "porque", "porém", "através", "sobre", "entre", // Dutch
+    "het", "een", "van", "dat", "niet", "voor", "maar", "zijn", "haar", "naar", "ook", "nog",
+    "wel", "geen", "deze", "toen", "waar", "heeft", "werd", "worden", "hebben", "zich", "bij",
+    "uit", "met", "op", "aan",
+];
+
+/// Identify English, German, French, or Spanish from Latin-script text.
 /// Returns `None` if there is not enough Latin text or another Latin language
-/// clearly outscores EN, DE, and FR.
+/// clearly outscores EN, DE, FR, and ES.
 pub fn detect_latin_lang(text: &str) -> Option<Lang> {
     let mut en = 0u32;
     let mut de = 0u32;
     let mut fr = 0u32;
+    let mut es = 0u32;
     let mut other = 0u32;
     let mut words = 0u32;
 
     let mut de_chars = 0u32;
     let mut fr_chars = 0u32;
+    let mut es_chars = 0u32;
     let mut other_chars = 0u32;
 
     for ch in text.chars() {
         match ch {
             'ß' | 'ẞ' | 'ä' | 'Ä' | 'ö' | 'Ö' => de_chars += 1,
-            'é' | 'É' | 'è' | 'È' | 'ê' | 'Ê' | 'à' | 'À' | 'ç' | 'Ç' | 'œ' | 'Œ' | 'ù' | 'Ù'
-            | 'ô' | 'Ô' => fr_chars += 1,
-            'ñ' | 'Ñ' | '¿' | '¡' | 'ã' | 'Ã' | 'õ' | 'Õ' | 'í' | 'Í' | 'á' | 'Á' | 'ó' | 'Ó'
-            | 'ú' | 'Ú' => other_chars += 2,
+            'è' | 'È' | 'ê' | 'Ê' | 'à' | 'À' | 'ç' | 'Ç' | 'œ' | 'Œ' | 'ù' | 'Ù' | 'ô' | 'Ô' => {
+                fr_chars += 1
+            }
+            'é' | 'É' => {
+                fr_chars += 1;
+                es_chars += 1;
+            }
+            'ñ' | 'Ñ' | '¿' | '¡' => es_chars += 4,
+            'á' | 'Á' | 'í' | 'Í' | 'ó' | 'Ó' | 'ú' | 'Ú' => es_chars += 1,
+            'ã' | 'Ã' | 'õ' | 'Õ' | 'â' | 'Â' | 'ì' | 'Ì' | 'ò' | 'Ò' => other_chars += 3,
             _ => {}
         }
     }
@@ -211,9 +239,9 @@ pub fn detect_latin_lang(text: &str) -> Option<Lang> {
                 {
                     en += 3;
                 }
-                score_word(second, &mut en, &mut de, &mut fr, &mut other);
+                score_word(second, &mut en, &mut de, &mut fr, &mut es, &mut other);
             }
-            score_word(first, &mut en, &mut de, &mut fr, &mut other);
+            score_word(first, &mut en, &mut de, &mut fr, &mut es, &mut other);
         }
         if words >= 1200 {
             break;
@@ -227,9 +255,10 @@ pub fn detect_latin_lang(text: &str) -> Option<Lang> {
     let cap = (words / 5).max(2);
     de += (de_chars / 2).min(cap);
     fr += (fr_chars / 2).min(cap);
+    es += (es_chars / 2).min(cap);
     other += other_chars.min(cap * 2);
 
-    let best_target = en.max(de).max(fr);
+    let best_target = en.max(de).max(fr).max(es);
     if best_target == 0 {
         return None;
     }
@@ -237,7 +266,9 @@ pub fn detect_latin_lang(text: &str) -> Option<Lang> {
         return None;
     }
 
-    if de >= en && de >= fr {
+    if es >= en && es >= de && es >= fr {
+        Some(Lang::Es)
+    } else if de >= en && de >= fr {
         Some(Lang::De)
     } else if fr >= en && fr >= de {
         Some(Lang::Fr)
@@ -246,7 +277,7 @@ pub fn detect_latin_lang(text: &str) -> Option<Lang> {
     }
 }
 
-fn score_word(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, other: &mut u32) {
+fn score_word(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, es: &mut u32, other: &mut u32) {
     if EN_WORDS.contains(&w) {
         *en += 2;
     }
@@ -255,6 +286,9 @@ fn score_word(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, other: &mut u32
     }
     if FR_WORDS.contains(&w) {
         *fr += 2;
+    }
+    if ES_WORDS.contains(&w) {
+        *es += 2;
     }
     if OTHER_LATIN_WORDS.contains(&w) {
         *other += 2;
@@ -276,9 +310,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_spanish_instead_of_misclassifying() {
+    fn detects_spanish_and_rejects_portuguese_and_italian() {
         let es = "En un lugar de la Mancha, de cuyo nombre no quiero acordarme, no ha mucho tiempo que vivía un hidalgo de los de lanza en astillero, adarga antigua, rocín flaco y galgo corredor.";
-        assert_eq!(detect_latin_lang(es), None);
+        assert_eq!(detect_latin_lang(es), Some(Lang::Es));
+        let pt = "Não havia muito tempo que vivia num lugar pequeno, mas também não sabia o que fazer com todas aquelas coisas que tinha visto pela manhã.";
+        assert_eq!(detect_latin_lang(pt), None);
+        let it = "Nel mezzo del cammin di nostra vita mi ritrovai per una selva oscura, che la diritta via era smarrita. Tutto questo non era ancora stato detto.";
+        assert_eq!(detect_latin_lang(it), None);
     }
 
     #[test]

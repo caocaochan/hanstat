@@ -13,6 +13,7 @@ pub mod de_split;
 pub mod dropbox;
 pub mod en;
 pub mod epub;
+pub mod es;
 pub mod eu_morph;
 pub mod extract;
 pub mod fonts;

@@ -12,7 +12,7 @@ pub struct DefaultDict {
     pub match_tokens: &'static [&'static str],
 }
 
-/// Starter dictionaries in display order (Chinese, Korean, Japanese, English, German, French).
+/// Starter dictionaries in display order (Chinese, Korean, Japanese, English, German, French, Spanish).
 pub const ALL: &[DefaultDict] = &[
     DefaultDict {
         id: "cc-cedict",
@@ -110,6 +110,30 @@ pub const ALL: &[DefaultDict] = &[
         url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/all/fr/wty-fr-ipa.zip?download=true",
         match_tokens: &["wty-fr-ipa", "kty-fr-ipa"],
     },
+    DefaultDict {
+        id: "wty-es-en",
+        title: "Kaikki ES→EN",
+        lang: Lang::Es,
+        subtitle: "Spanish–English · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/es/en/wty-es-en.zip?download=true",
+        match_tokens: &["wty-es-en", "kty-es-en"],
+    },
+    DefaultDict {
+        id: "wty-es-es",
+        title: "Kaikki ES→ES",
+        lang: Lang::Es,
+        subtitle: "Spanish monolingual · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/es/es/wty-es-es.zip?download=true",
+        match_tokens: &["wty-es-es", "kty-es-es"],
+    },
+    DefaultDict {
+        id: "wty-es-ipa",
+        title: "Kaikki ES IPA",
+        lang: Lang::Es,
+        subtitle: "Spanish IPA pronunciations · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/all/es/wty-es-ipa.zip?download=true",
+        match_tokens: &["wty-es-ipa", "kty-es-ipa"],
+    },
 ];
 
 pub const DEFAULT_ZH: (&str, &str) = (ALL[0].title, ALL[0].url);
@@ -126,6 +150,11 @@ pub const FR_DEFAULTS: [(&str, &str); 3] = [
     (ALL[10].title, ALL[10].url),
     (ALL[11].title, ALL[11].url),
 ];
+pub const ES_DEFAULTS: [(&str, &str); 3] = [
+    (ALL[12].title, ALL[12].url),
+    (ALL[13].title, ALL[13].url),
+    (ALL[14].title, ALL[14].url),
+];
 
 pub fn for_lang(lang: Lang) -> &'static [(&'static str, &'static str)] {
     match lang {
@@ -135,5 +164,6 @@ pub fn for_lang(lang: Lang) -> &'static [(&'static str, &'static str)] {
         Lang::En => &EN_DEFAULTS,
         Lang::De => &DE_DEFAULTS,
         Lang::Fr => &FR_DEFAULTS,
+        Lang::Es => &ES_DEFAULTS,
     }
 }

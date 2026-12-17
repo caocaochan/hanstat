@@ -35,6 +35,7 @@ internal enum class ImportLanguage(val label: String, val language: BookLanguage
     English("English", BookLanguage.English, TextLanguage.ENGLISH),
     German("German", BookLanguage.German, TextLanguage.GERMAN),
     French("French", BookLanguage.French, TextLanguage.FRENCH),
+    Spanish("Spanish", BookLanguage.Spanish, TextLanguage.SPANISH),
 }
 
 internal enum class ImportEncoding(val label: String, val native: TextEncoding, val wire: String) {
@@ -321,6 +322,7 @@ internal class PrivateLibrary(context: Context) {
                 info.lang == "en" -> BookLanguage.English
                 info.lang == "de" -> BookLanguage.German
                 info.lang == "fr" -> BookLanguage.French
+                info.lang == "es" -> BookLanguage.Spanish
                 info.lang == "ja" -> BookLanguage.Japanese
                 info.lang == "ko" -> BookLanguage.Korean
                 info.traditional -> BookLanguage.Traditional

@@ -30,11 +30,11 @@ pub const ANKI_MARKERS: &[(&str, &str)] = &[
     ("{ipa}", "IPA pronunciation from pronunciation dictionaries"),
     (
         "{gender}",
-        "German / French grammatical gender (m., f., n.)",
+        "German / French / Spanish grammatical gender (m., f., n.)",
     ),
     (
         "{article}",
-        "German / French definite article (der, die, das, le, la)",
+        "German / French / Spanish definite article (der, die, das, le, la, el)",
     ),
     (
         "{lemma}",
@@ -284,6 +284,9 @@ fn matching_closer(open: char) -> Option<char> {
         '『' => '』',
         '“' => '”',
         '‘' => '’',
+        '«' => '»',
+        '¿' => '?',
+        '¡' => '!',
         '（' => '）',
         '(' => ')',
         '《' => '》',

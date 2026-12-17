@@ -121,6 +121,7 @@ internal fun SettingsDetail(
     onImportDictionary: () -> Unit,
     onToggleDictionary: (String, Boolean) -> Unit,
     onMoveDictionary: (String, Int) -> Unit,
+    onSetDictionaryLanguage: (String, String?) -> Unit = { _, _ -> },
     onRemoveDictionary: (String) -> Unit,
     installingDefaultDictId: String? = null,
     defaultDictProgress: Float? = null,
@@ -199,6 +200,7 @@ internal fun SettingsDetail(
                         }
                     },
                     onMove = onMoveDictionary,
+                    onSetLanguage = onSetDictionaryLanguage,
                     onRemove = onRemoveDictionary,
                     installingDefaultDictId = installingDefaultDictId,
                     defaultDictProgress = defaultDictProgress,
@@ -379,6 +381,7 @@ private fun ReadingGoalAndSpeedSettings(
     var enWpmText by rememberSaveable(settings.manualEnglishWpm) { mutableStateOf(if (settings.manualEnglishWpm > 0) settings.manualEnglishWpm.toString() else "") }
     var deWpmText by rememberSaveable(settings.manualGermanWpm) { mutableStateOf(if (settings.manualGermanWpm > 0) settings.manualGermanWpm.toString() else "") }
     var frWpmText by rememberSaveable(settings.manualFrenchWpm) { mutableStateOf(if (settings.manualFrenchWpm > 0) settings.manualFrenchWpm.toString() else "") }
+    var esWpmText by rememberSaveable(settings.manualSpanishWpm) { mutableStateOf(if (settings.manualSpanishWpm > 0) settings.manualSpanishWpm.toString() else "") }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
 
     var measuredByLang by remember { mutableStateOf<Map<String, Int?>>(emptyMap()) }
@@ -546,6 +549,19 @@ private fun ReadingGoalAndSpeedSettings(
             modifier = Modifier.weight(1f),
         )
     }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = esWpmText,
+            onValueChange = { raw ->
+                esWpmText = raw.filter(Char::isDigit).take(4)
+                val parsed = esWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
+                onUpdate { it.copy(manualSpanishWpm = parsed) }
+            },
+            label = { Text("Spanish wpm (auto)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+    }
 
     SectionHeading("Timer & day boundary")
     AnalysisCheckRow(
@@ -697,7 +713,15 @@ internal data class DictionaryLanguageGroup(
 
 internal fun groupDictionariesByLanguage(dictionaries: List<InstalledDictionary>): List<DictionaryLanguageGroup> {
     if (dictionaries.isEmpty()) return emptyList()
-    val priority = mapOf("Chinese" to 0, "Korean" to 1, "Japanese" to 2)
+    val priority = mapOf(
+        "Chinese" to 0,
+        "Korean" to 1,
+        "Japanese" to 2,
+        "English" to 3,
+        "German" to 4,
+        "French" to 5,
+        "Spanish" to 6,
+    )
     val grouped = linkedMapOf<String, MutableList<DictionaryLanguageItem>>()
     dictionaries.forEachIndexed { idx, dict ->
         grouped.getOrPut(dict.languageLabel) { mutableListOf() }.add(DictionaryLanguageItem(dict, idx))
@@ -707,6 +731,16 @@ internal fun groupDictionariesByLanguage(dictionaries: List<InstalledDictionary>
         .map { (label, items) -> DictionaryLanguageGroup(label, items) }
 }
 
+private val DictionaryLanguageOptions = listOf(
+    Triple("zh", "Chinese", "Chinese (中文)"),
+    Triple("ko", "Korean", "Korean (한국어)"),
+    Triple("ja", "Japanese", "Japanese (日本語)"),
+    Triple("en", "English", "English"),
+    Triple("de", "German", "German (Deutsch)"),
+    Triple("fr", "French", "French (Français)"),
+    Triple("es", "Spanish", "Spanish (Español)"),
+)
+
 @Composable
 private fun DictionarySettings(
     dictionaries: List<InstalledDictionary>,
@@ -715,6 +749,7 @@ private fun DictionarySettings(
     onToggle: (String, Boolean) -> Unit,
     onToggleCollapsed: (String, Boolean) -> Unit,
     onMove: (String, Int) -> Unit,
+    onSetLanguage: (String, String?) -> Unit = { _, _ -> },
     onRemove: (String) -> Unit,
     installingDefaultDictId: String? = null,
     defaultDictProgress: Float? = null,
@@ -730,6 +765,7 @@ private fun DictionarySettings(
 ) {
     val p = LocalYedu.current
     var confirmRemoveDict by remember { mutableStateOf<InstalledDictionary?>(null) }
+    var languageEditDict by remember { mutableStateOf<InstalledDictionary?>(null) }
     var expandedDetailsIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     // A move shows at once; the engine's list replaces it when it arrives.
     var pendingOrder by remember(dictionaries) { mutableStateOf<List<InstalledDictionary>?>(null) }
@@ -912,6 +948,11 @@ private fun DictionarySettings(
                             )
                         }
                         androidx.compose.material3.FilterChip(
+                            selected = dict.languageOverride.isNotBlank(),
+                            onClick = { languageEditDict = dict },
+                            label = { Text("${dict.languageLabel} ▾") },
+                        )
+                        androidx.compose.material3.FilterChip(
                             selected = detailsOpen,
                             onClick = {
                                 expandedDetailsIds = if (detailsOpen) expandedDetailsIds - dict.id else expandedDetailsIds + dict.id
@@ -963,8 +1004,12 @@ private fun DictionarySettings(
                             if (dict.revision.isNotBlank()) {
                                 Text("Revision: ${dict.revision}", style = MaterialTheme.typography.bodySmall, color = p.muted)
                             }
-                            val langCode = dict.sourceLanguage.ifBlank { "unspecified" }
-                            Text("Language: ${dict.languageLabel} ($langCode)", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                            val langSource = when {
+                                dict.languageOverride.isNotBlank() -> "manual"
+                                dict.sourceLanguage.isNotBlank() -> dict.sourceLanguage
+                                else -> "auto-detected"
+                            }
+                            Text("Language: ${dict.languageLabel} ($langSource)", style = MaterialTheme.typography.bodySmall, color = p.muted)
                             if (dict.isUpdatable) {
                                 Text("Updates: supported via remote indexUrl", style = MaterialTheme.typography.bodySmall, color = p.tealText)
                             }
@@ -1104,6 +1149,64 @@ private fun DictionarySettings(
             dismissButton = {
                 TextButton(onClick = { positionEdit = null }) { Text("Cancel") }
             },
+        )
+    }
+    languageEditDict?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { languageEditDict = null },
+            title = { Text("Dictionary language") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        "Choose which language uses “${target.title}”.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.muted,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    DictionaryLanguageOptions.forEach { (code, name, display) ->
+                        val selected = target.languageLabel.equals(name, ignoreCase = true)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    languageEditDict = null
+                                    onSetLanguage(target.id, code)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    languageEditDict = null
+                                    onSetLanguage(target.id, code)
+                                },
+                            )
+                            Text(
+                                display,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (selected) p.accentText else p.text,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { languageEditDict = null }) { Text("Close") }
+            },
+            dismissButton = if (target.languageOverride.isNotBlank()) {
+                {
+                    TextButton(onClick = {
+                        languageEditDict = null
+                        onSetLanguage(target.id, null)
+                    }) { Text("Reset to auto") }
+                }
+            } else null,
         )
     }
     confirmRemoveDict?.let { target ->
@@ -1356,6 +1459,11 @@ private fun VoiceSettingsScreen(
     val zhSimpVoices = voices.filter { it.locale == "zh-CN" || it.locale == "yue-CN" }.ifEmpty { voices }
     val zhTradVoices = voices.filter { it.locale == "zh-TW" || it.locale == "zh-HK" }.ifEmpty { voices }
     val koVoices = voices.filter { it.locale == "ko-KR" }.ifEmpty { voices }
+    val jaVoices = voices.filter { it.locale == "ja-JP" }
+    val enVoices = voices.filter { it.locale.startsWith("en-") }
+    val deVoices = voices.filter { it.locale.startsWith("de-") }
+    val frVoices = voices.filter { it.locale.startsWith("fr-") }
+    val esVoices = voices.filter { it.locale.startsWith("es-") }
 
     if (zhSimpVoices.isNotEmpty()) {
         val selected = zhSimpVoices.firstOrNull { it.shortName == config.voiceZhSimp }?.label ?: config.voiceZhSimp
@@ -1396,6 +1504,90 @@ private fun VoiceSettingsScreen(
             },
         )
     }
+    if (jaVoices.isNotEmpty()) {
+        val selected = jaVoices.firstOrNull { it.shortName == config.voiceJa }?.label ?: config.voiceJa
+        YeduDropdown(
+            label = "Japanese voice",
+            options = jaVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                jaVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceJa = v.shortName) }
+                }
+            },
+        )
+    }
+    if (enVoices.isNotEmpty()) {
+        val selected = enVoices.firstOrNull { it.shortName == config.voiceEn }?.label ?: config.voiceEn
+        YeduDropdown(
+            label = "English voice",
+            options = enVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                enVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceEn = v.shortName) }
+                }
+            },
+        )
+    }
+    if (deVoices.isNotEmpty()) {
+        val selected = deVoices.firstOrNull { it.shortName == config.voiceDe }?.label ?: config.voiceDe
+        YeduDropdown(
+            label = "German voice",
+            options = deVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                deVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceDe = v.shortName) }
+                }
+            },
+        )
+    }
+    if (frVoices.isNotEmpty()) {
+        val selected = frVoices.firstOrNull { it.shortName == config.voiceFr }?.label ?: config.voiceFr
+        YeduDropdown(
+            label = "French voice",
+            options = frVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                frVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceFr = v.shortName) }
+                }
+            },
+        )
+    }
+    if (esVoices.isNotEmpty()) {
+        val selected = esVoices.firstOrNull { it.shortName == config.voiceEs }?.label ?: config.voiceEs
+        YeduDropdown(
+            label = "Spanish voice",
+            options = esVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                esVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceEs = v.shortName) }
+                }
+            },
+        )
+    }
+    val esDeviceLocales = listOf(
+        "" to "Auto (device default)",
+        "es-ES" to "Spain (es-ES)",
+        "es-MX" to "Mexico (es-MX)",
+        "es-AR" to "Argentina (es-AR)",
+        "es-CO" to "Colombia (es-CO)",
+        "es-US" to "United States (es-US)",
+    )
+    YeduDropdown(
+        label = "Spanish device TTS accent",
+        options = esDeviceLocales.map { it.second },
+        selected = esDeviceLocales.firstOrNull { it.first == config.systemTtsLocaleEs }?.second
+            ?: "Auto (device default)",
+        onSelect = { label ->
+            esDeviceLocales.firstOrNull { it.second == label }?.let { (tag, _) ->
+                onUpdate { it.copy(systemTtsLocaleEs = tag) }
+            }
+        },
+    )
     NumericSliderHeader(
         label = "Chinese Azure synthesis rate",
         displayValue = if (config.azureRate > 0) "+${config.azureRate}%" else "${config.azureRate}%",

@@ -157,6 +157,7 @@ pub enum TextLanguage {
     English,
     German,
     French,
+    Spanish,
 }
 
 impl From<TextLanguage> for LanguageChoice {
@@ -169,6 +170,7 @@ impl From<TextLanguage> for LanguageChoice {
             TextLanguage::English => Self::English,
             TextLanguage::German => Self::German,
             TextLanguage::French => Self::French,
+            TextLanguage::Spanish => Self::Spanish,
         }
     }
 }

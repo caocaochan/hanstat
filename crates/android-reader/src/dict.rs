@@ -97,6 +97,8 @@ pub struct DictInfo {
     pub author: String,
     pub source_language: String,
     pub effective_language: String,
+    /// User-chosen language override tag (`"zh"`, `"ko"`, `"ja"`, `"en"`, `"de"`, `"fr"`, `"es"`), or `""` when automatic.
+    pub language_override: String,
     pub kind_label: String,
     pub index_url: String,
     pub download_url: String,
@@ -298,6 +300,29 @@ impl DictionaryEngine {
         Ok(self.list())
     }
 
+    /// Manually assign a dictionary to a language (`"zh"`, `"ko"`, `"ja"`, `"en"`,
+    /// `"de"`, `"fr"`, `"es"`), or pass `None` / `""` to return to automatic detection.
+    pub fn set_language(
+        &self,
+        id: String,
+        code: Option<String>,
+    ) -> Result<Vec<DictInfo>, DictError> {
+        let parsed = match code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(c) => Some(
+                Lang::from_code(c)
+                    .or_else(|| Lang::from_name(c))
+                    .ok_or_else(|| DictError::msg(format!("Unknown language: {c}")))?,
+            ),
+        };
+        manage::set_language(&self.root, &id, parsed, |id| {
+            self.loaded.lock().unwrap().engine.unload(&[id.to_owned()]);
+            Ok(())
+        })?;
+        self.reload();
+        Ok(self.list())
+    }
+
     /// The open book's language ("zh", "ko", "ja"): text that could be
     /// Chinese or Japanese (kanji) is looked up as this.
     pub fn set_book_language(&self, code: String) {
@@ -321,7 +346,8 @@ impl DictionaryEngine {
             .enumerate()
             .filter_map(|(i, (e, m))| {
                 m.map(|m| {
-                    let lang = loaded_langs.get(&e.id).copied();
+                    let lang =
+                        manage::resolved_lang(&self.root, &e, &m, loaded_langs.get(&e.id).copied());
                     info(&e, &m, i, lang)
                 })
             })
@@ -589,12 +615,7 @@ impl DictionaryEngine {
     }
 }
 
-fn info(
-    e: &format::Entry,
-    m: &format::Meta,
-    position: usize,
-    loaded_lang: Option<Lang>,
-) -> DictInfo {
+fn info(e: &format::Entry, m: &format::Meta, position: usize, resolved_lang: Lang) -> DictInfo {
     let freq_count = if m.has_freq() { m.freqs } else { 0 };
     let ipa_count = if m.has_pron() { m.freqs } else { 0 };
     let pitch_count = if m.has_pitch() { m.freqs } else { 0 };
@@ -610,11 +631,8 @@ fn info(
         revision: m.revision.clone(),
         author: m.author.clone().unwrap_or_default(),
         source_language: m.source_language.clone().unwrap_or_default(),
-        effective_language: loaded_lang
-            .unwrap_or_else(|| m.effective_lang())
-            .spec()
-            .name
-            .to_owned(),
+        effective_language: resolved_lang.spec().name.to_owned(),
+        language_override: e.lang.map(|l| l.tag().to_owned()).unwrap_or_default(),
         kind_label: m.kind_label().to_owned(),
         index_url,
         download_url,
@@ -1710,6 +1728,61 @@ mod tests {
         assert_eq!(groups[0].gender, "f");
         // Must have only the 4 real senses (never the 5th non-lemma redirect sense!).
         assert_eq!(groups[0].senses.len(), 4);
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn set_language_moves_dict_and_disabled_dict_keeps_detected_language() {
+        use zip::write::SimpleFileOptions;
+        let root =
+            std::env::temp_dir().join(format!("hanstat-android-set-lang-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let engine = DictionaryEngine::open(root.to_string_lossy().into_owned()).unwrap();
+
+        let make_zip = |files: &[(&str, &[u8])]| -> Vec<u8> {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut z = zip::ZipWriter::new(&mut buf);
+                let opts = SimpleFileOptions::default();
+                for (name, data) in files {
+                    z.start_file(*name, opts).unwrap();
+                    z.write_all(data).unwrap();
+                }
+                z.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        let fr_zip = make_zip(&[
+            (
+                "index.json",
+                br#"{"title":"FleLex_B","revision":"1","format":3}"#,
+            ),
+            (
+                "term_meta_bank_1.json",
+                r#"[["maison","freq",42],["château","freq",800],["garçon","freq",300]]"#.as_bytes(),
+            ),
+        ]);
+        let info = engine.install_bytes(&fr_zip, "flelex.zip", None).unwrap();
+        assert_eq!(info.effective_language, "French");
+        assert_eq!(info.language_override, "");
+
+        // Disabling keeps its detected language (does not jump back to Chinese).
+        let after_disable = engine.set_enabled(info.id.clone(), false).unwrap();
+        assert_eq!(after_disable[0].effective_language, "French");
+
+        // Re-enable and manually move to Spanish, then reset back to auto.
+        let after_move = engine
+            .set_language(info.id.clone(), Some("es".into()))
+            .unwrap();
+        assert_eq!(after_move[0].effective_language, "Spanish");
+        assert_eq!(after_move[0].language_override, "es");
+
+        let after_reset = engine.set_language(info.id.clone(), None).unwrap();
+        assert_eq!(after_reset[0].effective_language, "French");
+        assert_eq!(after_reset[0].language_override, "");
+
         drop(engine);
         let _ = fs::remove_dir_all(&root);
     }
