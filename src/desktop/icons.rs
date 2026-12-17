@@ -131,9 +131,9 @@ pub fn cjk_fallbacks(lang: hanstat_reading_core::lang::Lang) -> gpui::FontFallba
 /// DirectWrite doesn't walk a custom `IDWriteFontFallback` table on every line
 /// (~4.6× faster than using Latin-only `Inter` with fallbacks).
 pub fn popup_body_font(lang: hanstat_reading_core::lang::Lang) -> &'static str {
-    use hanstat_reading_core::lang::Lang;
     #[cfg(windows)]
     {
+        use hanstat_reading_core::lang::Lang;
         match lang {
             Lang::Ko => "Malgun Gothic",
             Lang::Ja => "Yu Gothic",
@@ -143,6 +143,7 @@ pub fn popup_body_font(lang: hanstat_reading_core::lang::Lang) -> &'static str {
     }
     #[cfg(target_os = "macos")]
     {
+        use hanstat_reading_core::lang::Lang;
         match lang {
             Lang::Ko => "Apple SD Gothic Neo",
             Lang::Ja => "Hiragino Sans",
