@@ -663,7 +663,8 @@ internal object ReadAloudEngine {
         val targets = (startIdx until (startIdx + 2).coerceAtMost(sentences.size)).map { sentences[it] }
         prefetchJob = scope.launch(Dispatchers.IO) {
             for (s in targets) {
-                if (s.clipPath != null && File(s.clipPath).isFile) continue
+                val clipPath = s.clipPath
+                if (clipPath != null && File(clipPath).isFile) continue
                 val dest = store.azureClipFile(book.id, voice, rate, s.text)
                 if (dest.isFile && dest.length() > 0L) continue
                 runCatching {

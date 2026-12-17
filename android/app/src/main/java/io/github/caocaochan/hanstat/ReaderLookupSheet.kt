@@ -1,6 +1,9 @@
 package io.github.caocaochan.hanstat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,9 +43,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -119,7 +124,7 @@ private fun LookupToolbar(playback: LookupPlayback, onTools: (() -> Unit)?) {
         Spacer(Modifier.weight(1f))
         LookupTransportButton(Glyph.Sync, "Replay sentence", playback.onReplay)
         if (playback.loading) {
-            Box(Modifier.size(44.dp, 36.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(48.dp, 44.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(16.dp), color = p.text, strokeWidth = 2.dp)
             }
         } else {
@@ -133,7 +138,7 @@ private fun LookupToolbar(playback: LookupPlayback, onTools: (() -> Unit)?) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             if (onTools != null) {
                 Box(
-                    Modifier.heightIn(min = 36.dp).widthIn(min = 48.dp)
+                    Modifier.minimumInteractiveComponentSize().heightIn(min = 44.dp).widthIn(min = 48.dp)
                         .clickable(role = Role.Button, onClick = onTools),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -150,12 +155,12 @@ private fun LookupToolbar(playback: LookupPlayback, onTools: (() -> Unit)?) {
 private fun LookupTransportButton(glyph: Glyph, label: String, onClick: (() -> Unit)?) {
     val p = LocalYedu.current
     Box(
-        Modifier.width(44.dp).height(36.dp)
+        Modifier.minimumInteractiveComponentSize().width(48.dp).height(44.dp)
             .semantics { contentDescription = label }
             .clickable(enabled = onClick != null, role = Role.Button) { onClick?.invoke() },
         contentAlignment = Alignment.Center,
     ) {
-        Symbol(glyph, if (onClick != null) p.text else p.muted.copy(alpha = 0.45f), 18, filled = true)
+        Symbol(glyph, if (onClick != null) p.text else p.muted.copy(alpha = 0.45f), 19, filled = true)
     }
 }
 
@@ -193,6 +198,8 @@ internal fun ReaderLookupSheet(
     onDismiss: () -> Unit,
     /** The tapped word's top and bottom in the window (px): the popup goes to the top rather than over it. */
     wordSpan: ClosedFloatingPointRange<Float>? = null,
+    /** Horizontal tap coordinate in the window (px): wide side-docked lookups flip to the left if tapped on the right. */
+    wordX: Float = Float.NaN,
     popupSettings: PopupSettings = PopupSettings(),
     dictionaries: List<InstalledDictionary> = emptyList(),
     appPalette: YeduPalette = LocalYedu.current,
@@ -215,14 +222,21 @@ internal fun ReaderLookupSheet(
         dictionaries.filter { it.enabled && it.freqCount > 0 && !it.isPronunciationDict }.map { it.title }
     }
     val korean = language == BookLanguage.Korean
-    val maxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.50f).coerceIn(260.dp, 460.dp)
+    val windowSize = LocalWindowSizeClass.current
+    val motion = LocalYeduMotion.current
+    val sideDocked = windowSize.isExpanded
+    val maxHeight = if (sideDocked) {
+        (windowSize.heightDp - 48.dp).coerceAtLeast(260.dp)
+    } else {
+        (windowSize.heightDp * 0.50f).coerceIn(260.dp, 460.dp)
+    }
     val baseDensity = LocalDensity.current
     val popupDensity = remember(baseDensity, popupSettings.popupFontSizeSp) {
         if (popupSettings.popupFontSizeSp == null) baseDensity
         else Density(baseDensity.density, baseDensity.fontScale * popupSettings.fontScale)
     }
     val dismissDrag = with(baseDensity) { 56.dp.toPx() }
-    var dragY by remember(frame) { mutableFloatStateOf(0f) }
+    val dragY = remember(frame) { Animatable(0f) }
     val goBack: () -> Unit = {
         if (nestedStack.isEmpty()) onDismiss() else nestedStack.removeAt(nestedStack.lastIndex)
     }
@@ -235,6 +249,28 @@ internal fun ReaderLookupSheet(
     val ankiAddingTerms = remember(root) { mutableStateMapOf<String, Boolean>() }
     val sheetScope = rememberCoroutineScope()
     val sheetContext = androidx.compose.ui.platform.LocalContext.current
+    val snackbarHost = LocalYeduSnackbar.current
+    val haptics = LocalHapticFeedback.current
+    fun notifyFeedback(message: String, isError: Boolean = false) {
+        if (!BuildConfig.EREADER_BUILD) {
+            haptics.performHapticFeedback(if (isError) HapticFeedbackType.Reject else HapticFeedbackType.Confirm)
+        }
+        if (snackbarHost != null) {
+            sheetScope.launch {
+                snackbarHost.currentSnackbarData?.dismiss()
+                snackbarHost.showSnackbar(
+                    message = message,
+                    duration = if (isError) SnackbarDuration.Long else SnackbarDuration.Short,
+                )
+            }
+        } else {
+            android.widget.Toast.makeText(
+                sheetContext,
+                message,
+                if (isError) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
     fun runQuickAdd(term: String, action: suspend () -> AnkiAddResult) {
         if (ankiAddingTerms[term] == true) return
         ankiAddingTerms[term] = true
@@ -243,14 +279,14 @@ internal fun ReaderLookupSheet(
                 when (val res = action()) {
                     AnkiAddResult.Added -> {
                         ankiDuplicates[term] = true
-                        android.widget.Toast.makeText(sheetContext, "Added \"$term\" to AnkiDroid", android.widget.Toast.LENGTH_SHORT).show()
+                        notifyFeedback("Added \"$term\" to AnkiDroid")
                     }
                     AnkiAddResult.Duplicate -> {
                         ankiDuplicates[term] = true
-                        android.widget.Toast.makeText(sheetContext, "\"$term\" is already in AnkiDroid", android.widget.Toast.LENGTH_SHORT).show()
+                        notifyFeedback("\"$term\" is already in AnkiDroid")
                     }
                     is AnkiAddResult.Failed -> {
-                        android.widget.Toast.makeText(sheetContext, res.message, android.widget.Toast.LENGTH_LONG).show()
+                        notifyFeedback(res.message, isError = true)
                     }
                 }
             } finally {
@@ -327,14 +363,19 @@ internal fun ReaderLookupSheet(
                     frame.page = it
                     listState.requestScrollToItem(0)
                 }
-                Surface(
+                val panelWidthMod = if (sideDocked) {
+                    Modifier.widthIn(min = 340.dp, max = 420.dp).fillMaxWidth(0.42f)
+                } else {
                     Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                }
+                Surface(
+                    panelWidthMod
                         .border(
                             if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp,
                             palette.border,
                             RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp),
                         )
-                        .graphicsLayer { translationY = dragY }
+                        .graphicsLayer { translationY = dragY.value }
                         .semantics { if (visible) paneTitle = "Dictionary" },
                     shape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp),
                     color = palette.base,
@@ -345,11 +386,23 @@ internal fun ReaderLookupSheet(
                         // The handle: a swipe up or down closes the panel.
                         Box(
                             Modifier.fillMaxWidth().height(if (BuildConfig.EREADER_BUILD) 14.dp else 18.dp).draggable(
-                                rememberDraggableState { dragY += it },
+                                rememberDraggableState { delta ->
+                                    sheetScope.launch { dragY.snapTo(dragY.value + delta) }
+                                },
                                 Orientation.Vertical,
                                 onDragStopped = {
-                                    if (abs(dragY) > dismissDrag) onDismiss()
-                                    dragY = 0f
+                                    if (abs(dragY.value) > dismissDrag) {
+                                        sheetScope.launch { dragY.snapTo(0f) }
+                                        onDismiss()
+                                    } else {
+                                        sheetScope.launch {
+                                            if (motion.enabled) {
+                                                dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                            } else {
+                                                dragY.snapTo(0f)
+                                            }
+                                        }
+                                    }
                                 },
                             ),
                             contentAlignment = Alignment.Center,
@@ -456,20 +509,11 @@ internal fun ReaderLookupSheet(
                             val isDup = ankiDuplicates[term] == true
                             LookupTerm(
                                 group, language, status, named, info, popupSettings, frequencyTitles, openNested,
-                                ankiDuplicate = isDup,
-                                allowAnkiDuplicates = allowAnkiDuplicates,
-                                ankiDuplicateScope = ankiDuplicateScope,
-                                ankiAdding = ankiAddingTerms[term] == true,
-                                Modifier.measureLookupResult(performance, performanceId.takeIf { index == 0 }),
                                 onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
                                 onToggleName = { onToggleName(term, korean) },
                                 onAnki = {
                                     if (isDup && !allowAnkiDuplicates) {
-                                        android.widget.Toast.makeText(
-                                            sheetContext,
-                                            "\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)",
-                                            android.widget.Toast.LENGTH_SHORT,
-                                        ).show()
+                                        notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")
                                     } else {
                                         val typed = typedUnlisted[term]
                                         if (quickAddAnki && ankiReady && onQuickAddAnki != null) {
@@ -482,6 +526,11 @@ internal fun ReaderLookupSheet(
                                     }
                                 },
                                 onAnkiLongPress = openAnkiDialog,
+                                modifier = Modifier.measureLookupResult(performance, performanceId.takeIf { index == 0 }),
+                                ankiDuplicate = isDup,
+                                allowAnkiDuplicates = allowAnkiDuplicates,
+                                ankiDuplicateScope = ankiDuplicateScope,
+                                ankiAdding = ankiAddingTerms[term] == true,
                             )
                         }
                         if (group.unlisted) {
@@ -690,11 +739,7 @@ internal fun ReaderLookupSheet(
                                         onToggleName = { onToggleName(term, korean) },
                                         onAnki = {
                                             if (isDup && !allowAnkiDuplicates) {
-                                                android.widget.Toast.makeText(
-                                                    sheetContext,
-                                                    "\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)",
-                                                    android.widget.Toast.LENGTH_SHORT,
-                                                ).show()
+                                                notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")
                                             } else if (quickAddAnki && ankiReady && onQuickAddPlainAnki != null) {
                                                 runQuickAdd(term) { onQuickAddPlainAnki(term) }
                                             } else {
@@ -741,22 +786,31 @@ internal fun ReaderLookupSheet(
         ) { measurables, constraints ->
             val panel = measurables.first().measure(constraints.copy(minWidth = 0, minHeight = 0))
             layout(constraints.maxWidth, constraints.maxHeight) {
-                val x = (constraints.maxWidth - panel.width) / 2
-                val atBottom = constraints.maxHeight - panel.height
-                val origin = coordinates?.positionInWindow()?.y ?: 0f
-                val gap = 6.dp.toPx()
-                val y = wordSpan?.takeIf { !it.start.isNaN() && !it.endInclusive.isNaN() }?.let { span ->
-                    val top = span.start - origin
-                    val bottom = span.endInclusive - origin
-                    when {
-                        bottom + gap <= atBottom -> atBottom
-                        top - gap >= panel.height -> 0
-                        // Covered either way (a tall panel): the side away from the word.
-                        top + bottom > constraints.maxHeight -> 0
-                        else -> atBottom
-                    }
-                } ?: atBottom
-                panel.place(x, y)
+                if (sideDocked) {
+                    val originX = coordinates?.positionInWindow()?.x ?: 0f
+                    val localTapX = if (!wordX.isNaN()) wordX - originX else Float.NaN
+                    val dockLeft = !localTapX.isNaN() && localTapX > constraints.maxWidth * 0.55f
+                    val x = if (dockLeft) 0 else (constraints.maxWidth - panel.width).coerceAtLeast(0)
+                    val y = ((constraints.maxHeight - panel.height) / 2).coerceAtLeast(0)
+                    panel.place(x, y)
+                } else {
+                    val x = (constraints.maxWidth - panel.width) / 2
+                    val atBottom = constraints.maxHeight - panel.height
+                    val origin = coordinates?.positionInWindow()?.y ?: 0f
+                    val gap = 6.dp.toPx()
+                    val y = wordSpan?.takeIf { !it.start.isNaN() && !it.endInclusive.isNaN() }?.let { span ->
+                        val top = span.start - origin
+                        val bottom = span.endInclusive - origin
+                        when {
+                            bottom + gap <= atBottom -> atBottom
+                            top - gap >= panel.height -> 0
+                            // Covered either way (a tall panel): the side away from the word.
+                            top + bottom > constraints.maxHeight -> 0
+                            else -> atBottom
+                        }
+                    } ?: atBottom
+                    panel.place(x, y)
+                }
             }
         }
     }
@@ -853,15 +907,15 @@ private fun LookupTerm(
     popupSettings: PopupSettings,
     frequencyTitles: List<String>,
     onLookup: ((String) -> Unit)?,
-    ankiDuplicate: Boolean = false,
-    allowAnkiDuplicates: Boolean = false,
-    ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
-    ankiAdding: Boolean = false,
-    termModifier: Modifier,
     onMarkKnown: () -> Unit,
     onToggleName: () -> Unit,
     onAnki: () -> Unit,
     onAnkiLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
+    ankiDuplicate: Boolean = false,
+    allowAnkiDuplicates: Boolean = false,
+    ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
+    ankiAdding: Boolean = false,
 ) {
     val palette = LocalYedu.current
     val isChinese = language == BookLanguage.Simplified || language == BookLanguage.Traditional
@@ -925,10 +979,10 @@ private fun LookupTerm(
                     val coloredWord = remember(group.term, group.readings.first(), palette, popupSettings.customToneColors) {
                         toneColoredHeadword(group.term, group.readings.first(), palette, popupSettings)
                     }
-                    LookupText(coloredWord, onLookup, termModifier, style = MaterialTheme.typography.titleMedium)
+                    LookupText(coloredWord, onLookup, modifier, style = MaterialTheme.typography.titleMedium)
                 } else {
                     val headwordColor = if (popupSettings.genderColorsWord && genderCol != null) genderCol else palette.text
-                    LookupText(AnnotatedString(group.term), onLookup, termModifier, style = MaterialTheme.typography.titleMedium, color = headwordColor)
+                    LookupText(AnnotatedString(group.term), onLookup, modifier, style = MaterialTheme.typography.titleMedium, color = headwordColor)
                 }
                 val distinctReadings = group.readings.filterNot { it.equals(group.term, ignoreCase = true) }
                 if (distinctReadings.isNotEmpty()) {

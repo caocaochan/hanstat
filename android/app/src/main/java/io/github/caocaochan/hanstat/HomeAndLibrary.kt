@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,17 +36,26 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -61,7 +72,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -163,13 +176,15 @@ internal fun HomeScreen(
                 item {
                     val lastReadLabel = places[current.id]?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
                     val timeLeft = timeLeftFor(current)
+                    val covPct = shelfSummaries[current.id]?.coveragePercent
                     if (wide) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             ContinueCard(
                                 book = current,
                                 chapter = chapter,
                                 lastReadLabel = lastReadLabel,
                                 timeLeftLabel = timeLeft,
+                                coveragePercent = covPct,
                                 onContinue = { onContinue(current) },
                                 onOverview = { onBook(current) },
                                 onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
@@ -187,6 +202,7 @@ internal fun HomeScreen(
                         chapter = chapter,
                         lastReadLabel = lastReadLabel,
                         timeLeftLabel = timeLeft,
+                        coveragePercent = covPct,
                         onContinue = { onContinue(current) },
                         onOverview = { onBook(current) },
                         onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
@@ -199,7 +215,7 @@ internal fun HomeScreen(
                 }
             } else {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    YeduCard {
                         SectionHeading("Start reading")
                         Text("Add an EPUB or TXT to your library.", color = LocalYedu.current.muted)
                         Button(onImport) { Text("Add a book") }
@@ -211,65 +227,78 @@ internal fun HomeScreen(
             val recent = visibleBooks.filter { it.id != current?.id }.take(8)
             if (recent.isNotEmpty()) item {
                 val perRow = if (wide) 4 else 3
+                val p = LocalYedu.current
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeading("Recent books", "Library", onLibrary)
+                    SectionHeading("Recently read", "See all ›", onLibrary)
                     recent.chunked(perRow).forEach { rowBooks ->
                         Row(Modifier.widthIn(max = if (wide) 760.dp else 570.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
                             rowBooks.forEach { book ->
                                 val imp = book.imported
                                 val ageLabel = places[book.id]?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
+                                val hasMenu = imp != null && (onToggleRead != null || onHideRecent != null || onResetBookData != null || onDeleteBook != null)
                                 var menuOpen by remember(book.id) { mutableStateOf(false) }
-                                Column(
-                                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { onBook(book) },
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Box(Modifier.fillMaxWidth()) {
-                                        Cover(book, Modifier.fillMaxWidth())
-                                        if (imp != null && (onToggleRead != null || onHideRecent != null || onResetBookData != null || onDeleteBook != null)) {
-                                            Box(
-                                                Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(4.dp),
-                                            ) {
-                                                Box(
-                                                    Modifier
-                                                        .size(28.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .background(LocalYedu.current.base.copy(alpha = 0.78f))
-                                                        .clickable { menuOpen = true },
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Symbol(Glyph.More, LocalYedu.current.text, 16)
+                                Box(Modifier.weight(1f)) {
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .combinedClickable(
+                                                onClick = { onBook(book) },
+                                                onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
+                                            )
+                                            .semantics(mergeDescendants = true) {
+                                                if (hasMenu) {
+                                                    customActions = listOf(
+                                                        CustomAccessibilityAction("Book options") {
+                                                            menuOpen = true
+                                                            true
+                                                        },
+                                                    )
                                                 }
-                                                HomeBookMenu(
-                                                    expanded = menuOpen,
-                                                    book = book,
-                                                    onDismiss = { menuOpen = false },
-                                                    onOverview = { menuOpen = false; onBook(book) },
-                                                    lastingTalesSummary = lastingTalesSummary(book.id),
-                                                    onLastingTales = onOpenLastingTales?.let { fn -> { menuOpen = false; fn(imp) } },
-                                                    onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn(imp) } },
-                                                    onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn(book.id) } },
-                                                    onResetData = onResetBookData?.let { { menuOpen = false; confirmResetBook = imp } },
-                                                    onDelete = onDeleteBook?.let { { menuOpen = false; confirmDeleteBook = imp } },
-                                                )
-                                            }
+                                            },
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Cover(book, Modifier.fillMaxWidth())
+                                        ProgressLine(
+                                            value = if (imp?.read == true) 1f else book.progress / 100f,
+                                            color = if (imp?.read == true) p.green else p.accent,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Text(
+                                            book.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val timeLeft = timeLeftFor(book)
+                                        val sub = buildString {
+                                            if (imp?.read == true) append("✓ Read") else append("${book.progress}%")
+                                            if (timeLeft != null) append(" · $timeLeft")
+                                            else if (ageLabel != null) append(" · $ageLabel")
                                         }
+                                        Text(
+                                            sub,
+                                            color = p.muted,
+                                            style = MaterialTheme.typography.bodySmall.tabular(),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
-                                    Text(
-                                        book.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val timeLeft = timeLeftFor(book)
-                                    val sub = buildString {
-                                        if (imp?.read == true) append("✓ Read") else append("${book.progress}%")
-                                        if (timeLeft != null) append(" · $timeLeft")
-                                        else if (ageLabel != null) append(" · $ageLabel")
+                                    if (imp != null && hasMenu) {
+                                        HomeBookMenu(
+                                            expanded = menuOpen,
+                                            book = book,
+                                            onDismiss = { menuOpen = false },
+                                            onOverview = { menuOpen = false; onBook(book) },
+                                            lastingTalesSummary = lastingTalesSummary(book.id),
+                                            onLastingTales = onOpenLastingTales?.let { fn -> { menuOpen = false; fn(imp) } },
+                                            onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn(imp) } },
+                                            onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn(book.id) } },
+                                            onResetData = onResetBookData?.let { { menuOpen = false; confirmResetBook = imp } },
+                                            onDelete = onDeleteBook?.let { { menuOpen = false; confirmDeleteBook = imp } },
+                                        )
                                     }
-                                    Text(sub, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             repeat(perRow - rowBooks.size) { Spacer(Modifier.weight(1f)) }
@@ -489,19 +518,9 @@ private fun HomeYearHeatmapCard(
     totals: Map<Long, DailyReading>,
     onActivity: () -> Unit,
 ) {
-    val p = LocalYedu.current
-    val shape = RoundedCornerShape(18.dp)
     val dateTitle = remember { DateTimeFormatter.ofPattern("d MMM") }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), shape)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SectionHeading("${today.year} reading · All languages", "Activity", onActivity)
+    YeduCard(verticalSpacing = 8.dp) {
+        SectionHeading("${today.year} reading · All languages", "Activity ›", onActivity)
         ActivityYearHeatmap(
             days = days,
             today = today,
@@ -575,17 +594,8 @@ private fun AllTimeCard(
     onActivity: () -> Unit,
 ) {
     val p = LocalYedu.current
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), shape)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SectionHeading("All-time reading", "Stats", onActivity)
+    YeduCard(verticalSpacing = 8.dp) {
+        SectionHeading("All-time reading", "Stats ›", onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Metric(if (seconds > 0) formatReadingDuration(seconds) else "0m", "Time", Modifier.weight(1f))
             Metric(formatCompactCount(chars.toLong()), "Characters", Modifier.weight(1f))
@@ -599,9 +609,11 @@ private fun AllTimeCard(
 private fun ContinueCard(
     book: LibraryBook,
     chapter: String?,
+    onContinue: () -> Unit,
+    modifier: Modifier = Modifier,
     lastReadLabel: String? = null,
     timeLeftLabel: String? = null,
-    onContinue: () -> Unit,
+    coveragePercent: Float? = null,
     onOverview: (() -> Unit)? = null,
     onToggleRead: (() -> Unit)? = null,
     onHideRecent: (() -> Unit)? = null,
@@ -609,77 +621,120 @@ private fun ContinueCard(
     onDelete: (() -> Unit)? = null,
     lastingTalesSummary: String? = null,
     onLastingTales: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val p = LocalYedu.current
-    val shape = RoundedCornerShape(22.dp)
+    val surface = LocalYeduSurface.current
     var menuOpen by remember(book.id) { mutableStateOf(false) }
-    Column(
-        modifier.fillMaxWidth().clip(shape)
-            .background(Brush.linearGradient(listOf(p.accent.copy(alpha = 0.14f), p.mantle)))
-            .border(1.dp, p.accent.copy(alpha = 0.19f), shape)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    val hasMenu = book.imported != null && (onOverview != null || onToggleRead != null || onHideRecent != null || onResetData != null || onDelete != null)
+    YeduCard(
+        modifier = modifier,
+        auraColor = p.accent.copy(alpha = if (p.dark) 0.14f else 0.10f),
+        verticalSpacing = if (surface.eink) 10.dp else 14.dp,
     ) {
-        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Cover(book, Modifier.width(93.dp).clickable(enabled = onOverview != null) { onOverview?.invoke() })
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(book.language.label, Modifier.weight(1f), color = p.accentText, style = MaterialTheme.typography.labelMedium)
-                    if (book.imported != null && (onOverview != null || onToggleRead != null || onHideRecent != null || onResetData != null || onDelete != null)) {
-                        Box {
-                            GlyphButton(Glyph.More, "Book options", modifier = Modifier.size(32.dp)) { menuOpen = true }
-                            HomeBookMenu(
-                                expanded = menuOpen,
-                                book = book,
-                                onDismiss = { menuOpen = false },
-                                onOverview = { menuOpen = false; onOverview?.invoke() },
-                                lastingTalesSummary = lastingTalesSummary,
-                                onLastingTales = onLastingTales?.let { fn -> { menuOpen = false; fn() } },
-                                onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn() } },
-                                onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn() } },
-                                onResetData = onResetData?.let { fn -> { menuOpen = false; fn() } },
-                                onDelete = onDelete?.let { fn -> { menuOpen = false; fn() } },
-                            )
-                        }
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+            Cover(book, Modifier.width(if (surface.eink) 78.dp else 88.dp).clickable(enabled = onOverview != null) { onOverview?.invoke() })
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (book.imported?.read == true) "FINISHED" else "CONTINUE READING",
+                        style = kickerStyle(),
+                        color = p.accentText,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (coveragePercent != null) {
+                        StatusBadge("${coveragePercent.roundToInt()}% known", accent = p.tealText)
                     }
                 }
                 Text(
                     book.title,
                     fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif,
-                    fontSize = 32.sp, lineHeight = 40.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontSize = 22.sp,
+                    lineHeight = 29.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (book.imported?.read == true) {
-                    // Marked as read: the place is wherever reading stopped, so say what matters.
-                    Text("✓ Read", color = p.tealText, style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    if (chapter != null) {
-                        Text(chapter, color = p.text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Text("✓ Read · ${book.language.label}", color = p.tealText, style = MaterialTheme.typography.bodySmall)
+                } else if (chapter != null) {
+                    Text(chapter, color = p.text.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val metaLine = listOfNotNull(
                     timeLeftLabel,
                     book.duration.takeIf(String::isNotBlank),
                     lastReadLabel?.let { "last read $it" },
                 ).joinToString(" · ")
-                if (metaLine.isNotBlank()) Text(metaLine, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                if (metaLine.isNotBlank()) {
+                    Text(metaLine, color = p.muted, style = MaterialTheme.typography.bodySmall.tabular(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Row(
+                    Modifier.padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ProgressLine(
+                        value = if (book.imported?.read == true) 1f else book.progress / 100f,
+                        color = if (book.imported?.read == true) p.green else p.accent,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${if (book.imported?.read == true) 100 else book.progress}%",
+                        color = p.accentText,
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                    )
+                }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ProgressLine(book.progress / 100f, p.accent, Modifier.weight(1f))
-            Text("${book.progress}%", color = p.accentText, style = MaterialTheme.typography.labelMedium)
-        }
-        Button(
-            onContinue,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = p.accentText, contentColor = p.onAccent),
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Symbol(Glyph.Open, p.onAccent, 19)
-            Spacer(Modifier.width(8.dp))
-            Text(if (book.imported?.read == true) "Read again" else "Continue reading")
+            Button(
+                onClick = onContinue,
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+            ) {
+                Symbol(Glyph.Play, p.onAccent, 15, filled = true)
+                Spacer(Modifier.width(7.dp))
+                Text(if (book.imported?.read == true) "Read again" else "Continue reading")
+            }
+            if (onOverview != null) {
+                FilledTonalButton(
+                    onClick = onOverview,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (surface.eink) p.base else p.surface,
+                        contentColor = p.text,
+                    ),
+                ) {
+                    Text("Overview")
+                }
+            }
+            if (hasMenu) {
+                Box {
+                    GlyphButton(Glyph.More, "Book options") { menuOpen = true }
+                    HomeBookMenu(
+                        expanded = menuOpen,
+                        book = book,
+                        onDismiss = { menuOpen = false },
+                        onOverview = { menuOpen = false; onOverview?.invoke() },
+                        lastingTalesSummary = lastingTalesSummary,
+                        onLastingTales = onLastingTales?.let { fn -> { menuOpen = false; fn() } },
+                        onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn() } },
+                        onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn() } },
+                        onResetData = onResetData?.let { fn -> { menuOpen = false; fn() } },
+                        onDelete = onDelete?.let { fn -> { menuOpen = false; fn() } },
+                    )
+                }
+            }
         }
     }
 }
@@ -693,33 +748,67 @@ private fun TodayCard(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalYedu.current
-    val shape = RoundedCornerShape(18.dp)
     val nf = java.text.NumberFormat.getIntegerInstance()
     val effSecs = stats.effectiveSeconds(trackerSettings.goalListening)
     val effChars = stats.effectiveChars(trackerSettings.goalListening)
     val timeGoal = trackerSettings.dailyGoalMinutes
     val charGoal = trackerSettings.dailyGoalChars
-    val timeLabel = when {
-        effSecs in 1..59 -> "${effSecs} s"
-        else -> "${effSecs / 60} min"
+    val ringPrimary = when {
+        effSecs in 1..59 -> "${effSecs}s"
+        else -> "${effSecs / 60}m"
     }
-    val timeSub = if (timeGoal > 0) "of $timeGoal min goal" else "reading today"
+    val ringSub = if (timeGoal > 0) "of ${timeGoal}m" else "today"
     val charsLabel = nf.format(effChars)
-    val charsSub = if (charGoal > 0) "of ${nf.format(charGoal)}" else "characters"
-    val streakLabel = if (stats.streakDays == 1) "1 day" else "${stats.streakDays} days"
-    val streakSub = if (stats.longestStreakDays > stats.streakDays) "best ${stats.longestStreakDays} d" else "streak"
+    val charsSub = if (charGoal > 0) "of ${nf.format(charGoal)} chars" else "characters read"
+    val streakLabel = if (stats.streakDays == 1) "1-day streak" else "${stats.streakDays}-day streak"
+    val streakFull = if (stats.longestStreakDays > stats.streakDays) "$streakLabel · best ${stats.longestStreakDays}" else streakLabel
     val progress = dailyGoalProgress(effSecs, effChars, timeGoal, charGoal)
-    Column(modifier.fillMaxWidth().clip(shape).background(p.mantle).border(1.dp, p.border.copy(alpha = 0.65f), shape).padding(horizontal = 16.dp, vertical = 10.dp)) {
-        SectionHeading("Today", "Activity", onActivity)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Metric(timeLabel, timeSub, Modifier.weight(1f))
-            Metric(charsLabel, charsSub, Modifier.weight(1f))
-            Metric(streakLabel, streakSub, Modifier.weight(1f), p.tealText)
+    YeduCard(
+        modifier = modifier
+            .clickable(role = Role.Button, onClick = onActivity)
+            .semantics(mergeDescendants = true) {},
+        verticalSpacing = 8.dp,
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            DailyGoalRing(
+                progress = progress,
+                primaryValue = ringPrimary,
+                subtitle = ringSub,
+                goalMet = (timeGoal > 0 || charGoal > 0) && progress >= 1f,
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("TODAY", style = kickerStyle(), color = p.muted, modifier = Modifier.weight(1f))
+                    Text("Activity ›", style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                }
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(charsLabel, style = MaterialTheme.typography.titleLarge.tabular(), color = p.text)
+                    Text(
+                        charsSub,
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = p.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+                StatusBadge(
+                    text = streakFull,
+                    accent = if (stats.streakDays > 0) p.peach else p.muted,
+                )
+            }
         }
-        Spacer(Modifier.height(13.dp))
-        ProgressLine(progress, p.teal, Modifier.fillMaxWidth())
-        Spacer(Modifier.height(7.dp))
     }
+}
+
+internal enum class LibrarySubTab(val label: String) {
+    Books("Books"),
+    Path("Reading path"),
+    Catalogues("Catalogues"),
 }
 
 internal enum class ShelfStatusFilter(val label: String) {
@@ -736,7 +825,7 @@ internal enum class ShelfCoverageFilter(val label: String) {
     Low("<90%"),
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryScreen(
     library: LibraryReader,
@@ -756,8 +845,19 @@ internal fun LibraryScreen(
     onBulkResetStats: ((List<ImportedBook>) -> Unit)? = null,
     onBulkDelete: ((List<ImportedBook>, Boolean) -> Unit)? = null,
     syncActive: Boolean = false,
+    subTab: LibrarySubTab = LibrarySubTab.Books,
+    onSubTab: ((LibrarySubTab) -> Unit)? = null,
+    onOpenJjwxc: (() -> Unit)? = null,
+    onImportAudio: (() -> Unit)? = null,
+    selectedBookId: String? = null,
+    trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
+    measuredCpmZh: Int? = null,
+    measuredCpmKo: Int? = null,
+    readingPathContent: (@Composable () -> Unit)? = null,
+    cataloguesContent: (@Composable () -> Unit)? = null,
 ) {
     val p = LocalYedu.current
+    val surface = LocalYeduSurface.current
     var query by rememberSaveable { mutableStateOf("") }
     var language by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
     var statusFilter by rememberSaveable { mutableStateOf(ShelfStatusFilter.All) }
@@ -766,6 +866,7 @@ internal fun LibraryScreen(
     var customFilterColId by rememberSaveable { mutableStateOf<String?>(null) }
     var customFilterValue by rememberSaveable { mutableStateOf("") }
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
+    var addSheetOpen by rememberSaveable { mutableStateOf(false) }
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var confirmBulkReset by remember { mutableStateOf(false) }
@@ -780,9 +881,19 @@ internal fun LibraryScreen(
     val activeCustomFilterCol = remember(customFilterColId, customColumns.columns) {
         customColumns.columns.firstOrNull { it.id == customFilterColId }
     }
-    val hasActiveQuickFilter = statusFilter != ShelfStatusFilter.All ||
-        coverageFilter != ShelfCoverageFilter.All ||
-        (activeCustomFilterCol != null && customFilterValue.isNotBlank())
+    val activeFilterCount = (if (language != null) 1 else 0) +
+        (if (statusFilter != ShelfStatusFilter.All) 1 else 0) +
+        (if (coverageFilter != ShelfCoverageFilter.All) 1 else 0) +
+        (if (activeCustomFilterCol != null && customFilterValue.isNotBlank()) 1 else 0)
+
+    fun clearAllFilters() {
+        query = ""
+        language = null
+        statusFilter = ShelfStatusFilter.All
+        coverageFilter = ShelfCoverageFilter.All
+        customFilterColId = null
+        customFilterValue = ""
+    }
 
     val filter = remember(library, sort, sortAscending, query, language, statusFilter, coverageFilter, series, summaries, bookSeconds, customColumns, activeCustomSortCol?.id, activeCustomFilterCol?.id, customFilterValue) {
         ShelfFilter(
@@ -826,373 +937,628 @@ internal fun LibraryScreen(
 
     val libListState = rememberLazyListState()
     val libJumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
-    LazyColumn(
-        Modifier.fillMaxSize().einkPageJumpScroll(libListState, enabled = libJumpScroll),
-        state = libListState,
-        userScrollEnabled = !libJumpScroll,
-        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
-        contentPadding = if (BuildConfig.EREADER_BUILD) {
-            PaddingValues(14.dp, 8.dp, 14.dp, 12.dp)
-        } else {
-            PaddingValues(22.dp, 12.dp, 22.dp, 20.dp)
-        },
-        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 6.dp else 12.dp),
-    ) {
-        if (onImport != null && library.books.none { it.imported != null }) {
-            // Only the built-in samples so far: lead with importing a real book.
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeading("Your library is empty")
-                    Text(
-                        if (library.books.isEmpty()) "Add an EPUB or TXT to start reading."
-                        else "The books below are samples. Add an EPUB or TXT to start reading your own.",
-                        color = p.muted,
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            if (onSubTab != null && (readingPathContent != null || cataloguesContent != null)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (surface.eink) 14.dp else 20.dp,
+                            vertical = if (surface.eink) 6.dp else 8.dp,
+                        ),
+                ) {
+                    YeduSegmentedControl(
+                        options = LibrarySubTab.entries,
+                        selectedOption = subTab,
+                        label = { it.label },
+                        onSelect = onSubTab,
                     )
-                    Button(onImport) { Text("Add a book") }
                 }
             }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    query, { query = it }, Modifier.fillMaxWidth(),
-                    placeholder = { Text("Search books") }, singleLine = true,
-                    leadingIcon = { Symbol(Glyph.Search, p.muted, 18) },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        { GlyphButton(Glyph.Close, "Clear search") { query = "" } }
-                    } else null,
-                    shape = RoundedCornerShape(14.dp),
-                )
-                // Short labels keep the language filter on one row.
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(language == null, { language = null }, { Text("All") })
-                    BookLanguage.entries.forEach { option ->
-                        FilterChip(language == option, { language = option }, { Text(option.label.removeSuffix(" Chinese")) })
-                    }
-                    FilterChip(
-                        selected = filtersOpen || hasActiveQuickFilter,
-                        onClick = { filtersOpen = !filtersOpen },
-                        label = { Text(if (hasActiveQuickFilter) "Filters •" else "Filters") },
-                    )
+
+            when (subTab) {
+                LibrarySubTab.Path -> Box(Modifier.weight(1f).fillMaxWidth()) {
+                    readingPathContent?.invoke()
                 }
-                if (filtersOpen) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(p.mantle)
-                            .border(1.dp, p.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Status", color = p.muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                            if (hasActiveQuickFilter) {
-                                TextButton(
-                                    onClick = {
-                                        statusFilter = ShelfStatusFilter.All
-                                        coverageFilter = ShelfCoverageFilter.All
-                                        customFilterColId = null
-                                        customFilterValue = ""
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) { Text("Reset") }
+                LibrarySubTab.Catalogues -> Box(Modifier.weight(1f).fillMaxWidth()) {
+                    cataloguesContent?.invoke()
+                }
+                LibrarySubTab.Books -> LazyColumn(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .einkPageJumpScroll(libListState, enabled = libJumpScroll),
+                    state = libListState,
+                    userScrollEnabled = !libJumpScroll,
+                    flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+                    contentPadding = if (surface.eink) {
+                        PaddingValues(start = 14.dp, top = 6.dp, end = 14.dp, bottom = 76.dp)
+                    } else {
+                        PaddingValues(start = 20.dp, top = 6.dp, end = 20.dp, bottom = 84.dp)
+                    },
+                    verticalArrangement = Arrangement.spacedBy(if (surface.eink) 6.dp else 10.dp),
+                ) {
+                    if (onImport != null && library.books.none { it.imported != null }) {
+                        item {
+                            YeduCard {
+                                SectionHeading("Your library is empty")
+                                Text(
+                                    if (library.books.isEmpty()) "Add an EPUB or TXT to start reading."
+                                    else "The books below are samples. Add an EPUB or TXT to start reading your own.",
+                                    color = p.muted,
+                                )
+                                Button(onImport) { Text("Add a book") }
                             }
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ShelfStatusFilter.entries.forEach { option ->
-                                FilterChip(
-                                    selected = statusFilter == option,
-                                    onClick = { statusFilter = option },
-                                    label = { Text(option.label) },
+                    }
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text("Search title, author, series…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    singleLine = true,
+                                    leadingIcon = { Symbol(Glyph.Search, p.muted, 18) },
+                                    trailingIcon = if (query.isNotEmpty()) {
+                                        { GlyphButton(Glyph.Close, "Clear search") { query = "" } }
+                                    } else null,
+                                    shape = RoundedCornerShape(14.dp),
                                 )
-                            }
-                        }
-                        Text("Coverage", color = p.muted, style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ShelfCoverageFilter.entries.forEach { option ->
-                                FilterChip(
-                                    selected = coverageFilter == option,
-                                    onClick = { coverageFilter = option },
-                                    label = { Text(option.label) },
-                                )
-                            }
-                        }
-                        if (customColumns.columns.isNotEmpty()) {
-                            Text("Custom column", color = p.muted, style = MaterialTheme.typography.labelMedium)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = activeCustomFilterCol == null,
-                                    onClick = { customFilterColId = null; customFilterValue = "" },
-                                    label = { Text("Any") },
-                                )
-                                customColumns.columns.forEach { col ->
-                                    FilterChip(
-                                        selected = activeCustomFilterCol?.id == col.id,
-                                        onClick = {
-                                            if (customFilterColId != col.id) {
-                                                customFilterColId = col.id
-                                                customFilterValue = ""
-                                            }
-                                        },
-                                        label = { Text(col.name) },
+                                val filterShape = RoundedCornerShape(14.dp)
+                                val hasFilters = activeFilterCount > 0
+                                val filterBg = when {
+                                    hasFilters && surface.eink -> p.text
+                                    hasFilters -> p.accent.copy(alpha = if (p.dark) 0.22f else 0.14f)
+                                    else -> p.mantle
+                                }
+                                val filterFg = when {
+                                    hasFilters && surface.eink -> p.onAccent
+                                    hasFilters -> p.accentText
+                                    else -> p.text
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 52.dp)
+                                        .clip(filterShape)
+                                        .background(filterBg)
+                                        .border(
+                                            if (surface.eink || hasFilters) 1.5.dp else 1.dp,
+                                            if (hasFilters) p.accent else p.border.copy(alpha = if (surface.eink) 1f else 0.7f),
+                                            filterShape,
+                                        )
+                                        .clickable(role = Role.Button) { filtersOpen = true }
+                                        .padding(horizontal = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Symbol(Glyph.Layout, filterFg, 17)
+                                    Text(
+                                        if (hasFilters) "Filter ($activeFilterCount)" else "Filter",
+                                        style = MaterialTheme.typography.labelLarge.tabular(),
+                                        color = filterFg,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
-                            activeCustomFilterCol?.let { col ->
-                                when (col.type) {
-                                    CustomColumnType.YesNo -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf("" to "Any", "yes" to "Yes", "no" to "No", "unset" to "Unset").forEach { (v, lbl) ->
-                                            FilterChip(
-                                                selected = customFilterValue == v,
-                                                onClick = { customFilterValue = v },
-                                                label = { Text(lbl) },
-                                            )
+
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                val shown = visible?.size
+                                val activeSortLabel = activeCustomSortCol?.name ?: sort.label
+                                val arrow = if (sortAscending) "↑" else "↓"
+                                Text(
+                                    shown?.let {
+                                        "${formatCount(it)} book${if (it == 1) "" else "s"} · $activeSortLabel $arrow"
+                                    }.orEmpty(),
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (activeFilterCount > 0 || query.isNotBlank()) {
+                                    TextButton(
+                                        onClick = ::clearAllFilters,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    ) { Text("Clear", color = p.accentText) }
+                                }
+                                if (bulkCapable) {
+                                    TextButton(
+                                        onClick = {
+                                            selecting = !selecting
+                                            if (!selecting) selectedIds = emptyList()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    ) { Text(if (selecting) "Done" else "Select", color = p.accentText) }
+                                }
+                            }
+
+                            if (selecting && bulkCapable) {
+                                val visibleImportedIds = visible.orEmpty().mapNotNull { it.imported?.id }
+                                val allSelected = visibleImportedIds.isNotEmpty() && visibleImportedIds.all { it in selectedSet }
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(p.surface)
+                                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "${selectedBooks.size} selected",
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.titleSmall.tabular(),
+                                        )
+                                        TextButton(onClick = {
+                                            selectedIds = if (allSelected) emptyList() else visibleImportedIds
+                                        }) { Text(if (allSelected) "None" else "All") }
+                                    }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        onBulkMarkRead?.let { fn ->
+                                            OutlinedButton(
+                                                enabled = selectedBooks.any { !it.read },
+                                                onClick = {
+                                                    fn(selectedBooks.filterNot { it.read }, true)
+                                                    selecting = false
+                                                    selectedIds = emptyList()
+                                                },
+                                            ) { Text("Mark read") }
+                                            OutlinedButton(
+                                                enabled = selectedBooks.any { it.read },
+                                                onClick = {
+                                                    fn(selectedBooks.filter { it.read }, false)
+                                                    selecting = false
+                                                    selectedIds = emptyList()
+                                                },
+                                            ) { Text("Unmark read") }
+                                        }
+                                        onBulkResetStats?.let {
+                                            OutlinedButton(
+                                                enabled = selectedBooks.isNotEmpty(),
+                                                onClick = { confirmBulkReset = true },
+                                            ) { Text("Reset stats") }
+                                        }
+                                        onBulkDelete?.let {
+                                            OutlinedButton(
+                                                enabled = selectedBooks.isNotEmpty(),
+                                                onClick = { confirmBulkDelete = true },
+                                            ) { Text("Delete", color = if (selectedBooks.isNotEmpty()) p.red else p.muted) }
                                         }
                                     }
-                                    CustomColumnType.Rating -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf("" to "Any", "1" to "1★+", "2" to "2★+", "3" to "3★+", "4" to "4★+", "5" to "5★").forEach { (v, lbl) ->
-                                            FilterChip(
-                                                selected = customFilterValue == v,
-                                                onClick = { customFilterValue = v },
-                                                label = { Text(lbl) },
-                                            )
+                                }
+                            }
+                            if (analysisProgress != null) {
+                                Text(analysisProgress, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                    if (visible == null) {
+                        item { Text("Loading books…", color = p.muted) }
+                    } else if (visible.isEmpty()) {
+                        item {
+                            YeduCard {
+                                Text("No matching books", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    if (activeFilterCount > 0 || query.isNotBlank()) "Try clearing your search or active filters."
+                                    else "Tap Add book below to import an EPUB or TXT.",
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (activeFilterCount > 0 || query.isNotBlank()) {
+                                    Button(onClick = ::clearAllFilters) { Text("Clear filters") }
+                                }
+                            }
+                        }
+                    }
+                    if (totalLibPages > 1) {
+                        item(key = "lib-pager-top") {
+                            EInkPagerBar(
+                                pageIndex = safeLibPage,
+                                pageCount = totalLibPages,
+                                totalItems = allVisible.size,
+                                itemLabel = "books",
+                                onPage = { libPage = it },
+                            )
+                        }
+                    }
+                    items(displayedBooks, key = { it.id }) { book ->
+                        val shape = RoundedCornerShape(if (surface.eink) 8.dp else 14.dp)
+                        val summary = summaries[book.id]
+                        val secs = bookSeconds[book.id] ?: 0
+                        val imp = book.imported
+                        val isChecked = book.id in selectedSet
+                        val isActivePane = selectedBookId == book.id
+                        fun toggleSelect() {
+                            if (imp == null) return
+                            selectedIds = if (isChecked) selectedIds - book.id else selectedIds + book.id
+                        }
+                        val rowBg = when {
+                            surface.eink && ((selecting && isChecked) || isActivePane) -> p.surface
+                            surface.eink -> p.base
+                            (selecting && isChecked) || isActivePane -> p.accent.copy(alpha = if (p.dark) 0.16f else 0.11f)
+                            else -> p.mantle
+                        }
+                        val rowBorder = when {
+                            (selecting && isChecked) || isActivePane -> p.accent
+                            surface.eink -> p.border
+                            else -> p.border.copy(alpha = if (p.dark) 0.50f else 0.68f)
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(rowBg)
+                                .border(
+                                    if (surface.eink || isActivePane || (selecting && isChecked)) 1.5.dp else 1.dp,
+                                    rowBorder,
+                                    shape,
+                                )
+                                .combinedClickable(
+                                    onClick = { if (selecting && imp != null) toggleSelect() else onBook(book) },
+                                    onLongClick = {
+                                        if (bulkCapable && imp != null) {
+                                            selecting = true
+                                            if (!isChecked) selectedIds = selectedIds + book.id
+                                        }
+                                    },
+                                )
+                                .semantics(mergeDescendants = true) {}
+                                .padding(if (surface.eink) 9.dp else 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (surface.eink) 10.dp else 12.dp),
+                        ) {
+                            if (selecting) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    enabled = imp != null,
+                                    onCheckedChange = { toggleSelect() },
+                                )
+                            }
+                            Cover(book, Modifier.width(if (surface.eink) 40.dp else 50.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (surface.eink) 3.dp else 5.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        book.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (summary != null) {
+                                        DifficultyPill(summary.coveragePercent)
+                                    } else if (imp == null) {
+                                        StatusBadge("Sample", accent = p.muted)
+                                    }
+                                }
+                                val subtitleParts = buildList {
+                                    series[book.id]?.takeIf(String::isNotBlank)?.let(::add)
+                                    if (book.subtitle.isNotBlank()) add(book.subtitle)
+                                    else if (ShelfColumn.Language in columns) add(book.language.label)
+                                }.joinToString(" · ")
+                                if (subtitleParts.isNotBlank()) {
+                                    Text(
+                                        subtitleParts,
+                                        color = p.muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    ProgressLine(
+                                        value = if (imp?.read == true) 1f else book.progress / 100f,
+                                        color = if (imp?.read == true) p.green else p.accent,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val timeLeft = if (imp?.read == true) {
+                                        null
+                                    } else {
+                                        summary?.totalCharacters?.toInt()?.let { totalChars ->
+                                            val isKo = book.language == BookLanguage.Korean
+                                            val manual = trackerSettings.manualCpm(isKo)
+                                            val measured = if (isKo) measuredCpmKo else measuredCpmZh
+                                            val cpm = (manual.takeIf { it > 0 } ?: measured ?: if (isKo) 250 else 200).coerceAtLeast(30)
+                                            estimateBookTimeLeftLabel(totalChars, book.progress, cpm)
                                         }
                                     }
-                                    CustomColumnType.Number, CustomColumnType.Date, CustomColumnType.Text -> {
-                                        val hint = when (col.type) {
-                                            CustomColumnType.Number -> "Value, >=5, <=10, or 1..5"
-                                            CustomColumnType.Date -> "YYYY or YYYY-MM"
-                                            else -> "Filter ${col.name}…"
+                                    val progressText = when {
+                                        imp?.read == true -> "✓ Read"
+                                        timeLeft != null -> "${book.progress}% · $timeLeft"
+                                        else -> "${book.progress}%"
+                                    }
+                                    Text(
+                                        progressText,
+                                        style = MaterialTheme.typography.labelSmall.tabular(),
+                                        color = if (imp?.read == true) p.tealText else p.muted,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                val extraDetails = buildList {
+                                    columns.forEach { column ->
+                                        when (column) {
+                                            ShelfColumn.Format -> add(book.format)
+                                            ShelfColumn.Characters -> summary?.let { add("${formatCompactCount(it.totalCharacters.toLong())} chars") }
+                                            ShelfColumn.UniqueWords -> summary?.let { add("${formatCount(it.uniqueWords.toInt())} unique") }
+                                            ShelfColumn.UnknownWords -> summary?.let { add("${formatCount(it.unknownUniqueWords.toInt())} unknown") }
+                                            ShelfColumn.TimeRead -> if (secs > 0) add(formatReadingDuration(secs))
+                                            else -> Unit
                                         }
-                                        OutlinedTextField(
-                                            value = customFilterValue,
-                                            onValueChange = { customFilterValue = it },
-                                            placeholder = { Text(hint) },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp),
+                                    }
+                                    addAll(customColumns.shelfLabelsFor(book.id))
+                                }.joinToString(" · ")
+                                if (extraDetails.isNotEmpty()) {
+                                    Text(
+                                        extraDetails,
+                                        color = p.muted,
+                                        style = MaterialTheme.typography.labelSmall.tabular(),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (subTab == LibrarySubTab.Books && !selecting && onImport != null) {
+            ExtendedFloatingActionButton(
+                onClick = { addSheetOpen = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp),
+                containerColor = p.accent,
+                contentColor = p.onAccent,
+                shape = RoundedCornerShape(16.dp),
+                icon = { Symbol(Glyph.Add, p.onAccent, 18) },
+                text = { Text("Add book", style = MaterialTheme.typography.labelLarge) },
+            )
+        }
+    }
+
+    if (filtersOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { filtersOpen = false },
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+            containerColor = p.base,
+            contentColor = p.text,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Filter & sort", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    if (activeFilterCount > 0 || query.isNotBlank()) {
+                        TextButton(onClick = ::clearAllFilters) { Text("Reset all", color = p.accentText) }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Language", color = p.muted, style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(language == null, { language = null }, { Text("All") })
+                        BookLanguage.entries.forEach { option ->
+                            FilterChip(language == option, { language = option }, { Text(option.label.removeSuffix(" Chinese")) })
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Reading status", color = p.muted, style = MaterialTheme.typography.labelMedium)
+                    YeduSegmentedControl(
+                        options = ShelfStatusFilter.entries,
+                        selectedOption = statusFilter,
+                        label = { it.label },
+                        onSelect = { statusFilter = it },
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Coverage", color = p.muted, style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ShelfCoverageFilter.entries.forEach { option ->
+                            FilterChip(
+                                selected = coverageFilter == option,
+                                onClick = { coverageFilter = option },
+                                label = { Text(option.label) },
+                            )
+                        }
+                    }
+                }
+
+                if (customColumns.columns.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Custom column", color = p.muted, style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = activeCustomFilterCol == null,
+                                onClick = { customFilterColId = null; customFilterValue = "" },
+                                label = { Text("Any") },
+                            )
+                            customColumns.columns.forEach { col ->
+                                FilterChip(
+                                    selected = activeCustomFilterCol?.id == col.id,
+                                    onClick = {
+                                        if (customFilterColId != col.id) {
+                                            customFilterColId = col.id
+                                            customFilterValue = ""
+                                        }
+                                    },
+                                    label = { Text(col.name) },
+                                )
+                            }
+                        }
+                        activeCustomFilterCol?.let { col ->
+                            when (col.type) {
+                                CustomColumnType.YesNo -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("" to "Any", "yes" to "Yes", "no" to "No", "unset" to "Unset").forEach { (v, lbl) ->
+                                        FilterChip(
+                                            selected = customFilterValue == v,
+                                            onClick = { customFilterValue = v },
+                                            label = { Text(lbl) },
                                         )
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val shown = visible?.size
-                    Text(
-                        shown?.let { "${formatCount(it)} book${if (it == 1) "" else "s"}" }.orEmpty(),
-                        color = p.muted,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    // The count keeps one line; the sort label takes the rest of the row and
-                    // shrinks only if it doesn't fit (large text sizes).
-                    Spacer(Modifier.weight(1f))
-                    if (bulkCapable) {
-                        TextButton(
-                            onClick = {
-                                selecting = !selecting
-                                if (!selecting) selectedIds = emptyList()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) { Text(if (selecting) "Done" else "Select") }
-                    }
-                    var sortOpen by remember { mutableStateOf(false) }
-                    Box {
-                        TextButton(
-                            onClick = { sortOpen = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            val activeSortLabel = activeCustomSortCol?.name ?: sort.label
-                            FitText("Sort: $activeSortLabel ▾", MaterialTheme.typography.labelLarge)
-                        }
-                        DropdownMenu(sortOpen, { sortOpen = false }) {
-                            ShelfSort.entries.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(if (activeCustomSortCol == null && option == sort) "✓ ${option.label}" else option.label) },
-                                    onClick = { sortOpen = false; customSortColId = null; onSort(option) },
-                                )
-                            }
-                            if (customColumns.columns.isNotEmpty()) {
-                                HorizontalDivider()
-                                customColumns.columns.forEach { col ->
-                                    DropdownMenuItem(
-                                        text = { Text(if (activeCustomSortCol?.id == col.id) "✓ ${col.name}" else col.name) },
-                                        onClick = { sortOpen = false; customSortColId = col.id },
+                                CustomColumnType.Rating -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("" to "Any", "1" to "1★+", "2" to "2★+", "3" to "3★+", "4" to "4★+", "5" to "5★").forEach { (v, lbl) ->
+                                        FilterChip(
+                                            selected = customFilterValue == v,
+                                            onClick = { customFilterValue = v },
+                                            label = { Text(lbl) },
+                                        )
+                                    }
+                                }
+                                CustomColumnType.Number, CustomColumnType.Date, CustomColumnType.Text -> {
+                                    val hint = when (col.type) {
+                                        CustomColumnType.Number -> "Value, >=5, <=10, or 1..5"
+                                        CustomColumnType.Date -> "YYYY or YYYY-MM"
+                                        else -> "Filter ${col.name}…"
+                                    }
+                                    OutlinedTextField(
+                                        value = customFilterValue,
+                                        onValueChange = { customFilterValue = it },
+                                        placeholder = { Text(hint) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
                                     )
                                 }
                             }
                         }
                     }
-                    if (onToggleSortDirection != null) {
-                        TextButton(
-                            onClick = onToggleSortDirection,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                            modifier = Modifier.semantics {
-                                contentDescription = if (sortAscending) "Sort ascending" else "Sort descending"
-                            },
-                        ) {
-                            Text(if (sortAscending) "↑" else "↓", style = MaterialTheme.typography.titleSmall)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Sort by", color = p.muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        if (onToggleSortDirection != null) {
+                            TextButton(onClick = onToggleSortDirection) {
+                                Text(if (sortAscending) "Ascending ↑" else "Descending ↓", color = p.accentText)
+                            }
                         }
                     }
-                }
-                if (selecting && bulkCapable) {
-                    val visibleImportedIds = visible.orEmpty().mapNotNull { it.imported?.id }
-                    val allSelected = visibleImportedIds.isNotEmpty() && visibleImportedIds.all { it in selectedSet }
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(p.surface)
-                            .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "${selectedBooks.size} selected",
-                                Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleSmall,
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ShelfSort.entries.forEach { option ->
+                            FilterChip(
+                                selected = activeCustomSortCol == null && option == sort,
+                                onClick = { customSortColId = null; onSort(option) },
+                                label = { Text(option.label) },
                             )
-                            TextButton(onClick = {
-                                selectedIds = if (allSelected) emptyList() else visibleImportedIds
-                            }) { Text(if (allSelected) "None" else "All") }
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            onBulkMarkRead?.let { fn ->
-                                OutlinedButton(
-                                    enabled = selectedBooks.any { !it.read },
-                                    onClick = {
-                                        fn(selectedBooks.filterNot { it.read }, true)
-                                        selecting = false
-                                        selectedIds = emptyList()
-                                    },
-                                ) { Text("Mark read") }
-                                OutlinedButton(
-                                    enabled = selectedBooks.any { it.read },
-                                    onClick = {
-                                        fn(selectedBooks.filter { it.read }, false)
-                                        selecting = false
-                                        selectedIds = emptyList()
-                                    },
-                                ) { Text("Unmark read") }
-                            }
-                            onBulkResetStats?.let {
-                                OutlinedButton(
-                                    enabled = selectedBooks.isNotEmpty(),
-                                    onClick = { confirmBulkReset = true },
-                                ) { Text("Reset stats") }
-                            }
-                            onBulkDelete?.let {
-                                OutlinedButton(
-                                    enabled = selectedBooks.isNotEmpty(),
-                                    onClick = { confirmBulkDelete = true },
-                                ) { Text("Delete", color = if (selectedBooks.isNotEmpty()) p.red else p.muted) }
-                            }
+                        customColumns.columns.forEach { col ->
+                            FilterChip(
+                                selected = activeCustomSortCol?.id == col.id,
+                                onClick = { customSortColId = col.id },
+                                label = { Text(col.name) },
+                            )
                         }
                     }
                 }
-                if (analysisProgress != null) {
-                    Text(analysisProgress, color = p.muted, style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+
+                Button(
+                    onClick = { filtersOpen = false },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                ) {
+                    val count = visible?.size ?: 0
+                    Text("Show ${formatCount(count)} book${if (count == 1) "" else "s"}")
                 }
             }
         }
-        if (visible == null) item { Text("Loading books…", color = p.muted) }
-        else if (visible.isEmpty()) item { Text("No matching books", color = p.muted) }
-        if (totalLibPages > 1) {
-            item(key = "lib-pager-top") {
-                EInkPagerBar(
-                    pageIndex = safeLibPage,
-                    pageCount = totalLibPages,
-                    totalItems = allVisible.size,
-                    itemLabel = "books",
-                    onPage = { libPage = it },
-                )
-            }
-        }
-        items(displayedBooks, key = { it.id }) { book ->
-            val shape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 8.dp else 14.dp)
-            val summary = summaries[book.id]
-            val secs = bookSeconds[book.id] ?: 0
-            val imp = book.imported
-            val isChecked = book.id in selectedSet
-            fun toggleSelect() {
-                if (imp == null) return
-                selectedIds = if (isChecked) selectedIds - book.id else selectedIds + book.id
-            }
-            Row(
-                Modifier
+    }
+
+    if (addSheetOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { addSheetOpen = false },
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+            containerColor = p.base,
+            contentColor = p.text,
+        ) {
+            Column(
+                modifier = Modifier
                     .fillMaxWidth()
-                    .clip(shape)
-                    .let { m ->
-                        if (BuildConfig.EREADER_BUILD) {
-                            m.border(if (selecting && isChecked) 2.dp else 1.dp, p.border, shape).background(p.base)
-                        } else {
-                            m.background(if (selecting && isChecked) p.accent.copy(alpha = 0.14f) else p.mantle)
-                        }
-                    }
-                    .combinedClickable(
-                        onClick = { if (selecting && imp != null) toggleSelect() else onBook(book) },
-                        onLongClick = {
-                            if (bulkCapable && imp != null) {
-                                selecting = true
-                                if (!isChecked) selectedIds = selectedIds + book.id
-                            }
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Add to Library", style = MaterialTheme.typography.titleLarge)
+                PreferenceGroupCard {
+                    PreferenceRow(
+                        title = "Import EPUB or TXT files",
+                        detail = "Choose local books from device storage",
+                        glyph = Glyph.Books,
+                        onClick = {
+                            addSheetOpen = false
+                            onImport?.invoke()
                         },
                     )
-                    .padding(if (BuildConfig.EREADER_BUILD) 8.dp else 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 10.dp else 12.dp),
-            ) {
-                if (selecting) {
-                    Checkbox(
-                        checked = isChecked,
-                        enabled = imp != null,
-                        onCheckedChange = { toggleSelect() },
-                    )
-                }
-                Cover(book, Modifier.width(if (BuildConfig.EREADER_BUILD) 40.dp else 53.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            book.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null,
-                            modifier = Modifier.weight(1f, fill = false),
+                    if (onImportAudio != null) {
+                        PreferenceDivider()
+                        PreferenceRow(
+                            title = "Import audio package (.hbook)",
+                            detail = "Offline narration and synced read-aloud audio",
+                            glyph = Glyph.Play,
+                            onClick = {
+                                addSheetOpen = false
+                                onImportAudio()
+                            },
                         )
-                        if (imp?.read == true) {
-                            Text("✓ Read", color = p.tealText, style = MaterialTheme.typography.labelSmall)
-                        }
                     }
-                    if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
-                    val details = buildList {
-                        // Built-in examples shown until you import books: say so.
-                        if (imp == null) add("Sample book")
-                        columns.forEach { column ->
-                            when (column) {
-                                ShelfColumn.Language -> add(book.language.label)
-                                ShelfColumn.Format -> add(book.format)
-                                ShelfColumn.Progress -> add(if (imp?.read == true) "100% read" else "${book.progress}% read")
-                                ShelfColumn.Coverage -> {
-                                    if (summary != null) add("${summary.coveragePercent.roundToInt()}% known")
-                                    else if (imp == null) add("${book.coverage} coverage")
-                                }
-                                ShelfColumn.Characters -> summary?.let { add("${formatCompactCount(it.totalCharacters.toLong())} chars") }
-                                ShelfColumn.UniqueWords -> summary?.let { add("${formatCount(it.uniqueWords.toInt())} unique") }
-                                ShelfColumn.UnknownWords -> summary?.let { add("${formatCount(it.unknownUniqueWords.toInt())} unknown") }
-                                ShelfColumn.TimeRead -> if (secs > 0) add(formatReadingDuration(secs))
-                                ShelfColumn.Series -> series[book.id]?.let(::add)
-                            }
-                        }
-                        addAll(customColumns.shelfLabelsFor(book.id))
-                    }.joinToString(" · ")
-                    if (details.isNotEmpty()) Text(details, color = p.accentText, style = MaterialTheme.typography.labelMedium)
+                    if (onSubTab != null && cataloguesContent != null) {
+                        PreferenceDivider()
+                        PreferenceRow(
+                            title = "Browse online catalogues",
+                            detail = "DuChinese, Slow Chinese and 두루책방",
+                            glyph = Glyph.Search,
+                            onClick = {
+                                addSheetOpen = false
+                                onSubTab(LibrarySubTab.Catalogues)
+                            },
+                        )
+                    }
+                    if (onOpenJjwxc != null) {
+                        PreferenceDivider()
+                        PreferenceRow(
+                            title = "晋江文学城 (JJWXC)",
+                            detail = "Import web novels from your JJWXC bookshelf",
+                            glyph = Glyph.Import,
+                            onClick = {
+                                addSheetOpen = false
+                                onOpenJjwxc()
+                            },
+                        )
+                    }
                 }
-                if (!selecting) Symbol(Glyph.Next, p.muted, 19)
             }
         }
     }

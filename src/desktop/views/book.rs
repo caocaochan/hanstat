@@ -8,8 +8,9 @@ use crate::charts::{
     BarItem, CoverageCurveProps, bar_chart_interactive, coverage_curve, stacked_bar,
 };
 use crate::components::{
-    ButtonVariant, book_cover, button, card, difficulty_pill, kicker, pill_badge, progress_bar,
-    rich_tip, segmented_item, segmented_track, sub_tab, tip,
+    ButtonVariant, book_cover, button, card, difficulty_pill, divider_h, icon_button, kicker,
+    pill_badge, placeholder_message, popover_surface, progress_bar, rich_tip, segmented_item,
+    segmented_track, sub_tab, tip,
 };
 use crate::icons::{Icon, icon};
 use crate::stats_engine::FullBookAnalysis;
@@ -27,46 +28,34 @@ pub fn render_book(
 ) -> AnyElement {
     let th = app.theme();
     let Some(open) = app.store.open_book.clone() else {
+        let add_btn = button(
+            "book-empty-open",
+            "Add book from files…",
+            Some(Icon::FolderOpen),
+            ButtonVariant::Primary,
+            false,
+            &th,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.pick_and_open_book(cx);
+        }))
+        .into_any_element();
         return div()
             .flex_1()
             .size_full()
             .bg(th.mantle)
+            .p(px(32.0))
             .flex()
             .items_center()
             .justify_center()
             .child(
-                card(&th)
-                    .p(px(32.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(gpui::rems(17.0 / 16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(th.text)
-                            .child("No book selected"),
-                    )
-                    .child(
-                        div()
-                            .text_size(gpui::rems(13.0 / 16.0))
-                            .text_color(th.muted)
-                            .child("Pick a book from Home or Library, or add one from files."),
-                    )
-                    .child(
-                        button(
-                            "book-empty-open",
-                            "Add book from files…",
-                            Some(Icon::FolderOpen),
-                            ButtonVariant::Primary,
-                            false,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pick_and_open_book(cx);
-                        })),
-                    ),
+                div().w_full().max_w(th.sz(540.0)).child(placeholder_message(
+                    Icon::BookOpen,
+                    "No book selected",
+                    "Pick a book from Home or Library, or add an EPUB or TXT file to inspect its vocabulary.",
+                    Some(add_btn),
+                    &th,
+                )),
             )
             .into_any_element();
     };
@@ -97,7 +86,7 @@ pub fn render_book(
     });
     let seg_label = full
         .as_ref()
-        .map(|a| format!("{:?}", a.report.segmenter))
+        .map(|a| a.report.segmenter.label().to_owned())
         .unwrap_or_else(|| {
             if app.book_analyzing {
                 "Analysing…".to_owned()
@@ -105,8 +94,325 @@ pub fn render_book(
                 "Preview".to_owned()
             }
         });
+    let mut sub_parts = vec![open.lang.name().to_owned(), seg_label];
+    if let Some(score) = full.as_ref().and_then(|a| a.style_score) {
+        sub_parts.push(format!("Style {score:.1}"));
+    }
+    let subtitle_str = sub_parts.join(" · ");
 
-    let header = card(&th)
+    let export_menu = app.book_export_open.then(|| {
+        let mut menu = popover_surface(&th)
+            .id("book-export-popover")
+            .occlude()
+            .absolute()
+            .right(px(0.0))
+            .top(th.sz(40.0))
+            .min_w(th.sz(244.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let item = |id: &'static str,
+                    label: &'static str,
+                    ic: Icon,
+                    action: fn(&mut YeduApp, &mut Context<YeduApp>)| {
+            button(id, label, Some(ic), ButtonVariant::Ghost, false, &th)
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.book_export_open = false;
+                    action(this, cx);
+                }))
+        };
+        if full.is_some() {
+            menu = menu
+                .child(item(
+                    "bexp-png",
+                    "Report PNG…",
+                    Icon::Download,
+                    YeduApp::export_book_report_png,
+                ))
+                .child(item(
+                    "bexp-wcsv",
+                    "Words CSV…",
+                    Icon::Export,
+                    YeduApp::export_book_words_csv,
+                ));
+        }
+        menu = menu
+            .child(item(
+                "bexp-saved-words",
+                "Saved words CSV…",
+                Icon::BookBookmark,
+                |app, cx| app.export_saved_words_csv(false, cx),
+            ))
+            .child(item(
+                "bexp-master-words",
+                "Master word list CSV…",
+                Icon::Books,
+                |app, cx| app.export_saved_words_csv(true, cx),
+            ));
+        if full.is_some() {
+            menu = menu
+                .child(item(
+                    "bexp-ccsv",
+                    "Characters CSV…",
+                    Icon::Export,
+                    YeduApp::export_book_chars_csv,
+                ))
+                .child(item(
+                    "bexp-json",
+                    "Full JSON…",
+                    Icon::FloppyDisk,
+                    YeduApp::export_book_json,
+                ))
+                .child(item(
+                    "bexp-hbook",
+                    "Audio Package (.hbook)…",
+                    Icon::Play,
+                    |app, cx| app.export_book_hbook(true, cx),
+                ))
+                .child(item(
+                    "bexp-mp3",
+                    "Audiobook (.mp3 / .opus + .srt/.vtt)…",
+                    Icon::SpeakerHigh,
+                    YeduApp::export_book_audiobook_mp3,
+                ))
+                .child(item(
+                    "bexp-unk",
+                    "Unknown words TXT…",
+                    Icon::ListChecks,
+                    YeduApp::export_book_unknown_txt,
+                ))
+                .child(item(
+                    "bexp-cpy",
+                    "Copy unique words",
+                    Icon::Copy,
+                    YeduApp::copy_book_unique_words,
+                ));
+        }
+        menu
+    });
+
+    let more_menu = app.book_more_open.then(|| {
+        let is_marked = row.as_ref().is_some_and(|r| r.marked_read);
+        let mark_id = open.id.clone();
+        let id_del = open.id.clone();
+        let cur_seg = app.default_segmenter;
+        let mut menu = popover_surface(&th)
+            .id("book-more-popover")
+            .occlude()
+            .absolute()
+            .right(px(0.0))
+            .top(th.sz(40.0))
+            .min_w(th.sz(246.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                button(
+                    "book-reanalyse-btn",
+                    if app.book_analyzing {
+                        "Analysing…"
+                    } else {
+                        "Reanalyse book"
+                    },
+                    Some(Icon::ArrowClockwise),
+                    ButtonVariant::Ghost,
+                    app.book_analyzing,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.0))
+                .when(!app.book_analyzing, |b| {
+                    b.on_click(cx.listener(|this, _, _, cx| {
+                        this.book_more_open = false;
+                        this.trigger_book_analysis(cx);
+                    }))
+                }),
+            )
+            .child(
+                button(
+                    "book-mark-read",
+                    if is_marked {
+                        "Edit reading dates / Unmark…"
+                    } else {
+                        "Mark as read…"
+                    },
+                    Some(Icon::CheckCircle),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.book_more_open = false;
+                    this.edit_reading_dates(&mark_id, cx);
+                })),
+            );
+
+        #[cfg(feature = "lastingtales")]
+        {
+            let lt_id = open.id.clone();
+            let lt_path = open.path.clone();
+            let summary = app.lt_book_summary(&lt_id);
+            let lt_label = match summary {
+                Some(s) => format!("LastingTales ({s})"),
+                None => "LastingTales…".to_owned(),
+            };
+            menu = menu.child(
+                button(
+                    "book-lastingtales-btn",
+                    lt_label,
+                    Some(Icon::BookBookmark),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.book_more_open = false;
+                    this.lt_open_book(&lt_id, &lt_path, None, cx);
+                })),
+            );
+        }
+
+        if open.lang.is_zh() {
+            menu = menu.child(divider_h(&th)).child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(kicker("SEGMENTER (GLOBAL DEFAULT)", th.muted))
+                    .child(
+                        segmented_track(&th)
+                            .w_full()
+                            .child(
+                                segmented_item(
+                                    "book-seg-auto",
+                                    "Auto",
+                                    cur_seg == hanstat::segment::SegmenterKind::Auto,
+                                    &th,
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.default_segmenter
+                                            != hanstat::segment::SegmenterKind::Auto
+                                        {
+                                            this.default_segmenter =
+                                                hanstat::segment::SegmenterKind::Auto;
+                                            this.store
+                                                .settings
+                                                .set_segmenter_kind(this.default_segmenter);
+                                            let _ = this.store.settings.save();
+                                            this.book_more_open = false;
+                                            this.trigger_book_analysis(cx);
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                segmented_item(
+                                    "book-seg-ltp",
+                                    "LTP",
+                                    cur_seg == hanstat::segment::SegmenterKind::Ltp,
+                                    &th,
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.default_segmenter
+                                            != hanstat::segment::SegmenterKind::Ltp
+                                        {
+                                            this.default_segmenter =
+                                                hanstat::segment::SegmenterKind::Ltp;
+                                            this.store
+                                                .settings
+                                                .set_segmenter_kind(this.default_segmenter);
+                                            let _ = this.store.settings.save();
+                                            this.book_more_open = false;
+                                            this.trigger_book_analysis(cx);
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                segmented_item(
+                                    "book-seg-jieba",
+                                    "Jieba",
+                                    cur_seg == hanstat::segment::SegmenterKind::Jieba,
+                                    &th,
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.default_segmenter
+                                            != hanstat::segment::SegmenterKind::Jieba
+                                        {
+                                            this.default_segmenter =
+                                                hanstat::segment::SegmenterKind::Jieba;
+                                            this.store
+                                                .settings
+                                                .set_segmenter_kind(this.default_segmenter);
+                                            let _ = this.store.settings.save();
+                                            this.book_more_open = false;
+                                            this.trigger_book_analysis(cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    ),
+            );
+        }
+
+        menu.child(divider_h(&th)).child(
+            button(
+                "book-delete-btn",
+                "Delete from Library",
+                Some(Icon::Trash),
+                ButtonVariant::Danger,
+                false,
+                &th,
+            )
+            .w_full()
+            .justify_start()
+            .h(th.sz(30.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.book_more_open = false;
+                this.request_remove_book_from_library(&id_del, cx);
+            })),
+        )
+    });
+
+    let header = div()
+        .relative()
+        .bg(th.card_bg)
+        .border_1()
+        .border_color(th.card_border)
+        .rounded(px(14.0))
+        .shadow(th.card_shadow())
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(14.0))
+                .right(px(14.0))
+                .h(px(1.0))
+                .bg(th.card_top_highlight),
+        )
         .p(px(20.0))
         .flex()
         .flex_wrap()
@@ -157,151 +463,21 @@ pub fn render_book(
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(pill_badge(
-                                    open.lang.name(),
-                                    th.blue,
-                                    th.blue_ink,
-                                    th.dark,
-                                ))
-                                .child(pill_badge(seg_label, th.surface2, th.subtext1, th.dark))
-                                .when_some(diff, |d, dv| d.child(difficulty_pill(dv, &th)))
-                                .when_some(
-                                    full.as_ref().and_then(|a| a.style_score),
-                                    |d, score| {
-                                        d.child(pill_badge(
-                                            format!("Style {score:.1}"),
-                                            th.peach,
-                                            th.peach_ink,
-                                            th.dark,
-                                        ))
-                                    },
-                                ),
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(12.5 / 16.0))
+                                        .text_color(th.muted)
+                                        .child(subtitle_str),
+                                )
+                                .when_some(diff, |d, dv| d.child(difficulty_pill(dv, &th))),
                         ),
                 ),
         )
         .child(
             div()
                 .flex()
-                .flex_wrap()
                 .items_center()
-                .gap(th.sz(10.0))
-                .when(open.lang.is_zh(), |d| {
-                    let cur = app.default_segmenter;
-                    d.child(
-                        segmented_track(&th)
-                            .child(
-                                segmented_item(
-                                    "book-seg-auto",
-                                    "Auto",
-                                    cur == hanstat::segment::SegmenterKind::Auto,
-                                    &th,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if this.default_segmenter
-                                            != hanstat::segment::SegmenterKind::Auto
-                                        {
-                                            this.default_segmenter =
-                                                hanstat::segment::SegmenterKind::Auto;
-                                            this.store
-                                                .settings
-                                                .set_segmenter_kind(this.default_segmenter);
-                                            let _ = this.store.settings.save();
-                                            this.trigger_book_analysis(cx);
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                segmented_item(
-                                    "book-seg-ltp",
-                                    "LTP",
-                                    cur == hanstat::segment::SegmenterKind::Ltp,
-                                    &th,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if this.default_segmenter
-                                            != hanstat::segment::SegmenterKind::Ltp
-                                        {
-                                            this.default_segmenter =
-                                                hanstat::segment::SegmenterKind::Ltp;
-                                            this.store
-                                                .settings
-                                                .set_segmenter_kind(this.default_segmenter);
-                                            let _ = this.store.settings.save();
-                                            this.trigger_book_analysis(cx);
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                segmented_item(
-                                    "book-seg-jieba",
-                                    "Jieba",
-                                    cur == hanstat::segment::SegmenterKind::Jieba,
-                                    &th,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if this.default_segmenter
-                                            != hanstat::segment::SegmenterKind::Jieba
-                                        {
-                                            this.default_segmenter =
-                                                hanstat::segment::SegmenterKind::Jieba;
-                                            this.store
-                                                .settings
-                                                .set_segmenter_kind(this.default_segmenter);
-                                            let _ = this.store.settings.save();
-                                            this.trigger_book_analysis(cx);
-                                        }
-                                    },
-                                )),
-                            ),
-                    )
-                })
-                .child(
-                    button(
-                        "book-reanalyse-btn",
-                        if app.book_analyzing {
-                            "Analysing…"
-                        } else {
-                            "Re-analyse"
-                        },
-                        Some(Icon::ArrowClockwise),
-                        ButtonVariant::Secondary,
-                        app.book_analyzing,
-                        &th,
-                    )
-                    .when(!app.book_analyzing, |b| {
-                        b.on_click(cx.listener(|this, _, _, cx| {
-                            this.trigger_book_analysis(cx);
-                        }))
-                    }),
-                )
-                .child({
-                    let is_marked = row.as_ref().is_some_and(|r| r.marked_read);
-                    let mark_id = open.id.clone();
-                    button(
-                        "book-mark-read",
-                        if is_marked { "Read ✓" } else { "Mark read" },
-                        Some(Icon::Check),
-                        ButtonVariant::Secondary,
-                        false,
-                        &th,
-                    )
-                    .tooltip(tip(
-                        if is_marked {
-                            "Edit reading dates or unmark as read"
-                        } else {
-                            "Mark as read — adds this book's frequent words to known vocabulary"
-                        },
-                        th.dark,
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit_reading_dates(&mark_id, cx);
-                    }))
-                })
+                .gap(th.sz(8.0))
                 .child(
                     button(
                         "book-open-reader",
@@ -315,177 +491,68 @@ pub fn render_book(
                         this.navigate(Route::Reader, cx);
                     })),
                 )
-                .when(cfg!(feature = "lastingtales"), |d| {
-                    #[cfg(feature = "lastingtales")]
-                    {
-                        let lt_id = open.id.clone();
-                        let lt_path = open.path.clone();
-                        let summary = app.lt_book_summary(&lt_id);
-                        let active = app.lt_book_has_active_journey(&lt_id);
-                        d.child(
-                            crate::lastingtales::lt_action_button(
-                                "book-lastingtales-btn",
-                                summary,
-                                active,
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            button(
+                                "book-export-menu",
+                                "Export ▾",
+                                Some(Icon::Export),
+                                if app.book_export_open {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
                                 &th,
                             )
-                            .tooltip(tip(
-                                "Link to LastingTales, edit chapter counts, or post reading progress",
-                                th.dark,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.lt_open_book(&lt_id, &lt_path, None, cx);
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let next = !this.book_export_open;
+                                this.book_more_open = false;
+                                this.book_export_open = next;
+                                cx.notify();
                             })),
                         )
-                    }
-                    #[cfg(not(feature = "lastingtales"))]
-                    {
-                        d
-                    }
-                })
-                .child(
-                    button(
-                        "book-export-menu",
-                        "Export ▾",
-                        Some(Icon::Export),
-                        ButtonVariant::Secondary,
-                        false,
-                        &th,
-                    )
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.book_export_open = !this.book_export_open;
-                        cx.notify();
-                    })),
+                        .when_some(export_menu, |d, m| {
+                            d.child(gpui::deferred(m).with_priority(2))
+                        }),
                 )
-                .child({
-                    let id_del = open.id.clone();
-                    let del_hover = with_alpha(th.red, 0.24);
-                    let del_active = with_alpha(th.red, 0.32);
+                .child(
                     div()
-                        .id("book-delete-btn")
-                        .w(th.sz(34.0))
-                        .h(th.sz(34.0))
-                        .flex_shrink_0()
-                        .rounded(px(8.0))
-                        .bg(with_alpha(th.red, 0.14))
-                        .border_1()
-                        .border_color(with_alpha(th.red, 0.36))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(move |s| s.bg(del_hover))
-                        .active(move |s| s.bg(del_active).pt(px(1.0)))
-                        .tooltip(tip("Delete from Library", th.dark))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.request_remove_book_from_library(&id_del, cx);
-                        }))
-                        .child(icon(Icon::Trash, 15.0, false, th.red_ink))
-                }),
+                        .relative()
+                        .child(
+                            icon_button(
+                                "book-more-btn",
+                                Icon::DotsThree,
+                                app.book_more_open,
+                                None,
+                                &th,
+                            )
+                            .w(th.sz(34.0))
+                            .h(th.sz(34.0))
+                            .tooltip(tip(
+                                "More options (Reanalyse, Mark read, Segmenter, Delete…)",
+                                th.dark,
+                            ))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let next = !this.book_more_open;
+                                this.book_export_open = false;
+                                this.book_more_open = next;
+                                cx.notify();
+                            })),
+                        )
+                        .when_some(more_menu, |d, m| {
+                            d.child(gpui::deferred(m).with_priority(2))
+                        }),
+                ),
         );
-
-    let export_menu = app.book_export_open.then(|| {
-        let mut menu = div()
-            .id("book-export-popover")
-            .occlude()
-            .absolute()
-            .right(th.sz(34.0) + px(30.0))
-            .top(th.sz(88.0))
-            .min_w(th.sz(236.0))
-            .p(px(6.0))
-            .rounded(px(10.0))
-            .bg(th.popover_bg)
-            .border_1()
-            .border_color(th.popover_border)
-            .shadow(th.popover_shadow())
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let item = |id: &'static str,
-                    label: &'static str,
-                    icon: Icon,
-                    action: fn(&mut YeduApp, &mut Context<YeduApp>)| {
-            button(id, label, Some(icon), ButtonVariant::Ghost, false, &th)
-                .w_full()
-                .justify_start()
-                .h(th.sz(30.0))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.book_export_open = false;
-                    action(this, cx);
-                }))
-        };
-        if full.is_some() {
-            menu = menu
-                .child(item(
-                    "bexp-png",
-                    "Report PNG…",
-                    Icon::Download,
-                    YeduApp::export_book_report_png,
-                ))
-                .child(item(
-                    "bexp-wcsv",
-                    "Words CSV…",
-                    Icon::Export,
-                    YeduApp::export_book_words_csv,
-                ));
-        }
-        // Saved words remain available even if analysis has not finished.
-        menu = menu
-            .child(item(
-                "bexp-saved-words",
-                "Saved words CSV…",
-                Icon::BookBookmark,
-                |app, cx| app.export_saved_words_csv(false, cx),
-            ))
-            .child(item(
-                "bexp-master-words",
-                "Master word list CSV…",
-                Icon::Books,
-                |app, cx| app.export_saved_words_csv(true, cx),
-            ));
-        if full.is_some() {
-            menu = menu
-                .child(item(
-                    "bexp-ccsv",
-                    "Characters CSV…",
-                    Icon::Export,
-                    YeduApp::export_book_chars_csv,
-                ))
-                .child(item(
-                    "bexp-json",
-                    "Full JSON…",
-                    Icon::FloppyDisk,
-                    YeduApp::export_book_json,
-                ))
-                .child(item(
-                    "bexp-hbook",
-                    "Audio Package (.hbook)…",
-                    Icon::Play,
-                    |app, cx| app.export_book_hbook(true, cx),
-                ))
-                .child(item(
-                    "bexp-mp3",
-                    "Audiobook (.mp3 / .opus + .srt/.vtt)…",
-                    Icon::SpeakerHigh,
-                    YeduApp::export_book_audiobook_mp3,
-                ))
-                .child(item(
-                    "bexp-unk",
-                    "Unknown words TXT…",
-                    Icon::ListChecks,
-                    YeduApp::export_book_unknown_txt,
-                ))
-                .child(item(
-                    "bexp-cpy",
-                    "Copy unique words",
-                    Icon::Check,
-                    YeduApp::copy_book_unique_words,
-                ));
-        }
-        menu
-    });
 
     let words_count = full
         .as_ref()
@@ -537,7 +604,11 @@ pub fn render_book(
         .child(
             sub_tab(
                 "btab-chars",
-                "Characters",
+                if open.lang.is_ko() {
+                    "Syllables"
+                } else {
+                    "Characters"
+                },
                 Some(fmt_int(chars_count as u64)),
                 app.book_tab == BookTab::Characters,
                 &th,
@@ -580,9 +651,9 @@ pub fn render_book(
         match app.book_tab {
             BookTab::Overview => render_full_overview(app, &analysis, &th, cx),
             BookTab::Words => render_full_words(app, &analysis, &th, window, cx),
-            BookTab::Characters => render_full_chars(app, &analysis, &th, cx),
+            BookTab::Characters => render_full_chars(app, &analysis, &th, window, cx),
             BookTab::Sections => render_full_sections(&analysis, &th, cx),
-            BookTab::Suggestions => render_name_suggestions(&analysis, &th, cx),
+            BookTab::Suggestions => render_name_suggestions(app, &analysis, &th, cx),
         }
     } else {
         card(&th)
@@ -619,11 +690,12 @@ pub fn render_book(
         .bg(th.mantle)
         .px(px(28.0))
         .py(px(22.0))
-        .when(export_menu.is_some(), |d| {
+        .when(app.book_export_open || app.book_more_open, |d| {
             d.on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.book_export_open = false;
+                    this.book_more_open = false;
                     cx.notify();
                 }),
             )
@@ -639,8 +711,7 @@ pub fn render_book(
                 .gap(px(20.0))
                 .child(header)
                 .child(tabs)
-                .child(body)
-                .when_some(export_menu, |d, m| d.child(m)),
+                .child(body),
         )
         .into_any_element()
 }
@@ -911,19 +982,16 @@ fn render_full_overview(
     }
 
     // Precomputed coverage milestones (how many unique words reach 80 / 90 / 95 / 98 / 99%)
-    let mut ms_row = div().flex().flex_wrap().gap(px(10.0));
-    for (pct, words_needed) in a.overview.milestones {
+    let mut ms_row = div().flex().flex_wrap().items_start().gap(px(4.0));
+    for (idx, (pct, words_needed)) in a.overview.milestones.into_iter().enumerate() {
         ms_row = ms_row.child(
             div()
                 .id(("book-ms", pct as usize))
                 .flex_1()
                 .min_w(th.sz(116.0))
                 .px(px(12.0))
-                .py(px(9.0))
-                .rounded(px(9.0))
-                .bg(th.mantle)
-                .border_1()
-                .border_color(th.hairline)
+                .py(px(6.0))
+                .when(idx > 0, |d| d.border_l_1().border_color(th.hairline))
                 .tooltip(rich_tip(
                     format!("{pct}% cumulative word coverage"),
                     vec![format!(
@@ -1142,50 +1210,76 @@ fn render_full_words(
         arc
     });
 
-    let filters: &[(WordFilter, &str, &str, &str)] = &[
-        (
-            WordFilter::All,
-            "wf-all",
-            "All",
-            "Show all words in the book by frequency",
-        ),
-        (
-            WordFilter::Unknown,
-            "wf-unk",
-            "Unknown",
-            "Words not yet known in Anki, levels, or manual lists",
-        ),
-        (
-            WordFilter::Learning,
-            "wf-lrn",
-            "Learning",
-            "Anki cards currently in learning steps",
-        ),
-        (
-            WordFilter::Young,
-            "wf-yng",
-            "Young",
-            "Anki review cards with interval < 21 days",
-        ),
-        (
-            WordFilter::Mature,
-            "wf-mat",
-            "Mature",
-            "Anki review cards with interval ≥ 21 days",
-        ),
-        (
-            WordFilter::Listed,
-            "wf-lst",
-            "Listed",
-            "Known from HSK/TOCFL/NIKL/JLPT levels, imported lists, manual words, or books read",
-        ),
-        (
-            WordFilter::Known,
-            "wf-kno",
-            "Known",
-            "All known words combined (Mature + Young + Listed)",
-        ),
-    ];
+    let anki_on = super::vocab_modal::cached_anki_settings_and_profiles()
+        .0
+        .enabled;
+    let filters: &[(WordFilter, &str, &str, &str)] = if anki_on {
+        &[
+            (
+                WordFilter::All,
+                "wf-all",
+                "All",
+                "Show all words in the book by frequency",
+            ),
+            (
+                WordFilter::Unknown,
+                "wf-unk",
+                "Unknown",
+                "Words not yet known in Anki, levels, or manual lists",
+            ),
+            (
+                WordFilter::Learning,
+                "wf-lrn",
+                "Learning",
+                "Anki cards currently in learning steps",
+            ),
+            (
+                WordFilter::Young,
+                "wf-yng",
+                "Young",
+                "Anki review cards with interval < 21 days",
+            ),
+            (
+                WordFilter::Mature,
+                "wf-mat",
+                "Mature",
+                "Anki review cards with interval ≥ 21 days",
+            ),
+            (
+                WordFilter::Listed,
+                "wf-lst",
+                "Listed",
+                "Known from HSK/TOCFL/NIKL/JLPT levels, imported lists, manual words, or books read",
+            ),
+            (
+                WordFilter::Known,
+                "wf-kno",
+                "Known",
+                "All known words combined (Mature + Young + Listed)",
+            ),
+        ]
+    } else {
+        &[
+            (
+                WordFilter::All,
+                "wf-all",
+                "All",
+                "Show all words in the book by frequency",
+            ),
+            (
+                WordFilter::Unknown,
+                "wf-unk",
+                "Unknown",
+                "Words not yet in your known vocabulary",
+            ),
+            (
+                WordFilter::Known,
+                "wf-kno",
+                "Known",
+                "Words known from levels, imported lists, manual words, or books read",
+            ),
+        ]
+    };
     let mut fseg = segmented_track(th);
     for &(wf, id, lbl, desc) in filters {
         fseg = fseg.child(
@@ -1464,7 +1558,7 @@ fn render_full_words(
                                 .text_color(th.text)
                                 .child(lw.clone()),
                         )
-                        .child(kicker("YOMITAN DICTIONARY LOOKUP", th.mauve_ink)),
+                        .child(kicker("DICTIONARY LOOKUP", th.mauve_ink)),
                 )
                 .child(
                     button(
@@ -1521,17 +1615,119 @@ fn render_full_words(
         }
         out = out.child(lcard);
     }
-    out.child(table)
+    if rows.is_empty() {
+        let clear_btn = button(
+            "bw-clear-filter",
+            "Clear filter",
+            Some(Icon::ArrowCounterClockwise),
+            ButtonVariant::Primary,
+            false,
+            th,
+        )
+        .on_click(cx.listener(|this, _, win, cx| {
+            this.book_word_filter = WordFilter::All;
+            this.book_word_search.update(cx, |i, cx| i.clear(win, cx));
+            cx.notify();
+        }))
+        .into_any_element();
+        out.child(placeholder_message(
+            Icon::MagnifyingGlass,
+            "No words match this filter",
+            "Try clearing your search query or switching the vocabulary status filter.",
+            Some(clear_btn),
+            th,
+        ))
+    } else {
+        out.child(table)
+    }
 }
 
 fn render_full_chars(
     app: &YeduApp,
     a: &FullBookAnalysis,
     th: &YeduTheme,
+    window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
+    let raw_q = app.book_char_search.read(cx).value.trim().to_lowercase();
+    let fold_q = hanstat::anki::fold(&raw_q, app.fold_trad_simp);
+    let search_bar = app.book_char_search.update(cx, |input, cx| {
+        input.render_with_theme(th, window, cx).into_any_element()
+    });
     let total_chars = a.report.han_total.max(1) as f64;
     let limit = app.book_chars_limit.max(250);
+    let col_label = if a.book.lang.is_ko() {
+        "SYLLABLE"
+    } else {
+        "CHARACTER"
+    };
+
+    let mut cum_all = 0u64;
+    let filtered: Vec<(usize, char, u32, f64, f64)> = a
+        .report
+        .char_freq
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(ch, count))| {
+            cum_all += count as u64;
+            let pct = (count as f64 / total_chars) * 100.0;
+            let cum_pct = (cum_all as f64 / total_chars) * 100.0;
+            if !raw_q.is_empty() {
+                let s = ch.to_string().to_lowercase();
+                let fs = hanstat::anki::fold(&s, app.fold_trad_simp);
+                if !s.contains(&raw_q) && !fs.contains(&fold_q) {
+                    return None;
+                }
+            }
+            Some((i + 1, ch, count, pct, cum_pct))
+        })
+        .collect();
+
+    let controls = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .pb(px(12.0))
+        .child(div().w(th.sz(240.0)).child(search_bar))
+        .child(
+            div()
+                .text_size(gpui::rems(12.0 / 16.0))
+                .text_color(th.muted)
+                .child(format!(
+                    "{} unique {}",
+                    fmt_int(filtered.len() as u64),
+                    a.book.lang.spec().count_unit.plural()
+                )),
+        );
+
+    if filtered.is_empty() {
+        let clear_btn = button(
+            "bc-clear-search",
+            "Clear search",
+            Some(Icon::ArrowCounterClockwise),
+            ButtonVariant::Primary,
+            false,
+            th,
+        )
+        .on_click(cx.listener(|this, _, win, cx| {
+            this.book_char_search.update(cx, |i, cx| i.clear(win, cx));
+            cx.notify();
+        }))
+        .into_any_element();
+        return div()
+            .flex()
+            .flex_col()
+            .child(controls)
+            .child(placeholder_message(
+                Icon::MagnifyingGlass,
+                "No matching characters",
+                "Clear the search filter to see all characters in this book.",
+                Some(clear_btn),
+                th,
+            ));
+    }
+
     let mut table = card(th).flex().flex_col().child(
         div()
             .flex()
@@ -1545,7 +1741,7 @@ fn render_full_chars(
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
             .child(div().w(th.sz(52.0)).flex_shrink_0().child("#"))
-            .child(div().flex_1().min_w_0().child("CHARACTER"))
+            .child(div().flex_1().min_w_0().child(col_label))
             .child(
                 div()
                     .w(th.sz(90.0))
@@ -1570,11 +1766,7 @@ fn render_full_chars(
             ),
     );
 
-    let mut cum = 0u64;
-    for (i, &(ch, count)) in a.report.char_freq.iter().take(limit).enumerate() {
-        cum += count as u64;
-        let pct = (count as f64 / total_chars) * 100.0;
-        let cum_pct = (cum as f64 / total_chars) * 100.0;
+    for (rank, ch, count, pct, cum_pct) in filtered.iter().copied().take(limit) {
         let known = a.knowledge.char(ch).is_known();
         table = table.child(
             div()
@@ -1590,7 +1782,7 @@ fn render_full_chars(
                         .flex_shrink_0()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
-                        .child(format!("{}", i + 1)),
+                        .child(format!("{rank}")),
                 )
                 .child(
                     div()
@@ -1635,17 +1827,24 @@ fn render_full_chars(
                         .pl(th.sz(16.0))
                         .flex()
                         .items_center()
-                        .child(if known {
-                            pill_badge("Known", th.green, th.green_ink, th.dark)
+                        .gap(px(6.0))
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(if known {
+                            th.green
                         } else {
-                            pill_badge("Unknown", th.red, th.red_ink, th.dark)
-                        }),
+                            th.red
+                        }))
+                        .child(
+                            div()
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .text_color(if known { th.subtext1 } else { th.muted })
+                                .child(if known { "Known" } else { "Unknown" }),
+                        ),
                 ),
         );
     }
 
-    if a.report.char_freq.len() > limit {
-        let rem = a.report.char_freq.len() - limit;
+    if filtered.len() > limit {
+        let rem = filtered.len() - limit;
         table = table.child(
             div().p(px(12.0)).flex().justify_center().child(
                 button(
@@ -1664,10 +1863,15 @@ fn render_full_chars(
             ),
         );
     }
-    table
+    div().flex().flex_col().child(controls).child(table)
 }
 
 fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let unit_col = if a.book.lang.is_ko() {
+        "SYLLABLES"
+    } else {
+        "CHARACTERS"
+    };
     let mut table = card(th).flex().flex_col().child(
         div()
             .flex()
@@ -1680,7 +1884,17 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
             .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
-            .child(div().w(th.sz(44.0)).flex_shrink_0().child("INC"))
+            .child(
+                div()
+                    .id("sec-hdr-inc")
+                    .w(th.sz(44.0))
+                    .flex_shrink_0()
+                    .tooltip(tip(
+                        "Include this section in book statistics and word counts",
+                        th.dark,
+                    ))
+                    .child("INC"),
+            )
             .child(div().w(th.sz(48.0)).flex_shrink_0().child("#"))
             .child(div().flex_1().min_w_0().child("SECTION"))
             .child(
@@ -1688,7 +1902,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                     .w(th.sz(118.0))
                     .flex_shrink_0()
                     .text_right()
-                    .child("CHARACTERS"),
+                    .child(unit_col),
             )
             .child(
                 div()
@@ -1804,15 +2018,23 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
     table
 }
 
-fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_name_suggestions(
+    app: &YeduApp,
+    a: &FullBookAnalysis,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     if a.suggestions.is_empty() {
-        return card(th)
-            .p(px(28.0))
-            .text_size(gpui::rems(13.5 / 16.0))
-            .text_color(th.subtext1)
-            .child("No split character names or custom book terms suggested for this book.");
+        return placeholder_message(
+            Icon::User,
+            "No split names suggested",
+            "No split character names or custom book terms were detected for this book.",
+            None,
+            th,
+        );
     }
 
+    let limit = app.book_sug_limit.max(80);
     let mut table = card(th).flex().flex_col().child(
         div()
             .flex()
@@ -1836,9 +2058,14 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
             )
             .child(
                 div()
+                    .id("sug-hdr-split")
                     .w(th.sz(100.0))
                     .flex_shrink_0()
                     .text_right()
+                    .tooltip(tip(
+                        "Occurrences where the segmenter split this name into separate pieces",
+                        th.dark,
+                    ))
                     .child("SPLIT"),
             )
             .child(
@@ -1850,7 +2077,7 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
             ),
     );
 
-    for (i, cand) in a.suggestions.iter().take(80).enumerate() {
+    for (i, cand) in a.suggestions.iter().take(limit).enumerate() {
         let word_add = cand.word.clone();
         table = table.child(
             div()
@@ -1921,6 +2148,27 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
                             )),
                         ),
                 ),
+        );
+    }
+
+    if a.suggestions.len() > limit {
+        let rem = a.suggestions.len() - limit;
+        table = table.child(
+            div().p(px(12.0)).flex().justify_center().child(
+                button(
+                    "bsug-load-more",
+                    format!("Show more (+80 · {} remaining)", fmt_int(rem as u64)),
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .h(th.sz(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_sug_limit += 80;
+                    cx.notify();
+                })),
+            ),
         );
     }
 

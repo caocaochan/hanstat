@@ -4,10 +4,13 @@
 //! (`vocab_modal.rs`) and extra modals (`extra_modals.rs`).
 
 use super::anki_picker::{AnkiSchema, Choice};
-use crate::app::{ActiveModal, ReaderLayoutMode, SettingsPage, SyncTab, YeduApp};
+use crate::app::{
+    AboutTab, ActiveModal, AnkiSettingsTab, DictSettingsTab, ReaderLayoutMode, SettingsPage,
+    SyncTab, YeduApp,
+};
 use crate::components::{
-    ButtonVariant, button, card, kicker, pill_badge, segmented_item, segmented_track, text_input,
-    tip, toggle_switch,
+    ButtonVariant, button, card, icon_button, kicker, modal_frame, pill_badge, segmented_item,
+    segmented_track, text_input, tip, toggle_switch,
 };
 use crate::dict_popup::LookupModifier;
 use crate::icons::{Icon, icon};
@@ -63,6 +66,7 @@ pub fn render_modal_overlay(
         }
         ActiveModal::ReadingDates => render_reading_dates(app, &th, window, cx),
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
+        ActiveModal::DeleteBooksConfirm => app.render_delete_books_confirm_dialog(cx),
         #[cfg(feature = "lastingtales")]
         ActiveModal::LastingTales => {
             crate::lastingtales::render_lastingtales_modal(app, &th, window, cx)
@@ -83,16 +87,8 @@ pub fn render_modal_overlay(
             .on_scroll_wheel(|_, _, cx| {
                 cx.stop_propagation();
             })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.stop_voice_preview();
-                this.active_modal = None;
-                this.reset_stats_armed = false;
-                this.reset_book_confirm = None;
-                this.reading_dates = None;
-                this.capturing_shortcut = None;
-                this.chinese_ui_font_dropdown_open = false;
-                this.anki_marker_picker_idx = None;
-                cx.notify();
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
             }))
             .child(
                 dialog
@@ -151,26 +147,108 @@ fn render_reading_dates(
     } else {
         "Mark as read"
     };
-    div().w(th.sz(460.0)).max_w_full().p(px(22.0)).rounded(px(14.0)).bg(th.base)
-        .border_1().border_color(th.hairline).shadow(th.popover_shadow())
-        .flex().flex_col().gap(px(14.0)).text_color(th.text)
-        .child(div().text_size(th.sz(17.0)).font_weight(FontWeight::SEMIBOLD).child(heading))
-        .child(div().truncate().child(form.title.clone()))
-        .child(div().flex().gap(px(12.0))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.0))
-                .child("Started (optional)").child(text_input(&form.start,th,window,cx)))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.0))
-                .child("Finished").child(text_input(&form.end,th,window,cx))))
-        .child(div().text_size(th.sz(13.0)).text_color(th.subtext1)
-            .child("Use YYYY-MM-DD. Untracked characters are spread across these dates. Leave Started blank to count them on the finish date."))
-        .when_some(form.error.clone(),|d,e| d.child(div().text_color(th.red_ink).child(e)))
-        .child(div().flex().flex_wrap().gap(px(8.0)).justify_end()
-            .when(form.editing,|d| d.child(button("dates-unmark","Unmark read",None,ButtonVariant::Danger,false,th)
-                .on_click(cx.listener(|this,_,_,cx|this.save_reading_dates(true,cx)))))
-            .child(button("dates-cancel","Cancel",None,ButtonVariant::Ghost,false,th)
-                .on_click(cx.listener(|this,_,_,cx|{this.active_modal=None;this.reading_dates=None;cx.notify();})))
-            .child(button("dates-save",if form.editing {"Save"} else {"Mark read"},None,ButtonVariant::Primary,false,th)
-                .on_click(cx.listener(|this,_,_,cx|this.save_reading_dates(false,cx)))))
+    let body = div()
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .text_color(th.text)
+        .child(div().font_weight(FontWeight::MEDIUM).truncate().child(form.title.clone()))
+        .child(
+            div()
+                .flex()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(div().text_size(th.sz(12.0)).text_color(th.subtext1).child("Started (optional)"))
+                        .child(text_input(&form.start, th, window, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(div().text_size(th.sz(12.0)).text_color(th.subtext1).child("Finished"))
+                        .child(text_input(&form.end, th, window, cx)),
+                ),
+        )
+        .child(
+            div()
+                .text_size(th.sz(12.0))
+                .line_height(th.sz(18.0))
+                .text_color(th.muted)
+                .child("Use YYYY-MM-DD. Untracked characters are spread across these dates. Leave Started blank to count them on the finish date."),
+        )
+        .when_some(form.error.clone(), |d, e| {
+            d.child(div().text_size(th.sz(12.0)).text_color(th.red_ink).child(e))
+        });
+
+    let footer = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.0))
+        .justify_end()
+        .when(form.editing, |d| {
+            d.child(
+                button(
+                    "dates-unmark",
+                    "Unmark read",
+                    None,
+                    ButtonVariant::Danger,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.save_reading_dates(true, cx))),
+            )
+        })
+        .child(
+            button(
+                "dates-cancel",
+                "Cancel",
+                None,
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
+            })),
+        )
+        .child(
+            button(
+                "dates-save",
+                if form.editing { "Save" } else { "Mark read" },
+                None,
+                ButtonVariant::Primary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.save_reading_dates(false, cx))),
+        );
+
+    let close_btn = icon_button("dates-close-x", Icon::X, false, None, th)
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.close_active_modal(Some(window), cx);
+        }))
+        .into_any_element();
+
+    modal_frame(
+        460.0,
+        None,
+        heading,
+        None,
+        close_btn,
+        body.into_any_element(),
+        Some(footer.into_any_element()),
+        th,
+    )
 }
 
 #[test]
@@ -277,25 +355,11 @@ fn render_reset_book_confirm_modal(
         (false, false) => "This permanently removes the reader sessions.",
     };
 
-    div()
-        .w(th.sz(440.0))
-        .max_w_full()
-        .p(px(22.0))
-        .rounded(px(14.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
+    let content = div()
+        .p(px(20.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
-        .child(
-            div()
-                .text_size(th.sz(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(th.text)
-                .child(heading),
-        )
+        .gap(px(12.0))
         .child(
             div()
                 .text_size(th.sz(13.0))
@@ -308,46 +372,55 @@ fn render_reset_book_confirm_modal(
                 .text_size(th.sz(12.0))
                 .text_color(th.muted)
                 .child(sync_note),
+        );
+
+    let footer = div()
+        .flex()
+        .justify_end()
+        .gap(px(8.0))
+        .child(
+            button(
+                "reset-bk-cancel",
+                "Cancel",
+                None,
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
+            })),
         )
         .child(
-            div()
-                .pt(px(4.0))
-                .flex()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    button(
-                        "reset-bk-cancel",
-                        "Cancel",
-                        None,
-                        ButtonVariant::Secondary,
-                        false,
-                        th,
-                    )
-                    .h(th.sz(30.0))
-                    .px(px(14.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reset_book_confirm = None;
-                        this.active_modal = None;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    button(
-                        "reset-bk-confirm",
-                        confirm_label,
-                        None,
-                        ButtonVariant::Danger,
-                        false,
-                        th,
-                    )
-                    .h(th.sz(30.0))
-                    .px(px(14.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_reset_book(cx);
-                    })),
-                ),
-        )
+            button(
+                "reset-bk-confirm",
+                confirm_label,
+                None,
+                ButtonVariant::Danger,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.confirm_reset_book(cx);
+            })),
+        );
+
+    let close_btn = icon_button("reset-bk-x", Icon::X, false, None, th)
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.close_active_modal(Some(window), cx);
+        }))
+        .into_any_element();
+
+    modal_frame(
+        440.0,
+        None,
+        heading,
+        None,
+        close_btn,
+        content.into_any_element(),
+        Some(footer.into_any_element()),
+        th,
+    )
 }
 
 fn setting_row(
@@ -456,39 +529,59 @@ fn fmt_hhmm(mins: u16) -> String {
     format!("{h:02}:{m:02}")
 }
 
-const SETTINGS_PAGES: &[(SettingsPage, &str, Icon)] = &[
-    (SettingsPage::Appearance, "Appearance", Icon::Sun),
-    (SettingsPage::Reading, "Reading", Icon::BookOpen),
-    (SettingsPage::Reader, "Reader", Icon::Columns),
+const SETTINGS_PAGES: &[(Option<&str>, SettingsPage, &str, Icon)] = &[
     (
+        Some("INTERFACE"),
+        SettingsPage::Appearance,
+        "Appearance",
+        Icon::Sun,
+    ),
+    (None, SettingsPage::Shortcuts, "Shortcuts", Icon::Star),
+    (
+        Some("READING & STUDY"),
+        SettingsPage::Reading,
+        "Reading",
+        Icon::BookOpen,
+    ),
+    (None, SettingsPage::Reader, "Reader", Icon::Columns),
+    (
+        None,
         SettingsPage::Dictionary,
         "Dictionary",
         Icon::MagnifyingGlass,
     ),
-    (SettingsPage::Anki, "Anki", Icon::BookBookmark),
-    (SettingsPage::Audio, "Read aloud", Icon::Play),
-    (SettingsPage::Analysis, "Analysis", Icon::Lightbulb),
-    (SettingsPage::Path, "Reading path", Icon::ListChecks),
-    (SettingsPage::Shortcuts, "Shortcuts", Icon::Star),
+    (None, SettingsPage::Audio, "Read aloud", Icon::Play),
+    (None, SettingsPage::Analysis, "Analysis", Icon::Lightbulb),
+    (None, SettingsPage::Path, "Reading path", Icon::ListChecks),
+    (
+        Some("INTEGRATIONS"),
+        SettingsPage::Anki,
+        "Anki",
+        Icon::Cards,
+    ),
     #[cfg(feature = "lastingtales")]
     (
+        None,
         SettingsPage::LastingTales,
         "LastingTales",
         Icon::BookBookmark,
     ),
-    (SettingsPage::Storage, "Storage & models", Icon::FloppyDisk),
-    (SettingsPage::System, "System", Icon::Gear),
-    (SettingsPage::About, "About & updates", Icon::Info),
     (
-        SettingsPage::Method,
-        "How analysis works",
-        Icon::BookBookmark,
+        Some("APP"),
+        SettingsPage::Storage,
+        "Storage & models",
+        Icon::FloppyDisk,
     ),
+    (None, SettingsPage::System, "System", Icon::Gear),
+    (None, SettingsPage::About, "About & updates", Icon::Info),
 ];
 
 #[cfg(all(test, not(feature = "lastingtales")))]
 pub fn settings_page_labels() -> Vec<&'static str> {
-    SETTINGS_PAGES.iter().map(|&(_, label, _)| label).collect()
+    SETTINGS_PAGES
+        .iter()
+        .map(|&(_, _, label, _)| label)
+        .collect()
 }
 
 fn render_settings_modal(
@@ -501,8 +594,8 @@ fn render_settings_modal(
 
     let page_title = pages
         .iter()
-        .find(|&&(p, _, _)| p == app.settings_page)
-        .map(|&(_, label, _)| label)
+        .find(|&&(_, p, _, _)| p == app.settings_page)
+        .map(|&(_, _, label, _)| label)
         .unwrap_or("Settings");
 
     let mut rail = div()
@@ -517,15 +610,18 @@ fn render_settings_modal(
         .p(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(3.0))
-        .child(
-            div()
-                .px(px(10.0))
-                .pb(px(10.0))
-                .child(kicker("SETTINGS", th.muted)),
-        );
+        .gap(px(2.0));
 
-    for &(page, label, ic) in pages {
+    for (idx, &(group, page, label, ic)) in pages.iter().enumerate() {
+        if let Some(group_lbl) = group {
+            rail = rail.child(
+                div()
+                    .px(px(10.0))
+                    .pt(if idx == 0 { px(2.0) } else { px(12.0) })
+                    .pb(px(4.0))
+                    .child(kicker(group_lbl, th.muted)),
+            );
+        }
         let active = app.settings_page == page;
         let bg = if active {
             with_alpha(th.mauve, if th.dark { 0.18 } else { 0.13 })
@@ -541,7 +637,7 @@ fn render_settings_modal(
                 .items_center()
                 .overflow_hidden()
                 .gap(th.sz(9.0))
-                .h(th.sz(32.0))
+                .h(th.sz(31.0))
                 .px(th.sz(10.0))
                 .rounded(px(8.0))
                 .bg(bg)
@@ -551,6 +647,8 @@ fn render_settings_modal(
                     this.settings_page = page;
                     this.reset_stats_armed = false;
                     this.chinese_ui_font_dropdown_open = false;
+                    this.settings_dict_theme_open = false;
+                    this.settings_tts_lang_open = false;
                     this.settings_scroll
                         .set_offset(gpui::point(px(0.0), px(0.0)));
                     this.sync_numeric_inputs(cx);
@@ -608,84 +706,35 @@ fn render_settings_modal(
         SettingsPage::Storage => render_settings_storage(app, th, cx),
         SettingsPage::System => render_settings_system(app, th, cx),
         SettingsPage::About => render_settings_about(app, th, cx),
-        SettingsPage::Method => render_settings_method(th),
     };
 
-    div()
-        .relative()
-        .w(th.sz(940.0))
-        .max_w_full()
-        .h(th.sz(660.0))
-        .max_h_full()
-        .rounded(px(14.0))
-        .overflow_hidden()
-        .bg(th.base)
-        .border_1()
-        .border_color(th.popover_border)
-        .shadow(th.popover_shadow())
-        .flex()
-        .child(rail)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .w_full()
-                        .h(th.sz(46.0))
-                        .px(px(20.0))
-                        .border_b_1()
-                        .border_color(th.hairline)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(th.sz(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(th.text)
-                                .child(page_title),
-                        )
-                        .child(
-                            div()
-                                .id("settings-close-x")
-                                .w(th.sz(28.0))
-                                .h(th.sz(28.0))
-                                .rounded(px(7.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(|s| s.bg(th.hover_fill))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stop_voice_preview();
-                                    this.active_modal = None;
-                                    this.reset_stats_armed = false;
-                                    cx.notify();
-                                }))
-                                .child(icon(Icon::X, 15.0, false, th.subtext1)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(("settings-content-scroll", app.settings_page as usize))
-                        .track_scroll(&app.settings_scroll)
-                        .flex_1()
-                        .w_full()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(px(22.0))
-                        .child(content.w_full().min_w_0()),
-                ),
-        )
-        .when_some(app.anki_picker.as_ref(), |d, picker| {
-            d.child(picker.render(app, th, window, cx))
-        })
+    crate::components::modal_frame_with_rail(
+        940.0,
+        660.0,
+        rail.into_any_element(),
+        page_title,
+        None,
+        icon_button("settings-close-x", Icon::X, false, None, th)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
+            }))
+            .into_any_element(),
+        div()
+            .id(("settings-content-scroll", app.settings_page as usize))
+            .track_scroll(&app.settings_scroll)
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(22.0))
+            .child(content.w_full().min_w_0())
+            .into_any_element(),
+        th,
+    )
+    .when_some(app.anki_picker.as_ref(), |d, picker| {
+        d.child(picker.render(app, th, window, cx))
+    })
 }
 
 /// Where the chosen app icon shows (`crate::app_icon` has the details).
@@ -1154,7 +1203,8 @@ fn render_settings_appearance(
                     ),
                     th,
                 ))
-                .child(setting_row(
+                .when(app.store.settings.mascot, |c| {
+                    c.child(setting_row(
                     "Keep mascot visible in Reader",
                     "Show the mascot while reading instead of only on goal cheers",
                     toggle_switch(
@@ -1186,7 +1236,6 @@ fn render_settings_appearance(
                         .flex()
                         .items_center()
                         .child(
-                            // Track background
                             div()
                                 .absolute()
                                 .left_0()
@@ -1197,7 +1246,6 @@ fn render_settings_appearance(
                                 .bg(th.surface1),
                         )
                         .child(
-                            // Active mauve fill
                             div()
                                 .absolute()
                                 .left_0()
@@ -1208,7 +1256,6 @@ fn render_settings_appearance(
                                 .bg(th.mauve),
                         );
 
-                    // Discrete integer stop ticks + hit targets (1×..=5×, zero smooth scaling)
                     for step in min_s..=max_s {
                         let s_frac = (step - min_s) as f32 / steps;
                         let cx_pos = s_frac * track_w;
@@ -1315,7 +1362,10 @@ fn render_settings_appearance(
                 })
                 .child(setting_row(
                     "Auto-shuffle mascot design",
-                    "Rotate through the 11 designs automatically on launch or periodically",
+                    format!(
+                        "Rotate through all {} mascot designs automatically on launch or periodically",
+                        designs.len()
+                    ),
                     div()
                         .flex()
                         .items_center()
@@ -1383,30 +1433,76 @@ fn render_settings_appearance(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
-                            button("dusk-btn", format!("Dusk {}", fmt_hhmm(night_start)), None, ButtonVariant::Secondary, false, th)
-                                .h(th.sz(26.0))
-                                .px(px(9.0))
-                                .text_size(th.sz(11.5))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.settings.mascot_night =
-                                        (this.store.settings.night_start() + 60) % (24 * 60);
-                                    let _ = this.store.settings.save();
-                                    cx.notify();
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .child(
+                                    button("dusk-dec", "−", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(26.0))
+                                        .px(px(6.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.settings.mascot_night =
+                                                (this.store.settings.night_start() + 23 * 60) % (24 * 60);
+                                            let _ = this.store.settings.save();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(4.0))
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.text)
+                                        .child(format!("Dusk {}", fmt_hhmm(night_start))),
+                                )
+                                .child(
+                                    button("dusk-inc", "+", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(26.0))
+                                        .px(px(6.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.settings.mascot_night =
+                                                (this.store.settings.night_start() + 60) % (24 * 60);
+                                            let _ = this.store.settings.save();
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                         .child(
-                            button("dawn-btn", format!("Dawn {}", fmt_hhmm(night_end)), None, ButtonVariant::Secondary, false, th)
-                                .h(th.sz(26.0))
-                                .px(px(9.0))
-                                .text_size(th.sz(11.5))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.settings.mascot_night_end =
-                                        (this.store.settings.night_end() + 60) % (24 * 60);
-                                    let _ = this.store.settings.save();
-                                    cx.notify();
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .child(
+                                    button("dawn-dec", "−", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(26.0))
+                                        .px(px(6.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.settings.mascot_night_end =
+                                                (this.store.settings.night_end() + 23 * 60) % (24 * 60);
+                                            let _ = this.store.settings.save();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(4.0))
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.text)
+                                        .child(format!("Dawn {}", fmt_hhmm(night_end))),
+                                )
+                                .child(
+                                    button("dawn-inc", "+", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(26.0))
+                                        .px(px(6.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.settings.mascot_night_end =
+                                                (this.store.settings.night_end() + 60) % (24 * 60);
+                                            let _ = this.store.settings.save();
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                     th,
                 ))
@@ -1434,7 +1530,8 @@ fn render_settings_appearance(
                         this.push_toast("Reset mascot to lower-right corner", cx);
                     })),
                     th,
-                )),
+                ))
+                }),
         )
         .child(
             card(th)
@@ -1451,28 +1548,29 @@ fn render_settings_appearance(
                 )
                 .child(app_icon_chips),
         )
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(kicker("MASCOT DESIGN", th.muted))
-                        .child(pill_badge(
-                            if night_preview { "Night preview" } else { "Day preview" },
-                            if night_preview { th.blue } else { th.yellow },
-                            if night_preview { th.blue_ink } else { th.yellow_ink },
-                            th.dark,
-                        )),
-                )
-                .child(mascot_chips),
-        )
-        .child({
+        .when(app.store.settings.mascot, |root| {
+            root.child(
+                card(th)
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(kicker("MASCOT DESIGN", th.muted))
+                            .child(pill_badge(
+                                if night_preview { "Night preview" } else { "Day preview" },
+                                if night_preview { th.blue } else { th.yellow },
+                                if night_preview { th.blue_ink } else { th.yellow_ink },
+                                th.dark,
+                            )),
+                    )
+                    .child(mascot_chips),
+            )
+            .child({
             let mut lines_card = card(th)
                 .p(px(16.0))
                 .flex()
@@ -1540,7 +1638,7 @@ fn render_settings_appearance(
                     div()
                         .text_size(th.sz(12.0))
                         .text_color(th.muted)
-                        .child("Add your own encouraging quotes (optionally voiced by your active Azure or local Qwen3-TTS voice, saved to mascot-lines.json)."),
+                        .child("Add your own encouraging quotes, optionally voiced with your active Read aloud voice."),
                 );
             } else {
                 for (li, line) in app.mascot_custom_lines.iter().enumerate() {
@@ -1624,6 +1722,7 @@ fn render_settings_appearance(
                 }
             }
             lines_card
+            })
         })
 }
 
@@ -1787,7 +1886,11 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                 ))
                 .child(setting_row(
                     "Daily reading goal",
-                    "Set a daily minutes target, character target, or both",
+                    if goal_listening {
+                        "Includes Read aloud listening · edit minutes, characters & listening"
+                    } else {
+                        "Set a daily minutes target, character target, or both"
+                    },
                     button(
                         "set-goal-btn",
                         goal_str,
@@ -1799,22 +1902,6 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                     .h(th.sz(28.0))
                     .px(px(10.0))
                     .on_click(cx.listener(|this, _, _, cx| this.open_goal_modal(cx))),
-                    th,
-                ))
-                .child(setting_row(
-                    "Count listening toward daily goal",
-                    "Include Read aloud listening time & characters in today's goal ring",
-                    toggle_switch("set-goal-listen", goal_listening, th).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            rs::update_meta(|st| {
-                                st.settings.goal_listening = !st.settings.goal_listening;
-                            });
-                            let _ = rs::save();
-                            crate::sync_backend::touch_sync_settings(&["tracker"]);
-                            this.store.refresh_reading_summary();
-                            cx.notify();
-                        },
-                    )),
                     th,
                 ))
                 .child(setting_row(
@@ -1893,12 +1980,14 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         .gap(px(8.0))
                         .when(app.store.settings.cpm_by_hand, |row| {
                             row.child(
-                                button("cpm-dec", "−1", None, ButtonVariant::Secondary, false, th)
+                                button("cpm-dec", "−10", None, ButtonVariant::Secondary, false, th)
                                     .h(th.sz(26.0))
                                     .px(px(8.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .tooltip(tip("Decrease by 10 (Shift+click for 50)", th.dark))
+                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                                        let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
                                         this.store.settings.cpm =
-                                            (this.store.settings.cpm - 1.0).max(50.0);
+                                            (this.store.settings.cpm - step).max(50.0);
                                         let _ = this.store.settings.save();
                                         this.store.refresh_reading_summary();
                                         cx.notify();
@@ -1912,12 +2001,14 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     .child(format!("{cpm}/min")),
                             )
                             .child(
-                                button("cpm-inc", "+1", None, ButtonVariant::Secondary, false, th)
+                                button("cpm-inc", "+10", None, ButtonVariant::Secondary, false, th)
                                     .h(th.sz(26.0))
                                     .px(px(8.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .tooltip(tip("Increase by 10 (Shift+click for 50)", th.dark))
+                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                                        let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
                                         this.store.settings.cpm =
-                                            (this.store.settings.cpm + 1.0).min(1500.0);
+                                            (this.store.settings.cpm + step).min(1500.0);
                                         let _ = this.store.settings.save();
                                         this.store.refresh_reading_summary();
                                         cx.notify();
@@ -1945,12 +2036,14 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         .gap(px(8.0))
                         .when(app.store.settings.ko_cpm_by_hand, |row| {
                             row.child(
-                                button("kocpm-dec", "−1", None, ButtonVariant::Secondary, false, th)
+                                button("kocpm-dec", "−10", None, ButtonVariant::Secondary, false, th)
                                     .h(th.sz(26.0))
                                     .px(px(8.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .tooltip(tip("Decrease by 10 (Shift+click for 50)", th.dark))
+                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                                        let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
                                         this.store.settings.ko_cpm =
-                                            (this.store.settings.ko_cpm - 1.0).max(50.0);
+                                            (this.store.settings.ko_cpm - step).max(50.0);
                                         let _ = this.store.settings.save();
                                         this.store.refresh_reading_summary();
                                         cx.notify();
@@ -1964,12 +2057,14 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     .child(format!("{ko_cpm}/min")),
                             )
                             .child(
-                                button("kocpm-inc", "+1", None, ButtonVariant::Secondary, false, th)
+                                button("kocpm-inc", "+10", None, ButtonVariant::Secondary, false, th)
                                     .h(th.sz(26.0))
                                     .px(px(8.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .tooltip(tip("Increase by 10 (Shift+click for 50)", th.dark))
+                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                                        let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
                                         this.store.settings.ko_cpm =
-                                            (this.store.settings.ko_cpm + 1.0).min(1500.0);
+                                            (this.store.settings.ko_cpm + step).min(1500.0);
                                         let _ = this.store.settings.save();
                                         this.store.refresh_reading_summary();
                                         cx.notify();
@@ -2205,6 +2300,28 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     th,
                 ))
                 .child(setting_row(
+                    "Auto-hide Reader top bar (Focus mode)",
+                    "Hide the top toolbar while reading and reveal it when moving the pointer to the top edge (F)",
+                    toggle_switch("sr-autohide", app.reader_prefs.autohide_bar, th).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.reader_prefs.autohide_bar = !this.reader_prefs.autohide_bar;
+                            this.reader_bar_hovered = false;
+                            this.save_reader_prefs();
+                            cx.notify();
+                        }),
+                    ),
+                    th,
+                ))
+                .child(
+                    div()
+                        .px(px(16.0))
+                        .pt(px(12.0))
+                        .pb(px(4.0))
+                        .border_t_1()
+                        .border_color(th.hairline)
+                        .child(kicker("EAST ASIAN", th.muted)),
+                )
+                .child(setting_row(
                     "Squeeze adjacent punctuation",
                     "Tighten CJK pairs like 。」 and ，「, or Korean brackets & middle dots",
                     toggle_switch("sr-squeeze", app.reader_prefs.squeeze_punct, th).on_click(
@@ -2217,24 +2334,19 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     ),
                     th,
                 ))
-                .when(
-                    !app.store.open_book.as_ref().is_some_and(|b| b.lang.is_ko()),
-                    |el| {
-                        el.child(setting_row(
-                            "Space around Latin letters & digits",
-                            "Insert a subtle quarter-em gap between Chinese/Japanese and Latin text",
-                            toggle_switch("sr-latin", app.reader_prefs.latin_gap, th).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.reader_prefs.latin_gap = !this.reader_prefs.latin_gap;
-                                    this.reader_pages_cache_key = None;
-                                    this.save_reader_prefs();
-                                    cx.notify();
-                                }),
-                            ),
-                            th,
-                        ))
-                    },
-                )
+                .child(setting_row(
+                    "Space around Latin letters & digits",
+                    "Add subtle breathing room between Chinese/Japanese and Latin text",
+                    toggle_switch("sr-latin", app.reader_prefs.latin_gap, th).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.reader_prefs.latin_gap = !this.reader_prefs.latin_gap;
+                            this.reader_pages_cache_key = None;
+                            this.save_reader_prefs();
+                            cx.notify();
+                        }),
+                    ),
+                    th,
+                ))
                 .child(setting_row(
                     "Korean line breaks",
                     "Auto breaks between words, inside one only when that sets much better",
@@ -2285,6 +2397,15 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                         }),
                     th,
                 ))
+                .child(
+                    div()
+                        .px(px(16.0))
+                        .pt(px(12.0))
+                        .pb(px(4.0))
+                        .border_t_1()
+                        .border_color(th.hairline)
+                        .child(kicker("LATIN", th.muted)),
+                )
                 .child(setting_row(
                     "Latin hyphenation",
                     "Language-aware hyphenation for English, German, and French books",
@@ -2323,9 +2444,18 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                         })),
                     th,
                 ))
+                .child(
+                    div()
+                        .px(px(16.0))
+                        .pt(px(12.0))
+                        .pb(px(4.0))
+                        .border_t_1()
+                        .border_color(th.hairline)
+                        .child(kicker("TRANSLATION & HIGHLIGHTING", th.muted)),
+                )
                 .child(setting_block(
                     "Inline translation target",
-                    "Target language for local Hy-MT3 reader translations (Auto translates non-English books into English)",
+                    "Target language for local offline reader translations (Auto translates non-English books into English)",
                     div().w_full().flex().flex_wrap().items_center().gap(px(6.0)).children(
                         hanstat::llm::TranslationTarget::ALL
                             .into_iter()
@@ -2701,9 +2831,6 @@ fn render_settings_dictionary(
                             .child(kicker(format!("{g_title} ({})", rows.len()), th.mauve_ink)),
                     ),
             );
-            let pos_editing = app.dict_pos_edit.as_deref().filter(|_| {
-                gpui::Focusable::focus_handle(app.dict_pos_input.read(cx), cx).is_focused(window)
-            });
             for (i, d) in rows.iter().enumerate() {
                 let uid = g_idx * 1000 + i;
                 let korean = d.is_korean;
@@ -2824,42 +2951,15 @@ fn render_settings_dictionary(
                         },
                         |d, _, _, cx| cx.new(|_| DraggedDictGhost(d.clone())),
                     );
-                let position: gpui::AnyElement = if pos_editing == Some(d.id.as_str()) {
-                    div()
-                        .w(th.sz(40.0))
-                        .child(app.dict_pos_input.update(cx, |inp, cx| {
-                            inp.render_compact_numeric(th, window, cx)
-                                .into_any_element()
-                        }))
-                        .into_any_element()
-                } else {
-                    let id_pos = d.id.clone();
-                    let hover_bg = th.hover_fill;
-                    div()
-                        .id(("d-pos", uid))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .min_w(th.sz(24.0))
-                        .h(th.sz(24.0))
-                        .px(px(4.0))
-                        .rounded(px(6.0))
-                        .bg(th.crust)
-                        .text_size(th.sz(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(th.subtext1)
-                        .cursor(CursorStyle::IBeam)
-                        .hover(move |s| s.bg(hover_bg))
-                        .tooltip(tip(
-                            "Click to type a new position, then press Enter",
-                            th.dark,
-                        ))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.begin_dict_position(&id_pos, i + 1, window, cx);
-                        }))
-                        .child(format!("{}", i + 1))
-                        .into_any_element()
-                };
+                let position = div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(th.sz(22.0))
+                    .text_size(th.sz(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.muted)
+                    .child(format!("{}", i + 1));
                 list_card = list_card.child(
                     div()
                         .flex()
@@ -3032,12 +3132,47 @@ fn render_settings_dictionary(
         }
     }
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
+    let dict_tab = app.settings_dict_tab;
+    let dict_tabs = segmented_track(th)
         .child(
-            card(th)
+            segmented_item(
+                "set-dict-tab-pop",
+                "Popup & display",
+                dict_tab == DictSettingsTab::Popup,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_dict_tab = DictSettingsTab::Popup;
+                this.settings_dict_theme_open = false;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
+                "set-dict-tab-inst",
+                format!("Installed ({})", dicts.len()),
+                dict_tab == DictSettingsTab::Installed,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_dict_tab = DictSettingsTab::Installed;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
+                "set-dict-tab-start",
+                format!("Starter ({})", hanstat_dict::defaults::ALL.len()),
+                dict_tab == DictSettingsTab::Starter,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_dict_tab = DictSettingsTab::Starter;
+                cx.notify();
+            })),
+        );
+
+    let popup_card = card(th)
                 .flex()
                 .flex_col()
                 .child(setting_row(
@@ -3078,67 +3213,66 @@ fn render_settings_dictionary(
                         ),
                     th,
                 ))
-                .child(setting_row(
-                    match cur_mod {
-                        LookupModifier::None => "Tap lookup key again to dismiss popup",
-                        LookupModifier::Shift => "Tap Shift again to dismiss popup",
-                        LookupModifier::Alt => "Tap Alt again to dismiss popup",
-                        LookupModifier::Ctrl => "Tap Ctrl again to dismiss popup",
-                    },
-                    "Press and release the lookup modifier key again while the popup is open to close it (hovering a different word opens that word instead)",
-                    div()
-                        .opacity(if cur_mod == LookupModifier::None { 0.5 } else { 1.0 })
-                        .child(
-                            toggle_switch(
-                                "dict-dismiss-key",
-                                cfg.dismiss_on_lookup_key,
-                                th,
+                .when(cur_mod != LookupModifier::None, |c| {
+                    c.child(setting_row(
+                        match cur_mod {
+                            LookupModifier::Shift => "Tap Shift again to dismiss popup",
+                            LookupModifier::Alt => "Tap Alt again to dismiss popup",
+                            LookupModifier::Ctrl => "Tap Ctrl again to dismiss popup",
+                            LookupModifier::None => unreachable!(),
+                        },
+                        "Press and release the lookup modifier key again while the popup is open to close it",
+                        toggle_switch(
+                            "dict-dismiss-key",
+                            cfg.dismiss_on_lookup_key,
+                            th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dict_engine.config.dismiss_on_lookup_key =
+                                !this.dict_engine.config.dismiss_on_lookup_key;
+                            this.dict_engine.save_config();
+                            cx.notify();
+                        })),
+                        th,
+                    ))
+                })
+                .when(cur_mod == LookupModifier::None, |c| {
+                    c.child(setting_row(
+                        "Scan delay",
+                        "How long the pointer rests on a word before looking it up (0–2000 ms)",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                button("dict-scan-dec", "−", None, ButtonVariant::Secondary, false, th)
+                                    .h(th.sz(26.0))
+                                    .px(px(8.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dict_engine.config.scan_delay_ms =
+                                            this.dict_engine.config.scan_delay_ms.saturating_sub(50);
+                                        this.dict_engine.save_config();
+                                        this.sync_numeric_inputs(cx);
+                                        cx.notify();
+                                    })),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_engine.config.dismiss_on_lookup_key =
-                                    !this.dict_engine.config.dismiss_on_lookup_key;
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            })),
-                        ),
-                    th,
-                ))
-                .child(setting_row(
-                    "Scan delay (No key)",
-                    "With No key selected: how long the pointer rests on a word before looking it up (0–2000 ms)",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .opacity(if cur_mod == LookupModifier::None { 1.0 } else { 0.55 })
-                        .child(
-                            button("dict-scan-dec", "−", None, ButtonVariant::Secondary, false, th)
-                                .h(th.sz(26.0))
-                                .px(px(8.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.dict_engine.config.scan_delay_ms =
-                                        this.dict_engine.config.scan_delay_ms.saturating_sub(50);
-                                    this.dict_engine.save_config();
-                                    this.sync_numeric_inputs(cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(div().w(th.sz(62.0)).child(scan_delay_el))
-                        .child(
-                            button("dict-scan-inc", "+", None, ButtonVariant::Secondary, false, th)
-                                .h(th.sz(26.0))
-                                .px(px(8.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.dict_engine.config.scan_delay_ms =
-                                        (this.dict_engine.config.scan_delay_ms + 50).min(2000);
-                                    this.dict_engine.save_config();
-                                    this.sync_numeric_inputs(cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("ms")),
-                    th,
-                ))
+                            .child(div().w(th.sz(62.0)).child(scan_delay_el))
+                            .child(
+                                button("dict-scan-inc", "+", None, ButtonVariant::Secondary, false, th)
+                                    .h(th.sz(26.0))
+                                    .px(px(8.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dict_engine.config.scan_delay_ms =
+                                            (this.dict_engine.config.scan_delay_ms + 50).min(2000);
+                                        this.dict_engine.save_config();
+                                        this.sync_numeric_inputs(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("ms")),
+                        th,
+                    ))
+                })
                 .child(setting_row(
                     "Auto-hide popup when pointer leaves text",
                     "Close the dictionary popup automatically after the pointer leaves the text (stays open while hovering the popup)",
@@ -3610,6 +3744,15 @@ fn render_settings_dictionary(
                         let cur_pt = cfg.popup_theme.clone();
                         let same_active =
                             matches!(cur_pt.as_str(), "" | "same" | "pages");
+                        let active_label = if same_active {
+                            "Same as pages".to_owned()
+                        } else if let Some(t) = READER_THEMES.iter().find(|t| t.id == cur_pt) {
+                            t.name.to_owned()
+                        } else if let Some(ct) = app.custom_themes.iter().find(|t| t.id == cur_pt) {
+                            ct.name.clone()
+                        } else {
+                            cur_pt.clone()
+                        };
                         let mut prow = div().w_full().flex().flex_wrap().items_center().gap(px(6.0));
                         prow = prow.child(
                             button(
@@ -3630,6 +3773,7 @@ fn render_settings_dictionary(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.dict_engine.config.popup_theme = "pages".to_owned();
                                 this.dict_engine.save_config();
+                                this.settings_dict_theme_open = false;
                                 cx.notify();
                             })),
                         );
@@ -3673,6 +3817,7 @@ fn render_settings_dictionary(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dict_engine.config.popup_theme = tid.to_owned();
                                         this.dict_engine.save_config();
+                                        this.settings_dict_theme_open = false;
                                         cx.notify();
                                     })),
                             );
@@ -3718,11 +3863,36 @@ fn render_settings_dictionary(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dict_engine.config.popup_theme = cid.clone();
                                         this.dict_engine.save_config();
+                                        this.settings_dict_theme_open = false;
                                         cx.notify();
                                     })),
                             );
                         }
-                        prow
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                button(
+                                    "dict-ptheme-toggle",
+                                    format!(
+                                        "{active_label} {}",
+                                        if app.settings_dict_theme_open { "▴" } else { "▾" }
+                                    ),
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(28.0))
+                                .px(px(12.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings_dict_theme_open = !this.settings_dict_theme_open;
+                                    cx.notify();
+                                })),
+                            )
+                            .when(app.settings_dict_theme_open, |d| d.child(prow))
                     },
                     th,
                 ))
@@ -3780,7 +3950,8 @@ fn render_settings_dictionary(
                     },
                     th,
                 ))
-                .child(setting_block(
+                .when(cfg.tone_colors || cfg.tone_colors_word, |c| {
+                    c.child(setting_block(
                     "Custom tone colours (Tones 1–4)",
                     "Override the theme's default 1st–4th tone colours in the dictionary popup",
                     {
@@ -3838,8 +4009,10 @@ fn render_settings_dictionary(
                         prow
                     },
                     th,
-                ))
-                .child(setting_block(
+                    ))
+                })
+                .when(cfg.pitch_colors || cfg.pitch_colors_word, |c| {
+                    c.child(setting_block(
                     "Pitch-accent colours (平板, 頭高, 中高, 尾高)",
                     "Colours for the Japanese accent patterns when pitch colouring is on",
                     {
@@ -3906,92 +4079,103 @@ fn render_settings_dictionary(
                         prow
                     },
                     th,
-                )),
-        )
-        .child(list_card)
-        .child({
-            let installed_titles: Vec<String> = dicts.iter().map(|d| d.title.to_lowercase()).collect();
-            let mut starter_card = card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(kicker("STARTER DICTIONARIES", th.muted))
-                .child(
-                    div()
-                        .text_size(th.sz(12.0))
-                        .text_color(th.muted)
-                        .child("Install recommended open-source Yomitan dictionaries with one click."),
-                );
-            for (si, spec) in hanstat_dict::defaults::ALL.iter().enumerate() {
-                let installed = installed_titles.iter().any(|t| {
-                    spec.match_tokens.iter().any(|tok| t.contains(tok))
+                    ))
                 });
-                let title = spec.title;
-                let url = spec.url;
-                let action: gpui::AnyElement = if installed {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .text_size(th.sz(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(th.green_ink)
-                        .child(icon(Icon::Check, 12.0, false, th.green_ink))
-                        .child("Installed")
-                        .into_any_element()
-                } else {
-                    button(
-                        ("btn-starter-dict", si),
-                        if busy { "Busy…" } else { "Install" },
-                        Some(Icon::Download),
-                        ButtonVariant::Secondary,
-                        busy,
-                        th,
-                    )
-                    .h(th.sz(26.0))
-                    .px(px(10.0))
+
+    let starter_card = {
+        let installed_titles: Vec<String> = dicts.iter().map(|d| d.title.to_lowercase()).collect();
+        let mut starter_card = card(th)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(kicker("STARTER DICTIONARIES", th.muted))
+            .child(
+                div()
+                    .text_size(th.sz(12.0))
+                    .text_color(th.muted)
+                    .child("Install recommended open-source dictionaries with one click."),
+            );
+        for (si, spec) in hanstat_dict::defaults::ALL.iter().enumerate() {
+            let installed = installed_titles
+                .iter()
+                .any(|t| spec.match_tokens.iter().any(|tok| t.contains(tok)));
+            let title = spec.title;
+            let url = spec.url;
+            let action: gpui::AnyElement = if installed {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
                     .text_size(th.sz(11.5))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.install_starter_dict_bg(title, url, cx);
-                    }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.green_ink)
+                    .child(icon(Icon::Check, 12.0, false, th.green_ink))
+                    .child("Installed")
                     .into_any_element()
-                };
-                starter_card = starter_card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
-                        .bg(th.mantle)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(th.sz(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(th.text)
-                                        .child(format!("{} · {}", spec.title, spec.lang.name())),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(th.sz(11.5))
-                                        .text_color(th.muted)
-                                        .child(spec.subtitle),
-                                ),
-                        )
-                        .child(div().flex_none().child(action)),
-                );
-            }
-            starter_card
+            } else {
+                button(
+                    ("btn-starter-dict", si),
+                    if busy { "Busy…" } else { "Install" },
+                    Some(Icon::Download),
+                    ButtonVariant::Secondary,
+                    busy,
+                    th,
+                )
+                .h(th.sz(26.0))
+                .px(px(10.0))
+                .text_size(th.sz(11.5))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.install_starter_dict_bg(title, url, cx);
+                }))
+                .into_any_element()
+            };
+            starter_card = starter_card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(th.mantle)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(th.sz(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th.text)
+                                    .child(format!("{} · {}", spec.title, spec.lang.name())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(th.sz(11.5))
+                                    .text_color(th.muted)
+                                    .child(spec.subtitle),
+                            ),
+                    )
+                    .child(div().flex_none().child(action)),
+            );
+        }
+        starter_card
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(div().flex().child(dict_tabs))
+        .child(match dict_tab {
+            DictSettingsTab::Popup => popup_card,
+            DictSettingsTab::Installed => list_card,
+            DictSettingsTab::Starter => starter_card,
         })
 }
 
@@ -4001,11 +4185,57 @@ fn render_settings_anki(
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    div()
+    let tab = app.settings_anki_tab;
+    let deck_count = app.anki_info.as_ref().map(|i| i.decks.len()).unwrap_or(0);
+    let tabs = segmented_track(th)
+        .child(
+            segmented_item(
+                "set-anki-tab-cards",
+                "Card creation",
+                tab == AnkiSettingsTab::Cards,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_anki_tab = AnkiSettingsTab::Cards;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
+                "set-anki-tab-track",
+                "Vocabulary tracking",
+                tab == AnkiSettingsTab::Tracking,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_anki_tab = AnkiSettingsTab::Tracking;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
+                "set-anki-tab-decks",
+                if deck_count > 0 {
+                    format!("Decks & fields ({deck_count})")
+                } else {
+                    "Decks & fields".to_owned()
+                },
+                tab == AnkiSettingsTab::Decks,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_anki_tab = AnkiSettingsTab::Decks;
+                cx.notify();
+            })),
+        );
+
+    let root = div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
-        .child({
+        .gap(px(14.0))
+        .child(div().flex().child(tabs));
+    match tab {
+        AnkiSettingsTab::Cards => root.child({
             use hanstat_reading_core::lang::Lang;
             let lang = app.anki_card_lang;
             let anki = &app.dict_engine.config.anki;
@@ -4602,31 +4832,65 @@ fn render_settings_anki(
                             d.child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
+                                    .flex_col()
+                                    .gap(px(8.0))
                                     .child(
                                         div()
-                                            .flex_1()
                                             .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
-                                            .child(div().text_size(th.sz(11.0)).text_color(th.muted).child("Address"))
-                                            .child(text_input(&app.anki_url_input, th, window, cx)),
+                                            .items_center()
+                                            .gap(px(10.0))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(div().text_size(th.sz(11.0)).text_color(th.muted).child("Address"))
+                                                    .child(text_input(&app.anki_url_input, th, window, cx)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(div().text_size(th.sz(11.0)).text_color(th.muted).child("API key (optional)"))
+                                                    .child(text_input(&app.anki_key_input, th, window, cx)),
+                                            ),
                                     )
                                     .child(
                                         div()
-                                            .flex_1()
                                             .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
-                                            .child(div().text_size(th.sz(11.0)).text_color(th.muted).child("API key (optional)"))
-                                            .child(text_input(&app.anki_key_input, th, window, cx)),
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                button(
+                                                    "set-test-ankiconnect",
+                                                    "Test AnkiConnect",
+                                                    None,
+                                                    ButtonVariant::Secondary,
+                                                    false,
+                                                    th,
+                                                )
+                                                .h(th.sz(28.0))
+                                                .px(px(10.0))
+                                                .text_size(th.sz(12.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.test_anki_connect(cx);
+                                                })),
+                                            )
+                                            .when_some(app.anki_connect_status.clone(), |row, st| {
+                                                row.child(div().text_size(th.sz(12.0)).text_color(th.subtext1).child(st))
+                                            }),
                                     ),
                             )
                         }),
                 )
-        })
-        .child(render_anki_collection(app, th, window, cx))
+        }),
+        AnkiSettingsTab::Tracking => root.child(render_anki_collection(app, th, window, cx)),
+        AnkiSettingsTab::Decks => root.child(render_anki_decks_and_fields(app, th, window, cx)),
+    }
 }
 
 fn render_anki_collection(
@@ -4695,150 +4959,562 @@ fn render_anki_collection(
             .child("No collection.anki2 selected yet.")
     };
 
-    card(th)
-        .p(px(18.0))
+    div()
         .flex()
         .flex_col()
         .gap(px(14.0))
         .child(
-            div()
-                .w_full()
-                .min_w_0()
+            card(th)
+                .p(px(18.0))
                 .flex()
-                .items_center()
-                .gap(th.sz(12.0))
+                .flex_col()
+                .gap(px(14.0))
                 .child(
                     div()
-                        .flex_1()
+                        .w_full()
                         .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(kicker("VOCABULARY TRACKING", th.muted))
+                        .items_center()
+                        .gap(th.sz(12.0))
                         .child(
                             div()
-                                .w_full()
-                                .text_size(th.sz(12.0))
-                                .text_color(th.subtext1)
-                                .child("Count words from your Anki collection as known."),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(kicker("ANKI COLLECTION", th.muted))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(th.sz(12.0))
+                                        .text_color(th.subtext1)
+                                        .child("Count words from your Anki collection as known."),
+                                ),
+                        )
+                        .child(
+                            toggle_switch("set-anki-en", anki_s.enabled, th).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let (mut s, _) = hanstat::anki::Settings::load();
+                                    s.enabled = !s.enabled;
+                                    let enabled = s.enabled;
+                                    let _ = s.save();
+                                    crate::views::vocab_modal::invalidate_anki_view_cache();
+                                    if enabled {
+                                        this.reload_anki_info(cx);
+                                    } else {
+                                        this.trigger_library_recompute(cx);
+                                    }
+                                },
+                            )),
                         ),
                 )
+                .when(!profiles.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(th.sz(11.5))
+                                    .text_color(th.muted)
+                                    .child("Detected Anki profiles"),
+                            )
+                            .child(profile_row),
+                    )
+                })
+                .when(profiles.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(th.sz(12.0))
+                            .text_color(th.muted)
+                            .child("No Anki installation was detected in the default folder. Paste the path to collection.anki2 or browse below."),
+                    )
+                })
                 .child(
-                    toggle_switch("set-anki-en", anki_s.enabled, th).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().min_w_0().child(path_el))
+                        .child(
+                            button(
+                                "set-anki-apply",
+                                "Apply",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(32.0))
+                            .px(px(12.0))
+                            .text_size(th.sz(12.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let val = this.anki_path_input.read(cx).value.clone();
+                                this.set_anki_collection_path(&val, cx);
+                            })),
+                        )
+                        .child(
+                            button(
+                                "set-anki-browse",
+                                "Browse…",
+                                Some(Icon::FolderOpen),
+                                ButtonVariant::Primary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(32.0))
+                            .px(px(12.0))
+                            .text_size(th.sz(12.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browse_anki_collection(cx);
+                            })),
+                        )
+                        .child(
+                            button(
+                                "set-anki-reload",
+                                "Reload",
+                                Some(Icon::ArrowClockwise),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(32.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(12.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reload_anki_info(cx);
+                                this.push_toast("Anki collection reloaded", cx);
+                            })),
+                        )
+                        .when(anki_s.collection.is_some(), |d| {
+                            d.child(
+                                button(
+                                    "set-anki-clear",
+                                    "Clear",
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(32.0))
+                                .px(px(10.0))
+                                .text_size(th.sz(12.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_anki_collection_path(cx);
+                                })),
+                            )
+                        }),
+                )
+                .child(status_el),
+        )
+        .child(
+            card(th)
+                .flex()
+                .flex_col()
+                .child(setting_row(
+                    "Include suspended cards",
+                    "Count suspended cards by their interval instead of ignoring them",
+                    toggle_switch("set-anki-susp", anki_s.include_suspended, th).on_click(
+                        cx.listener(|this, _, _, cx| {
                             let (mut s, _) = hanstat::anki::Settings::load();
-                            s.enabled = !s.enabled;
+                            s.include_suspended = !s.include_suspended;
                             let _ = s.save();
                             crate::views::vocab_modal::invalidate_anki_view_cache();
-                            this.reload_anki_info(cx);
-                        },
-                    )),
-                ),
+                            this.trigger_library_recompute(cx);
+                        }),
+                    ),
+                    th,
+                ))
+                .child(setting_row(
+                    "Judge maturity by FSRS stability",
+                    format!(
+                        "Threshold: {} days stability (instead of 21-day interval)",
+                        anki_s.mature_stability_days
+                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when(anki_s.mature_by_stability, |row| {
+                            let days = anki_s.mature_stability_days;
+                            row.child(
+                                segmented_track(th)
+                                    .child(segmented_item("set-fsrs-14", "14d", days == 14, th).on_click(cx.listener(|this, _, _, cx| {
+                                        let (mut s, _) = hanstat::anki::Settings::load();
+                                        s.mature_stability_days = 14;
+                                        let _ = s.save();
+                                        crate::views::vocab_modal::invalidate_anki_view_cache();
+                                        this.trigger_library_recompute(cx);
+                                    })))
+                                    .child(segmented_item("set-fsrs-21", "21d", days == 21, th).on_click(cx.listener(|this, _, _, cx| {
+                                        let (mut s, _) = hanstat::anki::Settings::load();
+                                        s.mature_stability_days = 21;
+                                        let _ = s.save();
+                                        crate::views::vocab_modal::invalidate_anki_view_cache();
+                                        this.trigger_library_recompute(cx);
+                                    })))
+                                    .child(segmented_item("set-fsrs-30", "30d", days == 30, th).on_click(cx.listener(|this, _, _, cx| {
+                                        let (mut s, _) = hanstat::anki::Settings::load();
+                                        s.mature_stability_days = 30;
+                                        let _ = s.save();
+                                        crate::views::vocab_modal::invalidate_anki_view_cache();
+                                        this.trigger_library_recompute(cx);
+                                    })))
+                                    .child(segmented_item("set-fsrs-60", "60d", days == 60, th).on_click(cx.listener(|this, _, _, cx| {
+                                        let (mut s, _) = hanstat::anki::Settings::load();
+                                        s.mature_stability_days = 60;
+                                        let _ = s.save();
+                                        crate::views::vocab_modal::invalidate_anki_view_cache();
+                                        this.trigger_library_recompute(cx);
+                                    }))),
+                            )
+                        })
+                        .child(
+                            toggle_switch("set-anki-fsrs", anki_s.mature_by_stability, th)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let (mut s, _) = hanstat::anki::Settings::load();
+                                    s.mature_by_stability = !s.mature_by_stability;
+                                    let _ = s.save();
+                                    crate::views::vocab_modal::invalidate_anki_view_cache();
+                                    this.trigger_library_recompute(cx);
+                                })),
+                        ),
+                    th,
+                )),
         )
-        .when(!profiles.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(th.sz(11.5))
-                            .text_color(th.muted)
-                            .child("Detected Anki profiles"),
-                    )
-                    .child(profile_row),
-            )
+}
+
+fn render_anki_decks_and_fields(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let Some(info) = &app.anki_info else {
+        return crate::components::placeholder_message(
+            Icon::Cards,
+            "No Anki collection connected",
+            "Select your Anki profile or collection.anki2 under Vocabulary tracking to choose which decks and fields count as known.",
+            Some(
+                button(
+                    "anki-decks-go-track",
+                    "Open Vocabulary tracking",
+                    None,
+                    ButtonVariant::Primary,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings_anki_tab = AnkiSettingsTab::Tracking;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            ),
+            th,
+        );
+    };
+
+    let (anki_s, _) = crate::views::vocab_modal::cached_anki_settings_and_profiles();
+    let deck_q = app.anki_deck_search.read(cx).value.trim().to_lowercase();
+    let model_q = app.anki_model_search.read(cx).value.trim().to_lowercase();
+
+    let filtered_decks: Vec<_> = info
+        .decks
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| deck_q.is_empty() || d.name.to_lowercase().contains(&deck_q))
+        .map(|(i, d)| (i, d.clone(), anki_s.deck_selected(d)))
+        .collect();
+    let shown_decks = filtered_decks.len();
+
+    let filtered_models: Vec<_> = info
+        .note_types
+        .iter()
+        .enumerate()
+        .filter(|(_, nt)| {
+            model_q.is_empty()
+                || nt.name.to_lowercase().contains(&model_q)
+                || nt
+                    .fields
+                    .iter()
+                    .any(|f| f.to_lowercase().contains(&model_q))
         })
-        .when(profiles.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_size(th.sz(12.0))
-                    .text_color(th.muted)
-                    .child("No Anki installation was detected in the default folder. Paste the path to collection.anki2 (or your portable Anki folder) or browse below."),
-            )
+        .map(|(ni, nt)| {
+            let fields: Vec<(String, bool)> = nt
+                .fields
+                .iter()
+                .map(|f| (f.clone(), anki_s.field_selected(nt, f)))
+                .collect();
+            (ni, nt.clone(), fields)
         })
+        .collect();
+    let shown_models = filtered_models.len();
+
+    let ent_decks = cx.entity();
+    let th_d = *th;
+    let deck_list_el: gpui::AnyElement = if shown_decks == 0 {
+        div()
+            .text_size(th.sz(12.0))
+            .text_color(th.muted)
+            .child("No decks match this filter.")
+            .into_any_element()
+    } else {
+        let rows = std::sync::Arc::new(filtered_decks);
+        let row_h = 32.0f32;
+        let list_h = (shown_decks.min(8) as f32 * row_h).max(row_h);
+        div()
+            .w_full()
+            .h(px(list_h))
+            .child(
+                gpui::uniform_list(
+                    "set-anki-decks-list",
+                    shown_decks,
+                    move |range, _win, _cx| {
+                        range
+                            .map(|idx| {
+                                let (i, d, on) = &rows[idx];
+                                let d_clone = d.clone();
+                                let ent = ent_decks.clone();
+                                let th_r = th_d;
+                                let hover_bg = th_r.hover_fill;
+                                div()
+                                    .id(("set-anki-deck", *i))
+                                    .w_full()
+                                    .h(px(row_h))
+                                    .px(px(10.0))
+                                    .rounded(px(6.0))
+                                    .bg(if *on {
+                                        with_alpha(th_r.mauve, if th_r.dark { 0.14 } else { 0.10 })
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .on_click(move |_, _, cx| {
+                                        let d_c = d_clone.clone();
+                                        ent.update(cx, |this, cx| {
+                                            let (mut s, _) = hanstat::anki::Settings::load();
+                                            let cur = s.deck_selected(&d_c);
+                                            s.set_deck(&d_c, !cur);
+                                            let _ = s.save();
+                                            crate::views::vocab_modal::invalidate_anki_view_cache();
+                                            this.trigger_library_recompute(cx);
+                                        });
+                                    })
+                                    .child(
+                                        div()
+                                            .size(px(15.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(if *on {
+                                                th_r.mauve
+                                            } else {
+                                                th_r.surface2
+                                            })
+                                            .bg(if *on {
+                                                th_r.mauve
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(*on, |c| {
+                                                c.child(icon(
+                                                    Icon::Check,
+                                                    10.0,
+                                                    false,
+                                                    th_r.on_accent,
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(th_r.sz(12.5))
+                                            .font_weight(if *on {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if *on { th_r.text } else { th_r.subtext1 })
+                                            .truncate()
+                                            .child(d.name.clone()),
+                                    )
+                                    .into_any_element()
+                            })
+                            .collect()
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    };
+
+    let ent_models = cx.entity();
+    let th_m = *th;
+    let model_list_el: gpui::AnyElement = if shown_models == 0 {
+        div()
+            .text_size(th.sz(12.0))
+            .text_color(th.muted)
+            .child("No note types match this filter.")
+            .into_any_element()
+    } else {
+        let rows = std::sync::Arc::new(filtered_models);
+        let row_h = 74.0f32;
+        let list_h = (shown_models.min(5) as f32 * row_h).max(row_h);
+        div()
+            .w_full()
+            .h(px(list_h))
+            .child(
+                gpui::uniform_list(
+                    "set-anki-models-list",
+                    shown_models,
+                    move |range, _win, _cx| {
+                        range
+                            .map(|idx| {
+                                let (ni, nt, fields) = &rows[idx];
+                                let th_r = th_m;
+                                let mut f_chips = div()
+                                    .id(("set-anki-nt-fields", *ni))
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .overflow_x_scroll();
+                                for (fi, (field, on)) in fields.iter().enumerate() {
+                                    let nt_clone = nt.clone();
+                                    let f_clone = field.clone();
+                                    let ent = ent_models.clone();
+                                    f_chips = f_chips.child(
+                                        button(
+                                            ("set-anki-ntf", (*ni) * 100 + fi),
+                                            field.clone(),
+                                            if *on { Some(Icon::Check) } else { None },
+                                            if *on {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Secondary
+                                            },
+                                            false,
+                                            &th_r,
+                                        )
+                                        .flex_none()
+                                        .h(th_r.sz(24.0))
+                                        .px(px(8.0))
+                                        .text_size(th_r.sz(11.0))
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                let nt_c = nt_clone.clone();
+                                                let f_c = f_clone.clone();
+                                                ent.update(cx, |this, cx| {
+                                            let (mut s, _) = hanstat::anki::Settings::load();
+                                            let cur = s.field_selected(&nt_c, &f_c);
+                                            s.set_field(&nt_c, &f_c, !cur);
+                                            let _ = s.save();
+                                            crate::views::vocab_modal::invalidate_anki_view_cache();
+                                            this.trigger_library_recompute(cx);
+                                        });
+                                            },
+                                        ),
+                                    );
+                                }
+                                div()
+                                    .w_full()
+                                    .h(px(row_h))
+                                    .pb(px(8.0))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .p(px(10.0))
+                                            .rounded(px(8.0))
+                                            .bg(th_r.mantle)
+                                            .flex()
+                                            .flex_col()
+                                            .justify_between()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(th_r.sz(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(th_r.text)
+                                                    .truncate()
+                                                    .child(nt.name.clone()),
+                                            )
+                                            .child(f_chips),
+                                    )
+                                    .into_any_element()
+                            })
+                            .collect()
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
         .child(
-            div()
+            card(th)
+                .p(px(16.0))
                 .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().flex_1().min_w_0().child(path_el))
+                .flex_col()
+                .gap(px(10.0))
                 .child(
-                    button(
-                        "set-anki-apply",
-                        "Apply",
-                        None,
-                        ButtonVariant::Secondary,
-                        false,
-                        th,
-                    )
-                    .h(th.sz(32.0))
-                    .px(px(12.0))
-                    .text_size(th.sz(12.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let val = this.anki_path_input.read(cx).value.clone();
-                        this.set_anki_collection_path(&val, cx);
-                    })),
-                )
-                .child(
-                    button(
-                        "set-anki-browse",
-                        "Browse…",
-                        Some(Icon::FolderOpen),
-                        ButtonVariant::Primary,
-                        false,
-                        th,
-                    )
-                    .h(th.sz(32.0))
-                    .px(px(12.0))
-                    .text_size(th.sz(12.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.browse_anki_collection(cx);
-                    })),
-                )
-                .when(anki_s.collection.is_some(), |d| {
-                    d.child(
-                        button(
-                            "set-anki-clear",
-                            "Clear",
-                            None,
-                            ButtonVariant::Ghost,
-                            false,
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(kicker(
+                            format!("DECKS ({shown_decks} / {})", info.decks.len()),
+                            th.muted,
+                        ))
+                        .child(div().w(th.sz(220.0)).child(text_input(
+                            &app.anki_deck_search,
                             th,
-                        )
-                        .h(th.sz(32.0))
-                        .px(px(10.0))
-                        .text_size(th.sz(12.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.clear_anki_collection_path(cx);
-                        })),
-                    )
-                }),
+                            window,
+                            cx,
+                        ))),
+                )
+                .child(deck_list_el),
         )
-        .child(status_el)
         .child(
-            div()
-                .pt(px(4.0))
+            card(th)
+                .p(px(16.0))
                 .flex()
-                .items_center()
-                .gap(px(8.0))
+                .flex_col()
+                .gap(px(10.0))
                 .child(
-                    button(
-                        "set-anki-open-vocab",
-                        "Choose what to track…",
-                        Some(Icon::ListChecks),
-                        ButtonVariant::Secondary,
-                        false,
-                        th,
-                    )
-                    .h(th.sz(30.0))
-                    .px(px(12.0))
-                    .text_size(th.sz(12.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_vocab(crate::app::VocabPage::Anki, cx);
-                    })),
-                ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(kicker(
+                            format!(
+                                "NOTE TYPES & WORD FIELDS ({shown_models} / {})",
+                                info.note_types.len()
+                            ),
+                            th.muted,
+                        ))
+                        .child(div().w(th.sz(220.0)).child(text_input(
+                            &app.anki_model_search,
+                            th,
+                            window,
+                            cx,
+                        ))),
+                )
+                .child(model_list_el),
         )
 }
 
@@ -4852,27 +5528,70 @@ fn render_settings_audio(
     let slot = cfg.active_slot;
     let spd = cfg.playback_speed;
     let src = cfg.source;
-    let (cache_bytes, cache_files) = audio_cache_bytes();
+    let (_cache_bytes, _cache_files) = audio_cache_bytes();
 
-    // Language profile switcher (Simplified / Traditional / Korean)
-    let mut slot_seg = segmented_track(th);
+    // Language profile picker (compact dropdown instead of cramped 7-item segmented track)
+    let mut slot_list = div().flex().flex_wrap().gap(px(5.0)).pt(px(6.0));
     for (i, &sl) in VoiceLangSlot::ALL.iter().enumerate() {
-        slot_seg = slot_seg.child(
-            segmented_item(("tts-slot", i), sl.label(), slot == sl, th).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.tts.config.switch_slot(sl);
-                    this.tts_pause_for_popup = this.tts.config.pause_for_popup;
-                    this.azure_live_voices.clear();
-                    let next_instruct = this.tts.config.local_instruct.clone();
-                    this.local_instruct_input.update(cx, |inp, cx| {
-                        inp.set_value(next_instruct);
-                        cx.notify();
-                    });
-                    cx.notify();
+        slot_list = slot_list.child(
+            button(
+                ("tts-slot", i),
+                sl.label(),
+                if slot == sl { Some(Icon::Check) } else { None },
+                if slot == sl {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
                 },
-            )),
+                false,
+                th,
+            )
+            .h(th.sz(26.0))
+            .px(px(9.0))
+            .text_size(th.sz(11.5))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tts.config.switch_slot(sl);
+                this.tts_pause_for_popup = this.tts.config.pause_for_popup;
+                this.azure_live_voices.clear();
+                this.settings_tts_lang_open = false;
+                let next_instruct = this.tts.config.local_instruct.clone();
+                this.local_instruct_input.update(cx, |inp, cx| {
+                    inp.set_value(next_instruct);
+                    cx.notify();
+                });
+                cx.notify();
+            })),
         );
     }
+    let slot_seg = div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .child(
+            button(
+                "tts-slot-toggle",
+                format!(
+                    "{} {}",
+                    slot.label(),
+                    if app.settings_tts_lang_open {
+                        "▴"
+                    } else {
+                        "▾"
+                    }
+                ),
+                Some(Icon::Globe),
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .h(th.sz(28.0))
+            .px(px(11.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_tts_lang_open = !this.settings_tts_lang_open;
+                cx.notify();
+            })),
+        )
+        .when(app.settings_tts_lang_open, |d| d.child(slot_list));
 
     // Azure region pills
     let mut region_row = div().flex().flex_wrap().gap(px(5.0));
@@ -5188,7 +5907,7 @@ fn render_settings_audio(
                 .flex_col()
                 .child(setting_row(
                     "Book language profile",
-                    "Configure Simplified, Traditional, and Korean voices independently (saved to reader.json)",
+                    "Configure voices independently for each supported language",
                     slot_seg,
                     th,
                 ))
@@ -5299,380 +6018,364 @@ fn render_settings_audio(
                     th,
                 )),
         )
-        // Local Qwen3-TTS Voice Selector + Advanced Parameters
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(kicker("LOCAL QWEN3-TTS VOICES", th.muted))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    button(
-                                        "loc-design-voice",
-                                        "+ Design a voice…",
-                                        None,
-                                        ButtonVariant::Primary,
-                                        false,
-                                        th,
+        // Show only the active Read aloud provider card (Local Qwen3-TTS OR Azure Neural)
+        .when(src == TtsSource::Local, |root| {
+            root.child(
+                card(th)
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(kicker("LOCAL QWEN3-TTS VOICES", th.muted))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        button(
+                                            "loc-design-voice",
+                                            "+ Design a voice…",
+                                            None,
+                                            ButtonVariant::Primary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(th.sz(11.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_voice_designer(cx);
+                                        })),
                                     )
-                                    .h(th.sz(24.0))
-                                    .px(px(9.0))
-                                    .text_size(th.sz(11.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_voice_designer(cx);
-                                    })),
-                                )
-                                .child(
-                                    button(
-                                        "loc-import-voices",
-                                        "Import voices…",
-                                        Some(Icon::FolderOpen),
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        th,
+                                    .child(
+                                        button(
+                                            "loc-import-voices",
+                                            "Import voices…",
+                                            Some(Icon::FolderOpen),
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(th.sz(11.0))
+                                        .tooltip(tip("Import .voice files", th.dark))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.import_local_voices_dialog(cx);
+                                        })),
                                     )
-                                    .h(th.sz(24.0))
-                                    .px(px(9.0))
-                                    .text_size(th.sz(11.0))
-                                    .tooltip(tip("Import .voice files", th.dark))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.import_local_voices_dialog(cx);
-                                    })),
-                                )
-                                .child(pill_badge(
-                                    if cfg.local_models_ready {
-                                        "Models ready"
-                                    } else {
-                                        "Models not downloaded"
-                                    },
-                                    if cfg.local_models_ready {
-                                        th.green
-                                    } else {
-                                        th.surface2
-                                    },
-                                    if cfg.local_models_ready {
-                                        th.green_ink
-                                    } else {
-                                        th.muted
-                                    },
-                                    th.dark,
-                                ))
-                                .child(pill_badge(
-                                    format!("Selected: {}", cfg.active_local_voice_name()),
-                                    th.mauve,
-                                    th.mauve_ink,
-                                    th.dark,
-                                ))
-                                .when(
-                                    app.voice_preview_active
-                                        .as_deref()
-                                        .is_some_and(|id| id.starts_with("local:")),
-                                    |row| {
-                                        row.child(pill_badge(
-                                            if app.voice_preview_generating {
-                                                "Generating preview…"
-                                            } else {
-                                                "Playing preview"
-                                            },
-                                            th.blue,
-                                            th.blue_ink,
-                                            th.dark,
-                                        ))
-                                    },
-                                ),
-                        ),
-                )
-                .child(voice_grid)
-                .child(
-                    div()
-                        .pt(px(6.0))
-                        .border_t_1()
-                        .border_color(with_alpha(th.hairline, 0.5))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div().flex_1().min_w_0().child(text_input(&app.local_instruct_input, th, window, cx)),
-                        )
-                        .child(
-                            button(
-                                "loc-save-instruct",
-                                "Save style prompt",
-                                None,
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
+                                    .child(pill_badge(
+                                        if cfg.local_models_ready {
+                                            "Models ready"
+                                        } else {
+                                            "Models not downloaded"
+                                        },
+                                        if cfg.local_models_ready {
+                                            th.green
+                                        } else {
+                                            th.surface2
+                                        },
+                                        if cfg.local_models_ready {
+                                            th.green_ink
+                                        } else {
+                                            th.muted
+                                        },
+                                        th.dark,
+                                    ))
+                                    .child(pill_badge(
+                                        format!("Selected: {}", cfg.active_local_voice_name()),
+                                        th.mauve,
+                                        th.mauve_ink,
+                                        th.dark,
+                                    ))
+                                    .when(
+                                        app.voice_preview_active
+                                            .as_deref()
+                                            .is_some_and(|id| id.starts_with("local:")),
+                                        |row| {
+                                            row.child(pill_badge(
+                                                if app.voice_preview_generating {
+                                                    "Generating preview…"
+                                                } else {
+                                                    "Playing preview"
+                                                },
+                                                th.blue,
+                                                th.blue_ink,
+                                                th.dark,
+                                            ))
+                                        },
+                                    ),
+                            ),
+                    )
+                    .child(voice_grid)
+                    .child(
+                        div()
+                            .pt(px(6.0))
+                            .border_t_1()
+                            .border_color(with_alpha(th.hairline, 0.5))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div().flex_1().min_w_0().child(text_input(&app.local_instruct_input, th, window, cx)),
                             )
-                            .h(th.sz(30.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let txt = this
-                                    .local_instruct_input
-                                    .read(cx)
-                                    .value
-                                    .trim()
-                                    .to_owned();
-                                this.tts.config.local_instruct = txt;
-                                this.tts.config.save();
-                                this.push_toast("Saved Qwen3-TTS style instruction", cx);
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(12.0))
-                        .text_size(th.sz(11.5))
-                        .text_color(th.subtext1)
-                        .child(format!(
-                            "Temp {:.2} · Top-K {} · Top-P {:.2} · Rep {:.2} · Chunk {} chars · Parallel {}",
-                            cfg.local_temperature,
-                            cfg.local_top_k,
-                            cfg.local_top_p,
-                            cfg.local_repetition_penalty,
-                            cfg.local_chunk_chars,
-                            cfg.local_parallel
-                        ))
-                        .child(
-                            button("loc-par-dec", "Batch −", None, ButtonVariant::Ghost, false, th)
-                                .h(th.sz(22.0))
-                                .px(px(7.0))
-                                .text_size(th.sz(11.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.tts.config.local_parallel =
-                                        this.tts.config.local_parallel.saturating_sub(1).max(1);
-                                    this.tts.config.save();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            button("loc-par-inc", "Batch +", None, ButtonVariant::Ghost, false, th)
-                                .h(th.sz(22.0))
-                                .px(px(7.0))
-                                .text_size(th.sz(11.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.tts.config.local_parallel =
-                                        (this.tts.config.local_parallel + 1).min(8);
-                                    this.tts.config.save();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(pill_badge(
-                            crate::tts_engine::local_server_status_label(),
-                            th.blue,
-                            th.blue_ink,
-                            th.dark,
-                        ))
-                        .child(
-                            button("loc-unload-gpu", "Unload GPU", None, ButtonVariant::Secondary, false, th)
-                                .h(th.sz(22.0))
-                                .px(px(8.0))
-                                .text_size(th.sz(11.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    crate::tts_engine::unload_local_server();
-                                    this.push_toast("Unloaded local Qwen3-TTS GPU server", cx);
-                                })),
-                        ),
-                ),
-        )
-        // Azure AI Speech Configuration
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(kicker("AZURE AI SPEECH CONFIGURATION", th.muted))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .when(
-                                    app.voice_preview_active
-                                        .as_deref()
-                                        .is_some_and(|id| id.starts_with("azure:")),
-                                    |row| {
-                                        row.child(pill_badge(
-                                            if app.voice_preview_generating {
-                                                "Generating preview…"
-                                            } else {
-                                                "Playing preview"
-                                            },
-                                            th.blue,
-                                            th.blue_ink,
-                                            th.dark,
-                                        ))
-                                    },
-                                )
-                                .child(pill_badge(
-                                    if cfg.has_azure_key {
-                                        "Key stored securely"
-                                    } else {
-                                        "No key saved"
-                                    },
-                                    if cfg.has_azure_key {
-                                        th.green
-                                    } else {
-                                        th.surface2
-                                    },
-                                    if cfg.has_azure_key {
-                                        th.green_ink
-                                    } else {
-                                        th.muted
-                                    },
-                                    th.dark,
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div().flex_1().min_w_0().child(text_input(&app.azure_key_input, th, window, cx)),
-                        )
-                        .child(
-                            button(
-                                "az-save-key",
-                                "Save key",
-                                None,
-                                ButtonVariant::Primary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(30.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, win, cx| {
-                                let k = this.azure_key_input.read(cx).value.trim().to_owned();
-                                if !k.is_empty() {
-                                    match this.tts.config.save_azure_key(&k) {
-                                        Ok(()) => {
-                                            this.azure_key_input
-                                                .update(cx, |i, cx| i.clear(win, cx));
-                                            this.push_toast("Azure Speech key saved securely", cx);
-                                        }
-                                        Err(e) => this.push_toast(e, cx),
-                                    }
-                                }
-                            })),
-                        )
-                        .when(cfg.has_azure_key, |row| {
-                            row.child(
+                            .child(
                                 button(
-                                    "az-rm-key",
-                                    "Remove",
+                                    "loc-save-instruct",
+                                    "Save style prompt",
                                     None,
-                                    ButtonVariant::Ghost,
+                                    ButtonVariant::Secondary,
                                     false,
                                     th,
                                 )
                                 .h(th.sz(30.0))
-                                .px(px(8.0))
+                                .px(px(10.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    match this.tts.config.save_azure_key("") {
-                                        Ok(()) => this.push_toast("Azure Speech key removed", cx),
-                                        Err(e) => this.push_toast(
-                                            format!("Could not remove Azure key: {e}"),
-                                            cx,
-                                        ),
-                                    }
+                                    let txt = this
+                                        .local_instruct_input
+                                        .read(cx)
+                                        .value
+                                        .trim()
+                                        .to_owned();
+                                    this.tts.config.local_instruct = txt;
+                                    this.tts.config.save();
+                                    this.push_toast("Saved Qwen3-TTS style instruction", cx);
                                 })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("loc-engine-toggle")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_size(th.sz(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th.muted)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings_tts_engine_open = !this.settings_tts_engine_open;
+                                        cx.notify();
+                                    }))
+                                    .child(if app.settings_tts_engine_open { "▾" } else { "▸" })
+                                    .child("Local engine & GPU controls"),
                             )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(th.sz(11.5))
-                                .text_color(th.muted)
-                                .child(format!("Region (current: {})", cfg.region)),
-                        )
-                        .child(region_row),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(th.sz(11.5))
-                                .text_color(th.muted)
-                                .child(format!(
-                                    "{} voice ({})",
-                                    slot.label(),
-                                    cfg.active_azure_voice()
-                                )),
-                        )
-                        .child(az_voice_row),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(4.0))
-                        .child(
-                            div()
-                                .text_size(th.sz(12.0))
-                                .text_color(th.subtext1)
-                                .child(format!(
-                                    "Cached audio: {} across {} clips",
-                                    fmt_mb(cache_bytes),
-                                    fmt_int(cache_files as u64)
-                                )),
-                        )
-                        .when(cache_files > 0, |row| {
-                            row.child(
+                            .when(app.settings_tts_engine_open, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.subtext1)
+                                        .child(format!("Parallel batch: {}", cfg.local_parallel))
+                                        .child(
+                                            button("loc-par-dec", "Batch −", None, ButtonVariant::Ghost, false, th)
+                                                .h(th.sz(22.0))
+                                                .px(px(7.0))
+                                                .text_size(th.sz(11.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.tts.config.local_parallel =
+                                                        this.tts.config.local_parallel.saturating_sub(1).max(1);
+                                                    this.tts.config.save();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            button("loc-par-inc", "Batch +", None, ButtonVariant::Ghost, false, th)
+                                                .h(th.sz(22.0))
+                                                .px(px(7.0))
+                                                .text_size(th.sz(11.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.tts.config.local_parallel =
+                                                        (this.tts.config.local_parallel + 1).min(8);
+                                                    this.tts.config.save();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(pill_badge(
+                                            crate::tts_engine::local_server_status_label(),
+                                            th.blue,
+                                            th.blue_ink,
+                                            th.dark,
+                                        ))
+                                        .child(
+                                            button("loc-unload-gpu", "Unload GPU", None, ButtonVariant::Secondary, false, th)
+                                                .h(th.sz(22.0))
+                                                .px(px(8.0))
+                                                .text_size(th.sz(11.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    crate::tts_engine::unload_local_server();
+                                                    this.push_toast("Unloaded local Qwen3-TTS GPU server", cx);
+                                                })),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
+        })
+        .when(src == TtsSource::Azure, |root| {
+            root.child(
+                card(th)
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(kicker("AZURE AI SPEECH CONFIGURATION", th.muted))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when(
+                                        app.voice_preview_active
+                                            .as_deref()
+                                            .is_some_and(|id| id.starts_with("azure:")),
+                                        |row| {
+                                            row.child(pill_badge(
+                                                if app.voice_preview_generating {
+                                                    "Generating preview…"
+                                                } else {
+                                                    "Playing preview"
+                                                },
+                                                th.blue,
+                                                th.blue_ink,
+                                                th.dark,
+                                            ))
+                                        },
+                                    )
+                                    .child(pill_badge(
+                                        if cfg.has_azure_key {
+                                            "Key stored securely"
+                                        } else {
+                                            "No key saved"
+                                        },
+                                        if cfg.has_azure_key {
+                                            th.green
+                                        } else {
+                                            th.surface2
+                                        },
+                                        if cfg.has_azure_key {
+                                            th.green_ink
+                                        } else {
+                                            th.muted
+                                        },
+                                        th.dark,
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div().flex_1().min_w_0().child(text_input(&app.azure_key_input, th, window, cx)),
+                            )
+                            .child(
                                 button(
-                                    "tts-clear-cache",
-                                    "Clear audio cache",
+                                    "az-save-key",
+                                    "Save key",
                                     None,
-                                    ButtonVariant::Ghost,
+                                    ButtonVariant::Primary,
                                     false,
                                     th,
                                 )
-                                .h(th.sz(26.0))
-                                .px(px(9.0))
+                                .h(th.sz(30.0))
+                                .px(px(10.0))
                                 .text_size(th.sz(11.5))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let n = clear_audio_cache();
-                                    this.push_toast(format!("Cleared {n} cached audio clips"), cx);
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    let k = this.azure_key_input.read(cx).value.trim().to_owned();
+                                    if !k.is_empty() {
+                                        match this.tts.config.save_azure_key(&k) {
+                                            Ok(()) => {
+                                                this.azure_key_input
+                                                    .update(cx, |i, cx| i.clear(win, cx));
+                                                this.push_toast("Azure Speech key saved securely", cx);
+                                            }
+                                            Err(e) => this.push_toast(e, cx),
+                                        }
+                                    }
                                 })),
                             )
-                        }),
-                ),
-        )
+                            .when(cfg.has_azure_key, |row| {
+                                row.child(
+                                    button(
+                                        "az-rm-key",
+                                        "Remove",
+                                        None,
+                                        ButtonVariant::Ghost,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(30.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        match this.tts.config.save_azure_key("") {
+                                            Ok(()) => this.push_toast("Azure Speech key removed", cx),
+                                            Err(e) => this.push_toast(
+                                                format!("Could not remove Azure key: {e}"),
+                                                cx,
+                                            ),
+                                        }
+                                    })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(th.sz(11.5))
+                                    .text_color(th.muted)
+                                    .child(format!("Region (current: {})", cfg.region)),
+                            )
+                            .child(region_row),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(th.sz(11.5))
+                                    .text_color(th.muted)
+                                    .child(format!(
+                                        "{} voice ({})",
+                                        slot.label(),
+                                        cfg.active_azure_voice()
+                                    )),
+                            )
+                            .child(az_voice_row),
+                    ),
+            )
+        })
 }
 
 static STYLE_STORE_CACHE: std::sync::Mutex<
@@ -5769,7 +6472,7 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
             ))
             .child(setting_row(
                 "Leave out single-occurrence words",
-                "Exclude hapax legomena from known-word coverage and reading path",
+                "Exclude words that appear only once in a book from known-word coverage and reading path",
                 toggle_switch("set-hapax", app.store.settings.skip_hapax, th).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.store.settings.skip_hapax = !this.store.settings.skip_hapax;
@@ -5865,7 +6568,8 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                         .child(st),
                 )
             })
-            .child(setting_row(
+            .when(app.store.settings.writing_style, |c| {
+                c.child(setting_row(
                 "Writing-style weight in difficulty",
                 "How strongly prose style shifts difficulty bands alongside vocabulary coverage",
                 segmented_track(th)
@@ -5906,7 +6610,8 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                         )),
                     ),
                 th,
-            ))
+                ))
+            })
             .child(setting_row(
                 "Review names with local LLM",
                 "Confirm discovered book-specific character names with Qwen3.5-4B",
@@ -6093,6 +6798,25 @@ fn render_settings_path(
                     .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("×")),
                 th,
             ))
+            .child(setting_row(
+                "Learned from reading list",
+                "Inspect all words learned by marking books finished in Vocabulary",
+                button(
+                    "sp-open-learned",
+                    "View learned words…",
+                    Some(Icon::Books),
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .h(th.sz(28.0))
+                .px(px(10.0))
+                .text_size(th.sz(12.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_vocab(crate::app::VocabPage::Learned, cx);
+                })),
+                th,
+            ))
             .when(app.store.settings.duchinese.enabled, |d| {
                 d.child(setting_row(
                     "DuChinese imports on Reading Path",
@@ -6160,7 +6884,7 @@ fn render_settings_shortcuts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                 if app.capturing_shortcut.is_some() {
                     "Press any key combination now (Esc to cancel)…"
                 } else {
-                    "Click any shortcut badge to rebind it (saved in settings.json)."
+                    "Click any shortcut badge to rebind it."
                 },
             ))
             .when(has_custom, |d| {
@@ -6298,15 +7022,48 @@ fn render_settings_shortcuts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
 fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let models = hanstat::models::all();
     let app_dir = hanstat::models::app_dir();
+    let app_dir_disp = app_dir.display().to_string();
+    let default_app_dir = hanstat::data_dir::default_app_dir();
+    let default_dir_tip = format!("Move all data back to {}", default_app_dir.display());
+    let is_custom_dir = hanstat::data_dir::is_custom();
+    let is_moving_dir = app.data_dir_moving.is_some();
     let cache_dir = hanstat::models::cache_dir();
     let (audio_bytes, audio_files) = audio_cache_bytes();
 
-    let mut mc = card(th).p(px(16.0)).flex().flex_col().gap(px(8.0)).child(
+    // Group the 29 models into 4 clean collapsible categories (Segmentation, Local AI, Local TTS, Fonts).
+    let mut grouped: [Vec<(usize, &'static hanstat::models::Model)>; 4] = Default::default();
+    for (i, m) in models.into_iter().enumerate() {
+        let g = if hanstat::models::FONT_DOWNLOADS
+            .iter()
+            .any(|f| f.model.id == m.id)
+        {
+            3
+        } else if m.id.contains("tts") || m.title.contains("TTS") {
+            2
+        } else if matches!(m.id, "ltp" | "kiwi" | "sudachi")
+            || m.title.contains("LTP")
+            || m.title.contains("Kiwi")
+            || m.title.contains("Sudachi")
+        {
+            0
+        } else {
+            1
+        };
+        grouped[g].push((i, m));
+    }
+    let group_titles = [
+        "SEGMENTATION MODELS",
+        "LOCAL AI MODELS",
+        "LOCAL READ ALOUD (TTS)",
+        "DOWNLOADABLE READER FONTS",
+    ];
+
+    let mut mc = card(th).p(px(16.0)).flex().flex_col().gap(px(10.0)).child(
         div()
             .flex()
             .items_center()
             .justify_between()
-            .child(kicker("LOCAL AI, TTS & SEGMENTATION MODELS", th.muted))
+            .child(kicker("MODELS & DOWNLOADABLE FONTS", th.muted))
             .when_some(app.model_downloading.clone(), |d, name| {
                 d.child(pill_badge(
                     format!("Downloading {name}…"),
@@ -6317,275 +7074,159 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
             }),
     );
 
-    for (i, m) in models.into_iter().enumerate() {
-        let cached = m.is_cached();
-        let sz = m.total_size();
-        let downloading_this = app
-            .model_downloading
-            .as_deref()
-            .is_some_and(|n| n == m.title);
-        mc = mc.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .px(px(12.0))
-                .py(px(9.0))
-                .rounded(px(8.0))
-                .bg(th.mantle)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(th.sz(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(th.text)
-                                .child(m.title),
-                        )
-                        .child(
-                            div()
-                                .text_size(th.sz(11.5))
-                                .text_color(th.subtext1)
-                                .child(m.description),
-                        )
-                        .child(
-                            div()
-                                .text_size(th.sz(11.0))
-                                .text_color(th.muted)
-                                .child(format!("{} · {}", fmt_mb(sz), m.licence)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(if cached {
-                            pill_badge("Downloaded", th.green, th.green_ink, th.dark)
-                        } else if downloading_this {
-                            pill_badge("Downloading…", th.blue, th.blue_ink, th.dark)
-                        } else {
-                            pill_badge("Not downloaded", th.surface2, th.muted, th.dark)
-                        })
-                        .when(!cached && !downloading_this, |row| {
-                            row.child(
-                                button(
-                                    ("mdl-dl", i),
-                                    "Download",
-                                    Some(Icon::Download),
-                                    ButtonVariant::Secondary,
-                                    app.model_downloading.is_some(),
-                                    th,
-                                )
-                                .h(th.sz(26.0))
-                                .px(px(9.0))
-                                .text_size(th.sz(11.5))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.download_model_bg(m, cx);
-                                    },
-                                )),
+    for (gi, items) in grouped.into_iter().enumerate() {
+        if items.is_empty() {
+            continue;
+        }
+        let open = app.settings_models_open[gi];
+        let downloaded_n = items.iter().filter(|(_, m)| m.is_cached()).count();
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt(if gi == 0 { px(2.0) } else { px(8.0) })
+            .when(gi > 0, |d| {
+                d.border_t_1().border_color(with_alpha(th.hairline, 0.5))
+            })
+            .child(
+                div()
+                    .id(("st-mdl-grp", gi))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(3.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings_models_open[gi] = !this.settings_models_open[gi];
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(th.sz(11.5))
+                                    .text_color(th.muted)
+                                    .child(if open { "▾" } else { "▸" }),
                             )
-                        })
-                        .when(cached, |row| {
-                            row.child(
-                                button(
-                                    ("mdl-del", i),
-                                    "Delete",
-                                    None,
-                                    ButtonVariant::Ghost,
-                                    false,
-                                    th,
-                                )
-                                .h(th.sz(26.0))
-                                .px(px(8.0))
-                                .text_size(th.sz(11.5))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.delete_model_now(m, cx);
-                                    },
-                                )),
-                            )
-                        }),
-                ),
-        );
-    }
+                            .child(kicker(
+                                format!("{} ({})", group_titles[gi], items.len()),
+                                th.subtext1,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(th.sz(11.0))
+                            .text_color(th.muted)
+                            .child(format!("{downloaded_n} downloaded")),
+                    ),
+            );
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
+        if open {
+            for (i, m) in items {
+                let cached = m.is_cached();
+                let sz = m.total_size();
+                let downloading_this = app
+                    .model_downloading
+                    .as_deref()
+                    .is_some_and(|n| n == m.title);
+                section = section.child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
+                        .px(px(12.0))
+                        .py(px(9.0))
+                        .rounded(px(8.0))
+                        .bg(th.mantle)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(th.text)
+                                        .child(m.title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.subtext1)
+                                        .child(m.description),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.0))
+                                        .text_color(th.muted)
+                                        .child(format!("{} · {}", fmt_mb(sz), m.licence)),
+                                ),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
-                                .child(kicker("DATA FOLDERS & CACHES", th.muted))
-                                .when(hanstat::data_dir::is_custom(), |d| {
-                                    d.child(pill_badge("Custom", th.mauve, th.mauve_ink, th.dark))
+                                .gap(px(6.0))
+                                .child(if cached {
+                                    pill_badge("Downloaded", th.green, th.green_ink, th.dark)
+                                } else if downloading_this {
+                                    pill_badge("Downloading…", th.blue, th.blue_ink, th.dark)
+                                } else {
+                                    pill_badge("Not downloaded", th.surface2, th.muted, th.dark)
+                                })
+                                .when(!cached && !downloading_this, |row| {
+                                    row.child(
+                                        button(
+                                            ("mdl-dl", i),
+                                            "Download",
+                                            Some(Icon::Download),
+                                            ButtonVariant::Secondary,
+                                            app.model_downloading.is_some(),
+                                            th,
+                                        )
+                                        .h(th.sz(26.0))
+                                        .px(px(9.0))
+                                        .text_size(th.sz(11.5))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.download_model_bg(m, cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(cached, |row| {
+                                    row.child(
+                                        button(
+                                            ("mdl-del", i),
+                                            "Delete",
+                                            None,
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(26.0))
+                                        .px(px(8.0))
+                                        .text_size(th.sz(11.5))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.delete_model_now(m, cx);
+                                            }),
+                                        ),
+                                    )
                                 }),
-                        )
-                        .child(
-                            button(
-                                "st-change-data-dir",
-                                "Change in System…",
-                                None,
-                                ButtonVariant::Ghost,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(24.0))
-                            .px(px(8.0))
-                            .text_size(th.sz(11.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings_page = SettingsPage::System;
-                                cx.notify();
-                            })),
                         ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(th.sz(12.0))
-                                .text_color(th.subtext1)
-                                .truncate()
-                                .child(format!("App data: {}", app_dir.display())),
-                        )
-                        .child(
-                            button(
-                                "open-app-dir",
-                                "Open folder",
-                                Some(Icon::FolderOpen),
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(
-                                move |_, _, _, _| {
-                                    YeduApp::open_folder_in_os(&app_dir);
-                                },
-                            )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(th.sz(12.0))
-                                .text_color(th.subtext1)
-                                .truncate()
-                                .child(format!("Cache: {}", cache_dir.display())),
-                        )
-                        .child(
-                            button(
-                                "open-cache-dir",
-                                "Open cache",
-                                Some(Icon::FolderOpen),
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(
-                                move |_, _, _, _| {
-                                    YeduApp::open_folder_in_os(&cache_dir);
-                                },
-                            )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(4.0))
-                        .border_t_1()
-                        .border_color(with_alpha(th.hairline, 0.5))
-                        .child(
-                            div()
-                                .text_size(th.sz(12.0))
-                                .text_color(th.subtext1)
-                                .child(format!(
-                                    "Audio clips cache: {} ({} files)",
-                                    fmt_mb(audio_bytes),
-                                    fmt_int(audio_files as u64)
-                                )),
-                        )
-                        .when(audio_files > 0, |row| {
-                            row.child(
-                                button(
-                                    "st-clear-audio",
-                                    "Clear audio cache",
-                                    None,
-                                    ButtonVariant::Ghost,
-                                    false,
-                                    th,
-                                )
-                                .h(th.sz(26.0))
-                                .px(px(9.0))
-                                .text_size(th.sz(11.5))
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        let n = clear_audio_cache();
-                                        this.push_toast(format!("Cleared {n} audio clips"), cx);
-                                    },
-                                )),
-                            )
-                        }),
-                ),
-        )
-        .child(mc)
-}
-
-fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let db_conn = is_dropbox_connected();
-    let lan_peers = app
-        .lan_server
-        .as_ref()
-        .map(|s| s.paired_peers().len())
-        .unwrap_or(0);
-    let app_dir = hanstat::models::app_dir();
-    let app_dir_disp = app_dir.display().to_string();
-    let default_app_dir = hanstat::data_dir::default_app_dir();
-    let default_dir_tip = format!("Move all data back to {}", default_app_dir.display());
-    let is_custom_dir = hanstat::data_dir::is_custom();
-    let is_moving_dir = app.data_dir_moving.is_some();
+                );
+            }
+        }
+        mc = mc.child(section);
+    }
 
     let mut data_dir_card = card(th)
         .p(px(16.0))
@@ -6598,7 +7239,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(kicker("DATA FOLDER", th.muted))
+                .child(kicker("DATA FOLDER & CACHES", th.muted))
                 .child(if is_moving_dir {
                     pill_badge("Moving…", th.blue, th.blue_ink, th.dark)
                 } else if is_custom_dir {
@@ -6611,9 +7252,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
             div()
                 .text_size(th.sz(12.0))
                 .text_color(th.subtext1)
-                .child(
-                    "Where 夜读 stores books, reading stats, dictionaries, models, and caches. Choosing a new folder moves all existing data there.",
-                ),
+                .child("Where 夜读 stores books, reading stats, dictionaries, models, and caches. Choosing a new folder moves all existing data there."),
         )
         .child(
             div()
@@ -6629,7 +7268,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 .border_color(with_alpha(th.hairline, 0.7))
                 .child(
                     div()
-                        .id("sys-data-dir-path")
+                        .id("st-data-dir-path")
                         .flex_1()
                         .min_w_0()
                         .text_size(th.sz(12.0))
@@ -6640,7 +7279,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 )
                 .child(
                     button(
-                        "sys-open-data-dir",
+                        "open-app-dir",
                         "Open folder",
                         Some(Icon::FolderOpen),
                         ButtonVariant::Secondary,
@@ -6736,55 +7375,145 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 .border_1()
                 .border_color(with_alpha(th.red, 0.35))
                 .text_size(th.sz(11.5))
-                .text_color(th.red)
+                .text_color(th.red_ink)
                 .child(err.clone()),
         );
     }
 
-    data_dir_card = data_dir_card.child(
-        div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap(px(8.0))
-            .child(
-                button(
-                    "sys-choose-data-dir",
-                    if is_moving_dir {
-                        "Moving data…"
-                    } else {
-                        "Choose folder…"
-                    },
-                    Some(Icon::FolderOpen),
-                    ButtonVariant::Secondary,
-                    is_moving_dir,
-                    th,
-                )
-                .h(th.sz(28.0))
-                .px(px(10.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.choose_custom_data_dir(cx);
-                })),
-            )
-            .when(is_custom_dir, |row| {
-                row.child(
+    data_dir_card = data_dir_card
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(8.0))
+                .child(
                     button(
-                        "sys-reset-data-dir",
-                        "Reset to default",
-                        None,
-                        ButtonVariant::Ghost,
+                        "sys-choose-data-dir",
+                        if is_moving_dir {
+                            "Moving data…"
+                        } else {
+                            "Choose folder…"
+                        },
+                        Some(Icon::FolderOpen),
+                        ButtonVariant::Secondary,
                         is_moving_dir,
                         th,
                     )
                     .h(th.sz(28.0))
                     .px(px(10.0))
-                    .tooltip(tip(default_dir_tip, th.dark))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reset_custom_data_dir(cx);
+                        this.choose_custom_data_dir(cx);
                     })),
                 )
-            }),
-    );
+                .when(is_custom_dir, |row| {
+                    row.child(
+                        button(
+                            "sys-reset-data-dir",
+                            "Reset to default",
+                            None,
+                            ButtonVariant::Ghost,
+                            is_moving_dir,
+                            th,
+                        )
+                        .h(th.sz(28.0))
+                        .px(px(10.0))
+                        .tooltip(tip(default_dir_tip, th.dark))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reset_custom_data_dir(cx);
+                        })),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .pt(px(6.0))
+                .border_t_1()
+                .border_color(with_alpha(th.hairline, 0.5))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.subtext1)
+                        .truncate()
+                        .child(format!("Cache: {}", cache_dir.display())),
+                )
+                .child(
+                    button(
+                        "open-cache-dir",
+                        "Open cache",
+                        Some(Icon::FolderOpen),
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .h(th.sz(26.0))
+                    .px(px(9.0))
+                    .text_size(th.sz(11.5))
+                    .on_click(cx.listener(move |_, _, _, _| {
+                        YeduApp::open_folder_in_os(&cache_dir);
+                    })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pt(px(4.0))
+                .border_t_1()
+                .border_color(with_alpha(th.hairline, 0.5))
+                .child(
+                    div()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.subtext1)
+                        .child(format!(
+                            "Audio clips cache: {} ({} files)",
+                            fmt_mb(audio_bytes),
+                            fmt_int(audio_files as u64)
+                        )),
+                )
+                .when(audio_files > 0, |row| {
+                    row.child(
+                        button(
+                            "st-clear-audio",
+                            "Clear audio cache",
+                            None,
+                            ButtonVariant::Ghost,
+                            false,
+                            th,
+                        )
+                        .h(th.sz(26.0))
+                        .px(px(9.0))
+                        .text_size(th.sz(11.5))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let n = clear_audio_cache();
+                            this.push_toast(format!("Cleared {n} audio clips"), cx);
+                        })),
+                    )
+                }),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(data_dir_card)
+        .child(mc)
+}
+
+fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let db_conn = is_dropbox_connected();
+    let lan_peers = app
+        .lan_server
+        .as_ref()
+        .map(|s| s.paired_peers().len())
+        .unwrap_or(0);
 
     div()
         .flex()
@@ -6797,8 +7526,9 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 .child(setting_row(
                     "Android LAN Sync",
                     format!(
-                        "{} paired device(s) · Local TLS 1.3 + mDNS sync over Wi-Fi",
-                        lan_peers
+                        "{} paired {} · Encrypted sync with 夜读 on Android over Wi-Fi",
+                        lan_peers,
+                        if lan_peers == 1 { "device" } else { "devices" }
                     ),
                     button(
                         "sys-open-lan",
@@ -6853,7 +7583,6 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     th,
                 )),
         )
-        .child(data_dir_card)
         .child(
             card(th).flex().flex_col().child(setting_row(
                 "Diagnostics",
@@ -6887,11 +7616,48 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
 }
 
 fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let tab = app.settings_about_tab;
+    let tabs = segmented_track(th)
+        .child(
+            segmented_item(
+                "about-tab-upd",
+                "About & updates",
+                tab == AboutTab::Updates,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_about_tab = AboutTab::Updates;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
+                "about-tab-how",
+                "How analysis works",
+                tab == AboutTab::HowItWorks,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_about_tab = AboutTab::HowItWorks;
+                cx.notify();
+            })),
+        );
+
+    if tab == AboutTab::HowItWorks {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(div().flex().child(tabs))
+            .child(render_settings_method(th));
+    }
+
     let ver = hanstat::update::version_string();
     div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(px(14.0))
+        .child(div().flex().child(tabs))
         .child(
             card(th)
                 .p(px(20.0))
@@ -6956,7 +7722,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .text_size(th.sz(13.0))
                         .line_height(th.sz(20.0))
                         .text_color(th.subtext1)
-                        .child("Reading and vocabulary analysis for Chinese and Korean EPUB and TXT books, with Anki integration, popup dictionaries, and Android companion sync."),
+                        .child("Reading and vocabulary analysis for Chinese, Korean, Japanese, English, German, and French EPUB and TXT books, with Anki integration, popup dictionaries, Read aloud, and Android companion sync."),
                 )
                 .child(
                     div()
@@ -7161,12 +7927,12 @@ fn render_settings_method(th: &YeduTheme) -> Div {
             "Repeated novel-specific character names and terms are detected automatically (and optionally verified by local Qwen3.5-4B) so unknown protagonist names do not artificially inflate a book's difficulty score.",
         ),
         (
-            "3. Korean Morphological Analysis (Kiwi CoNg)",
-            "Korean books use Kiwi CoNg to strip particles and endings and group conjugated verbs and adjectives under their dictionary lemmas, matched against NIKL 1–6 curriculum levels and your Korean vocabulary.",
+            "3. Korean, Japanese & European Analysis",
+            "Korean uses Kiwi CoNg (matched against NIKL 1–6), Japanese uses Sudachi (matched against JLPT N5–N1 and kanji grades), and English, German, and French use language-aware deinflection matched against CEFR A1–C2.",
         ),
         (
             "4. Five Known-Vocabulary Sources",
-            "Known words combine your Anki collection (Mature, Young, Learning, or FSRS stability), HSK 3.0 (2025 & 2021) / HSK 2.0 / TOCFL / NIKL levels, imported word lists, manually marked words, and frequent words learned from books you've marked read.",
+            "Known words combine your Anki collection (Mature, Young, Learning, or FSRS stability), curriculum levels (HSK / TOCFL / NIKL / JLPT / CEFR), imported word lists, manually marked words, and frequent words learned from books you've marked read.",
         ),
         (
             "5. Difficulty Bands & Prose Style",
@@ -7278,41 +8044,11 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
 
     let goal_listening = rs::with(|st| st.settings.goal_listening);
 
-    div()
-        .w(th.sz(460.0))
-        .max_w_full()
-        .p(px(24.0))
-        .rounded(px(14.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.popover_border)
-        .shadow(th.popover_shadow())
+    let body = div()
+        .p(px(20.0))
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(th.sz(17.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(th.text)
-                        .child("Daily reading goal"),
-                )
-                .child(
-                    div()
-                        .id("goal-close")
-                        .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.active_modal = None;
-                            cx.notify();
-                        }))
-                        .child(icon(Icon::X, 15.0, false, th.subtext1)),
-                ),
-        )
         .child(
             div()
                 .flex()
@@ -7335,7 +8071,7 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
-                .pt(px(6.0))
+                .pt(px(8.0))
                 .border_t_1()
                 .border_color(with_alpha(th.hairline, 0.5))
                 .child(
@@ -7359,52 +8095,66 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
                         },
                     )),
                 ),
+        );
+
+    let footer = div()
+        .flex()
+        .justify_end()
+        .gap(px(8.0))
+        .child(
+            button(
+                "goal-cancel",
+                "Cancel",
+                None,
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
+            })),
         )
         .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.0))
-                .pt(px(6.0))
-                .child(
-                    button(
-                        "goal-cancel",
-                        "Cancel",
-                        None,
-                        ButtonVariant::Ghost,
-                        false,
-                        th,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_modal = None;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    button(
-                        "goal-save",
-                        "Save goal",
-                        Some(Icon::Check),
-                        ButtonVariant::Primary,
-                        false,
-                        th,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mins = this.goal_draft_mins;
-                        let chars = this.goal_draft_chars;
-                        this.store.set_daily_goal(mins, chars);
-                        this.active_modal = None;
-                        this.push_toast(
-                            if mins == 0 && chars == 0 {
-                                "Daily goal cleared"
-                            } else {
-                                "Daily reading goal updated"
-                            },
-                            cx,
-                        );
-                    })),
-                ),
-        )
+            button(
+                "goal-save",
+                "Save goal",
+                Some(Icon::Check),
+                ButtonVariant::Primary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                let mins = this.goal_draft_mins;
+                let chars = this.goal_draft_chars;
+                this.store.set_daily_goal(mins, chars);
+                this.close_active_modal(Some(window), cx);
+                this.push_toast(
+                    if mins == 0 && chars == 0 {
+                        "Daily goal cleared"
+                    } else {
+                        "Daily reading goal updated"
+                    },
+                    cx,
+                );
+            })),
+        );
+
+    let close_btn = icon_button("goal-close", Icon::X, false, None, th)
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.close_active_modal(Some(window), cx);
+        }))
+        .into_any_element();
+
+    modal_frame(
+        460.0,
+        None,
+        "Daily reading goal",
+        None,
+        close_btn,
+        body.into_any_element(),
+        Some(footer.into_any_element()),
+        th,
+    )
 }
 
 /// A dictionary row dragged by its grip in Settings > Dictionary.

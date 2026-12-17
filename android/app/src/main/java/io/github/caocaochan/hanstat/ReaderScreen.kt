@@ -42,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,9 +75,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -161,6 +164,7 @@ internal class ReaderLookupState {
     var selectionPosition by mutableStateOf<ReaderPosition?>(null)
     var selectionEnd by mutableIntStateOf(0)
     var wordSpan by mutableStateOf<ClosedFloatingPointRange<Float>?>(null)
+    var wordX by mutableFloatStateOf(Float.NaN)
     var preloadedLookup by mutableStateOf<Pair<String, List<DictionaryLookupGroup>>?>(null)
     var performanceId by mutableStateOf<Int?>(null)
     var pendingJob: Job? = null
@@ -185,12 +189,14 @@ internal class ReaderLookupState {
         span: ClosedFloatingPointRange<Float>?,
         results: List<DictionaryLookupGroup>,
         perfId: Int?,
+        tapX: Float = Float.NaN,
     ) {
         performanceId = perfId
         selectedText = text
         selectionPosition = location
         selectionEnd = endOffset
         wordSpan = span
+        wordX = tapX
         preloadedLookup = text to results
         visible = true
     }
@@ -431,7 +437,7 @@ internal fun ReaderScreen(
     LaunchedEffect(book.id) { onWarmLookupContext?.invoke() }
     var peek by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var searchHit by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
-    var matchLength by rememberSaveable { mutableStateOf(0) }
+    var matchLength by rememberSaveable { mutableIntStateOf(0) }
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
     var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(initialDisplay?.layout ?: ReaderLayout(vertical = defaultVertical)) }
     val readerPrefs = remember(context) { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
@@ -451,6 +457,8 @@ internal fun ReaderScreen(
     val goalProgress = dailyGoalProgress(
         effTodaySecs, effTodayChars, trackerSettings.dailyGoalMinutes, trackerSettings.dailyGoalChars,
     )
+    val readerSnackbar = LocalYeduSnackbar.current
+    val readerHaptics = LocalHapticFeedback.current
     LaunchedEffect(effTodaySecs, effTodayChars, trackerSettings.dailyGoalMinutes, trackerSettings.dailyGoalChars, trackerSettings.dayStartHour) {
         val goalMinutes = trackerSettings.dailyGoalMinutes
         val goalChars = trackerSettings.dailyGoalChars
@@ -460,7 +468,17 @@ internal fun ReaderScreen(
         val met = goalProgress >= 1f
         val was = goalSeen?.takeIf { it.first == key }?.second
         if (was == false && met) {
-            android.widget.Toast.makeText(context, "Daily reading goal met", android.widget.Toast.LENGTH_SHORT).show()
+            if (!BuildConfig.EREADER_BUILD) {
+                readerHaptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            }
+            if (readerSnackbar != null) {
+                launch {
+                    readerSnackbar.currentSnackbarData?.dismiss()
+                    readerSnackbar.showSnackbar("Daily reading goal met", duration = SnackbarDuration.Short)
+                }
+            } else {
+                android.widget.Toast.makeText(context, "Daily reading goal met", android.widget.Toast.LENGTH_SHORT).show()
+            }
             if (readerPrefs.getBoolean("goal_sound", true)) {
                 ReadAloudEngine.pauseForGoalSound()
                 goalSound.play(onComplete = { ReadAloudEngine.resumeAfterGoalSound() })
@@ -515,7 +533,7 @@ internal fun ReaderScreen(
     var cardReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
     var selectedText by rememberSaveable { mutableStateOf("") }
     var selectionPosition by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
-    var selectionEnd by rememberSaveable { mutableStateOf(0) }
+    var selectionEnd by rememberSaveable { mutableIntStateOf(0) }
     val lookupState = remember(book.id) { ReaderLookupState() }
     val lookupScope = rememberCoroutineScope()
     val lookupPerformance = remember { ReaderPerformance() }
@@ -1650,6 +1668,7 @@ internal fun ReaderScreen(
                                 span = tapped.wordTop..tapped.wordBottom,
                                 results = results,
                                 perfId = performanceId,
+                                tapX = tapped.wordX,
                             )
                             syncViewportLookupOverlay()
                             ReadAloudEngine.pauseForLookup()
@@ -2868,7 +2887,7 @@ internal fun countChapterCharsInRange(
             val paragraph = entry.paragraphs[idx]
             val pEnd = pStart + paragraph.length
             // Author's notes are shown but never counted.
-            if (pEnd > startOffset && entry.source?.paragraphStyles?.get(idx)?.uncounted != true) {
+            if (pEnd > startOffset && entry.source.paragraphStyles[idx]?.uncounted != true) {
                 val from = (startOffset - pStart).coerceIn(0, paragraph.length)
                 val to = (endOffset - pStart).coerceIn(from, paragraph.length)
                 if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
@@ -3159,6 +3178,7 @@ private fun ReaderLookupOverlay(
         performance = lookupPerformance,
         performanceId = state.performanceId.takeIf { visible },
         wordSpan = state.wordSpan,
+        wordX = state.wordX,
         popupSettings = popupSettings,
         dictionaries = dictionaries,
         appPalette = appPalette,

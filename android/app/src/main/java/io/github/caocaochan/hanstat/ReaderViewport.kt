@@ -72,6 +72,8 @@ internal data class ViewportSelection(
     /** A tapped word's top and bottom on screen (window px), so the popup can stay off it. */
     val wordTop: Float = Float.NaN,
     val wordBottom: Float = Float.NaN,
+    /** Horizontal tap coordinate (window px), so wide side-docked lookups can flip left/right. */
+    val wordX: Float = Float.NaN,
 )
 
 internal class ReaderViewportController {
@@ -2669,7 +2671,7 @@ internal class NativePageView(context: Context) : View(context) {
         }
         val window = IntArray(2).also { getLocationInWindow(it) }
         val shift = window[1] + chapter.marginTop - sy
-        return ViewportSelection(raw, startOffset, startOffset + raw.length, top + shift, bottom + shift)
+        return ViewportSelection(raw, startOffset, startOffset + raw.length, top + shift, bottom + shift, window[0] + viewX)
     }
 
     private fun isBlankPoint(viewX: Float, viewY: Float): Boolean {

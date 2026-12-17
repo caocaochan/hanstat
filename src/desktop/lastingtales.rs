@@ -15,7 +15,7 @@ mod imp {
     use crate::quote_export::rgba_to_render_image;
     use crate::store::fmt_int;
     use crate::text_input::TextInput;
-    use crate::theme::{YeduTheme, mix, with_alpha};
+    use crate::theme::{YeduTheme, with_alpha};
     use gpui::{
         AnyElement, Context, CursorStyle, Div, Entity, FontWeight, Hsla, ObjectFit, RenderImage,
         Rgba, SharedString, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
@@ -491,11 +491,7 @@ mod imp {
                 }
             }
 
-            self.open_menu = None;
-            self.home_cover_menu = None;
-            self.book_export_open = false;
-            self.active_modal = Some(ActiveModal::LastingTales);
-            self.modal_epoch += 1;
+            self.push_modal(ActiveModal::LastingTales);
             cx.notify();
         }
 
@@ -565,11 +561,7 @@ mod imp {
                 start_error: None,
                 confirm_unlink: false,
             });
-            self.open_menu = None;
-            self.home_cover_menu = None;
-            self.book_export_open = false;
-            self.active_modal = Some(ActiveModal::LastingTales);
-            self.modal_epoch += 1;
+            self.push_modal(ActiveModal::LastingTales);
             cx.notify();
         }
 
@@ -2152,10 +2144,7 @@ mod imp {
                             .flex_1()
                             .text_size(gpui::rems(11.5 / 16.0))
                             .text_color(th.muted)
-                            .child(format!(
-                                "Refresh token stored {}. Access tokens stay in memory only.",
-                                hanstat::secret::where_kept()
-                            )),
+                            .child("Your sign-in is stored securely in the system keychain."),
                     )
                     .child(
                         button(
@@ -2291,7 +2280,9 @@ mod imp {
                                 div()
                                     .text_size(gpui::rems(11.5 / 16.0))
                                     .text_color(th.muted)
-                                    .child("Makes one GET /journeys call when Yedu launches (never polled on a timer)."),
+                                    .child(
+                                        "Refreshes your active journeys once when 夜读 launches.",
+                                    ),
                             ),
                     )
                     .child(
@@ -2558,99 +2549,51 @@ mod imp {
                 .is_some_and(|l| l.journey_id.is_some())
         };
 
-        // Modal Header with bespoke LastingTales icon
-        let header = div()
-            .px(px(20.0))
-            .py(px(14.0))
-            .bg(th.mantle)
-            .border_b_1()
-            .border_color(th.hairline)
+        // Trailing header controls (Settings shortcut + close button)
+        let header_actions = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(11.0))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .w(th.sz(34.0))
-                            .h(th.sz(34.0))
-                            .flex_none()
-                            .rounded(px(9.0))
-                            .bg(with_alpha(th.mauve, if th.dark { 0.20 } else { 0.14 }))
-                            .border_1()
-                            .border_color(with_alpha(th.mauve, 0.32))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(lt_icon(19.0, th.mauve_ink)),
+            .gap(px(6.0))
+            .when(app.lt.connected, |d| {
+                d.child(
+                    button(
+                        "lt-modal-settings",
+                        "Settings",
+                        Some(Icon::Gear),
+                        ButtonVariant::Ghost,
+                        false,
+                        th,
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(th.sz(15.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(th.text)
-                                    .child("LastingTales"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(12.0 / 16.0))
-                                    .text_color(th.muted)
-                                    .truncate()
-                                    .child(m.book_title.clone()),
-                            ),
-                    ),
+                    .h(th.sz(28.0))
+                    .px(px(10.0))
+                    .text_size(gpui::rems(12.0 / 16.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings(SettingsPage::LastingTales, cx);
+                    })),
+                )
+            })
+            .child(
+                crate::components::icon_button("lt-modal-close", Icon::X, false, None, th)
+                    .on_click(cx.listener(|this, _, win, cx| {
+                        this.close_active_modal(Some(win), cx);
+                    })),
             )
+            .into_any_element();
+
+        let title_badge = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .min_w_0()
+            .child(lt_icon(16.0, th.mauve_ink))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .when(app.lt.connected, |d| {
-                        d.child(
-                            button(
-                                "lt-modal-settings",
-                                "Settings",
-                                Some(Icon::Gear),
-                                ButtonVariant::Ghost,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(28.0))
-                            .px(px(10.0))
-                            .text_size(gpui::rems(12.0 / 16.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_settings(SettingsPage::LastingTales, cx);
-                            })),
-                        )
-                    })
-                    .child(
-                        button(
-                            "lt-modal-close",
-                            "",
-                            Some(Icon::X),
-                            ButtonVariant::Ghost,
-                            false,
-                            th,
-                        )
-                        .w(th.sz(28.0))
-                        .h(th.sz(28.0))
-                        .px(px(0.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.active_modal = None;
-                            cx.notify();
-                        })),
-                    ),
-            );
+                    .text_size(gpui::rems(12.0 / 16.0))
+                    .text_color(th.muted)
+                    .truncate()
+                    .child(m.book_title.clone()),
+            )
+            .into_any_element();
 
         // Mode switcher bar when connected
         let tab_bar =
@@ -2823,30 +2766,31 @@ mod imp {
             inner
         };
 
-        div()
-            .w(th.sz(700.0))
-            .max_w_full()
-            .h(th.sz(640.0))
-            .max_h_full()
-            .rounded(px(16.0))
-            .bg(th.base)
-            .border_1()
-            .border_color(th.hairline)
-            .shadow(th.popover_shadow())
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(header)
-            .when_some(tab_bar, |d, bar| d.child(bar))
-            .child(
-                div()
-                    .id("lt-modal-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(20.0))
-                    .child(body),
-            )
+        crate::components::modal_frame(
+            700.0,
+            Some(640.0),
+            "LastingTales",
+            Some(title_badge),
+            header_actions,
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .when_some(tab_bar, |d, bar| d.child(bar))
+                .child(
+                    div()
+                        .id("lt-modal-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p(px(20.0))
+                        .child(body),
+                )
+                .into_any_element(),
+            None,
+            th,
+        )
     }
 
     fn render_not_connected_body(th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
@@ -3495,9 +3439,8 @@ mod imp {
                     false,
                     th,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.active_modal = None;
-                    cx.notify();
+                .on_click(cx.listener(|this, _, win, cx| {
+                    this.close_active_modal(Some(win), cx);
                 })),
             );
             return done_card.child(actions);
@@ -3939,9 +3882,8 @@ mod imp {
                     false,
                     th,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.active_modal = None;
-                    cx.notify();
+                .on_click(cx.listener(|this, _, win, cx| {
+                    this.close_active_modal(Some(win), cx);
                 })),
             );
         } else {
@@ -5195,61 +5137,10 @@ mod imp {
             .text_color(ink)
             .child(msg.to_owned())
     }
-
-    /// Reusable LastingTales button with bespoke icon for Book Overview / toolbars.
-    pub fn lt_action_button(
-        id: impl Into<gpui::ElementId>,
-        summary: Option<String>,
-        active: bool,
-        th: &YeduTheme,
-    ) -> gpui::Stateful<Div> {
-        let fg = if active { th.mauve_ink } else { th.text };
-        let bg = if active {
-            with_alpha(th.mauve, if th.dark { 0.18 } else { 0.12 })
-        } else {
-            th.surface0
-        };
-        let bg_hover = if active {
-            with_alpha(th.mauve, if th.dark { 0.25 } else { 0.18 })
-        } else {
-            th.surface1
-        };
-        let border = if active {
-            with_alpha(th.mauve, if th.dark { 0.42 } else { 0.34 })
-        } else {
-            with_alpha(th.surface1, if th.dark { 0.9 } else { 0.8 })
-        };
-        let label = match summary {
-            Some(s) => format!("LastingTales · {s}"),
-            None => "LastingTales".to_owned(),
-        };
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap(th.sz(7.0))
-            .h(th.sz(34.0))
-            .px(th.sz(12.0))
-            .rounded(px(8.0))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .cursor(CursorStyle::PointingHand)
-            .text_size(th.sz(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg)
-            .whitespace_nowrap()
-            .hover(move |s| s.bg(bg_hover))
-            .active(move |s| s.bg(mix(th.surface2, bg_hover, 0.5)).pt(px(1.0)))
-            .child(lt_icon(15.0, fg))
-            .child(label)
-    }
 }
 
 #[cfg(feature = "lastingtales")]
-pub use imp::{
-    LtState, lt_action_button, lt_icon, render_lastingtales_modal, render_settings_lastingtales,
-};
+pub use imp::{LtState, lt_icon, render_lastingtales_modal, render_settings_lastingtales};
 
 #[cfg(not(feature = "lastingtales"))]
 mod none {
@@ -5261,6 +5152,7 @@ mod none {
             false
         }
         pub fn lt_on_reader_close(&mut self, _book_id: &str, _spine: u32) {}
+        pub fn lt_rekey(&mut self, _old_id: &str, _new_id: &str) {}
     }
 }
 

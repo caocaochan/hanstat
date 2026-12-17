@@ -1,23 +1,38 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,7 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,6 +58,7 @@ internal fun PreviewPanel(content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
+            .imePadding()
             .einkPageJumpScroll(scrollState, enabled = jumpScroll)
             .verticalScroll(
                 state = scrollState,
@@ -48,14 +66,26 @@ internal fun PreviewPanel(content: @Composable () -> Unit) {
                 flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
             )
             .padding(
-                horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
-                vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 22.dp,
+                horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp,
+                vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 16.dp,
             ),
-        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 6.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 8.dp else 16.dp),
         content = { content() },
     )
 }
 
+internal data class SettingsLiveBadges(
+    val readingGoalMinutes: Int = 25,
+    val dictBadge: String? = null,
+    val dictHasUpdates: Boolean = false,
+    val analysisBadge: String? = null,
+    val dropboxBadge: String? = null,
+    val dropboxError: Boolean = false,
+    val lastingTalesConnected: Boolean = false,
+    val lastingTalesDetail: String = "Track reading progress, journeys & chapter counts",
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsPreview(
     appearance: Appearance,
@@ -65,15 +95,19 @@ internal fun SettingsPreview(
     onSync: () -> Unit,
     onDropbox: () -> Unit,
     onLastingTales: () -> Unit = {},
-    lastingTalesDetail: String = "Track reading progress, journeys & chapter counts",
+    badges: SettingsLiveBadges = SettingsLiveBadges(),
     onUpdates: () -> Unit,
     onDetail: (SettingsGroup) -> Unit,
-    onCatalogues: () -> Unit,
+    selectedGroup: SettingsGroup? = null,
 ) {
     val p = LocalYedu.current
+    val surface = LocalYeduSurface.current
     val context = LocalContext.current
     val fontStore = remember(context) { ReaderFontStore(context) }
     var chineseFonts by remember { mutableStateOf<List<InstalledFont>?>(null) }
+    var showFontSheet by remember { mutableStateOf(false) }
+    var showIconSheet by remember { mutableStateOf(false) }
+    var currentIcon by remember(context, showIconSheet) { mutableStateOf(AppIcon.current(context)) }
     LaunchedEffect(FontDownloads.finished) {
         chineseFonts = withContext(Dispatchers.IO) {
             fontStore.scan().filter { fitsScript(it.info, korean = false) }
@@ -96,118 +130,335 @@ internal fun SettingsPreview(
                 ?: chosenZhUi.family
         }
     }
-    val liveGroups = if (BuildConfig.EREADER_BUILD) {
-        listOf(
-            SettingsGroup.EInk,
-            SettingsGroup.Reader,
-            SettingsGroup.Dictionary,
-            SettingsGroup.Goals,
-            SettingsGroup.Storage,
-            SettingsGroup.Shortcuts,
-            SettingsGroup.HowAnalysisWorks,
-            SettingsGroup.SystemInfo,
-        )
-    } else {
-        listOf(
-            SettingsGroup.Reader,
-            SettingsGroup.Dictionary,
-            SettingsGroup.Goals,
-            SettingsGroup.Mascot,
-            SettingsGroup.Analysis,
-            SettingsGroup.Voices,
-            SettingsGroup.Storage,
-            SettingsGroup.Shortcuts,
-            SettingsGroup.EInk,
-            SettingsGroup.HowAnalysisWorks,
-            SettingsGroup.SystemInfo,
-        )
-    }
     val scalePct = (uiScale * 100f).roundToInt()
+
     PreviewPanel {
-        SectionHeading("Appearance")
         if (!BuildConfig.EREADER_BUILD) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Appearance.entries.forEach { mode -> FilterChip(appearance == mode, { onAppearance(mode) }, { Text(mode.title) }) }
+            YeduSegmentedControl(
+                options = Appearance.entries,
+                selectedOption = appearance,
+                label = { it.title },
+                onSelect = onAppearance,
+            )
+        }
+
+        // 1. Appearance
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PreferenceSectionHeader("Appearance")
+            PreferenceGroupCard {
+                // Compact inline interface scale stepper row (aligned with PreferenceRow icon tiles)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (surface.eink) 52.dp else 60.dp)
+                        .padding(
+                            horizontal = if (surface.eink) 12.dp else 14.dp,
+                            vertical = if (surface.eink) 8.dp else 10.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (surface.eink) 10.dp else 12.dp),
+                ) {
+                    val tileShape = RoundedCornerShape(if (surface.eink) 7.dp else 9.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(if (surface.eink) 30.dp else 34.dp)
+                            .clip(tileShape)
+                            .background(if (surface.eink) p.base else p.accent.copy(alpha = if (p.dark) 0.16f else 0.11f))
+                            .let { m -> if (surface.eink) m.border(1.dp, p.border, tileShape) else m },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Symbol(Glyph.Settings, p.accentText, if (surface.eink) 16 else 18)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Interface scale", style = MaterialTheme.typography.titleSmall, color = p.text)
+                        Text(
+                            "75%–150%",
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = p.muted,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = { onUiScale((uiScale - 0.05f).coerceAtLeast(0.75f)) },
+                            enabled = uiScale > 0.76f,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.minimumInteractiveComponentSize(),
+                        ) { Text("−") }
+                        Text(
+                            "$scalePct%",
+                            style = MaterialTheme.typography.titleSmall.tabular(),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(min = 42.dp),
+                        )
+                        OutlinedButton(
+                            onClick = { onUiScale((uiScale + 0.05f).coerceAtMost(1.50f)) },
+                            enabled = uiScale < 1.49f,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.minimumInteractiveComponentSize(),
+                        ) { Text("+") }
+                    }
+                    if (scalePct != 100) {
+                        TextButton(
+                            onClick = { onUiScale(1f) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        ) { Text("Reset") }
+                    }
+                }
+                PreferenceDivider()
+                PreferenceRow(
+                    title = "Chinese UI font",
+                    detail = if (chineseFonts == null) "Scanning fonts…" else "$selectedZhLabel · Book titles & chapters",
+                    glyph = Glyph.Layout,
+                    onClick = { showFontSheet = true },
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = "App icon",
+                    detail = "${currentIcon.label} · Launcher icon design",
+                    glyph = Glyph.Open,
+                    onClick = { showIconSheet = true },
+                )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+
+        // 2. Reading & Dictionary
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PreferenceSectionHeader("Reading & dictionary")
+            PreferenceGroupCard {
+                PreferenceRow(
+                    title = SettingsGroup.Reader.title,
+                    detail = SettingsGroup.Reader.detail,
+                    glyph = Glyph.Open,
+                    selected = selectedGroup == SettingsGroup.Reader,
+                    onClick = { onDetail(SettingsGroup.Reader) },
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.Dictionary.title,
+                    detail = SettingsGroup.Dictionary.detail,
+                    glyph = Glyph.Books,
+                    badge = badges.dictBadge,
+                    badgeColor = if (badges.dictHasUpdates) p.peach else p.accentText,
+                    selected = selectedGroup == SettingsGroup.Dictionary,
+                    onClick = { onDetail(SettingsGroup.Dictionary) },
+                )
+                if (!BuildConfig.EREADER_BUILD) {
+                    PreferenceDivider()
+                    PreferenceRow(
+                        title = SettingsGroup.Voices.title,
+                        detail = SettingsGroup.Voices.detail,
+                        glyph = Glyph.Play,
+                        selected = selectedGroup == SettingsGroup.Voices,
+                        onClick = { onDetail(SettingsGroup.Voices) },
+                    )
+                }
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.Shortcuts.title,
+                    detail = SettingsGroup.Shortcuts.detail,
+                    glyph = Glyph.More,
+                    selected = selectedGroup == SettingsGroup.Shortcuts,
+                    onClick = { onDetail(SettingsGroup.Shortcuts) },
+                )
+            }
+        }
+
+        // 3. Learning & Analysis
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PreferenceSectionHeader("Learning & analysis")
+            PreferenceGroupCard {
+                PreferenceRow(
+                    title = SettingsGroup.Goals.title,
+                    detail = if (badges.readingGoalMinutes > 0) "${badges.readingGoalMinutes} min/day goal · speed, listening & timer"
+                    else SettingsGroup.Goals.detail,
+                    glyph = Glyph.Today,
+                    selected = selectedGroup == SettingsGroup.Goals,
+                    onClick = { onDetail(SettingsGroup.Goals) },
+                )
+                if (!BuildConfig.EREADER_BUILD) {
+                    PreferenceDivider()
+                    PreferenceRow(
+                        title = SettingsGroup.Analysis.title,
+                        detail = SettingsGroup.Analysis.detail,
+                        glyph = Glyph.Stats,
+                        badge = badges.analysisBadge,
+                        badgeColor = p.green,
+                        selected = selectedGroup == SettingsGroup.Analysis,
+                        onClick = { onDetail(SettingsGroup.Analysis) },
+                    )
+                }
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.HowAnalysisWorks.title,
+                    detail = SettingsGroup.HowAnalysisWorks.detail,
+                    glyph = Glyph.Info,
+                    selected = selectedGroup == SettingsGroup.HowAnalysisWorks,
+                    onClick = { onDetail(SettingsGroup.HowAnalysisWorks) },
+                )
+            }
+        }
+
+        // 4. Sync & Services
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PreferenceSectionHeader("Sync & services")
+            PreferenceGroupCard {
+                PreferenceRow(
+                    title = "Sync with Dropbox",
+                    detail = "Automatic cloud sync across devices",
+                    glyph = Glyph.Sync,
+                    badge = badges.dropboxBadge,
+                    badgeColor = if (badges.dropboxError) p.red else p.tealText,
+                    onClick = onDropbox,
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = "Sync with desktop",
+                    detail = "Books, settings, vocabulary and reading progress",
+                    glyph = Glyph.Sync,
+                    onClick = onSync,
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = "LastingTales",
+                    detail = badges.lastingTalesDetail,
+                    leadingCustomIcon = { LastingTalesIcon(if (surface.eink) 16.dp else 18.dp, p.accentText) },
+                    badge = if (badges.lastingTalesConnected) "Connected" else null,
+                    badgeColor = p.accentText,
+                    onClick = onLastingTales,
+                )
+            }
+        }
+
+        // 5. System
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PreferenceSectionHeader("System")
+            PreferenceGroupCard {
+                PreferenceRow(
+                    title = SettingsGroup.EInk.title,
+                    detail = SettingsGroup.EInk.detail,
+                    glyph = Glyph.Settings,
+                    selected = selectedGroup == SettingsGroup.EInk,
+                    onClick = { onDetail(SettingsGroup.EInk) },
+                )
+                if (!BuildConfig.EREADER_BUILD) {
+                    PreferenceDivider()
+                    PreferenceRow(
+                        title = SettingsGroup.Mascot.title,
+                        detail = SettingsGroup.Mascot.detail,
+                        glyph = Glyph.Person,
+                        selected = selectedGroup == SettingsGroup.Mascot,
+                        onClick = { onDetail(SettingsGroup.Mascot) },
+                    )
+                }
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.Storage.title,
+                    detail = SettingsGroup.Storage.detail,
+                    glyph = Glyph.Contents,
+                    selected = selectedGroup == SettingsGroup.Storage,
+                    onClick = { onDetail(SettingsGroup.Storage) },
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = "About & updates",
+                    detail = "Check for updates and view What's New",
+                    glyph = Glyph.Info,
+                    onClick = onUpdates,
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.SystemInfo.title,
+                    detail = SettingsGroup.SystemInfo.detail,
+                    glyph = Glyph.Info,
+                    selected = selectedGroup == SettingsGroup.SystemInfo,
+                    onClick = { onDetail(SettingsGroup.SystemInfo) },
+                )
+            }
+        }
+    }
+
+    if (showFontSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFontSheet = false },
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+            containerColor = p.base,
+            contentColor = p.text,
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Interface scale", style = MaterialTheme.typography.titleSmall)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Chinese UI font", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Scale menus, lists and controls (75%–150%)",
+                    "Used for Chinese book titles and chapter lists; other UI keeps its current font.",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.muted,
                 )
-            }
-            OutlinedButton(
-                onClick = { onUiScale((uiScale - 0.05f).coerceAtLeast(0.75f)) },
-                enabled = uiScale > 0.76f,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            ) { Text("−") }
-            Text(
-                "$scalePct%",
-                style = MaterialTheme.typography.titleSmall,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(min = 46.dp),
-            )
-            OutlinedButton(
-                onClick = { onUiScale((uiScale + 0.05f).coerceAtMost(1.50f)) },
-                enabled = uiScale < 1.49f,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            ) { Text("+") }
-            if (scalePct != 100) {
-                TextButton(
-                    onClick = { onUiScale(1f) },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                ) { Text("Reset") }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(zhFontEntries, key = { it.first }) { (label, installed) ->
+                        val isSelected = label == selectedZhLabel
+                        val itemShape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(itemShape)
+                                .background(if (isSelected) p.accent.copy(alpha = 0.14f) else p.mantle)
+                                .clickable(role = Role.RadioButton) {
+                                    ReaderTypefaces.chooseChineseUi(
+                                        context,
+                                        installed?.let { ChosenFont(it.info.name, it.info.faces) },
+                                    )
+                                    showFontSheet = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                label,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isSelected) p.accentText else p.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isSelected) Symbol(Glyph.Check, p.accentText, 18)
+                        }
+                    }
+                }
             }
         }
-        YeduDropdown(
-            label = "Chinese UI font",
-            options = zhFontEntries.map { it.first },
-            selected = selectedZhLabel,
-            onSelect = { label ->
-                val picked = zhFontEntries.firstOrNull { it.first == label }?.second
-                ReaderTypefaces.chooseChineseUi(
-                    context,
-                    picked?.let { ChosenFont(it.info.name, it.info.faces) },
-                )
+    }
+
+    if (showIconSheet) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                currentIcon = AppIcon.current(context)
+                showIconSheet = false
             },
-        )
-        Text(
-            if (chineseFonts == null) "Scanning Chinese fonts…"
-            else "Used for Chinese book titles and chapter lists; other UI keeps its current font.",
-            style = MaterialTheme.typography.bodySmall,
-            color = p.muted,
-        )
-        AppIconPicker()
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-        liveGroups.forEach { group -> ActionRow(group.title, group.detail) { onDetail(group) } }
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-        ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Books, onClick = onCatalogues)
-        val compact = BuildConfig.EREADER_BUILD
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(if (compact) 8.dp else 12.dp))
-                .clickable(onClick = onLastingTales)
-                .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+            containerColor = p.base,
+            contentColor = p.text,
         ) {
-            LastingTalesIcon(if (compact) 18.dp else 21.dp, p.mauve)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)) {
-                Text("LastingTales", style = MaterialTheme.typography.titleSmall, color = p.text)
-                Text(lastingTalesDetail, style = MaterialTheme.typography.bodySmall, color = p.muted)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AppIconPicker()
+                Spacer(Modifier.height(4.dp))
             }
-            Symbol(Glyph.Next, p.muted, 18)
         }
-        ActionRow("Sync with desktop", "Books, settings, vocabulary and reading progress", Glyph.Sync, onClick = onSync)
-        ActionRow("Sync with Dropbox", "Automatic cloud sync across devices", Glyph.Sync, onClick = onDropbox)
-        ActionRow("About & updates", "Check for updates and view What's New", Glyph.Info, onClick = onUpdates)
     }
 }

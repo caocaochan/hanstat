@@ -578,9 +578,9 @@ internal fun EInkPagerBar(
     pageIndex: Int,
     pageCount: Int,
     totalItems: Int,
-    itemLabel: String = "items",
     onPage: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    itemLabel: String = "items",
 ) {
     if (pageCount <= 1) return
     val p = LocalYedu.current

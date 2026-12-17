@@ -46,26 +46,35 @@ internal data class YeduPalette(
     val mauve: Color,
     val red: Color,
     val peach: Color = if (dark) Color(0xFFFAB387) else Color(0xFFAD4810),
-    val yellow: Color = if (dark) Color(0xFFF9E2AF) else Color(0xFFDF8E1D),
+    val yellow: Color = if (dark) Color(0xFFF9E2AF) else Color(0xFF8F5D1C),
     val green: Color = if (dark) Color(0xFFA6E3A1) else Color(0xFF327526),
+    /** Informational secondary accent (Catppuccin Blue in app chrome; defaults to [accent] in reader themes). */
+    val blue: Color = accent,
+    /** WCAG-AA text-safe ink for [accent] on light surfaces; falls back to [text] when unspecified. */
+    val accentInk: Color? = null,
+    /** WCAG-AA text-safe ink for [blue] on light surfaces. */
+    val blueInk: Color? = null,
+    /** WCAG-AA text-safe ink for [teal] on light surfaces. */
+    val tealInk: Color? = null,
     /** A reader theme's word-status colours (unseen, new, learning, young, mature), if it has its own. */
     val words: List<Color>? = null,
     /** Body text ink colour in the reader viewport when distinct from UI [text]. */
     val ink: Color? = null,
 ) {
     val bodyInk: Color get() = ink ?: text
-    val wordColors: List<Color> get() = words ?: listOf(red, accent, yellow, teal, green)
+    val wordColors: List<Color> get() = words ?: listOf(red, blue, yellow, teal, green)
 
-    // Latte's Blue and Teal work for icons and graphics. Use Text for small labels.
-    val accentText: Color get() = if (dark) accent else text
-    val tealText: Color get() = if (dark) teal else text
+    // Use verified WCAG-AA ink tokens when provided; reader themes fall back safely on light paper.
+    val accentText: Color get() = accentInk ?: if (dark) accent else text
+    val blueText: Color get() = blueInk ?: if (dark) blue else text
+    val tealText: Color get() = tealInk ?: if (dark) teal else text
 
     /** Pinyin tone colours 1–4 and neutral (index 0..4), matching desktop src/reader/popup.rs. */
     fun toneColor(tone: Int): Color = when (tone) {
         1 -> words?.getOrNull(0) ?: red
         2 -> peach
         3 -> words?.getOrNull(4) ?: green
-        4 -> words?.getOrNull(1) ?: if (dark) accent else Color(0xFF1D5EE1)
+        4 -> words?.getOrNull(1) ?: if (dark) blue else Color(0xFF1D5EE1)
         else -> muted
     }
 }
@@ -82,18 +91,46 @@ internal fun YeduPalette.frequencyBadgeColors(slot: Int?): Pair<Color, Color> {
         Color(0xFF000000.toInt() or pair.inkRgb.toInt())
 }
 
-// Color tokens from https://catppuccin.com/palette/. Contrast comes from role choices.
+// Color tokens from https://catppuccin.com/palette/, harmonized with desktop GPUI (Mauve primary, Blue secondary).
 internal val Mocha = YeduPalette(
-    true, Color(0xFF1E1E2E), Color(0xFF181825), Color(0xFF11111B),
-    Color(0xFF313244), Color(0xFF45475A), Color(0xFFCDD6F4), Color(0xFFBAC2DE),
-    Color(0xFF89B4FA), Color(0xFF11111B), Color(0xFF94E2D5), Color(0xFFCBA6F7),
-    Color(0xFFF38BA8),
+    dark = true,
+    base = Color(0xFF1E1E2E),
+    mantle = Color(0xFF181825),
+    crust = Color(0xFF11111B),
+    surface = Color(0xFF313244),
+    border = Color(0xFF45475A),
+    text = Color(0xFFCDD6F4),
+    muted = Color(0xFFBAC2DE),
+    accent = Color(0xFFCBA6F7),
+    onAccent = Color(0xFF11111B),
+    teal = Color(0xFF94E2D5),
+    mauve = Color(0xFFCBA6F7),
+    red = Color(0xFFF38BA8),
+    blue = Color(0xFF89B4FA),
+    accentInk = Color(0xFFCBA6F7),
+    blueInk = Color(0xFF89B4FA),
+    tealInk = Color(0xFF94E2D5),
+    words = listOf(Color(0xFFF38BA8), Color(0xFF89B4FA), Color(0xFFF9E2AF), Color(0xFF94E2D5), Color(0xFFA6E3A1)),
 )
 private val Latte = YeduPalette(
-    false, Color(0xFFEFF1F5), Color(0xFFE6E9EF), Color(0xFFDCE0E8),
-    Color(0xFFCCD0DA), Color(0xFFBCC0CC), Color(0xFF4C4F69), Color(0xFF5C5F77),
-    Color(0xFF1E66F5), Color(0xFFEFF1F5), Color(0xFF179299), Color(0xFF8839EF),
-    Color(0xFFD20F39),
+    dark = false,
+    base = Color(0xFFEFF1F5),
+    mantle = Color(0xFFE6E9EF),
+    crust = Color(0xFFDCE0E8),
+    surface = Color(0xFFCCD0DA),
+    border = Color(0xFFBCC0CC),
+    text = Color(0xFF4C4F69),
+    muted = Color(0xFF5C5F77),
+    accent = Color(0xFF8839EF),
+    onAccent = Color(0xFFEFF1F5),
+    teal = Color(0xFF179299),
+    mauve = Color(0xFF8839EF),
+    red = Color(0xFFCE0F38),
+    blue = Color(0xFF1E66F5),
+    accentInk = Color(0xFF8438E9),
+    blueInk = Color(0xFF1D5EE1),
+    tealInk = Color(0xFF16727A),
+    words = listOf(Color(0xFFD20F39), Color(0xFF1E66F5), Color(0xFFDF8E1D), Color(0xFF179299), Color(0xFF327526)),
 )
 
 internal val LocalYedu = staticCompositionLocalOf { Mocha }
@@ -159,7 +196,7 @@ internal fun ReaderChrome(palette: YeduPalette, content: @Composable () -> Unit)
     }
     val scheme = remember(effective) { colorScheme(effective) }
     CompositionLocalProvider(LocalYedu provides effective) {
-        MaterialTheme(colorScheme = scheme, typography = YeduType) {
+        MaterialTheme(colorScheme = scheme, typography = YeduType, shapes = YeduShapes) {
             if (BuildConfig.EREADER_BUILD) {
                 CompositionLocalProvider(
                     LocalContentColor provides effective.text,
@@ -177,16 +214,16 @@ internal fun ReaderChrome(palette: YeduPalette, content: @Composable () -> Unit)
 
 private fun colorScheme(p: YeduPalette) =
     (if (p.dark) darkColorScheme() else lightColorScheme()).copy(
-        primary = p.accentText,
+        primary = p.accent,
         onPrimary = p.onAccent,
         primaryContainer = p.surface,
         onPrimaryContainer = p.accentText,
         inversePrimary = p.base,
-        secondary = p.tealText,
+        secondary = p.blueText,
         onSecondary = p.onAccent,
         secondaryContainer = p.surface,
         onSecondaryContainer = p.text,
-        tertiary = p.mauve,
+        tertiary = p.tealText,
         onTertiary = p.onAccent,
         tertiaryContainer = p.surface,
         onTertiaryContainer = p.text,
@@ -260,14 +297,20 @@ internal fun YeduTheme(
         Density(baseDensity.density * clampedScale, baseDensity.fontScale)
     }
     val chineseUiFont = ReaderTypefaces.chineseUiFontFamily()
+    val surfaceSpec = if (BuildConfig.EREADER_BUILD) EInkSurfaceSpec else StandardSurfaceSpec
+    val motionSpec = rememberYeduMotionSpec()
+    val windowSizeClass = rememberWindowSizeClass()
     CompositionLocalProvider(
         LocalYedu provides p,
+        LocalYeduSurface provides surfaceSpec,
+        LocalYeduMotion provides motionSpec,
+        LocalWindowSizeClass provides windowSizeClass,
         LocalEInkSettings provides einkSettings,
         LocalBaseDensity provides baseDensity,
         LocalDensity provides scaledDensity,
         LocalChineseUiFont provides chineseUiFont,
     ) {
-        MaterialTheme(colorScheme = scheme, typography = YeduType) {
+        MaterialTheme(colorScheme = scheme, typography = YeduType, shapes = YeduShapes) {
             if (BuildConfig.EREADER_BUILD) {
                 CompositionLocalProvider(
                     LocalContentColor provides p.text,

@@ -267,8 +267,11 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material3.adaptive:adaptive:1.2.0")
+    implementation("androidx.compose.material3.adaptive:adaptive-layout:1.2.0")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.core:core-ktx:1.19.0")
+    implementation("androidx.core:core-splashscreen:1.2.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // CameraX, ZXing QR scanning, and Kiwi native morphology ship only in the standard flavor;
     // the ereader flavor strips them for smaller APKs and lower RAM on E-Ink hardware.

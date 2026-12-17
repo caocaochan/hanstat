@@ -8,6 +8,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import org.json.JSONObject
 
 internal const val LastingTalesSiteUrl = "https://lastingtales.vercel.app"
@@ -567,7 +569,8 @@ internal class LastingTalesTokenManager(
     private val store: LtTokenStore,
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
-    private val lock = Object()
+    private val lock = ReentrantLock()
+    private val condition = lock.newCondition()
     private var accessToken: String? = null
     private var expiresAtMs: Long = 0L
     private var refreshing: Boolean = false
@@ -576,13 +579,13 @@ internal class LastingTalesTokenManager(
 
     fun probeStoredSession(): Boolean {
         val has = !store.loadRefreshToken().isNullOrBlank()
-        synchronized(lock) {
+        lock.withLock {
             connected = has
         }
         return has
     }
 
-    fun isConnected(): Boolean = synchronized(lock) { connected }
+    fun isConnected(): Boolean = lock.withLock { connected }
 
     /** Exchange an authorization code + PKCE verifier and persist the refresh token. */
     fun completeSignIn(code: String, codeVerifier: String): Result<Unit> {
@@ -602,12 +605,12 @@ internal class LastingTalesTokenManager(
         } catch (e: Exception) {
             return Result.failure(IOException("Could not store LastingTales refresh token securely: ${e.message ?: "keystore error"}"))
         }
-        synchronized(lock) {
+        lock.withLock {
             accessToken = tokens.accessToken
             expiresAtMs = nowMs() + tokens.expiresInSec * 1000L
             generation += 1L
             connected = true
-            lock.notifyAll()
+            condition.signalAll()
         }
         return Result.success(Unit)
     }
@@ -615,12 +618,12 @@ internal class LastingTalesTokenManager(
     /** Clear stored and in-memory tokens. */
     fun disconnect(): Result<Unit> {
         val clearResult = runCatching { store.clearRefreshToken() }
-        synchronized(lock) {
+        lock.withLock {
             accessToken = null
             expiresAtMs = 0L
             connected = false
             generation += 1L
-            lock.notifyAll()
+            condition.signalAll()
         }
         return clearResult
     }
@@ -632,13 +635,13 @@ internal class LastingTalesTokenManager(
     fun refreshAfter401(failedGeneration: Long): Result<ValidToken> = ensureToken(minGeneration = failedGeneration)
 
     internal fun forceExpiryForTest() {
-        synchronized(lock) {
+        lock.withLock {
             expiresAtMs = nowMs() - 10_000L
         }
     }
 
     private fun ensureToken(minGeneration: Long?): Result<ValidToken> {
-        synchronized(lock) {
+        lock.withLock {
             while (true) {
                 val now = nowMs()
                 val genOk = minGeneration == null || generation > minGeneration
@@ -651,7 +654,7 @@ internal class LastingTalesTokenManager(
                 }
                 if (refreshing) {
                     try {
-                        lock.wait()
+                        condition.await()
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         return Result.failure(LtAuthFailureException(LtAuthFailure.Transient("Interrupted while refreshing session.")))
@@ -670,7 +673,7 @@ internal class LastingTalesTokenManager(
                 return Result.failure(LtAuthFailureException(LtAuthFailure.Transient("Could not read LastingTales credentials: ${e.message ?: "keystore error"}")))
             }
             if (stored.isEmpty()) {
-                synchronized(lock) {
+                lock.withLock {
                     accessToken = null
                     expiresAtMs = 0L
                     connected = false
@@ -687,7 +690,7 @@ internal class LastingTalesTokenManager(
                     } catch (e: Exception) {
                         return Result.failure(LtAuthFailureException(LtAuthFailure.Transient("Could not save rotated LastingTales token: ${e.message ?: "keystore error"}")))
                     }
-                    val gen = synchronized(lock) {
+                    val gen = lock.withLock {
                         accessToken = tokens.accessToken
                         expiresAtMs = nowMs() + tokens.expiresInSec * 1000L
                         generation += 1L
@@ -699,7 +702,7 @@ internal class LastingTalesTokenManager(
                 is LtTokenResult.Err -> when (res.error) {
                     LtTokenError.InvalidGrant -> {
                         runCatching { store.clearRefreshToken() }
-                        synchronized(lock) {
+                        lock.withLock {
                             accessToken = null
                             expiresAtMs = 0L
                             connected = false
@@ -713,9 +716,9 @@ internal class LastingTalesTokenManager(
                 }
             }
         } finally {
-            synchronized(lock) {
+            lock.withLock {
                 refreshing = false
-                lock.notifyAll()
+                condition.signalAll()
             }
         }
     }

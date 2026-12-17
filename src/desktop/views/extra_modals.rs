@@ -8,8 +8,8 @@
 use crate::app::{CatalogueTab, SyncTab, YeduApp};
 use crate::catalogues_backend::{duchinese_account_email, duchinese_signed_in, duru_catalogue};
 use crate::components::{
-    ButtonVariant, button, card, kicker, pill_badge, segmented_item, segmented_track, text_input,
-    tip, toggle_switch,
+    ButtonVariant, button, card, icon_button, kicker, modal_frame, pill_badge, segmented_item,
+    segmented_track, text_input, tip, toggle_switch, two_step_danger_button,
 };
 use crate::icons::{Icon, icon};
 use crate::quote_export::{QuoteAspect, render_quote_card_rgba, rgba_to_render_image};
@@ -188,28 +188,22 @@ pub fn render_report_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                     .on_click(cx.listener(|app, _, _, cx| app.save_book_report_png(cx))),
                 ),
         );
-    div()
-        .w(th.sz(934.))
-        .max_w_full()
-        .h(th.sz(746.))
-        .max_h_full()
-        .rounded(px(16.))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(modal_header("Export report PNG", th, cx).flex_none())
-        .child(
-            div()
-                .min_h_0()
-                .flex_1()
-                .flex()
-                .child(preview)
-                .child(controls),
-        )
+    modal_frame(
+        934.0,
+        Some(746.0),
+        "Export report PNG",
+        None,
+        modal_close_btn(th, cx),
+        div()
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .child(preview)
+            .child(controls)
+            .into_any_element(),
+        None,
+        th,
+    )
 }
 
 /// Interactive Audiobook Export dialog with voice/format selection, per-chapter
@@ -677,11 +671,6 @@ pub fn render_audiobook_export_modal(
     };
 
     let footer = div()
-        .flex_none()
-        .border_t_1()
-        .border_color(th.hairline)
-        .px(th.sz(18.0))
-        .py(th.sz(14.0))
         .flex()
         .items_center()
         .justify_end()
@@ -695,10 +684,8 @@ pub fn render_audiobook_export_modal(
                 dialog.exporting,
                 th,
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.active_modal = None;
-                this.audiobook_export = None;
-                cx.notify();
+            .on_click(cx.listener(|this, _, win, cx| {
+                this.close_active_modal(Some(win), cx);
             })),
         )
         .child(
@@ -715,22 +702,16 @@ pub fn render_audiobook_export_modal(
             })),
         );
 
-    div()
-        .w(th.sz(620.0))
-        .max_w_full()
-        .h(th.sz(600.0))
-        .max_h_full()
-        .rounded(px(16.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(modal_header("Export Audiobook", th, cx).flex_none())
-        .child(body)
-        .child(footer)
+    modal_frame(
+        620.0,
+        Some(600.0),
+        "Export Audiobook",
+        None,
+        modal_close_btn(th, cx),
+        body.into_any_element(),
+        Some(footer.into_any_element()),
+        th,
+    )
 }
 
 /// Live Quote Card PNG Export modal (Horizontal & Vertical `vertical-rl`, editable metadata, built-in & custom themes).
@@ -833,288 +814,278 @@ pub fn render_quote_modal(
         );
     }
 
-    div()
-        .w(th.sz(880.0))
-        .max_w_full()
-        .h(th.sz(580.0))
-        .max_h_full()
-        .rounded(px(16.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(modal_header("Export Quote Card", th, cx))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(
-                    // Left: live rendered card preview
-                    div()
-                        .w(px(400.0))
-                        .flex_none()
-                        .h_full()
-                        .bg(th.mantle)
-                        .border_r_1()
-                        .border_color(th.hairline)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(px(24.0))
-                        .child(preview_el),
-                )
-                .child(
-                    // Right: controls
-                    div()
-                        .id("quote-ctrl-scroll")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .p(px(24.0))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .gap(px(16.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(16.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.0))
-                                        .child(kicker("ASPECT RATIO", th.muted))
-                                        .child(
-                                            segmented_track(th)
-                                                .child(
-                                                    segmented_item(
-                                                        "qa-sq",
-                                                        "Square",
-                                                        aspect == QuoteAspect::Square,
-                                                        th,
-                                                    )
-                                                    .flex_1()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.quote_aspect = QuoteAspect::Square;
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                                .child(
-                                                    segmented_item(
-                                                        "qa-hz",
-                                                        "Horizontal",
-                                                        aspect == QuoteAspect::Horizontal,
-                                                        th,
-                                                    )
-                                                    .flex_1()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.quote_aspect = QuoteAspect::Horizontal;
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                                .child(
-                                                    segmented_item(
-                                                        "qa-vt",
-                                                        "Vertical",
-                                                        aspect == QuoteAspect::Vertical,
-                                                        th,
-                                                    )
-                                                    .flex_1()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.quote_aspect = QuoteAspect::Vertical;
-                                                        cx.notify();
-                                                    })),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(10.0))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(th.sz(170.0))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(5.0))
-                                                .child(kicker("WRITING DIRECTION", th.muted))
-                                                .child(
-                                                    segmented_track(th)
-                                                        .child(
-                                                            segmented_item(
-                                                                "qd-hz",
-                                                                "Horizontal",
-                                                                !app.quote_vertical,
-                                                                th,
-                                                            )
-                                                            .flex_1()
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.quote_vertical = false;
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            segmented_item(
-                                                                "qd-vt",
-                                                                "Vertical 竖排",
-                                                                app.quote_vertical,
-                                                                th,
-                                                            )
-                                                            .flex_1()
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.quote_vertical = true;
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                        ),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(th.sz(140.0))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(5.0))
-                                                .child(kicker("FONT", th.muted))
-                                                .child(
-                                                    segmented_track(th)
-                                                        .child(
-                                                            segmented_item(
-                                                                "qf-wk",
-                                                                "WenKai",
-                                                                !app.quote_use_sans,
-                                                                th,
-                                                            )
-                                                            .flex_1()
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.quote_use_sans = false;
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            segmented_item(
-                                                                "qf-sn",
-                                                                "Sans",
-                                                                app.quote_use_sans,
-                                                                th,
-                                                            )
-                                                            .flex_1()
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.quote_use_sans = true;
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                        ),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.0))
-                                        .child(kicker("BOOK TITLE · AUTHOR · DATE", th.muted))
-                                        .child(text_input(&app.quote_title_input, th, window, cx))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .child(div().flex_1().min_w_0().child(text_input(
-                                                    &app.quote_author_input,
+    modal_frame(
+        880.0,
+        Some(580.0),
+        "Export Quote Card",
+        None,
+        modal_close_btn(th, cx),
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(
+                // Left: live rendered card preview
+                div()
+                    .w(px(400.0))
+                    .flex_none()
+                    .h_full()
+                    .bg(th.mantle)
+                    .border_r_1()
+                    .border_color(th.hairline)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.0))
+                    .child(preview_el),
+            )
+            .child(
+                // Right: scrollable controls + sticky footer
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("quote-ctrl-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(24.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(kicker("ASPECT RATIO", th.muted))
+                                    .child(
+                                        segmented_track(th)
+                                            .child(
+                                                segmented_item(
+                                                    "qa-sq",
+                                                    "Square",
+                                                    aspect == QuoteAspect::Square,
                                                     th,
-                                                    window,
-                                                    cx,
-                                                )))
-                                                .child(div().flex_1().min_w_0().child(text_input(
-                                                    &app.quote_date_input,
+                                                )
+                                                .flex_1()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.quote_aspect = QuoteAspect::Square;
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    "qa-hz",
+                                                    "Horizontal",
+                                                    aspect == QuoteAspect::Horizontal,
                                                     th,
-                                                    window,
-                                                    cx,
-                                                ))),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.0))
-                                        .child(kicker("CARD THEME", th.muted))
-                                        .child(swatches),
-                                )
-                                .child(
-                                    card(th)
-                                        .p(px(12.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .child(kicker("EXCERPT", th.muted))
-                                        .child(
-                                            div()
-                                                .text_size(gpui::rems(12.5 / 16.0))
-                                                .line_height(th.sz(19.0))
-                                                .text_color(th.subtext1)
-                                                .child(quote_text),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(10.0))
-                                .child(
-                                    button(
-                                        "q-cancel",
-                                        "Close",
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        th,
+                                                )
+                                                .flex_1()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.quote_aspect = QuoteAspect::Horizontal;
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    "qa-vt",
+                                                    "Vertical",
+                                                    aspect == QuoteAspect::Vertical,
+                                                    th,
+                                                )
+                                                .flex_1()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.quote_aspect = QuoteAspect::Vertical;
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(th.sz(170.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(5.0))
+                                            .child(kicker("WRITING DIRECTION", th.muted))
+                                            .child(
+                                                segmented_track(th)
+                                                    .child(
+                                                        segmented_item(
+                                                            "qd-hz",
+                                                            "Horizontal",
+                                                            !app.quote_vertical,
+                                                            th,
+                                                        )
+                                                        .flex_1()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.quote_vertical = false;
+                                                            cx.notify();
+                                                        })),
+                                                    )
+                                                    .child(
+                                                        segmented_item(
+                                                            "qd-vt",
+                                                            "Vertical 竖排",
+                                                            app.quote_vertical,
+                                                            th,
+                                                        )
+                                                        .flex_1()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.quote_vertical = true;
+                                                            cx.notify();
+                                                        })),
+                                                    ),
+                                            ),
                                     )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.active_modal = None;
-                                            cx.notify();
-                                        },
-                                    )),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(th.sz(140.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(5.0))
+                                            .child(kicker("FONT", th.muted))
+                                            .child(
+                                                segmented_track(th)
+                                                    .child(
+                                                        segmented_item(
+                                                            "qf-wk",
+                                                            "WenKai",
+                                                            !app.quote_use_sans,
+                                                            th,
+                                                        )
+                                                        .flex_1()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.quote_use_sans = false;
+                                                            cx.notify();
+                                                        })),
+                                                    )
+                                                    .child(
+                                                        segmented_item(
+                                                            "qf-sn",
+                                                            "Sans",
+                                                            app.quote_use_sans,
+                                                            th,
+                                                        )
+                                                        .flex_1()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.quote_use_sans = true;
+                                                            cx.notify();
+                                                        })),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(kicker("BOOK TITLE · AUTHOR · DATE", th.muted))
+                                    .child(text_input(&app.quote_title_input, th, window, cx))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(div().flex_1().min_w_0().child(text_input(
+                                                &app.quote_author_input,
+                                                th,
+                                                window,
+                                                cx,
+                                            )))
+                                            .child(div().flex_1().min_w_0().child(text_input(
+                                                &app.quote_date_input,
+                                                th,
+                                                window,
+                                                cx,
+                                            ))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(kicker("CARD THEME", th.muted))
+                                    .child(swatches),
+                            )
+                            .child(
+                                card(th)
+                                    .p(px(12.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(kicker("EXCERPT", th.muted))
+                                    .child(
+                                        div()
+                                            .text_size(gpui::rems(12.5 / 16.0))
+                                            .line_height(th.sz(19.0))
+                                            .text_color(th.subtext1)
+                                            .child(quote_text),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(24.0))
+                            .py(px(14.0))
+                            .border_t_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(10.0))
+                            .child(
+                                button(
+                                    "q-cancel",
+                                    "Close",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
                                 )
-                                .child(
-                                    button(
-                                        "q-save-png",
-                                        "Save PNG…",
-                                        Some(Icon::Download),
-                                        ButtonVariant::Primary,
-                                        false,
-                                        th,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.save_quote_card_dialog(cx);
-                                        },
-                                    )),
-                                ),
-                        ),
-                ),
-        )
+                                .on_click(cx.listener(
+                                    |this, _, win, cx| {
+                                        this.close_active_modal(Some(win), cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "q-save-png",
+                                    "Save PNG…",
+                                    Some(Icon::Download),
+                                    ButtonVariant::Primary,
+                                    false,
+                                    th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.save_quote_card_dialog(cx);
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .into_any_element(),
+        None,
+        th,
+    )
 }
 
 /// Android LAN QR Pairing & Dropbox Cloud Sync modal.
@@ -1311,13 +1282,14 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                 th.dark,
                                             )),
                                     )
-                                    .child(
-                                        button(
+                                    .child({
+                                        let armed = app.forget_peer_armed.as_deref() == Some(pid_forget.as_str());
+                                        two_step_danger_button(
                                             ("lan-forget", pi),
                                             "Forget",
+                                            "Confirm forget?",
                                             None,
-                                            ButtonVariant::Danger,
-                                            false,
+                                            armed,
                                             th,
                                         )
                                         .h(th.sz(24.0))
@@ -1325,10 +1297,16 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         .text_size(gpui::rems(11.0 / 16.0))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
+                                                if this.forget_peer_armed.as_deref() != Some(pid_forget.as_str()) {
+                                                    this.forget_peer_armed = Some(pid_forget.clone());
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                this.forget_peer_armed = None;
                                                 this.forget_lan_peer(pid_forget.clone(), cx);
                                             }),
-                                        ),
-                                    ),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -1453,21 +1431,23 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                             }),
                                         ),
                                     )
-                                    .child(
-                                        pref_chip(
-                                            "pp-lt",
-                                            "LastingTales",
-                                            "Sync LastingTales book links, offsets & settings",
-                                            prefs.lastingtales,
+                                    .when(cfg!(feature = "lastingtales"), |row| {
+                                        row.child(
+                                            pref_chip(
+                                                "pp-lt",
+                                                "LastingTales",
+                                                "Sync LastingTales book links, offsets & settings",
+                                                prefs.lastingtales,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let mut np = prefs;
+                                                    np.lastingtales = !np.lastingtales;
+                                                    this.update_lan_peer_prefs(id_lt.clone(), np, cx);
+                                                }),
+                                            ),
                                         )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut np = prefs;
-                                                np.lastingtales = !np.lastingtales;
-                                                this.update_lan_peer_prefs(id_lt.clone(), np, cx);
-                                            }),
-                                        ),
-                                    ),
+                                    }),
                             ),
                     );
                 }
@@ -1689,15 +1669,19 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 } else {
                                     format!("Account: {} · ", dcfg.account_label.trim())
                                 };
-                                if app.store.settings.duchinese.enabled {
-                                    format!(
-                                        "{acct}Device: {device_name}. Syncs your complete library automatically — books, DuChinese & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
-                                    )
+                                let lt_tail = if cfg!(feature = "lastingtales") {
+                                    ", settings, and LastingTales links"
                                 } else {
-                                    format!(
-                                        "{acct}Device: {device_name}. Syncs your complete library automatically — books, chapter & TTS audio, reading positions, sessions, vocabulary, saved notes, settings, and LastingTales links — through a private Dropbox App Folder."
-                                    )
-                                }
+                                    ", and settings"
+                                };
+                                let audio_lbl = if app.store.settings.duchinese.enabled {
+                                    "DuChinese & TTS audio"
+                                } else {
+                                    "chapter & TTS audio"
+                                };
+                                format!(
+                                    "{acct}Device: {device_name}. Syncs your complete library automatically — books, {audio_lbl}, reading positions, sessions, vocabulary, saved notes{lt_tail} — through a private Dropbox App Folder."
+                                )
                             }),
                     )
                     .when_some(app.dropbox_status.clone(), |d, st| {
@@ -1721,7 +1705,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                             .child(
                                 button(
                                     "dbx-connect",
-                                    if connected { "Reconnect Dropbox (PKCE)" } else { "Connect Dropbox (PKCE)…" },
+                                    if connected { "Reconnect Dropbox" } else { "Connect Dropbox…" },
                                     Some(Icon::ArrowSquareIn),
                                     ButtonVariant::Primary,
                                     false,
@@ -1776,15 +1760,26 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         .justify_between()
                                         .child(kicker("WHAT TO SYNC (ALL ON BY DEFAULT)", th.muted))
                                         .child(
-                                            dbx_chip(
-                                                "dbx-auto",
-                                                if dcfg.auto_sync { "Auto-sync: On" } else { "Auto-sync: Off" },
-                                                "Automatically sync with Dropbox on startup and periodically in the background",
-                                                dcfg.auto_sync,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_dropbox_auto_sync(!dcfg.auto_sync, cx);
-                                            })),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(gpui::rems(12.0 / 16.0))
+                                                        .text_color(th.subtext1)
+                                                        .child("Auto-sync in background"),
+                                                )
+                                                .child(
+                                                    toggle_switch("dbx-auto", dcfg.auto_sync, th)
+                                                        .tooltip(tip(
+                                                            "Automatically sync with Dropbox on startup and periodically in the background",
+                                                            th.dark,
+                                                        ))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.set_dropbox_auto_sync(!dcfg.auto_sync, cx);
+                                                        })),
+                                                ),
                                         ),
                                 )
                                 .child(
@@ -1896,19 +1891,21 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                 this.update_dropbox_prefs(np, cx);
                                             })),
                                         )
-                                        .child(
-                                            dbx_chip(
-                                                "dbx-p-lt",
-                                                "LastingTales",
-                                                "Sync LastingTales book links, chapter offsets & settings",
-                                                dprefs.lastingtales,
+                                        .when(cfg!(feature = "lastingtales"), |row| {
+                                            row.child(
+                                                dbx_chip(
+                                                    "dbx-p-lt",
+                                                    "LastingTales",
+                                                    "Sync LastingTales book links, chapter offsets & settings",
+                                                    dprefs.lastingtales,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut np = dprefs;
+                                                    np.lastingtales = !np.lastingtales;
+                                                    this.update_dropbox_prefs(np, cx);
+                                                })),
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut np = dprefs;
-                                                np.lastingtales = !np.lastingtales;
-                                                this.update_dropbox_prefs(np, cx);
-                                            })),
-                                        ),
+                                        }),
                                 ),
                         )
                     }),
@@ -2170,65 +2167,70 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         root.child(ccard)
     });
 
-    div()
-        .w(th.sz(760.0))
-        .max_w_full()
-        .h(th.sz(560.0))
-        .max_h_full()
-        .rounded(px(16.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(modal_header("Sync & Devices", th, cx))
-        .child(
-            div()
-                .px(px(24.0))
-                .py(px(12.0))
-                .border_b_1()
-                .border_color(th.hairline)
-                .bg(th.mantle)
-                .child(
-                    segmented_track(th)
-                        .child(
-                            segmented_item(
-                                "sync-lan",
-                                "Android LAN (QR)",
-                                tab == SyncTab::AndroidLan,
-                                th,
+    modal_frame(
+        760.0,
+        Some(560.0),
+        "Sync & Devices",
+        None,
+        modal_close_btn(th, cx),
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(24.0))
+                    .py(px(12.0))
+                    .border_b_1()
+                    .border_color(th.hairline)
+                    .bg(th.mantle)
+                    .child(
+                        segmented_track(th)
+                            .child(
+                                segmented_item(
+                                    "sync-lan",
+                                    "Android LAN (QR)",
+                                    tab == SyncTab::AndroidLan,
+                                    th,
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_sync_modal(SyncTab::AndroidLan, cx);
+                                    },
+                                )),
                             )
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_sync_modal(SyncTab::AndroidLan, cx);
-                            })),
-                        )
-                        .child(
-                            segmented_item(
-                                "sync-dbx",
-                                "Dropbox Cloud",
-                                tab == SyncTab::Dropbox,
-                                th,
-                            )
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sync_tab = SyncTab::Dropbox;
-                                cx.notify();
-                            })),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .id("sync-body-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(24.0))
-                .child(body),
-        )
+                            .child(
+                                segmented_item(
+                                    "sync-dbx",
+                                    "Dropbox Cloud",
+                                    tab == SyncTab::Dropbox,
+                                    th,
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.sync_tab = SyncTab::Dropbox;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sync-body-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(24.0))
+                    .child(body),
+            )
+            .into_any_element(),
+        None,
+        th,
+    )
 }
 
 /// Online Catalogues & `.hbook` Audio Package Importer modal.
@@ -2250,9 +2252,9 @@ pub fn render_catalogues_modal(
             let signed = duchinese_signed_in();
             let acct_email = duchinese_account_email();
             let search_q = app.du_search_input.read(cx).value.trim().to_lowercase();
-            let search_el = app
-                .du_search_input
-                .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
+            let search_el = app.du_search_input.update(cx, |inp, cx| {
+                inp.render_with_theme(th, window, cx).into_any_element()
+            });
 
             let levels = [
                 "Newbie",
@@ -2309,106 +2311,115 @@ pub fn render_catalogues_modal(
                 );
             }
 
-            let mut list = card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(kicker(
-                            format!("DUCHINESE CATALOGUE ({} TITLES)", app.du_entries.len()),
-                            th.mauve_ink,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(pill_badge(
-                                    if signed {
-                                        if acct_email.is_empty() {
-                                            "Signed in".to_owned()
-                                        } else {
-                                            acct_email
-                                        }
+            let mut list = card(th).p(px(16.0)).flex().flex_col().gap(px(10.0)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(kicker(
+                        format!("DUCHINESE CATALOGUE ({} TITLES)", app.du_entries.len()),
+                        th.mauve_ink,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(pill_badge(
+                                if signed {
+                                    if acct_email.is_empty() {
+                                        "Signed in".to_owned()
                                     } else {
-                                        "Free preview".to_owned()
-                                    },
-                                    if signed { th.green } else { th.surface2 },
-                                    if signed { th.green_ink } else { th.muted },
-                                    th.dark,
-                                ))
-                                .when(!signed, |d| {
-                                    d.child(
-                                        button(
-                                            "du-toggle-signin",
-                                            if app.du_show_signin { "Hide sign-in" } else { "Sign in" },
-                                            None,
-                                            ButtonVariant::Primary,
-                                            false,
-                                            th,
-                                        )
-                                        .h(th.sz(25.0))
-                                        .px(px(9.0))
-                                        .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.du_show_signin = !this.du_show_signin;
-                                            cx.notify();
-                                        })),
-                                    )
-                                })
-                                .when(signed, |d| {
-                                    d.child(
-                                        button(
-                                            "du-signout",
-                                            "Sign out",
-                                            None,
-                                            ButtonVariant::Secondary,
-                                            false,
-                                            th,
-                                        )
-                                        .h(th.sz(25.0))
-                                        .px(px(9.0))
-                                        .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.sign_out_duchinese(cx);
-                                        })),
-                                    )
-                                })
-                                .child(
+                                        acct_email
+                                    }
+                                } else {
+                                    "Free preview".to_owned()
+                                },
+                                if signed { th.green } else { th.surface2 },
+                                if signed { th.green_ink } else { th.muted },
+                                th.dark,
+                            ))
+                            .when(!signed, |d| {
+                                d.child(
                                     button(
-                                        "du-refresh",
-                                        if app.du_loading { "Loading…" } else { "Refresh" },
-                                        Some(Icon::ArrowClockwise),
-                                        ButtonVariant::Secondary,
-                                        app.du_loading,
+                                        "du-toggle-signin",
+                                        if app.du_show_signin {
+                                            "Hide sign-in"
+                                        } else {
+                                            "Sign in"
+                                        },
+                                        None,
+                                        ButtonVariant::Primary,
+                                        false,
                                         th,
                                     )
                                     .h(th.sz(25.0))
                                     .px(px(9.0))
                                     .text_size(gpui::rems(11.0 / 16.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.du_show_signin = !this.du_show_signin;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(signed, |d| {
+                                d.child(
+                                    button(
+                                        "du-signout",
+                                        "Sign out",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(25.0))
+                                    .px(px(9.0))
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.sign_out_duchinese(cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                button(
+                                    "du-refresh",
+                                    if app.du_loading {
+                                        "Loading…"
+                                    } else {
+                                        "Refresh"
+                                    },
+                                    Some(Icon::ArrowClockwise),
+                                    ButtonVariant::Secondary,
+                                    app.du_loading,
+                                    th,
+                                )
+                                .h(th.sz(25.0))
+                                .px(px(9.0))
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.load_duchinese_catalogue(cx);
-                                    })),
-                                ),
-                        ),
-                );
+                                    },
+                                )),
+                            ),
+                    ),
+            );
 
             if app.du_show_signin && !signed {
-                let email_el = app
-                    .du_email_input
-                    .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
-                let pass_el = app
-                    .du_password_input
-                    .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
-                let cookie_el = app
-                    .du_cookie_input
-                    .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
+                let email_el = app.du_email_input.update(cx, |inp, cx| {
+                    inp.render_with_theme(th, window, cx).into_any_element()
+                });
+                let pass_el = app.du_password_input.update(cx, |inp, cx| {
+                    inp.render_with_theme(th, window, cx).into_any_element()
+                });
+                let cookie_el = app.du_cookie_input.update(cx, |inp, cx| {
+                    inp.render_with_theme(th, window, cx).into_any_element()
+                });
                 list = list.child(
                     div()
                         .p(px(12.0))
@@ -2428,31 +2439,86 @@ pub fn render_catalogues_modal(
                                 .child(div().flex_1().child(email_el))
                                 .child(div().flex_1().child(pass_el))
                                 .child(
-                                    button("du-do-signin", "Sign in", None, ButtonVariant::Primary, false, th)
-                                        .h(th.sz(30.0))
-                                        .px(px(12.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    button(
+                                        "du-do-signin",
+                                        "Sign in",
+                                        None,
+                                        ButtonVariant::Primary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(30.0))
+                                    .px(px(12.0))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.sign_in_duchinese_email(cx);
-                                        })),
+                                        },
+                                    )),
                                 ),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(div().flex_1().child(cookie_el))
-                                .child(
-                                    button("du-do-cookie", "Use cookie", None, ButtonVariant::Secondary, false, th)
+                            div().flex().items_center().child(
+                                button(
+                                    "du-toggle-cookie",
+                                    if app.du_cookie_open {
+                                        "Hide browser cookie sign-in"
+                                    } else {
+                                        "Sign in with browser cookie…"
+                                    },
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(24.0))
+                                .px(px(6.0))
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.du_cookie_open = !this.du_cookie_open;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                        )
+                        .when(app.du_cookie_open, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().flex_1().child(cookie_el))
+                                    .child(
+                                        button(
+                                            "du-do-cookie",
+                                            "Use cookie",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
                                         .h(th.sz(30.0))
                                         .px(px(10.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.sign_in_duchinese_cookie(cx);
-                                        })),
-                                ),
-                        ),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.sign_in_duchinese_cookie(cx);
+                                            }),
+                                        ),
+                                    ),
+                            )
+                        }),
                 );
             }
+
+            let active_du_opts = [
+                app.du_traditional,
+                app.du_translations,
+                app.du_with_audio,
+                app.du_hide_imported,
+            ]
+            .into_iter()
+            .filter(|&b| b)
+            .count();
 
             list = list
                 .child(
@@ -2463,75 +2529,113 @@ pub fn render_catalogues_modal(
                         .gap(px(10.0))
                         .child(div().flex_1().child(search_el))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .text_size(gpui::rems(11.5 / 16.0))
-                                .text_color(th.subtext1)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child("Traditional")
-                                        .child(toggle_switch("du-opt-trad", app.du_traditional, th).on_click(
-                                            cx.listener(|this, _, _, cx| {
+                            button(
+                                "du-filters-toggle",
+                                format!("Options ({active_du_opts})"),
+                                Some(if app.du_filters_open {
+                                    Icon::CaretUp
+                                } else {
+                                    Icon::CaretDown
+                                }),
+                                if app.du_filters_open {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(32.0))
+                            .px(px(10.0))
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.du_filters_open = !this.du_filters_open;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .when(app.du_filters_open, |d| {
+                    d.child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .rounded(px(8.0))
+                            .bg(th.mantle)
+                            .border_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(14.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(th.subtext1)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child("Traditional")
+                                    .child(
+                                        toggle_switch("du-opt-trad", app.du_traditional, th)
+                                            .on_click(cx.listener(|this, _, _, cx| {
                                                 this.du_traditional = !this.du_traditional;
                                                 this.store.settings.duchinese.traditional =
                                                     this.du_traditional;
                                                 let _ = this.store.settings.save();
                                                 cx.notify();
-                                            }),
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child("Translations")
-                                        .child(toggle_switch("du-opt-tr", app.du_translations, th).on_click(
-                                            cx.listener(|this, _, _, cx| {
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child("Translations")
+                                    .child(
+                                        toggle_switch("du-opt-tr", app.du_translations, th)
+                                            .on_click(cx.listener(|this, _, _, cx| {
                                                 this.du_translations = !this.du_translations;
                                                 this.store.settings.duchinese.translations =
                                                     this.du_translations;
                                                 let _ = this.store.settings.save();
                                                 cx.notify();
-                                            }),
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child("Audio")
-                                        .child(toggle_switch("du-opt-aud", app.du_with_audio, th).on_click(
-                                            cx.listener(|this, _, _, cx| {
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child("Audio")
+                                    .child(
+                                        toggle_switch("du-opt-aud", app.du_with_audio, th)
+                                            .on_click(cx.listener(|this, _, _, cx| {
                                                 this.du_with_audio = !this.du_with_audio;
                                                 this.store.settings.duchinese.audio =
                                                     this.du_with_audio;
                                                 let _ = this.store.settings.save();
                                                 cx.notify();
-                                            }),
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child("Hide imported")
-                                        .child(toggle_switch("du-opt-hide", app.du_hide_imported, th).on_click(
-                                            cx.listener(|this, _, _, cx| {
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child("Hide imported")
+                                    .child(
+                                        toggle_switch("du-opt-hide", app.du_hide_imported, th)
+                                            .on_click(cx.listener(|this, _, _, cx| {
                                                 this.du_hide_imported = !this.du_hide_imported;
                                                 cx.notify();
-                                            }),
-                                        )),
-                                ),
-                        ),
-                )
+                                            })),
+                                    ),
+                            ),
+                    )
+                })
                 .child(lvl_row);
 
             let filtered: Vec<&crate::catalogues_backend::DuEntry> = app
@@ -2640,7 +2744,12 @@ pub fn render_catalogues_modal(
                                     .items_center()
                                     .gap(px(6.0))
                                     .when(in_lib_id.is_some(), |d| {
-                                        d.child(pill_badge("In Library", th.green, th.green_ink, th.dark))
+                                        d.child(pill_badge(
+                                            "In Library",
+                                            th.green,
+                                            th.green_ink,
+                                            th.dark,
+                                        ))
                                     })
                                     .when(other_script_in_lib, |d| {
                                         d.child(pill_badge(
@@ -2670,12 +2779,14 @@ pub fn render_catalogues_modal(
                                             .h(th.sz(24.0))
                                             .px(px(8.0))
                                             .text_size(gpui::rems(11.0 / 16.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.download_duchinese_audio_for_entry(
-                                                    entry_aud.clone(),
-                                                    cx,
-                                                );
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.download_duchinese_audio_for_entry(
+                                                        entry_aud.clone(),
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
                                         )
                                     })
                                     .when_some(open_id, |d, bid| {
@@ -2691,17 +2802,23 @@ pub fn render_catalogues_modal(
                                             .h(th.sz(24.0))
                                             .px(px(9.0))
                                             .text_size(gpui::rems(11.0 / 16.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.active_modal = None;
-                                                this.open_book_in_reader(&bid, cx);
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.active_modal = None;
+                                                    this.open_book_in_reader(&bid, cx);
+                                                }),
+                                            ),
                                         )
                                     })
                                     .when(in_lib_id.is_none(), |d| {
                                         d.child(
                                             button(
                                                 ("du-imp", i),
-                                                if downloading { "Downloading…" } else { "Download" },
+                                                if downloading {
+                                                    "Downloading…"
+                                                } else {
+                                                    "Download"
+                                                },
                                                 Some(Icon::Download),
                                                 ButtonVariant::Secondary,
                                                 downloading,
@@ -2710,9 +2827,14 @@ pub fn render_catalogues_modal(
                                             .h(th.sz(24.0))
                                             .px(px(9.0))
                                             .text_size(gpui::rems(11.0 / 16.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.import_duchinese_entry(entry_c.clone(), cx);
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.import_duchinese_entry(
+                                                        entry_c.clone(),
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
                                         )
                                     }),
                             ),
@@ -2743,9 +2865,9 @@ pub fn render_catalogues_modal(
             list
         }
         CatalogueTab::Jjwxc => {
-            let input_el = app
-                .jj_input
-                .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
+            let input_el = app.jj_input.update(cx, |inp, cx| {
+                inp.render_with_theme(th, window, cx).into_any_element()
+            });
             let saved_jj = hanstat::jjwxc_core::store::Store::new().all_states();
             let signed_in = app.jj_signed_in;
             let checking = app.jj_checking_session;
@@ -2816,17 +2938,23 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(25.0))
                                         .px(px(10.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.jj_show_signin = !this.jj_show_signin;
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.jj_show_signin = !this.jj_show_signin;
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                 })
                                 .when(signed_in, |d| {
                                     d.child(
                                         button(
                                             "jj-vip-signout",
-                                            if signing_in { "Signing out…" } else { "Sign out" },
+                                            if signing_in {
+                                                "Signing out…"
+                                            } else {
+                                                "Sign out"
+                                            },
                                             None,
                                             ButtonVariant::Secondary,
                                             signing_in || downloading,
@@ -2835,9 +2963,11 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(25.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.sign_out_jjwxc_account(cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.sign_out_jjwxc_account(cx);
+                                            }),
+                                        ),
                                     )
                                 }),
                         ),
@@ -2851,7 +2981,11 @@ pub fn render_catalogues_modal(
                         .child(
                             button(
                                 "jj-fetch-btn",
-                                if app.jj_loading { "Fetching…" } else { "Look up" },
+                                if app.jj_loading {
+                                    "Fetching…"
+                                } else {
+                                    "Look up"
+                                },
                                 Some(Icon::MagnifyingGlass),
                                 ButtonVariant::Primary,
                                 app.jj_loading || downloading,
@@ -2864,9 +2998,9 @@ pub fn render_catalogues_modal(
                 );
             if !signed_in && (app.jj_show_signin || app.jj_code_prompt.is_some()) {
                 if let Some((target, via_phone, code_err)) = app.jj_code_prompt.clone() {
-                    let code_el = app
-                        .jj_code_input
-                        .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
+                    let code_el = app.jj_code_input.update(cx, |inp, cx| {
+                        inp.render_with_theme(th, window, cx).into_any_element()
+                    });
                     let dest_desc = if !target.is_empty() {
                         target
                     } else if via_phone {
@@ -2916,9 +3050,11 @@ pub fn render_catalogues_modal(
                                             signing_in,
                                             th,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.send_jjwxc_device_code(cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.send_jjwxc_device_code(cx);
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         button(
@@ -2929,9 +3065,11 @@ pub fn render_catalogues_modal(
                                             signing_in,
                                             th,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.verify_jjwxc_device_code(cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.verify_jjwxc_device_code(cx);
+                                            }),
+                                        ),
                                     ),
                             )
                             .child(
@@ -2951,9 +3089,11 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(8.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.launch_jjwxc_vip_signin(cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.launch_jjwxc_vip_signin(cx);
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         button(
@@ -2967,19 +3107,21 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(8.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_jjwxc_native_signin(cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.cancel_jjwxc_native_signin(cx);
+                                            }),
+                                        ),
                                     ),
                             ),
                     );
                 } else {
-                    let email_el = app
-                        .jj_email_input
-                        .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
-                    let pass_el = app
-                        .jj_password_input
-                        .update(cx, |inp, cx| inp.render_with_theme(th, window, cx).into_any_element());
+                    let email_el = app.jj_email_input.update(cx, |inp, cx| {
+                        inp.render_with_theme(th, window, cx).into_any_element()
+                    });
+                    let pass_el = app.jj_password_input.update(cx, |inp, cx| {
+                        inp.render_with_theme(th, window, cx).into_any_element()
+                    });
                     c = c.child(
                         div()
                             .p(px(12.0))
@@ -3017,9 +3159,11 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(26.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.launch_jjwxc_vip_signin(cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.launch_jjwxc_vip_signin(cx);
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         div()
@@ -3045,7 +3189,11 @@ pub fn render_catalogues_modal(
                                             .child(
                                                 button(
                                                     "jj-native-submit",
-                                                    if signing_in { "Signing in…" } else { "Sign in" },
+                                                    if signing_in {
+                                                        "Signing in…"
+                                                    } else {
+                                                        "Sign in"
+                                                    },
                                                     None,
                                                     ButtonVariant::Primary,
                                                     signing_in,
@@ -3093,9 +3241,7 @@ pub fn render_catalogues_modal(
                     .iter()
                     .filter(|n| selectable_all.contains(n))
                     .count();
-                let notes_changed = novel
-                    .saved_notes
-                    .is_some_and(|n| n != app.jj_include_notes);
+                let notes_changed = novel.saved_notes.is_some_and(|n| n != app.jj_include_notes);
 
                 let mut ch_list = div()
                     .id("jj-chapter-list")
@@ -3197,7 +3343,11 @@ pub fn render_catalogues_modal(
                                         .child(
                                             div()
                                                 .text_size(gpui::rems(12.0 / 16.0))
-                                                .text_color(if enabled { th.text } else { th.muted })
+                                                .text_color(if enabled {
+                                                    th.text
+                                                } else {
+                                                    th.muted
+                                                })
                                                 .truncate()
                                                 .child(title),
                                         )
@@ -3309,7 +3459,9 @@ pub fn render_catalogues_modal(
                             .bg(with_alpha(th.peach, 0.12))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .text_color(th.peach_ink)
-                            .child("Sign in above to unlock and download your purchased VIP chapters."),
+                            .child(
+                                "Sign in above to unlock and download your purchased VIP chapters.",
+                            ),
                     );
                 }
 
@@ -3335,10 +3487,13 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.jj_selected_chapters.extend(free_nums.iter().copied());
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.jj_selected_chapters
+                                                    .extend(free_nums.iter().copied());
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                 })
                                 .when(signed_in && !selectable_vip.is_empty(), |d| {
@@ -3355,10 +3510,13 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.jj_selected_chapters.extend(vip_nums.iter().copied());
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.jj_selected_chapters
+                                                    .extend(vip_nums.iter().copied());
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                 })
                                 .when(!selectable_all.is_empty(), |d| {
@@ -3375,11 +3533,13 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.jj_selected_chapters =
-                                                all_nums.iter().copied().collect();
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.jj_selected_chapters =
+                                                    all_nums.iter().copied().collect();
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                 })
                                 .when(sel_count > 0, |d| {
@@ -3395,10 +3555,12 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.jj_selected_chapters.clear();
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.jj_selected_chapters.clear();
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                 }),
                         )
@@ -3442,10 +3604,7 @@ pub fn render_catalogues_modal(
                                             .bg(th.surface1)
                                             .overflow_hidden()
                                             .child(
-                                                div()
-                                                    .h_full()
-                                                    .w(gpui::relative(frac))
-                                                    .bg(th.mauve),
+                                                div().h_full().w(gpui::relative(frac)).bg(th.mauve),
                                             ),
                                     ),
                             )
@@ -3459,9 +3618,11 @@ pub fn render_catalogues_modal(
                                     th,
                                 )
                                 .h(th.sz(28.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_jjwxc_download(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.cancel_jjwxc_download(cx);
+                                    },
+                                )),
                             ),
                     );
                 } else {
@@ -3475,11 +3636,14 @@ pub fn render_catalogues_modal(
                                 sel_count == 0 && !notes_changed,
                                 th,
                             )
-                            .when(sel_count > 0 || notes_changed, |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| {
-                                    this.download_jjwxc_selected(cx);
-                                }))
-                            }),
+                            .when(
+                                sel_count > 0 || notes_changed,
+                                |b| {
+                                    b.on_click(cx.listener(|this, _, _, cx| {
+                                        this.download_jjwxc_selected(cx);
+                                    }))
+                                },
+                            ),
                         ),
                     );
                 }
@@ -3568,9 +3732,11 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.lookup_jjwxc_novel_id(nid.clone(), cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.lookup_jjwxc_novel_id(nid.clone(), cx);
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         button(
@@ -3584,19 +3750,22 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .when(p_open.is_file(), |b| {
-                                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                                this.active_modal = None;
-                                                if let Err(e) = this.open_path_in_reader(
-                                                    &p_open,
-                                                    Some(&t_open),
-                                                    true,
-                                                    cx,
-                                                ) {
-                                                    this.push_toast(e, cx);
-                                                }
-                                            }))
-                                        }),
+                                        .when(
+                                            p_open.is_file(),
+                                            |b| {
+                                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.active_modal = None;
+                                                    if let Err(e) = this.open_path_in_reader(
+                                                        &p_open,
+                                                        Some(&t_open),
+                                                        true,
+                                                        cx,
+                                                    ) {
+                                                        this.push_toast(e, cx);
+                                                    }
+                                                }))
+                                            },
+                                        ),
                                     ),
                             ),
                     );
@@ -3606,61 +3775,65 @@ pub fn render_catalogues_modal(
             c
         }
         CatalogueTab::SlowChinese => {
-            let mut list = card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(kicker(
-                            format!("SLOW CHINESE ARCHIVE ({} EPISODES)", app.slow_episodes.len()),
-                            th.mauve_ink,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_size(gpui::rems(11.5 / 16.0))
-                                        .text_color(th.subtext1)
-                                        .child("Transcript only")
-                                        .child(
-                                            toggle_switch("sc-tr-only", app.slow_transcript_only, th)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.slow_transcript_only =
-                                                        !this.slow_transcript_only;
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    button(
-                                        "sc-refresh",
-                                        if app.slow_loading { "Loading…" } else { "Refresh" },
-                                        Some(Icon::ArrowClockwise),
-                                        ButtonVariant::Secondary,
-                                        app.slow_loading,
-                                        th,
-                                    )
-                                    .h(th.sz(26.0))
-                                    .px(px(10.0))
-                                    .text_size(gpui::rems(11.5 / 16.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.load_slow_chinese_catalogue(cx);
-                                    })),
-                                ),
+            let mut list = card(th).p(px(16.0)).flex().flex_col().gap(px(8.0)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(kicker(
+                        format!(
+                            "SLOW CHINESE ARCHIVE ({} EPISODES)",
+                            app.slow_episodes.len()
                         ),
-                );
+                        th.mauve_ink,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .text_color(th.subtext1)
+                                    .child("Transcript only")
+                                    .child(
+                                        toggle_switch("sc-tr-only", app.slow_transcript_only, th)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.slow_transcript_only =
+                                                    !this.slow_transcript_only;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                button(
+                                    "sc-refresh",
+                                    if app.slow_loading {
+                                        "Loading…"
+                                    } else {
+                                        "Refresh"
+                                    },
+                                    Some(Icon::ArrowClockwise),
+                                    ButtonVariant::Secondary,
+                                    app.slow_loading,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(10.0))
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.load_slow_chinese_catalogue(cx);
+                                    },
+                                )),
+                            ),
+                    ),
+            );
             if app.slow_episodes.is_empty() {
                 list = list.child(
                     div()
@@ -3702,7 +3875,12 @@ pub fn render_catalogues_modal(
                                     .items_center()
                                     .gap(px(6.0))
                                     .when(ep.has_timing, |d| {
-                                        d.child(pill_badge("Sentence sync", th.teal, th.teal_ink, th.dark))
+                                        d.child(pill_badge(
+                                            "Sentence sync",
+                                            th.teal,
+                                            th.teal_ink,
+                                            th.dark,
+                                        ))
                                     })
                                     .child(
                                         button(
@@ -3716,9 +3894,11 @@ pub fn render_catalogues_modal(
                                         .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.import_slow_chinese_ep(ep_clone.clone(), cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.import_slow_chinese_ep(ep_clone.clone(), cx);
+                                            }),
+                                        ),
                                     ),
                             ),
                     );
@@ -3807,7 +3987,10 @@ pub fn render_catalogues_modal(
                         .items_center()
                         .justify_between()
                         .child(kicker(
-                            format!("두루책방 KOREAN GRADED READERS ({} BOOKS · CC-BY-NC-SA)", all.len()),
+                            format!(
+                                "두루책방 KOREAN GRADED READERS ({} BOOKS · CC-BY-NC-SA)",
+                                all.len()
+                            ),
                             th.mauve_ink,
                         ))
                         .when(sel_n > 0, |d| {
@@ -3823,9 +4006,11 @@ pub fn render_catalogues_modal(
                                 .h(th.sz(25.0))
                                 .px(px(10.0))
                                 .text_size(gpui::rems(11.0 / 16.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.import_duru_batch(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.import_duru_batch(cx);
+                                    },
+                                )),
                             )
                         }),
                 )
@@ -3874,7 +4059,9 @@ pub fn render_catalogues_modal(
                                     }
                                     cx.notify();
                                 }))
-                                .when(checked, |d| d.child(icon(Icon::Check, 11.0, true, th.on_accent))),
+                                .when(checked, |d| {
+                                    d.child(icon(Icon::Check, 11.0, true, th.on_accent))
+                                }),
                         )
                         .child(
                             div()
@@ -3898,7 +4085,8 @@ pub fn render_catalogues_modal(
                                         .child(format!("Level {} · {}", ed.tier, ed.credits)),
                                 )
                                 .when_some(est.clone(), |d, e| {
-                                    let diff = hanstat::anki::Difficulty::from_percent(e.coverage_pct);
+                                    let diff =
+                                        hanstat::anki::Difficulty::from_percent(e.coverage_pct);
                                     let (_, _, col, lbl) = th.difficulty_style(diff);
                                     d.child(
                                         div()
@@ -3921,7 +4109,12 @@ pub fn render_catalogues_modal(
                                 .items_center()
                                 .gap(px(6.0))
                                 .when(in_lib, |d| {
-                                    d.child(pill_badge("In Library", th.green, th.green_ink, th.dark))
+                                    d.child(pill_badge(
+                                        "In Library",
+                                        th.green,
+                                        th.green_ink,
+                                        th.dark,
+                                    ))
                                 })
                                 .child(
                                     button(
@@ -3941,15 +4134,21 @@ pub fn render_catalogues_modal(
                                     .h(th.sz(24.0))
                                     .px(px(8.0))
                                     .text_size(gpui::rems(11.0 / 16.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.estimate_duru_book_coverage(ed_est.clone(), cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.estimate_duru_book_coverage(ed_est.clone(), cx);
+                                        },
+                                    )),
                                 )
                                 .child(
                                     button(
                                         ("duru-dl", i),
                                         if in_lib { "Open" } else { "Download & Read" },
-                                        Some(if in_lib { Icon::BookOpen } else { Icon::Download }),
+                                        Some(if in_lib {
+                                            Icon::BookOpen
+                                        } else {
+                                            Icon::Download
+                                        }),
                                         ButtonVariant::Secondary,
                                         false,
                                         th,
@@ -3957,148 +4156,112 @@ pub fn render_catalogues_modal(
                                     .h(th.sz(24.0))
                                     .px(px(9.0))
                                     .text_size(gpui::rems(11.0 / 16.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.import_duru_book(ed_clone.clone(), cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.import_duru_book(ed_clone.clone(), cx);
+                                        },
+                                    )),
                                 ),
                         ),
                 );
             }
             list
         }
-        CatalogueTab::AudioPackage => card(th)
-            .p(px(20.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(kicker("AUDIO PACKAGES (.HBOOK)", th.mauve_ink))
-            .child(
-                div()
-                    .text_size(gpui::rems(13.0 / 16.0))
-                    .line_height(th.sz(20.0))
-                    .text_color(th.subtext1)
-                    .child("Import bundled .hbook audiobook archives (EPUB + synchronized Opus audio clips) shared between Desktop and Android."),
-            )
-            .child(
-                div().flex().child(
-                    button(
-                        "cat-import-hbook",
-                        "Import .hbook Package…",
-                        Some(Icon::ArrowSquareIn),
-                        ButtonVariant::Primary,
-                        false,
-                        th,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.import_hbook_dialog(cx);
-                    })),
-                ),
-            ),
     };
 
-    div()
-        .w(th.sz(820.0))
-        .max_w_full()
-        .h(th.sz(600.0))
-        .max_h_full()
-        .rounded(px(16.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(modal_header("Catalogues & Imports", th, cx))
-        .child(
-            div()
-                .px(px(20.0))
-                .py(px(12.0))
-                .border_b_1()
-                .border_color(th.hairline)
-                .bg(th.mantle)
-                .child(
-                    segmented_track(th)
-                        .when(du_enabled, |d| {
-                            d.child(
+    modal_frame(
+        820.0,
+        Some(600.0),
+        "Catalogues",
+        None,
+        modal_close_btn(th, cx),
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(20.0))
+                    .py(px(12.0))
+                    .border_b_1()
+                    .border_color(th.hairline)
+                    .bg(th.mantle)
+                    .child(
+                        segmented_track(th)
+                            .when(du_enabled, |d| {
+                                d.child(
+                                    segmented_item(
+                                        "ct-du",
+                                        "DuChinese",
+                                        tab == CatalogueTab::DuChinese,
+                                        th,
+                                    )
+                                    .flex_1()
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.catalogue_tab = CatalogueTab::DuChinese;
+                                            this.refresh_duchinese_imported(cx);
+                                            if this.du_entries.is_empty() {
+                                                this.load_duchinese_catalogue(cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                segmented_item("ct-jj", "JJWXC", tab == CatalogueTab::Jjwxc, th)
+                                    .flex_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.catalogue_tab = CatalogueTab::Jjwxc;
+                                        if !this.jj_session_checked {
+                                            this.check_jjwxc_session_status(cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 segmented_item(
-                                    "ct-du",
-                                    "DuChinese",
-                                    tab == CatalogueTab::DuChinese,
+                                    "ct-sc",
+                                    "Slow Chinese",
+                                    tab == CatalogueTab::SlowChinese,
                                     th,
                                 )
                                 .flex_1()
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.catalogue_tab = CatalogueTab::DuChinese;
-                                        this.refresh_duchinese_imported(cx);
-                                        if this.du_entries.is_empty() {
-                                            this.load_duchinese_catalogue(cx);
+                                        this.catalogue_tab = CatalogueTab::SlowChinese;
+                                        if this.slow_episodes.is_empty() {
+                                            this.load_slow_chinese_catalogue(cx);
                                         }
                                         cx.notify();
                                     },
                                 )),
                             )
-                        })
-                        .child(
-                            segmented_item("ct-jj", "JJWXC", tab == CatalogueTab::Jjwxc, th)
-                                .flex_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.catalogue_tab = CatalogueTab::Jjwxc;
-                                    if !this.jj_session_checked {
-                                        this.check_jjwxc_session_status(cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            segmented_item(
-                                "ct-sc",
-                                "Slow Chinese",
-                                tab == CatalogueTab::SlowChinese,
-                                th,
-                            )
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.catalogue_tab = CatalogueTab::SlowChinese;
-                                if this.slow_episodes.is_empty() {
-                                    this.load_slow_chinese_catalogue(cx);
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            segmented_item("ct-kr", "두루책방", tab == CatalogueTab::Duru, th)
-                                .flex_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.catalogue_tab = CatalogueTab::Duru;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            segmented_item(
-                                "ct-hb",
-                                ".hbook",
-                                tab == CatalogueTab::AudioPackage,
-                                th,
-                            )
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.catalogue_tab = CatalogueTab::AudioPackage;
-                                cx.notify();
-                            })),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .id("cat-body-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(20.0))
-                .child(live_body),
-        )
+                            .child(
+                                segmented_item("ct-kr", "두루책방", tab == CatalogueTab::Duru, th)
+                                    .flex_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.catalogue_tab = CatalogueTab::Duru;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("cat-body-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(20.0))
+                    .child(live_body),
+            )
+            .into_any_element(),
+        None,
+        th,
+    )
 }
 
 /// Parsed release entry from `CHANGELOG.md`.
@@ -4260,29 +4423,23 @@ pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         list = list.child(rcard);
     }
 
-    div()
-        .w(th.sz(740.0))
-        .max_w_full()
-        .h(th.sz(620.0))
-        .max_h_full()
-        .rounded(px(16.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(modal_header("What’s New in 夜读", th, cx))
-        .child(
-            div()
-                .id("whats-new-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(22.0))
-                .child(list),
-        )
+    modal_frame(
+        740.0,
+        Some(620.0),
+        "What’s New in 夜读",
+        None,
+        modal_close_btn(th, cx),
+        div()
+            .id("whats-new-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(22.0))
+            .child(list)
+            .into_any_element(),
+        None,
+        th,
+    )
 }
 
 /// Custom 15-colour Reader Theme Editor modal (persists to `custom_themes.json`).
@@ -4459,246 +4616,244 @@ pub fn render_custom_theme_modal(
         );
     }
 
-    div()
-        .w(th.sz(880.0))
-        .max_w_full()
-        .h(th.sz(640.0))
-        .max_h_full()
-        .rounded(px(16.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(modal_header("Custom Reader Theme Editor", th, cx))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(
-                    // Left live preview
-                    div()
-                        .w(px(300.0))
-                        .flex_none()
-                        .h_full()
-                        .p(px(18.0))
-                        .bg(preview_rth.desk())
-                        .border_r_1()
-                        .border_color(th.hairline)
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .px(px(12.0))
-                                .py(px(8.0))
-                                .rounded(px(8.0))
-                                .bg(preview_rth.bar())
-                                .border_1()
-                                .border_color(preview_rth.border())
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(gpui::rems(11.5 / 16.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(preview_rth.text())
-                                        .child(app.custom_theme_draft.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(gpui::rems(11.0 / 16.0))
-                                        .text_color(preview_rth.accent())
-                                        .child("Aa"),
+    modal_frame(
+        880.0,
+        Some(640.0),
+        "Custom Reader Theme Editor",
+        None,
+        modal_close_btn(th, cx),
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(
+                // Left live preview
+                div()
+                    .w(px(300.0))
+                    .flex_none()
+                    .h_full()
+                    .p(px(18.0))
+                    .bg(preview_rth.desk())
+                    .border_r_1()
+                    .border_color(th.hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(preview_rth.bar())
+                            .border_1()
+                            .border_color(preview_rth.border())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(preview_rth.text())
+                                    .child(app.custom_theme_draft.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(preview_rth.accent())
+                                    .child("Aa"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .p(px(18.0))
+                            .rounded(px(10.0))
+                            .bg(preview_rth.page())
+                            .border_1()
+                            .border_color(preview_rth.border())
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(14.0 / 16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(preview_rth.text())
+                                    .child("第一章 · 夜读"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(14.5 / 16.0))
+                                    .line_height(th.sz(24.0))
+                                    .text_color(preview_rth.ink())
+                                    .child("　　夏夜的风轻轻吹过窗台，远处的灯火如同散落的星辰。"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(with_alpha(crate::theme::hex(preview_rth.yellow), 0.34))
+                                    .text_size(gpui::rems(13.0 / 16.0))
+                                    .text_color(preview_rth.ink())
+                                    .child("星辰 · Lookup highlight"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(with_alpha(crate::theme::hex(preview_rth.cyan), 0.25))
+                                    .text_size(gpui::rems(13.0 / 16.0))
+                                    .text_color(preview_rth.ink())
+                                    .child("Read aloud highlight"),
+                            )
+                            .child(div().pt(px(8.0)).flex().flex_wrap().gap(px(6.0)).children(
+                                ["Unk", "New", "Lrn", "Yng", "Mat"].iter().enumerate().map(
+                                    |(wi, &lbl)| {
+                                        div()
+                                            .pb(px(2.0))
+                                            .border_b_2()
+                                            .border_color(crate::theme::hex(preview_rth.words[wi]))
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .text_color(preview_rth.subtle())
+                                            .child(lbl)
+                                    },
                                 ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .p(px(18.0))
-                                .rounded(px(10.0))
-                                .bg(preview_rth.page())
-                                .border_1()
-                                .border_color(preview_rth.border())
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .text_size(gpui::rems(14.0 / 16.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(preview_rth.text())
-                                        .child("第一章 · 夜读"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(gpui::rems(14.5 / 16.0))
-                                        .line_height(th.sz(24.0))
-                                        .text_color(preview_rth.ink())
-                                        .child(
-                                            "　　夏夜的风轻轻吹过窗台，远处的灯火如同散落的星辰。",
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(6.0))
-                                        .py(px(3.0))
-                                        .rounded(px(5.0))
-                                        .bg(with_alpha(crate::theme::hex(preview_rth.yellow), 0.34))
-                                        .text_size(gpui::rems(13.0 / 16.0))
-                                        .text_color(preview_rth.ink())
-                                        .child("星辰 · Lookup highlight"),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(6.0))
-                                        .py(px(3.0))
-                                        .rounded(px(5.0))
-                                        .bg(with_alpha(crate::theme::hex(preview_rth.cyan), 0.25))
-                                        .text_size(gpui::rems(13.0 / 16.0))
-                                        .text_color(preview_rth.ink())
-                                        .child("Read aloud highlight"),
-                                )
-                                .child(div().pt(px(8.0)).flex().flex_wrap().gap(px(6.0)).children(
-                                    ["Unk", "New", "Lrn", "Yng", "Mat"].iter().enumerate().map(
-                                        |(wi, &lbl)| {
-                                            div()
-                                                .pb(px(2.0))
-                                                .border_b_2()
-                                                .border_color(crate::theme::hex(
-                                                    preview_rth.words[wi],
-                                                ))
-                                                .text_size(gpui::rems(11.0 / 16.0))
-                                                .text_color(preview_rth.subtle())
-                                                .child(lbl)
+                            ))
+                            .child(
+                                div()
+                                    .mt_auto()
+                                    .text_size(gpui::rems(10.5 / 16.0))
+                                    .text_color(preview_rth.muted())
+                                    .child("Page 1 / 12 · Chapter 8%"),
+                            ),
+                    ),
+            )
+            .child(
+                // Right: scrollable controls + sticky footer
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("ct-editor-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(20.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(div().flex_1().child(name_el))
+                                    .child(div().w(th.sz(130.0)).child(hex_el)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.0))
+                                    .child(kicker("START FROM BASE PALETTE", th.muted))
+                                    .child(base_row),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(kicker(
+                                        "COLOUR SLOTS (CLICK A SLOT, THEN PICK OR TYPE HEX)",
+                                        th.muted,
+                                    ))
+                                    .child(slot_grid),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.0))
+                                    .child(kicker("QUICK SWATCHES", th.muted))
+                                    .child(quick_row),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(20.0))
+                            .py(px(14.0))
+                            .border_t_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().when(is_editing, |d| {
+                                let id_del = edit_id.clone().unwrap_or_default();
+                                d.child(
+                                    button(
+                                        "ct-del",
+                                        "Delete theme",
+                                        None,
+                                        ButtonVariant::Danger,
+                                        false,
+                                        th,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.delete_custom_theme(&id_del, cx);
                                         },
-                                    ),
-                                ))
-                                .child(
-                                    div()
-                                        .mt_auto()
-                                        .text_size(gpui::rems(10.5 / 16.0))
-                                        .text_color(preview_rth.muted())
-                                        .child("Page 1 / 12 · Chapter 8%"),
-                                ),
-                        ),
-                )
-                .child(
-                    // Right controls
-                    div()
-                        .id("ct-editor-scroll")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .p(px(20.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(div().flex_1().child(name_el))
-                                .child(div().w(th.sz(130.0)).child(hex_el)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.0))
-                                .child(kicker("START FROM BASE PALETTE", th.muted))
-                                .child(base_row),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.0))
-                                .child(kicker(
-                                    "COLOUR SLOTS (CLICK A SLOT, THEN PICK OR TYPE HEX)",
-                                    th.muted,
-                                ))
-                                .child(slot_grid),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.0))
-                                .child(kicker("QUICK SWATCHES", th.muted))
-                                .child(quick_row),
-                        )
-                        .child(
-                            div()
-                                .pt(px(8.0))
-                                .border_t_1()
-                                .border_color(th.hairline)
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(div().when(is_editing, |d| {
-                                    let id_del = edit_id.clone().unwrap_or_default();
-                                    d.child(
+                                    )),
+                                )
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.0))
+                                    .child(
                                         button(
-                                            "ct-del",
-                                            "Delete theme",
+                                            "ct-cancel",
+                                            "Cancel",
                                             None,
-                                            ButtonVariant::Danger,
+                                            ButtonVariant::Secondary,
                                             false,
                                             th,
                                         )
                                         .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.delete_custom_theme(&id_del, cx);
+                                            cx.listener(|this, _, win, cx| {
+                                                this.close_active_modal(Some(win), cx);
                                             }),
                                         ),
                                     )
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(8.0))
-                                        .child(
-                                            button(
-                                                "ct-cancel",
-                                                "Cancel",
-                                                None,
-                                                ButtonVariant::Secondary,
-                                                false,
-                                                th,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.active_modal = None;
-                                                    cx.notify();
-                                                }),
-                                            ),
+                                    .child(
+                                        button(
+                                            "ct-save",
+                                            "Save & Apply",
+                                            Some(Icon::Check),
+                                            ButtonVariant::Primary,
+                                            false,
+                                            th,
                                         )
-                                        .child(
-                                            button(
-                                                "ct-save",
-                                                "Save & Apply",
-                                                Some(Icon::Check),
-                                                ButtonVariant::Primary,
-                                                false,
-                                                th,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.save_custom_theme_draft(cx);
-                                                }),
-                                            ),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.save_custom_theme_draft(cx);
+                                            }),
                                         ),
-                                ),
-                        ),
-                ),
-        )
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element(),
+        None,
+        th,
+    )
 }
 
 /// Local Qwen3-TTS Voice Designer modal (generates & saves reusable custom voice references).
@@ -4810,30 +4965,22 @@ pub fn render_voice_designer_modal(
         );
     }
 
-    div()
-        .w(th.sz(700.0))
-        .max_w_full()
-        .max_h_full()
-        .rounded(px(16.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(modal_header("Local Qwen3-TTS Voice Designer", th, cx))
-        .child(
-            div()
-                .id("vd-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(22.0))
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .when(!design_ready, |d| {
+    modal_frame(
+        700.0,
+        None,
+        "Local Qwen3-TTS Voice Designer",
+        None,
+        modal_close_btn(th, cx),
+        div()
+            .id("vd-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(22.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .when(!design_ready, |d| {
                     d.child(
                         div()
                             .p(px(12.0))
@@ -4939,46 +5086,19 @@ pub fn render_voice_designer_modal(
                             .child(kicker(format!("SAVED VOICES ({})", saved_voices.len()), th.muted))
                             .child(saved_col),
                     )
-                }),
-        )
+                })
+            .into_any_element(),
+        None,
+        th,
+    )
 }
 
-fn modal_header(title: &'static str, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let hover = th.hover_fill;
-    div()
-        .w_full()
-        .h(th.sz(52.0))
-        .px(px(22.0))
-        .border_b_1()
-        .border_color(th.hairline)
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_size(gpui::rems(15.5 / 16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(th.text)
-                .child(title),
-        )
-        .child(
-            div()
-                .id("extra-modal-close")
-                .w(th.sz(30.0))
-                .h(th.sz(30.0))
-                .rounded(px(8.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor(CursorStyle::PointingHand)
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.stop_voice_preview();
-                    this.active_modal = None;
-                    cx.notify();
-                }))
-                .child(icon(Icon::X, 15.0, false, th.subtext1)),
-        )
+fn modal_close_btn(th: &YeduTheme, cx: &mut Context<YeduApp>) -> gpui::AnyElement {
+    icon_button("extra-modal-close", Icon::X, false, None, th)
+        .on_click(cx.listener(|this, _, win, cx| {
+            this.close_active_modal(Some(win), cx);
+        }))
+        .into_any_element()
 }
 
 /// Paint a crisp QR code matrix onto a GPUI `canvas` inside a light quiet-zone card.

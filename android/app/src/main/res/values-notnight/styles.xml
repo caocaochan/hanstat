@@ -3,6 +3,11 @@
     <style name="Theme.Yedu" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#EFF1F5</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:colorAccent">#1E66F5</item>
+        <item name="android:colorAccent">#8839EF</item>
+    </style>
+    <style name="Theme.Yedu.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#EFF1F5</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/yedu_default</item>
+        <item name="postSplashScreenTheme">@style/Theme.Yedu</item>
     </style>
 </resources>

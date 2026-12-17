@@ -641,7 +641,7 @@ class ReaderNativeTest {
                     assertTrue("softer $i", st.look.opacity < 0.9f)
                 }
                 assertFalse(styles[chapter.paragraphs.indexOf("正文第一段。")]!!.uncounted)
-                val all = countChapterCharsInRange(chapter, 0, chapter.source!!.raw.length, korean = false)
+                val all = countChapterCharsInRange(chapter, 0, chapter.source.raw.length, korean = false)
                 // 初遇 + 正文第一段 + 正文第二段 + 第一章 label; nothing of the note.
                 assertEquals("初遇正文第一段正文第二段第一章".length, all)
             }

@@ -1,11 +1,13 @@
 //! Editorial Home Dashboard: Greeting + Continue Reading Hero (with ambient
 //! cover aura) + Today Ring Card + Recently Read Shelf + Activity & Totals.
 
-use crate::app::{HomeCoverMenu, LibraryStatsSub, LibraryTab, Route, VocabPage, YeduApp};
+use crate::app::{
+    HomeCoverMenu, LibraryStatsSub, LibraryTab, Route, SettingsPage, VocabPage, YeduApp,
+};
 use crate::charts::{activity_heatmap_interactive, progress_ring};
 use crate::components::{
-    ButtonVariant, book_cover, button, card, difficulty_pill, dropzone_card, kicker, progress_bar,
-    rich_tip, tip,
+    ButtonVariant, book_cover, button, card, difficulty_pill, dropzone_card, icon_button, kicker,
+    progress_bar, rich_tip, tip,
 };
 use crate::icons::{Icon, icon};
 use crate::motion;
@@ -66,30 +68,32 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
                         .child(date_str),
                 ),
         )
-        .child(
-            div()
-                .id("home-go-library")
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
-                .cursor(CursorStyle::PointingHand)
-                .text_size(gpui::rems(13.0 / 16.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(th.subtext1)
-                .hover(move |s| s.bg(th.hover_fill).text_color(th.text))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.navigate(Route::Library, cx);
-                }))
-                .child(icon(Icon::Books, 14.5, false, th.mauve_ink))
-                .child(format!(
-                    "{total_books} {} in your Library",
-                    if total_books == 1 { "book" } else { "books" }
-                ))
-                .child(icon(Icon::CaretRight, 12.0, false, th.muted)),
-        );
+        .when(total_books > 0, |row| {
+            row.child(
+                div()
+                    .id("home-go-library")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .text_size(gpui::rems(13.0 / 16.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.subtext1)
+                    .hover(move |s| s.bg(th.hover_fill).text_color(th.text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate(Route::Library, cx);
+                    }))
+                    .child(icon(Icon::Books, 14.5, false, th.mauve_ink))
+                    .child(format!(
+                        "{total_books} {} in your Library",
+                        if total_books == 1 { "book" } else { "books" }
+                    ))
+                    .child(icon(Icon::CaretRight, 12.0, false, th.muted)),
+            )
+        });
 
     col = col.child(header);
 
@@ -157,12 +161,13 @@ fn render_hero_card(
     };
 
     let book_id_read = book.id.clone();
+    let book_id_cover = book.id.clone();
     let book_id_overview = book.id.clone();
-    #[cfg(feature = "lastingtales")]
-    let book_id_lt = book.id.clone();
-    let book_id_hide = book.id.clone();
-    let book_id_mark = book.id.clone();
-    let is_marked = book.marked_read;
+    let book_id_more = book.id.clone();
+    let hero_menu_open = app
+        .home_cover_menu
+        .as_ref()
+        .is_some_and(|m| m.book_id == book.id);
 
     card(th)
         .flex_1()
@@ -185,20 +190,24 @@ fn render_hero_card(
                 .flex()
                 .items_center()
                 .gap(px(24.0))
-                .child(render_cover_with_menu(
-                    app,
-                    book,
-                    cover_img,
-                    fallback_accent,
-                    162.0,
-                    230.0,
-                    28.0,
-                    8.0,
-                    false,
-                    "hero",
-                    th,
-                    cx,
-                ))
+                .child(
+                    div()
+                        .id("home-hero-cover")
+                        .flex_none()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_book_in_reader(&book_id_cover, cx);
+                        }))
+                        .child(book_cover(
+                            &book.title,
+                            cover_img,
+                            fallback_accent,
+                            162.0,
+                            230.0,
+                            false,
+                            th,
+                        )),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -261,7 +270,7 @@ fn render_hero_card(
                                 .child(format!(
                                     "{} {}",
                                     fmt_int(book.han_total),
-                                    if book.lang.is_ko() { "syllables" } else { "characters" }
+                                    book.lang.spec().count_unit.plural()
                                 ))
                                 .child("·")
                                 .child(pct_str)
@@ -323,76 +332,35 @@ fn render_hero_card(
                                         this.open_book_in_analysis(&book_id_overview, cx);
                                     })),
                                 )
-                                .when(cfg!(feature = "lastingtales"), |d| {
-                                    #[cfg(feature = "lastingtales")]
-                                    {
-                                        let summary = app.lt_book_summary(&book_id_lt);
-                                        let active = app.lt_book_has_active_journey(&book_id_lt);
-                                        d.child(
-                                            crate::lastingtales::lt_action_button(
-                                                "hero-lastingtales-btn",
-                                                summary,
-                                                active,
-                                                th,
-                                            )
-                                            .tooltip(tip(
-                                                "Link to LastingTales, post progress, or finish journey",
-                                                th.dark,
-                                            ))
-                                            .on_click(cx.listener(
-                                                move |this, _, _, cx| {
-                                                    if let Some(entry) =
-                                                        this.store.history.find(&book_id_lt).cloned()
-                                                    {
-                                                        this.lt_open_book(
-                                                            &entry.id,
-                                                            &entry.path,
-                                                            None,
-                                                            cx,
-                                                        );
-                                                    }
-                                                },
-                                            )),
-                                        )
-                                    }
-                                    #[cfg(not(feature = "lastingtales"))]
-                                    {
-                                        d
-                                    }
-                                })
                                 .child(
-                                    button(
-                                        "hero-mark-read",
-                                        if is_marked { "Read ✓" } else { "Mark read" },
+                                    icon_button(
+                                        "hero-more-btn",
+                                        Icon::DotsThree,
+                                        hero_menu_open,
                                         None,
-                                        ButtonVariant::Ghost,
-                                        false,
                                         th,
                                     )
-                                    .tooltip(tip(
-                                        if is_marked {
-                                            "Edit reading dates or unmark as read"
+                                    .w(th.sz(34.0))
+                                    .h(th.sz(34.0))
+                                    .tooltip(tip("More options (Mark read, Hide, LastingTales…)", th.dark))
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if this
+                                            .home_cover_menu
+                                            .as_ref()
+                                            .is_some_and(|m| m.book_id == book_id_more)
+                                        {
+                                            this.home_cover_menu = None;
                                         } else {
-                                            "Mark as read — adds this book's frequent words to your known vocabulary"
-                                        },
-                                        th.dark,
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.edit_reading_dates(&book_id_mark, cx);
-                                    })),
-                                )
-                                .child(
-                                    button(
-                                        "hero-hide-recent",
-                                        "Hide",
-                                        None,
-                                        ButtonVariant::Ghost,
-                                        false,
-                                        th,
-                                    )
-                                    .tooltip(tip("Hide from Home Continue Reading (book stays in your Library)", th.dark))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.hide_book_from_recent(&book_id_hide, cx);
+                                            this.home_cover_menu = Some(HomeCoverMenu {
+                                                book_id: book_id_more.clone(),
+                                                position: ev.position(),
+                                            });
+                                        }
+                                        cx.notify();
                                     })),
                                 ),
                         ),
@@ -452,10 +420,21 @@ fn render_today_card(
     let ring_color = if goal_met { th.green } else { th.mauve };
     let track_color = with_alpha(th.surface0, if th.dark { 0.90 } else { 0.85 });
     let (streak, best) = app.store.summary.read_streak;
+    let unit_plural = app.library_lang.spec().count_unit.plural();
+    let unit_short = match app.library_lang.spec().count_unit {
+        hanstat_reading_core::lang::CountUnit::Han
+        | hanstat_reading_core::lang::CountUnit::KanaKanji => "ch",
+        hanstat_reading_core::lang::CountUnit::Syllables => "syl",
+        hanstat_reading_core::lang::CountUnit::Words => "words",
+    };
     let goal_text = match (target_mins, target_chars) {
-        (m, c) if m > 0 && c > 0 => format!("{m}m & {} ch goal", fmt_int(c)),
+        (m, c) if m > 0 && c > 0 => format!("{m}m & {} {unit_short} goal", fmt_int(c)),
         (m, 0) if m > 0 => format!("{:.0}% of {m} min goal", mins_frac * 100.0),
-        (0, c) if c > 0 => format!("{:.0}% of {} ch goal", chars_frac * 100.0, fmt_int(c)),
+        (0, c) if c > 0 => format!(
+            "{:.0}% of {} {unit_short} goal",
+            chars_frac * 100.0,
+            fmt_int(c)
+        ),
         _ => "No daily goal set".to_owned(),
     };
 
@@ -500,13 +479,13 @@ fn render_today_card(
                             "Today's reading progress",
                             vec![
                                 format!(
-                                    "Read {} · {} chars",
+                                    "Read {} · {} {unit_plural}",
                                     fmt_duration(today.read_secs),
                                     fmt_int(today.read_chars)
                                 ),
                                 if today.listen_secs >= 1.0 {
                                     format!(
-                                        "Listened {} · {} chars",
+                                        "Listened {} · {} {unit_plural}",
                                         fmt_duration(today.listen_secs),
                                         fmt_int(today.listen_chars)
                                     )
@@ -557,7 +536,7 @@ fn render_today_card(
                                 .text_size(gpui::rems(14.5 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
-                                .child(format!("{} chars", fmt_int(goal_today.read_chars))),
+                                .child(format!("{} {unit_plural}", fmt_int(goal_today.read_chars))),
                         )
                         .child(
                             div()
@@ -657,7 +636,6 @@ fn render_cover_with_menu(
     h: f32,
     btn_size: f32,
     inset: f32,
-    show_overview_pill: bool,
     slot: &str,
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
@@ -670,12 +648,9 @@ fn render_cover_with_menu(
     let show_btn = hovered || menu_open;
 
     let id_hover = book.id.clone();
-    let id_read = book.id.clone();
     let id_dots = book.id.clone();
-    let id_ov = book.id.clone();
     let slot_wrap = SharedString::from(format!("home-cov-{slot}"));
     let slot_dots = SharedString::from(format!("home-dots-{slot}"));
-    let slot_ov = SharedString::from(format!("home-ovpill-{slot}"));
 
     let btn_bg = if menu_open {
         with_alpha(th.surface1, 0.96)
@@ -705,11 +680,6 @@ fn render_cover_with_menu(
                 cx.notify();
             }
         }))
-        .when(!show_overview_pill, |d| {
-            d.on_click(cx.listener(move |this, _, _, cx| {
-                this.open_book_in_reader(&id_read, cx);
-            }))
-        })
         .child(book_cover(&book.title, cover_img, accent, w, h, false, th))
         .when(show_btn, |d| {
             d.child(
@@ -759,37 +729,6 @@ fn render_cover_with_menu(
                     ),
             )
         })
-        .when(show_overview_pill && hovered && !menu_open, |d| {
-            let pill_w = (84.0 * th.ui_scale).min((w - 10.0).max(60.0));
-            d.child(
-                div()
-                    .id(slot_ov)
-                    .absolute()
-                    .bottom(px(14.0))
-                    .left(px((w - pill_w) * 0.5))
-                    .w(px(pill_w))
-                    .h(th.sz(24.0))
-                    .rounded_full()
-                    .bg(with_alpha(th.base, 0.92))
-                    .border_1()
-                    .border_color(btn_border)
-                    .shadow(th.card_shadow())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(move |s| s.bg(btn_hover))
-                    .text_size(gpui::rems(11.5 / 16.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(th.text)
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.open_book_in_analysis(&id_ov, cx);
-                    }))
-                    .child("Overview"),
-            )
-        })
 }
 
 fn render_recent_shelf(
@@ -819,11 +758,7 @@ fn render_recent_shelf(
         };
         let id_click = book.id.clone();
 
-        let unit = if book.lang.is_ko() {
-            "syllables"
-        } else {
-            "chars"
-        };
+        let unit = book.lang.spec().count_unit.plural();
         let mut shelf_lines = vec![format!("{} {unit} · {sub}", fmt_int(book.han_total))];
         if !completed && book.est_minutes_left > 0.5 {
             shelf_lines.push(format!(
@@ -842,7 +777,6 @@ fn render_recent_shelf(
                 .flex_col()
                 .gap(px(8.0))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.mt(px(-4.0)))
                 .tooltip(rich_tip(
                     book.title.clone(),
                     shelf_lines,
@@ -861,7 +795,6 @@ fn render_recent_shelf(
                     card_h,
                     26.0,
                     6.0,
-                    true,
                     &format!("shelf-{i}"),
                     th,
                     cx,
@@ -979,17 +912,15 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .p(px(14.0))
-            .rounded(px(10.0))
-            .bg(with_alpha(th.mantle, if th.dark { 0.85 } else { 0.65 }))
-            .border_1()
-            .border_color(th.hairline)
+            .px(px(10.0))
+            .py(px(10.0))
+            .rounded(px(8.0))
             .cursor(CursorStyle::PointingHand)
             .hover(move |s| s.bg(hover_bg))
             .tooltip(rich_tip(label, tip_lines, Some(hint.to_owned()), th.dark))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(3.0))
             .child(
                 div()
                     .text_size(gpui::rems(11.5 / 16.0))
@@ -1139,7 +1070,15 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                 "Known words",
                                 known_n,
                                 th.blue_ink,
-                                vec!["Combined from Anki, HSK/TOCFL levels, imported lists, manual words & books read.".to_owned()],
+                                vec![format!(
+                                    "Combined from Anki, {} levels, imported lists, manual words & books read.",
+                                    match app.library_lang {
+                                        hanstat_reading_core::lang::Lang::Zh => "HSK/TOCFL",
+                                        hanstat_reading_core::lang::Lang::Ja => "JLPT",
+                                        hanstat_reading_core::lang::Lang::Ko => "TOPIK/NIKL",
+                                        _ => "CEFR",
+                                    }
+                                )],
                                 "Click to open Vocabulary manager",
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1184,7 +1123,7 @@ fn render_empty_welcome(_app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 .text_size(gpui::rems(13.5 / 16.0))
                 .line_height(th.sz(21.0))
                 .text_color(th.subtext1)
-                .child("Open a Chinese or Korean EPUB or TXT book to measure vocabulary coverage, plan your reading path, and read with Yomitan dictionary lookups."),
+                .child("Open a Chinese, Korean, Japanese, English, German, or French EPUB or TXT book to measure vocabulary coverage, plan your reading path, and read with dictionary lookups."),
         )
         .child(
             div()
@@ -1217,7 +1156,7 @@ fn render_empty_welcome(_app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         th,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_vocab(crate::app::VocabPage::Anki, cx);
+                        this.open_settings(SettingsPage::Anki, cx);
                     })),
                 )
                 .child(

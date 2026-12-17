@@ -72,6 +72,20 @@ pub const DEFAULTS: [HistCol; 9] = [
     HistCol::Analysed,
 ];
 
+/// Movable columns shown by default on a fresh install or after `Reset columns`
+/// (paired with pinned `Book`, `Read`, and `Actions` for a calm 7-column default).
+pub const DEFAULT_SHOWN: [HistCol; 4] = [
+    HistCol::Chars,
+    HistCol::Known,
+    HistCol::Difficulty,
+    HistCol::Time,
+];
+
+/// Whether `c` is visible in the default (unmodified / reset) Books table.
+pub fn is_default_shown(c: HistCol) -> bool {
+    DEFAULT_SHOWN.contains(&c)
+}
+
 /// The stat columns, in the Add menu's order.
 pub const STATS: [HistCol; 22] = [
     HistCol::Progress,
@@ -257,7 +271,7 @@ impl Columns {
                 .rev()
                 .find_map(|p| order.iter().position(|(o, _)| o == p))
                 .map_or(0, |i| i + 1);
-            order.insert(at, (*d, true));
+            order.insert(at, (*d, is_default_shown(*d)));
         }
         let mut filters: Vec<(HistCol, Filter)> = Vec::new();
         for (k, fl) in f.filters {
@@ -347,10 +361,13 @@ impl Columns {
         }
     }
 
-    /// Defaults shown, in their order; stat columns removed; the user's
-    /// own columns kept (with their values), hidden, at the end.
+    /// Defaults restored (calm 4-column shown subset + remaining defaults hidden);
+    /// stat columns removed; the user's own columns kept (with their values), hidden, at the end.
     pub fn reset(&mut self) {
-        let mut order: Vec<(HistCol, bool)> = DEFAULTS.iter().map(|c| (*c, true)).collect();
+        let mut order: Vec<(HistCol, bool)> = DEFAULTS
+            .iter()
+            .map(|c| (*c, is_default_shown(*c)))
+            .collect();
         order.extend(self.fields.iter().map(|f| (HistCol::Field(f.id), false)));
         self.order = order;
         self.filters.retain(|(c, _)| !c.is_stat());
@@ -804,7 +821,18 @@ mod tests {
     fn empty_file_gives_todays_columns() {
         let c = Columns::default();
         assert_eq!(keys(&c), DEFAULTS.to_vec());
-        assert!(c.order.iter().all(|(_, s)| *s));
+        let shown: Vec<HistCol> = c.shown().collect();
+        assert_eq!(shown, DEFAULT_SHOWN.to_vec());
+    }
+
+    #[test]
+    fn existing_saved_order_is_preserved_verbatim() {
+        let f = ColumnsFile {
+            order: DEFAULTS.iter().map(|d| (d.key(), true)).collect(),
+            ..ColumnsFile::default()
+        };
+        let c = Columns::from_file(f);
+        assert_eq!(c.shown().collect::<Vec<_>>(), DEFAULTS.to_vec());
     }
 
     #[test]
@@ -1044,7 +1072,10 @@ mod tests {
         c.order[0].1 = false;
         c.move_to(3, 0);
         c.reset();
-        let mut want: Vec<(HistCol, bool)> = DEFAULTS.iter().map(|d| (*d, true)).collect();
+        let mut want: Vec<(HistCol, bool)> = DEFAULTS
+            .iter()
+            .map(|d| (*d, is_default_shown(*d)))
+            .collect();
         want.push((HistCol::Field(id), false));
         assert_eq!(c.order, want);
     }
@@ -1071,13 +1102,17 @@ mod tests {
         c.set_shown(HistCol::Title, false);
         assert!(!c.order.iter().any(|(o, _)| *o == HistCol::Field(99)));
         // Moving skips hidden columns.
+        c.set_shown(HistCol::Chars, true);
+        c.set_shown(HistCol::Unique, true);
         c.set_shown(HistCol::Words, false);
+        c.reset();
+        c.set_shown(HistCol::Language, false);
         let shown: Vec<HistCol> = c.shown().collect();
-        assert_eq!(&shown[..2], &[HistCol::Chars, HistCol::Unique]);
-        assert!(c.move_shown(HistCol::Unique, true));
+        assert_eq!(&shown[..2], &[HistCol::Chars, HistCol::Known]);
+        assert!(c.move_shown(HistCol::Known, true));
         let shown: Vec<HistCol> = c.shown().collect();
-        assert_eq!(&shown[..2], &[HistCol::Unique, HistCol::Chars]);
-        assert!(!c.move_shown(HistCol::Unique, true));
+        assert_eq!(&shown[..2], &[HistCol::Known, HistCol::Chars]);
+        assert!(!c.move_shown(HistCol::Known, true));
         let last = *c.shown().collect::<Vec<_>>().last().unwrap();
         assert!(!c.move_shown(last, false));
     }

@@ -1,23 +1,20 @@
-//! Complete 9-page Vocabulary Manager modal with full Chinese & Korean mode:
-//! 1. Overview (5-source totals + Books Read unmark chips)
-//! 2. Anki (Enable toggle, detected profiles, Browse collection.anki2, Reload,
-//!    Decks checklist, Note Types & Fields checklist, Suspended & FSRS stability,
-//!    live AnkiConnect test)
-//! 3. Vocabulary levels (HSK 3.0 2025, HSK 3.0 2021, HSK 2.0 2012, TOCFL 2024 +
-//!    Korean NIKL 1–6, each with word counts & "All up to" quick-select)
-//! 4. Imported lists (multi-file import via canonical parser + Remove per list)
-//! 5. Manually marked (full scrollable list, Quick Add input, Clear all, AND
+//! 7-page Vocabulary Manager modal with full 6-language support:
+//! 1. Known words (Overview: combined totals, Anki status link, Traditional↔Simplified matching for Chinese)
+//! 2. Vocabulary levels (Chinese curriculum selector: HSK 3.0 2025, HSK 3.0 2021, HSK 2.0 2012, TOCFL 2024;
+//!    Korean NIKL 1–6; Japanese JLPT N5–N1; CEFR A1–C2)
+//! 3. Imported lists (multi-file import via canonical parser + Remove per list)
+//! 4. Manually marked (full scrollable list, Quick Add input, two-step Clear all, AND
 //!    Marked Unknown section with restore chips)
-//! 6. Learned from reading (books marked read with unmark + words learned +
+//! 5. Learned from reading (books marked read with unmark + rule link + paginated words learned +
 //!    Taken-back / excluded words restore)
-//! 7. Looked up (full list, min-count filter, hide-known toggle, + Known, Forget)
-//! 8. Names & terms (Quick Add input, Export dictionary, Remove all, full list)
-//! 9. Matching rules (Match Traditional ↔ Simplified always reachable)
+//! 6. Looked up (full list, min-count filter, hide-known toggle, + Known, Forget)
+//! 7. Names & terms (Quick Add input, Export dictionary, two-step Remove all, full list)
 
-use crate::app::{VocabPage, YeduApp};
+use crate::app::{SettingsPage, VocabPage, YeduApp, ZhCurriculum};
 use crate::components::{
-    ButtonVariant, bind_nested_uniform_list_scroll, button, card, kicker, pill_badge,
-    segmented_item, segmented_track, text_input, toggle_switch,
+    ButtonVariant, bind_nested_uniform_list_scroll, button, card, icon_button, kicker, menu_row,
+    pill_badge, popover_surface, segmented_item, segmented_track, text_input, toggle_switch,
+    two_step_danger_button,
 };
 use crate::icons::{Icon, icon};
 use crate::store::fmt_int;
@@ -82,14 +79,12 @@ pub fn render_vocab_modal(
     let lang = app.vocab_lang;
     let pages: &[(VocabPage, &'static str)] = &[
         (VocabPage::Overview, "Known words"),
-        (VocabPage::Anki, "Anki"),
         (VocabPage::Levels, "Vocabulary levels"),
         (VocabPage::Lists, "Imported lists"),
         (VocabPage::Manual, "Manually marked"),
         (VocabPage::Learned, "Learned from reading"),
         (VocabPage::LookedUp, "Looked up"),
         (VocabPage::Names, "Names & terms"),
-        (VocabPage::Matching, "Matching rules"),
     ];
 
     let page_title = pages
@@ -98,9 +93,87 @@ pub fn render_vocab_modal(
         .map(|&(_, label)| label)
         .unwrap_or("Vocabulary");
 
+    let lang_selector = div()
+        .pb(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .id("vocab-lang-selector")
+                .w_full()
+                .h(th.sz(32.0))
+                .px(th.sz(10.0))
+                .rounded(px(8.0))
+                .bg(th.surface0)
+                .border_1()
+                .border_color(if app.vocab_lang_menu_open {
+                    th.mauve
+                } else {
+                    th.hairline
+                })
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(th.hover_fill))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.vocab_lang_menu_open = !this.vocab_lang_menu_open;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(th.sz(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(format!("{} · {}", lang.spec().native, lang.name())),
+                )
+                .child(icon(
+                    if app.vocab_lang_menu_open {
+                        Icon::CaretUp
+                    } else {
+                        Icon::CaretDown
+                    },
+                    12.0,
+                    false,
+                    th.muted,
+                )),
+        )
+        .when(app.vocab_lang_menu_open, |d| {
+            d.child(
+                popover_surface(th)
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(Lang::ALL.iter().map(|&l| {
+                        let is_sel = l == lang;
+                        menu_row(
+                            gpui::SharedString::from(format!("voc-lang-{}", l.tag())),
+                            format!("{} · {}", l.spec().native, l.name()),
+                            if is_sel { Some(Icon::Check) } else { None },
+                            None,
+                            th,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.vocab_lang = l;
+                            this.vocab_lang_menu_open = false;
+                            this.vocab_clear_armed = false;
+                            this.names_clear_armed = false;
+                            this.vocab_learned_limit = 200;
+                            cx.notify();
+                        }))
+                    })),
+            )
+        });
+
     let mut rail = div()
         .id("vocab-rail-scroll")
-        .w(th.sz(224.0))
+        .w(th.sz(220.0))
         .flex_none()
         .h_full()
         .overflow_y_scroll()
@@ -117,30 +190,7 @@ pub fn render_vocab_modal(
                 .pb(px(8.0))
                 .child(kicker("VOCABULARY", th.muted)),
         )
-        .child(
-            div()
-                .pb(px(10.0))
-                .child(
-                    segmented_track(th)
-                        .w_full()
-                        .children(Lang::ALL.iter().map(|&l| {
-                            segmented_item(
-                                gpui::SharedString::from(format!("voc-lang-{}", l.tag())),
-                                l.spec().native,
-                                l == lang,
-                                th,
-                            )
-                            .flex_1()
-                            .justify_center()
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.vocab_lang = l;
-                                    cx.notify();
-                                },
-                            ))
-                        })),
-                ),
-        );
+        .child(lang_selector);
 
     for &(page, label) in pages {
         let active = app.vocab_page == page;
@@ -165,6 +215,9 @@ pub fn render_vocab_modal(
                 .hover(move |s| if !active { s.bg(hover) } else { s })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.vocab_page = page;
+                    this.vocab_lang_menu_open = false;
+                    this.vocab_clear_armed = false;
+                    this.names_clear_armed = false;
                     cx.notify();
                 }))
                 .child(
@@ -186,110 +239,59 @@ pub fn render_vocab_modal(
 
     let content: Div = match app.vocab_page {
         VocabPage::Overview => render_overview(app, lang, th, cx),
-        VocabPage::Anki => render_anki(app, th, window, cx),
         VocabPage::Levels => render_levels(app, lang, th, cx),
         VocabPage::Lists => render_lists(app, lang, th, cx),
         VocabPage::Manual => render_manual(app, lang, th, window, cx),
         VocabPage::Learned => render_learned(app, lang, th, cx),
         VocabPage::LookedUp => render_looked_up(app, lang, th, cx),
         VocabPage::Names => render_names(app, lang, th, window, cx),
-        VocabPage::Matching => render_matching(app, th, cx),
     };
 
-    div()
-        .w(th.sz(920.0))
-        .max_w_full()
-        .h(th.sz(640.0))
-        .max_h_full()
-        .rounded(px(14.0))
-        .overflow_hidden()
-        .bg(th.base)
-        .border_1()
-        .border_color(th.popover_border)
-        .shadow(th.popover_shadow())
-        .flex()
-        .child(rail)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .w_full()
-                        .h(th.sz(46.0))
-                        .px(px(20.0))
-                        .border_b_1()
-                        .border_color(th.hairline)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(th.sz(14.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(th.text)
-                                        .child(page_title),
-                                )
-                                .child(pill_badge(
-                                    lang.name(),
-                                    match lang {
-                                        Lang::Zh => th.mauve,
-                                        Lang::Ko => th.teal,
-                                        Lang::Ja => th.peach,
-                                        Lang::En => th.blue,
-                                        Lang::De => th.yellow,
-                                        Lang::Fr => th.green,
-                                    },
-                                    match lang {
-                                        Lang::Zh => th.mauve_ink,
-                                        Lang::Ko => th.teal_ink,
-                                        Lang::Ja => th.peach_ink,
-                                        Lang::En => th.blue_ink,
-                                        Lang::De => th.yellow_ink,
-                                        Lang::Fr => th.green_ink,
-                                    },
-                                    th.dark,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("vocab-close-x")
-                                .w(th.sz(28.0))
-                                .h(th.sz(28.0))
-                                .rounded(px(7.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(|s| s.bg(th.hover_fill))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_modal = None;
-                                    cx.notify();
-                                }))
-                                .child(icon(Icon::X, 15.0, false, th.subtext1)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("vocab-content-scroll")
-                        .flex_1()
-                        .w_full()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(px(22.0))
-                        .child(content.w_full().min_w_0()),
-                ),
-        )
+    let lang_badge = pill_badge(
+        lang.name(),
+        match lang {
+            Lang::Zh => th.mauve,
+            Lang::Ko => th.teal,
+            Lang::Ja => th.peach,
+            Lang::En => th.blue,
+            Lang::De => th.yellow,
+            Lang::Fr => th.green,
+        },
+        match lang {
+            Lang::Zh => th.mauve_ink,
+            Lang::Ko => th.teal_ink,
+            Lang::Ja => th.peach_ink,
+            Lang::En => th.blue_ink,
+            Lang::De => th.yellow_ink,
+            Lang::Fr => th.green_ink,
+        },
+        th.dark,
+    )
+    .into_any_element();
+
+    crate::components::modal_frame_with_rail(
+        940.0,
+        660.0,
+        rail.into_any_element(),
+        page_title,
+        Some(lang_badge),
+        icon_button("vocab-close-x", Icon::X, false, None, th)
+            .on_click(cx.listener(|this, _, win, cx| {
+                this.close_active_modal(Some(win), cx);
+            }))
+            .into_any_element(),
+        div()
+            .id("vocab-content-scroll")
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(22.0))
+            .child(content.w_full().min_w_0())
+            .into_any_element(),
+        th,
+    )
 }
 
 fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
@@ -351,19 +353,28 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
     } else {
         app.store.known_words_total
     };
+    let (anki_s, _) = cached_anki_settings_and_profiles();
+    let anki_label = if anki_s.enabled { "Connected" } else { "Off" };
 
     let mut tiles = div().flex().flex_wrap().gap(px(10.0));
-    for (lbl, val, accent) in [
+    for (idx, (lbl, val, accent, target_page)) in [
         (
             "Vocabulary levels",
             fmt_int(level_words as u64),
             th.blue_ink,
+            VocabPage::Levels,
         ),
-        ("Imported lists", fmt_int(list_words as u64), th.teal_ink),
+        (
+            "Imported lists",
+            fmt_int(list_words as u64),
+            th.teal_ink,
+            VocabPage::Lists,
+        ),
         (
             "Manually marked",
             fmt_int(marked_words as u64),
             th.mauve_ink,
+            VocabPage::Manual,
         ),
         (
             "Books marked read",
@@ -373,10 +384,15 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
                 read_books.len()
             ),
             th.green_ink,
+            VocabPage::Learned,
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         tiles = tiles.child(
             div()
+                .id(("voc-ov-tile", idx))
                 .flex_1()
                 .min_w(th.sz(145.0))
                 .p(px(12.0))
@@ -384,6 +400,12 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
                 .bg(th.mantle)
                 .border_1()
                 .border_color(th.hairline)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(th.hover_fill))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.vocab_page = target_page;
+                    cx.notify();
+                }))
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -398,37 +420,55 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
         );
     }
 
-    let mut read_chips = div().flex().flex_wrap().gap(px(6.0));
-    for (i, rb) in read_books.iter().enumerate() {
-        let rid = rb.id.clone();
-        let rtitle = rb.title.clone();
-        read_chips = read_chips.child(
-            div()
-                .id(("ov-rb", i))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
-                .bg(th.mantle)
-                .border_1()
-                .border_color(th.hairline)
-                .text_size(th.sz(12.5))
-                .text_color(th.text)
-                .child(format!("{} ({})", rtitle, fmt_int(rb.words.len() as u64)))
-                .child(
-                    div()
-                        .id(("ov-rb-del", i))
-                        .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.unmark_book_read(&rid);
-                            this.trigger_library_recompute(cx);
-                        }))
-                        .child(icon(Icon::X, 11.0, false, th.muted)),
-                ),
-        );
-    }
+    // Read-only Anki summary tile linking directly to Settings → Anki
+    tiles = tiles.child(
+        div()
+            .id("voc-ov-anki-tile")
+            .flex_1()
+            .min_w(th.sz(145.0))
+            .p(px(12.0))
+            .rounded(px(9.0))
+            .bg(th.mantle)
+            .border_1()
+            .border_color(th.hairline)
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.bg(th.hover_fill))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_settings(SettingsPage::Anki, cx);
+            }))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(th.sz(11.5))
+                            .text_color(th.muted)
+                            .child("Anki"),
+                    )
+                    .child(
+                        div()
+                            .text_size(th.sz(11.0))
+                            .text_color(th.blue_ink)
+                            .child("Settings →"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(th.sz(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if anki_s.enabled {
+                        th.green_ink
+                    } else {
+                        th.muted
+                    })
+                    .child(anki_label),
+            ),
+    );
 
     let mut col = div().flex().flex_col().gap(px(16.0)).child(
         card(th)
@@ -437,11 +477,10 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
             .flex_col()
             .gap(px(12.0))
             .child(kicker(
-                if ko {
-                    "COMBINED KOREAN KNOWN VOCABULARY"
-                } else {
-                    "COMBINED CHINESE KNOWN VOCABULARY"
-                },
+                format!(
+                    "COMBINED {} KNOWN VOCABULARY",
+                    lang.spec().name.to_uppercase()
+                ),
                 th.muted,
             ))
             .child(
@@ -454,17 +493,58 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
             .child(tiles),
     );
 
-    if !read_books.is_empty() {
+    if lang.is_zh() {
         col = col.child(
             card(th)
-                .p(px(18.0))
+                .p(px(16.0))
                 .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(kicker("BOOKS MARKED READ (CLICK × TO UNMARK)", th.muted))
-                .child(read_chips),
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(th.sz(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(th.text)
+                                .child("Match Traditional ↔ Simplified"),
+                        )
+                        .child(
+                            div()
+                                .text_size(th.sz(12.0))
+                                .text_color(th.muted)
+                                .child("Fold Traditional and Simplified Chinese variants when matching books against Anki, HSK/TOCFL levels, word lists, and books marked read."),
+                        ),
+                )
+                .child(
+                    toggle_switch("vocab-fold-ts", app.fold_trad_simp, th).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.fold_trad_simp = !this.fold_trad_simp;
+                            let (mut anki_s, _) = anki::Settings::load();
+                            anki_s.match_across_scripts = this.fold_trad_simp;
+                            let _ = anki_s.save();
+                            invalidate_anki_view_cache();
+                            this.trigger_library_recompute(cx);
+                            this.push_toast(
+                                if this.fold_trad_simp {
+                                    "Enabled Traditional ↔ Simplified matching"
+                                } else {
+                                    "Disabled Traditional ↔ Simplified matching"
+                                },
+                                cx,
+                            );
+                        },
+                    )),
+                ),
         );
     }
+
     col
 }
 
@@ -520,464 +600,6 @@ fn cached_user_dict_words() -> Vec<String> {
         *g = Some((std::time::Instant::now(), words.clone()));
     }
     words
-}
-
-fn render_anki(app: &YeduApp, th: &YeduTheme, window: &Window, cx: &mut Context<YeduApp>) -> Div {
-    let (anki_s, profiles) = cached_anki_settings_and_profiles();
-    let path_el = app.anki_path_input.update(cx, |inp, cx| {
-        inp.render_with_theme(th, window, cx).into_any_element()
-    });
-
-    let mut profile_row = div().flex().flex_wrap().gap(px(6.0));
-    for (i, prof) in profiles.iter().enumerate() {
-        let selected = anki_s.collection.as_deref() == Some(prof.collection.as_path());
-        let p_path = prof.collection.clone();
-        profile_row = profile_row.child(
-            button(
-                ("anki-prof", i),
-                prof.name.clone(),
-                None,
-                if selected {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                false,
-                th,
-            )
-            .h(th.sz(28.0))
-            .px(px(10.0))
-            .text_size(th.sz(12.0))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_anki_collection_path(&p_path.to_string_lossy(), cx);
-            })),
-        );
-    }
-
-    let mut root = div()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(
-            card(th)
-                .p(px(18.0))
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(kicker("ANKI COLLECTION", th.muted))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(th.sz(12.5))
-                                        .text_color(th.subtext1)
-                                        .child("Count Anki words"),
-                                )
-                                .child(
-                                    toggle_switch("anki-en-tog", anki_s.enabled, th).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            let (mut s, _) = anki::Settings::load();
-                                            s.enabled = !s.enabled;
-                                            let enabled = s.enabled;
-                                            let _ = s.save();
-                                            invalidate_anki_view_cache();
-                                            if enabled {
-                                                this.reload_anki_info(cx);
-                                            } else {
-                                                this.trigger_library_recompute(cx);
-                                            }
-                                        }),
-                                    ),
-                                ),
-                        ),
-                )
-                .when(!profiles.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(th.sz(11.5))
-                                    .text_color(th.muted)
-                                    .child("Detected Anki profiles"),
-                            )
-                            .child(profile_row),
-                    )
-                })
-                .when(profiles.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_size(th.sz(12.0))
-                            .text_color(th.muted)
-                            .child("No Anki profile detected in the default folder. Anki is optional — or paste/browse your custom collection.anki2 path below."),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w_0().child(path_el))
-                        .child(
-                            button(
-                                "btn-anki-apply-path",
-                                "Apply",
-                                None,
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(32.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(12.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let val = this.anki_path_input.read(cx).value.clone();
-                                this.set_anki_collection_path(&val, cx);
-                            })),
-                        )
-                        .when(anki_s.collection.is_some(), |d| {
-                            d.child(
-                                button(
-                                    "btn-anki-clear-path",
-                                    "Clear",
-                                    None,
-                                    ButtonVariant::Ghost,
-                                    false,
-                                    th,
-                                )
-                                .h(th.sz(32.0))
-                                .px(px(9.0))
-                                .text_size(th.sz(12.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.clear_anki_collection_path(cx);
-                                })),
-                            )
-                        }),
-                )
-                .when_some(app.anki_error.clone(), |d, err| {
-                    d.child(
-                        div()
-                            .text_size(th.sz(12.0))
-                            .text_color(th.red_ink)
-                            .child(format!("Could not open collection: {err}")),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            button(
-                                "btn-anki-browse",
-                                "Browse collection.anki2…",
-                                Some(Icon::FolderOpen),
-                                ButtonVariant::Primary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(28.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(12.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.browse_anki_collection(cx);
-                            })),
-                        )
-                        .child(
-                            button(
-                                "btn-anki-reload",
-                                "Reload",
-                                Some(Icon::ArrowClockwise),
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(28.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(12.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reload_anki_info(cx);
-                                this.push_toast("Anki collection reloaded", cx);
-                            })),
-                        )
-                        .child(
-                            button(
-                                "btn-test-ankiconnect",
-                                "Test AnkiConnect",
-                                None,
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(28.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(12.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.test_anki_connect(cx);
-                            })),
-                        )
-                        .when_some(app.anki_connect_status.clone(), |d, st| {
-                            d.child(div().text_size(th.sz(12.0)).text_color(th.subtext1).child(st))
-                        }),
-                ),
-        )
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(th.sz(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(th.text)
-                                        .child("Include suspended cards"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(th.sz(11.5))
-                                        .text_color(th.muted)
-                                        .child("Count suspended cards by their interval instead of ignoring them"),
-                                ),
-                        )
-                        .child(
-                            toggle_switch("anki-susp", anki_s.include_suspended, th).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    let (mut s, _) = anki::Settings::load();
-                                    s.include_suspended = !s.include_suspended;
-                                    let _ = s.save();
-                invalidate_anki_view_cache();
-                                    this.trigger_library_recompute(cx);
-                                }),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(6.0))
-                        .border_t_1()
-                        .border_color(with_alpha(th.hairline, 0.5))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(th.sz(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(th.text)
-                                        .child("Judge maturity by FSRS stability"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(th.sz(11.5))
-                                        .text_color(th.muted)
-                                        .child(format!(
-                                            "Threshold: {} days stability (instead of 21-day interval)",
-                                            anki_s.mature_stability_days
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .when(anki_s.mature_by_stability, |row| {
-                                    let days = anki_s.mature_stability_days;
-                                    row.child(
-                                        segmented_track(th)
-                                            .child(
-                                                segmented_item("fsrs-14", "14d", days == 14, th)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        let (mut s, _) = anki::Settings::load();
-                                                        s.mature_stability_days = 14;
-                                                        let _ = s.save();
-                invalidate_anki_view_cache();
-                                                        this.trigger_library_recompute(cx);
-                                                    })),
-                                            )
-                                            .child(
-                                                segmented_item("fsrs-21", "21d", days == 21, th)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        let (mut s, _) = anki::Settings::load();
-                                                        s.mature_stability_days = 21;
-                                                        let _ = s.save();
-                invalidate_anki_view_cache();
-                                                        this.trigger_library_recompute(cx);
-                                                    })),
-                                            )
-                                            .child(
-                                                segmented_item("fsrs-30", "30d", days == 30, th)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        let (mut s, _) = anki::Settings::load();
-                                                        s.mature_stability_days = 30;
-                                                        let _ = s.save();
-                invalidate_anki_view_cache();
-                                                        this.trigger_library_recompute(cx);
-                                                    })),
-                                            )
-                                            .child(
-                                                segmented_item("fsrs-60", "60d", days == 60, th)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        let (mut s, _) = anki::Settings::load();
-                                                        s.mature_stability_days = 60;
-                                                        let _ = s.save();
-                invalidate_anki_view_cache();
-                                                        this.trigger_library_recompute(cx);
-                                                    })),
-                                            ),
-                                    )
-                                })
-                                .child(
-                                    toggle_switch("anki-fsrs", anki_s.mature_by_stability, th)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let (mut s, _) = anki::Settings::load();
-                                            s.mature_by_stability = !s.mature_by_stability;
-                                            let _ = s.save();
-                invalidate_anki_view_cache();
-                                            this.trigger_library_recompute(cx);
-                                        })),
-                                ),
-                        ),
-                ),
-        );
-
-    if let Some(info) = &app.anki_info {
-        let mut deck_chips = div().flex().flex_wrap().gap(px(6.0));
-        for (i, d) in info.decks.iter().enumerate() {
-            let on = anki_s.deck_selected(d);
-            let d_clone = d.clone();
-            deck_chips = deck_chips.child(
-                button(
-                    ("anki-deck", i),
-                    d.name.clone(),
-                    if on { Some(Icon::Check) } else { None },
-                    if on {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    },
-                    false,
-                    th,
-                )
-                .h(th.sz(26.0))
-                .px(px(9.0))
-                .text_size(th.sz(11.5))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let (mut s, _) = anki::Settings::load();
-                    let cur = s.deck_selected(&d_clone);
-                    s.set_deck(&d_clone, !cur);
-                    let _ = s.save();
-                    invalidate_anki_view_cache();
-                    this.trigger_library_recompute(cx);
-                })),
-            );
-        }
-
-        let mut nt_col = div().flex().flex_col().gap(px(8.0));
-        for (ni, nt) in info.note_types.iter().enumerate() {
-            let mut f_chips = div().flex().flex_wrap().gap(px(5.0));
-            for (fi, field) in nt.fields.iter().enumerate() {
-                let on = anki_s.field_selected(nt, field);
-                let nt_clone = nt.clone();
-                let f_clone = field.clone();
-                f_chips = f_chips.child(
-                    button(
-                        ("anki-ntf", ni * 100 + fi),
-                        field.clone(),
-                        if on { Some(Icon::Check) } else { None },
-                        if on {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        },
-                        false,
-                        th,
-                    )
-                    .h(th.sz(24.0))
-                    .px(px(8.0))
-                    .text_size(th.sz(11.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let (mut s, _) = anki::Settings::load();
-                        let cur = s.field_selected(&nt_clone, &f_clone);
-                        s.set_field(&nt_clone, &f_clone, !cur);
-                        let _ = s.save();
-                        invalidate_anki_view_cache();
-                        this.trigger_library_recompute(cx);
-                    })),
-                );
-            }
-            nt_col = nt_col.child(
-                div()
-                    .p(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(th.mantle)
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(th.sz(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(th.text)
-                            .child(nt.name.clone()),
-                    )
-                    .child(f_chips),
-            );
-        }
-
-        root = root
-            .child(
-                card(th)
-                    .p(px(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(kicker(format!("DECKS ({})", info.decks.len()), th.muted))
-                    .child(deck_chips),
-            )
-            .child(
-                card(th)
-                    .p(px(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(kicker(
-                        format!("NOTE TYPES & WORD FIELDS ({})", info.note_types.len()),
-                        th.muted,
-                    ))
-                    .child(nt_col),
-            );
-    }
-
-    root
 }
 
 fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
@@ -1246,47 +868,120 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
         );
     }
 
+    let active_curr = app.vocab_zh_curriculum;
+    let tab_bar = segmented_track(th)
+        .w_full()
+        .child(
+            segmented_item(
+                "zh-curr-2025",
+                if app.store.known.levels.is_empty() {
+                    "HSK 3.0 (2025)".to_owned()
+                } else {
+                    format!("HSK 3.0 (2025) · {}", app.store.known.levels.len())
+                },
+                active_curr == ZhCurriculum::Hsk3_2025,
+                th,
+            )
+            .flex_1()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.vocab_zh_curriculum = ZhCurriculum::Hsk3_2025;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
+                "zh-curr-2021",
+                if app.store.known.hsk2021.is_empty() {
+                    "HSK 3.0 (2021)".to_owned()
+                } else {
+                    format!("HSK 3.0 (2021) · {}", app.store.known.hsk2021.len())
+                },
+                active_curr == ZhCurriculum::Hsk3_2021,
+                th,
+            )
+            .flex_1()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.vocab_zh_curriculum = ZhCurriculum::Hsk3_2021;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
+                "zh-curr-hsk2",
+                if app.store.known.hsk2.is_empty() {
+                    "HSK 2.0".to_owned()
+                } else {
+                    format!("HSK 2.0 · {}", app.store.known.hsk2.len())
+                },
+                active_curr == ZhCurriculum::Hsk2,
+                th,
+            )
+            .flex_1()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.vocab_zh_curriculum = ZhCurriculum::Hsk2;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
+                "zh-curr-tocfl",
+                if app.store.known.tocfl.is_empty() {
+                    "TOCFL".to_owned()
+                } else {
+                    format!("TOCFL · {}", app.store.known.tocfl.len())
+                },
+                active_curr == ZhCurriculum::Tocfl,
+                th,
+            )
+            .flex_1()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.vocab_zh_curriculum = ZhCurriculum::Tocfl;
+                cx.notify();
+            })),
+        );
+
+    let active_card = match active_curr {
+        ZhCurriculum::Hsk3_2025 => card(th)
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(kicker("HSK 3.0 (2025 SYLLABUS)", th.subtext1))
+            .child(hsk30)
+            .child(hsk30_upto),
+        ZhCurriculum::Hsk3_2021 => card(th)
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(kicker("HSK 3.0 (2021 STANDARD)", th.subtext1))
+            .child(hsk2021),
+        ZhCurriculum::Hsk2 => card(th)
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(kicker("HSK 2.0 (2012)", th.subtext1))
+            .child(hsk20),
+        ZhCurriculum::Tocfl => card(th)
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(kicker("TOCFL (2024 TRADITIONAL)", th.subtext1))
+            .child(tocfl),
+    };
+
     div()
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(kicker("HSK 3.0 (2025 SYLLABUS)", th.subtext1))
-                .child(hsk30)
-                .child(hsk30_upto),
-        )
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(kicker("HSK 3.0 (2021 STANDARD)", th.subtext1))
-                .child(hsk2021),
-        )
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(kicker("HSK 2.0 (2012)", th.subtext1))
-                .child(hsk20),
-        )
-        .child(
-            card(th)
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(kicker("TOCFL (2024 TRADITIONAL)", th.subtext1))
-                .child(tocfl),
-        )
+        .child(tab_bar)
+        .child(active_card)
 }
 
 fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
@@ -1727,12 +1422,12 @@ fn render_manual(
                                     )),
                                 )
                                 .child(
-                                    button(
+                                    two_step_danger_button(
                                         "man-clear-all",
                                         "Clear all",
+                                        "Confirm clear all?",
                                         None,
-                                        ButtonVariant::Ghost,
-                                        false,
+                                        app.vocab_clear_armed,
                                         th,
                                     )
                                     .h(th.sz(24.0))
@@ -1740,6 +1435,12 @@ fn render_manual(
                                     .text_size(th.sz(11.5))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
+                                            if !this.vocab_clear_armed {
+                                                this.vocab_clear_armed = true;
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.vocab_clear_armed = false;
                                             if ko {
                                                 this.store
                                                     .known
@@ -1889,15 +1590,33 @@ fn render_learned(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Ye
         &app.store.known.taken_back
     };
 
-    let mut c = card(th)
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(kicker(
-            format!("BOOKS MARKED READ ({})", books.len()),
-            th.muted,
-        ));
+    let mut c = card(th).p(px(18.0)).flex().flex_col().gap(px(8.0)).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(kicker(
+                format!("BOOKS MARKED READ ({})", books.len()),
+                th.muted,
+            ))
+            .child(
+                button(
+                    "lrn-edit-rule",
+                    "Edit learning rule…",
+                    None,
+                    ButtonVariant::Ghost,
+                    false,
+                    th,
+                )
+                .h(th.sz(24.0))
+                .px(px(8.0))
+                .text_size(th.sz(11.5))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_settings(SettingsPage::Path, cx);
+                })),
+            ),
+    );
     if books.is_empty() {
         c = c.child(
             div()
@@ -1971,8 +1690,10 @@ fn render_learned(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Ye
         }
     }
     if !learned_words.is_empty() {
+        let shown = app.vocab_learned_limit.min(learned_words.len());
+        let remaining = learned_words.len().saturating_sub(shown);
         let mut chips = div().flex().flex_wrap().gap(px(5.0));
-        for (i, w) in learned_words.iter().take(200).enumerate() {
+        for (i, w) in learned_words.iter().take(shown).enumerate() {
             let w_ex = w.clone();
             chips = chips.child(
                 div()
@@ -2027,7 +1748,33 @@ fn render_learned(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Ye
                     ),
                     th.muted,
                 ))
-                .child(chips),
+                .child(chips)
+                .when(remaining > 0, |d| {
+                    d.child(
+                        div().flex().items_center().gap(px(8.0)).child(
+                            button(
+                                "lrn-show-more",
+                                format!(
+                                    "Show more (+{}, {} remaining)",
+                                    remaining.min(200),
+                                    remaining
+                                ),
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(28.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(12.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.vocab_learned_limit =
+                                    this.vocab_learned_limit.saturating_add(200);
+                                cx.notify();
+                            })),
+                        ),
+                    )
+                }),
         );
     }
 
@@ -2532,12 +2279,12 @@ fn render_names(
                         )
                         .when(!names.is_empty(), |d| {
                             d.child(
-                                button(
+                                two_step_danger_button(
                                     "names-clear",
                                     "Remove all",
+                                    "Confirm remove all?",
                                     None,
-                                    ButtonVariant::Ghost,
-                                    false,
+                                    app.names_clear_armed,
                                     th,
                                 )
                                 .h(th.sz(26.0))
@@ -2545,6 +2292,12 @@ fn render_names(
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
+                                        if !this.names_clear_armed {
+                                            this.names_clear_armed = true;
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.names_clear_armed = false;
                                         if ko {
                                             this.store
                                                 .known
@@ -2621,56 +2374,4 @@ fn render_names(
                 ),
         )
         .child(chips)
-}
-
-fn render_matching(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    div().flex().flex_col().gap(px(16.0)).child(
-        card(th)
-            .p(px(16.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(16.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .text_size(th.sz(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(th.text)
-                            .child("Match Traditional ↔ Simplified"),
-                    )
-                    .child(
-                        div()
-                            .text_size(th.sz(12.0))
-                            .text_color(th.muted)
-                            .child("Fold Traditional and Simplified Chinese variants when matching books against Anki, HSK/TOCFL levels, word lists, and books marked read — always available even without an Anki collection."),
-                    ),
-            )
-            .child(
-                toggle_switch("vocab-fold-ts", app.fold_trad_simp, th).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.fold_trad_simp = !this.fold_trad_simp;
-                        let (mut anki_s, _) = anki::Settings::load();
-                        anki_s.match_across_scripts = this.fold_trad_simp;
-                        let _ = anki_s.save();
-                        invalidate_anki_view_cache();
-                        this.trigger_library_recompute(cx);
-                        this.push_toast(
-                            if this.fold_trad_simp {
-                                "Enabled Traditional ↔ Simplified matching"
-                            } else {
-                                "Disabled Traditional ↔ Simplified matching"
-                            },
-                            cx,
-                        );
-                    },
-                )),
-            ),
-    )
 }

@@ -68,26 +68,28 @@ internal class AndroidKeystoreLtTokenStore(
         }.getOrNull()
     }
 
-    override fun saveRefreshToken(refreshToken: String) = synchronized(lock) {
-        val clean = refreshToken.trim()
-        if (clean.isEmpty()) {
-            clearRefreshToken()
-            return
-        }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, keystoreKey())
-        val iv = cipher.iv
-        val ct = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
-        val blob = byteArrayOf(iv.size.toByte()) + iv + ct
-        val encoded = ("enc:" + Base64.encodeToString(blob, Base64.NO_WRAP)).toByteArray(Charsets.UTF_8)
-        atomicFile.baseFile.parentFile?.mkdirs()
-        val out = atomicFile.startWrite()
-        try {
-            out.write(encoded)
-            atomicFile.finishWrite(out)
-        } catch (e: Exception) {
-            atomicFile.failWrite(out)
-            throw e
+    override fun saveRefreshToken(refreshToken: String) {
+        synchronized(lock) {
+            val clean = refreshToken.trim()
+            if (clean.isEmpty()) {
+                clearRefreshToken()
+                return
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, keystoreKey())
+            val iv = cipher.iv
+            val ct = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
+            val blob = byteArrayOf(iv.size.toByte()) + iv + ct
+            val encoded = ("enc:" + Base64.encodeToString(blob, Base64.NO_WRAP)).toByteArray(Charsets.UTF_8)
+            atomicFile.baseFile.parentFile?.mkdirs()
+            val out = atomicFile.startWrite()
+            try {
+                out.write(encoded)
+                atomicFile.finishWrite(out)
+            } catch (e: Exception) {
+                atomicFile.failWrite(out)
+                throw e
+            }
         }
     }
 

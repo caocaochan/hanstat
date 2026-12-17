@@ -303,7 +303,7 @@ impl Default for PopupConfig {
             freq_sort: None,
             show_dict_names: true,
             show_freq: true,
-            harmonic_freq: false,
+            harmonic_freq: true,
             tone_colors: true,
             tone_colors_word: false,
             custom_tone_colors: None,
@@ -2793,6 +2793,12 @@ mod lookup_key_close_tests {
             .collect();
         freqs[0].values.insert(0, ("?".into(), 0));
         freqs[0].values.push(("1".into(), 1));
+        assert!(cfg.harmonic_freq, "new installs default to harmonic mean");
+        assert_eq!(
+            cfg.frequency_badges(&freqs, &installed),
+            [("Harmonic mean: 111".into(), None)]
+        );
+        cfg.harmonic_freq = false;
         let badges = cfg.frequency_badges(&freqs, &installed);
         assert_eq!(badges.len(), 6);
         assert_eq!(badges[4], ("List 5: #200".into(), Some(5)));
@@ -3474,5 +3480,14 @@ mod lookup_key_close_tests {
         // Unrelated reader.json keys must not leak into popup_dictionary.json's `extra`.
         assert!(!cfg.extra.contains_key("serif"));
         assert!(!cfg.extra.contains_key("positions"));
+    }
+
+    #[test]
+    fn popup_config_defaults_harmonic_freq_true_and_preserves_explicit_false() {
+        assert!(PopupConfig::default().harmonic_freq);
+        let empty: PopupConfig = serde_json::from_str("{}").unwrap();
+        assert!(empty.harmonic_freq);
+        let explicit_off: PopupConfig = serde_json::from_str(r#"{"harmonic_freq":false}"#).unwrap();
+        assert!(!explicit_off.harmonic_freq);
     }
 }

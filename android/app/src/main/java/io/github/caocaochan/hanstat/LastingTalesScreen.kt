@@ -510,8 +510,8 @@ internal fun LastingTalesBookDialog(
         standaloneInitial?.let { sj -> model.journeys.firstOrNull { it.journeyId == sj.journeyId } ?: sj }
     }
     val hasLink = existingLink != null && (existingLink.journeyId != null || existingLink.mediaId.isNotEmpty())
-    val hasActiveJourney = if (isStandalone) {
-        standaloneInitial != null && model.journeys.any { it.journeyId == standaloneInitial.journeyId }
+    val hasActiveJourney = if (standaloneInitial != null) {
+        model.journeys.any { it.journeyId == standaloneInitial.journeyId }
     } else {
         existingLink?.journeyId != null
     }

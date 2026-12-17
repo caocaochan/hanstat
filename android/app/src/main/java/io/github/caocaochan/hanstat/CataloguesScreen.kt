@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -26,6 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,7 +50,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
 import io.github.caocaochan.hanstat.readerbridge.SlowChineseEpisodeEntry
@@ -67,6 +68,7 @@ internal fun CataloguesScreen(
     offlineLibrary: OfflineLibraryModel,
     visibleBooks: List<LibraryBook>,
     onOpenBook: (LibraryBook) -> Unit,
+    onOpenJjwxc: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
@@ -262,7 +264,8 @@ internal fun CataloguesScreen(
     val filteredDuru = remember(duruEntries, cleanQuery, duruTierFilter, duruHideImported, editions, importedIds) {
         duruEntries.filter { entry ->
             val tierMatch = duruTierFilter == 0 || entry.tier.toInt() == duruTierFilter
-            val isImp = entry.sha256 in importedIds || editions["duru:${entry.id}"]?.bookId in importedIds
+            val editionBookId = editions["duru:${entry.id}"]?.bookId
+            val isImp = entry.sha256 in importedIds || (editionBookId != null && editionBookId in importedIds)
             val impMatch = !duruHideImported || !isImp
             val queryMatch = cleanQuery.isEmpty() ||
                 entry.title.contains(cleanQuery, ignoreCase = true) ||
@@ -288,6 +291,14 @@ internal fun CataloguesScreen(
                                 statusMessage = null
                             },
                             label = { Text(option.label) },
+                            enabled = activeJob == null,
+                        )
+                    }
+                    if (onOpenJjwxc != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenJjwxc,
+                            label = { Text("晋江 JJWXC ↗") },
                             enabled = activeJob == null,
                         )
                     }
@@ -501,7 +512,8 @@ internal fun CataloguesScreen(
                             )
                         }
                         val selectableShown = filteredDuru.filter { entry ->
-                            entry.sha256 !in importedIds && editions["duru:${entry.id}"]?.bookId !in importedIds
+                            val editionBookId = editions["duru:${entry.id}"]?.bookId
+                            entry.sha256 !in importedIds && (editionBookId == null || editionBookId !in importedIds)
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("${filteredDuru.size} books", color = p.muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.align(Alignment.CenterVertically))
@@ -925,7 +937,7 @@ private fun DuChineseSignInDialog(
     val scope = rememberCoroutineScope()
     var useCookie by rememberSaveable { mutableStateOf(false) }
     var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
     var cookieText by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var errText by remember { mutableStateOf<String?>(null) }
@@ -947,12 +959,9 @@ private fun DuChineseSignInDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
+                    OutlinedSecureTextField(
+                        state = passwordState,
                         label = { Text("Password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
@@ -975,7 +984,7 @@ private fun DuChineseSignInDialog(
         },
         confirmButton = {
             Button(
-                enabled = !busy && (if (useCookie) cookieText.isNotBlank() else email.isNotBlank() && password.isNotBlank()),
+                enabled = !busy && (if (useCookie) cookieText.isNotBlank() else email.isNotBlank() && passwordState.text.isNotBlank()),
                 onClick = {
                     busy = true
                     errText = null
@@ -984,7 +993,7 @@ private fun DuChineseSignInDialog(
                             val state = if (useCookie) {
                                 offlineLibrary.signInDuChineseCookie(cookieText)
                             } else {
-                                offlineLibrary.signInDuChinesePassword(email, password)
+                                offlineLibrary.signInDuChinesePassword(email, passwordState.text.toString())
                             }
                             onSignedIn("Signed in to DuChinese (${state.email.ifBlank { "active session" }}).")
                         } catch (e: Exception) {

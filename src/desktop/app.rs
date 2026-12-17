@@ -200,7 +200,6 @@ fn layout_from_name(s: &str) -> Option<ReaderLayoutMode> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMenu {
     AddBooks,
-    Vocabulary,
     Help,
     Update,
 }
@@ -289,6 +288,7 @@ pub enum ActiveModal {
     VoiceDesigner,
     ResetBookConfirm,
     ReadingDates,
+    DeleteBooksConfirm,
     #[cfg(feature = "lastingtales")]
     LastingTales,
 }
@@ -446,7 +446,6 @@ pub enum CatalogueTab {
     Jjwxc,
     SlowChinese,
     Duru,
-    AudioPackage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -465,20 +464,53 @@ pub enum SettingsPage {
     Storage,
     System,
     About,
-    Method,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VocabPage {
     Overview,
-    Anki,
     Levels,
     Lists,
     Manual,
     Learned,
     LookedUp,
     Names,
-    Matching,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AaTab {
+    Layout,
+    Text,
+    Theme,
+    Vn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictSettingsTab {
+    Popup,
+    Installed,
+    Starter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnkiSettingsTab {
+    Cards,
+    Tracking,
+    Decks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AboutTab {
+    Updates,
+    HowItWorks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZhCurriculum {
+    Hsk3_2025,
+    Hsk3_2021,
+    Hsk2,
+    Tocfl,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -650,6 +682,12 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         default_combo: "P",
     },
     ShortcutSpec {
+        id: "focus-mode",
+        group: "READER & TYPOGRAPHY",
+        label: "Toggle Focus mode (auto-hide toolbar)",
+        default_combo: "F",
+    },
+    ShortcutSpec {
         id: "tts",
         group: "DICTIONARY, TRANSLATION & READ ALOUD",
         label: "Play / Pause Read aloud",
@@ -670,7 +708,7 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
     ShortcutSpec {
         id: "translate",
         group: "DICTIONARY, TRANSLATION & READ ALOUD",
-        label: "Translate current passage (Hy-MT3)",
+        label: "Translate current passage",
         default_combo: "T",
     },
     ShortcutSpec {
@@ -783,9 +821,11 @@ pub struct YeduApp {
     pub reduce_motion: bool,
     pub mascot_last_shuffle: Instant,
     pub route: Route,
+    pub reader_return_route: Route,
     pub route_epoch: usize,
     pub open_menu: Option<OpenMenu>,
     pub active_modal: Option<ActiveModal>,
+    pub modal_return: Option<ActiveModal>,
     pub modal_epoch: usize,
     pub home_hovered_cover: Option<String>,
     pub home_cover_menu: Option<HomeCoverMenu>,
@@ -825,10 +865,12 @@ pub struct YeduApp {
     // Book Analysis state
     pub book_tab: BookTab,
     pub book_word_search: Entity<TextInput>,
+    pub book_char_search: Entity<TextInput>,
     pub book_word_filter: WordFilter,
     pub book_words_limit: usize,
     pub book_chars_limit: usize,
     pub book_export_open: bool,
+    pub book_more_open: bool,
     pub book_lookup: Option<(String, Vec<PopupGroup>)>,
     pub full_analysis: Option<FullBookAnalysis>,
     /// What the reader counts as known, per language.
@@ -858,6 +900,9 @@ pub struct YeduApp {
     pub reader_contents_open: bool,
     pub reader_contents_tab: ContentsTab,
     pub reader_aa_open: bool,
+    pub reader_aa_tab: AaTab,
+    pub reader_more_open: bool,
+    pub reader_bar_hovered: bool,
     pub reader_search_open: bool,
     pub reader_search_input: Entity<TextInput>,
     pub reader_search_hits: Arc<Vec<SearchHit>>,
@@ -940,8 +985,6 @@ pub struct YeduApp {
     pub dict_scan_delay_input: Entity<TextInput>,
     pub dict_hide_delay_input: Entity<TextInput>,
     /// The dictionary whose position is being typed in Settings > Dictionary.
-    pub dict_pos_edit: Option<String>,
-    pub dict_pos_input: Entity<TextInput>,
     pub rp_percent_input: Entity<TextInput>,
     pub rp_min_count_input: Entity<TextInput>,
     pub aa_font_size_input: Entity<TextInput>,
@@ -999,8 +1042,27 @@ pub struct YeduApp {
 
     // Settings / Vocab / Extra modals state
     pub settings_page: SettingsPage,
+    pub settings_dict_tab: DictSettingsTab,
+    pub settings_anki_tab: AnkiSettingsTab,
+    pub settings_about_tab: AboutTab,
+    pub settings_tts_engine_open: bool,
+    pub settings_models_open: [bool; 4],
+    pub settings_dict_theme_open: bool,
+    pub settings_tts_lang_open: bool,
+    pub anki_deck_search: Entity<TextInput>,
+    pub anki_model_search: Entity<TextInput>,
     pub vocab_page: VocabPage,
     pub vocab_lang: Lang,
+    pub vocab_lang_menu_open: bool,
+    pub vocab_zh_curriculum: ZhCurriculum,
+    pub vocab_clear_armed: bool,
+    pub names_clear_armed: bool,
+    pub vocab_learned_limit: usize,
+    pub lib_diff_menu_open: bool,
+    pub du_filters_open: bool,
+    pub du_cookie_open: bool,
+    pub forget_peer_armed: Option<String>,
+    pub book_sug_limit: usize,
     pub anki_connect_status: Option<String>,
     pub anki_info: Option<hanstat::anki::CollectionInfo>,
     pub anki_error: Option<String>,
@@ -1329,24 +1391,6 @@ impl YeduApp {
             t.set_value(init_hide_ms);
             t
         });
-        let parent_for_pos = cx.entity().downgrade();
-        let parent_for_pos_cancel = parent_for_pos.clone();
-        let dict_pos_input = cx.new(|cx| {
-            TextInput::new("#", None, cx)
-                .on_submit(move |v, window, cx| {
-                    let v = v.to_owned();
-                    let _ = parent_for_pos.update(cx, |app, cx| {
-                        app.commit_dict_position(&v, window, cx);
-                    });
-                })
-                .on_cancel(move |window, cx| {
-                    let _ = parent_for_pos_cancel.update(cx, |app, cx| {
-                        app.dict_pos_edit = None;
-                        window.blur();
-                        cx.notify();
-                    });
-                })
-        });
         let parent_for_rpp = cx.entity().downgrade();
         let init_rp_pct = plan_settings.read_percent.to_string();
         let rp_percent_input = cx.new(|cx| {
@@ -1534,6 +1578,30 @@ impl YeduApp {
             TextInput::new("Filter words…", Some(Icon::MagnifyingGlass), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_words.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_chars = cx.entity().downgrade();
+        let book_char_search = cx.new(|cx| {
+            TextInput::new("Filter characters…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_chars.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_anki_decks = cx.entity().downgrade();
+        let anki_deck_search = cx.new(|cx| {
+            TextInput::new("Filter decks…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_anki_decks.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_anki_models = cx.entity().downgrade();
+        let anki_model_search = cx.new(|cx| {
+            TextInput::new("Filter note types…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_anki_models.update(cx, |_, cx| cx.notify());
                 },
             )
         });
@@ -1957,6 +2025,14 @@ impl YeduApp {
                                 app.finalize_pending_book_undo(cx);
                                 changed = true;
                             }
+                            if app
+                                .toast
+                                .as_ref()
+                                .is_some_and(|(_, until)| Instant::now() >= *until)
+                            {
+                                app.toast = None;
+                                changed = true;
+                            }
                         }
                         if changed {
                             cx.notify();
@@ -2022,9 +2098,11 @@ impl YeduApp {
             reduce_motion: init_reduce_motion,
             mascot_last_shuffle: Instant::now(),
             route: initial_route,
+            reader_return_route: Route::Home,
             route_epoch: 1,
             open_menu: None,
             active_modal: None,
+            modal_return: None,
             modal_epoch: 1,
             home_hovered_cover: None,
             home_cover_menu: None,
@@ -2060,10 +2138,12 @@ impl YeduApp {
             lib_stats_gen: 0,
             book_tab: BookTab::Overview,
             book_word_search,
+            book_char_search,
             book_word_filter: WordFilter::All,
             book_words_limit: 250,
             book_chars_limit: 250,
             book_export_open: false,
+            book_more_open: false,
             book_lookup: None,
             full_analysis: None,
             reader_knowledge: PerLang::default(),
@@ -2091,6 +2171,9 @@ impl YeduApp {
             reader_contents_open: false,
             reader_contents_tab: ContentsTab::Chapters,
             reader_aa_open: false,
+            reader_aa_tab: AaTab::Layout,
+            reader_more_open: false,
+            reader_bar_hovered: false,
             reader_search_open: false,
             reader_search_input,
             reader_search_hits: Arc::new(Vec::new()),
@@ -2172,8 +2255,6 @@ impl YeduApp {
             popup_scan_seq: 0,
             dict_scan_delay_input,
             dict_hide_delay_input,
-            dict_pos_edit: None,
-            dict_pos_input,
             rp_percent_input,
             rp_min_count_input,
             aa_font_size_input,
@@ -2228,8 +2309,27 @@ impl YeduApp {
             reader_selecting: false,
             reader_context_menu: None,
             settings_page: SettingsPage::Appearance,
+            settings_dict_tab: DictSettingsTab::Popup,
+            settings_anki_tab: AnkiSettingsTab::Cards,
+            settings_about_tab: AboutTab::Updates,
+            settings_tts_engine_open: false,
+            settings_models_open: [true, true, true, false],
+            settings_dict_theme_open: false,
+            settings_tts_lang_open: false,
+            anki_deck_search,
+            anki_model_search,
             vocab_page: VocabPage::Overview,
             vocab_lang: library_lang,
+            vocab_lang_menu_open: false,
+            vocab_zh_curriculum: ZhCurriculum::Hsk3_2025,
+            vocab_clear_armed: false,
+            names_clear_armed: false,
+            vocab_learned_limit: 200,
+            lib_diff_menu_open: false,
+            du_filters_open: false,
+            du_cookie_open: false,
+            forget_peer_armed: None,
+            book_sug_limit: 80,
             anki_connect_status: None,
             anki_info,
             anki_error: None,
@@ -2686,8 +2786,7 @@ impl YeduApp {
         }
         if let Some(since_ver) = since {
             self.whats_new_since = Some(since_ver);
-            self.active_modal = Some(ActiveModal::WhatsNew);
-            self.modal_epoch += 1;
+            self.push_modal(ActiveModal::WhatsNew);
         }
 
         // Silent background update check at startup when auto-update is enabled.
@@ -3362,8 +3461,7 @@ impl YeduApp {
             end: input(Some(end), cx),
             error: None,
         });
-        self.active_modal = Some(ActiveModal::ReadingDates);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::ReadingDates);
         cx.notify();
     }
 
@@ -3557,8 +3655,7 @@ impl YeduApp {
             preview: None,
             cancel: Arc::default(),
         });
-        self.active_modal = Some(ActiveModal::BookReport);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::BookReport);
         self.refresh_report_preview(cx);
     }
 
@@ -3710,8 +3807,7 @@ impl YeduApp {
         self.quote_theme_id = self.reader_theme_id.clone();
         self.quote_preview = None;
         self.quote_preview_key.clear();
-        self.active_modal = Some(ActiveModal::QuoteCard);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::QuoteCard);
         cx.notify();
     }
 
@@ -3786,8 +3882,7 @@ impl YeduApp {
                 self.lan_error = Some(e);
             }
         }
-        self.active_modal = Some(ActiveModal::Sync);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::Sync);
         cx.notify();
     }
 
@@ -5326,8 +5421,7 @@ impl YeduApp {
             tab
         };
         self.catalogue_tab = tab;
-        self.active_modal = Some(ActiveModal::Catalogues);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::Catalogues);
         if tab == CatalogueTab::DuChinese {
             self.refresh_duchinese_imported(cx);
             if self.du_entries.is_empty() {
@@ -5392,8 +5486,7 @@ impl YeduApp {
             in_library,
             from_stats_delete,
         });
-        self.active_modal = Some(ActiveModal::ResetBookConfirm);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::ResetBookConfirm);
         cx.notify();
     }
 
@@ -5635,6 +5728,7 @@ impl YeduApp {
         }
         self.pending_delete_all_devices = self.is_sync_active();
         self.pending_delete_books = Some(targets);
+        self.push_modal(ActiveModal::DeleteBooksConfirm);
         cx.notify();
     }
 
@@ -5642,6 +5736,9 @@ impl YeduApp {
         let Some(targets) = self.pending_delete_books.take() else {
             return;
         };
+        if self.active_modal == Some(ActiveModal::DeleteBooksConfirm) {
+            self.active_modal = self.modal_return.take();
+        }
         let delete_all = self.is_sync_active() && self.pending_delete_all_devices;
         let ids: HashSet<String> = targets.into_iter().map(|(id, _)| id).collect();
         self.remove_books_from_library(&ids, delete_all, cx);
@@ -5737,10 +5834,8 @@ impl YeduApp {
     }
 
     pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
-        self.open_menu = None;
         self.whats_new_since = None;
-        self.active_modal = Some(ActiveModal::WhatsNew);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::WhatsNew);
         cx.notify();
     }
 
@@ -6999,6 +7094,22 @@ impl YeduApp {
     pub fn reader_pointer_moved(&mut self, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         if self.popup_resize_drag.is_some() || self.vn_art.dragging() {
             return;
+        }
+        if self.reader_prefs.autohide_bar {
+            let y = f32::from(pos.y);
+            let any_overlay = self.reader_aa_open
+                || self.reader_stats_open
+                || self.reader_tts_open
+                || self.reader_more_open
+                || self.reader_contents_open
+                || self.reader_search_open;
+            if y <= 20.0 && !self.reader_bar_hovered {
+                self.reader_bar_hovered = true;
+                cx.notify();
+            } else if y > 56.0 && self.reader_bar_hovered && !any_overlay {
+                self.reader_bar_hovered = false;
+                cx.notify();
+            }
         }
         if self.popup_last_text_pos == Some(pos) {
             return;
@@ -8348,53 +8459,6 @@ impl YeduApp {
 
     /// Download and install one or more dictionary updates sequentially off the UI thread.
     /// Each tuple is `(id, title, download_url, expected_revision)`.
-    /// Start typing a new position for dictionary `id` (now at `position`, from 1).
-    pub fn begin_dict_position(
-        &mut self,
-        id: &str,
-        position: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.dict_pos_edit = Some(id.to_owned());
-        self.dict_pos_input.update(cx, |i, cx| {
-            i.set_value(position.to_string());
-            i.select_everything();
-            i.focus(window);
-            cx.notify();
-        });
-        cx.notify();
-    }
-
-    /// Move the dictionary being edited to the typed position among the
-    /// dictionaries of its language (clamped to the list).
-    pub fn commit_dict_position(
-        &mut self,
-        typed: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(id) = self.dict_pos_edit.take() else {
-            return;
-        };
-        window.blur();
-        if let Ok(n) = typed.trim().parse::<usize>() {
-            let rows = self.dict_engine.list_dicts_meta();
-            if let Some(lang) = rows.iter().find(|r| r.id == id).map(|r| r.lang) {
-                let same: Vec<&str> = rows
-                    .iter()
-                    .filter(|r| r.lang == lang)
-                    .map(|r| r.id.as_str())
-                    .collect();
-                let target = same[n.clamp(1, same.len()) - 1].to_owned();
-                if target != id {
-                    let _ = self.dict_engine.move_dict_to(&id, &target);
-                }
-            }
-        }
-        cx.notify();
-    }
-
     pub fn update_dicts_bg(
         &mut self,
         items: Vec<(String, String, String, String)>,
@@ -9713,8 +9777,7 @@ impl YeduApp {
             cx.notify();
         });
         self.reader_aa_open = false;
-        self.active_modal = Some(ActiveModal::CustomThemeEditor);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::CustomThemeEditor);
         cx.notify();
     }
 
@@ -10060,8 +10123,7 @@ impl YeduApp {
             exporting: false,
             error: None,
         });
-        self.active_modal = Some(ActiveModal::AudiobookExport);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::AudiobookExport);
         let epoch = self.modal_epoch;
         cx.notify();
 
@@ -10377,6 +10439,9 @@ impl YeduApp {
         self.open_menu = None;
         self.home_cover_menu = None;
         self.stats_book_menu = None;
+        self.lib_diff_menu_open = false;
+        self.book_export_open = false;
+        self.book_more_open = false;
         let leaving_reader = self.route == Route::Reader && route != Route::Reader;
         if leaving_reader {
             if let Some(b) = &self.store.open_book {
@@ -10394,6 +10459,8 @@ impl YeduApp {
             self.trigger_library_recompute(cx);
         }
         if route == Route::Reader && self.route != Route::Reader {
+            self.reader_return_route = self.route;
+            self.reader_bar_hovered = false;
             self.reader_timer.reset();
         }
         if self.route != route {
@@ -10569,8 +10636,7 @@ impl YeduApp {
         self.vd_sample = None;
         self.vd_busy = false;
         self.vd_lang = self.tts.config.active_slot.lang();
-        self.active_modal = Some(ActiveModal::VoiceDesigner);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::VoiceDesigner);
         cx.notify();
     }
 
@@ -10677,7 +10743,12 @@ impl YeduApp {
                 self.tts.config.source = crate::tts_engine::TtsSource::Local;
                 self.tts.config.local_designed = Some(id);
                 self.tts.config.save();
-                self.active_modal = Some(ActiveModal::Settings);
+                if self.modal_return.is_some() {
+                    self.close_active_modal(None, cx);
+                } else {
+                    self.active_modal = Some(ActiveModal::Settings);
+                    self.modal_epoch += 1;
+                }
                 self.trigger_dropbox_sync_soon(cx);
                 self.push_toast(format!("Saved & selected voice “{final_name}”"), cx);
             }
@@ -10996,6 +11067,7 @@ impl YeduApp {
     pub fn close_reader_overlays(&mut self) {
         self.reader_contents_open = false;
         self.reader_aa_open = false;
+        self.reader_more_open = false;
         self.reader_font_dropdown = None;
         self.reader_search_open = false;
         self.reader_stats_open = false;
@@ -11005,7 +11077,60 @@ impl YeduApp {
         self.chapter_audio = Arc::default();
         self.vn_backlog_open = false;
         self.reader_context_menu = None;
+        self.dismiss_reader_translation();
         self.close_all_popups();
+    }
+
+    pub fn exit_reader(&mut self, cx: &mut Context<Self>) {
+        let target = match self.reader_return_route {
+            Route::Book if self.store.open_book.is_none() => Route::Library,
+            Route::Reader => Route::Home,
+            other => other,
+        };
+        self.navigate(target, cx);
+    }
+
+    pub fn push_modal(&mut self, modal: ActiveModal) {
+        self.open_menu = None;
+        self.home_cover_menu = None;
+        self.stats_book_menu = None;
+        self.lib_diff_menu_open = false;
+        self.book_export_open = false;
+        self.book_more_open = false;
+        if let Some(prev) = self.active_modal
+            && prev != modal
+            && matches!(prev, ActiveModal::Settings | ActiveModal::Vocabulary)
+        {
+            self.modal_return = Some(prev);
+        }
+        self.active_modal = Some(modal);
+        self.modal_epoch += 1;
+    }
+
+    pub fn close_active_modal(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.stop_voice_preview();
+        self.active_modal = self.modal_return.take();
+        self.reset_stats_armed = false;
+        self.reset_book_confirm = None;
+        self.reading_dates = None;
+        self.capturing_shortcut = None;
+        self.chinese_ui_font_dropdown_open = false;
+        self.settings_dict_theme_open = false;
+        self.settings_tts_lang_open = false;
+        self.anki_marker_picker_idx = None;
+        self.audiobook_export = None;
+        self.pending_delete_books = None;
+        self.vocab_clear_armed = false;
+        self.names_clear_armed = false;
+        self.forget_peer_armed = None;
+        self.vocab_lang_menu_open = false;
+        self.anki_picker = None;
+        if self.active_modal.is_some() {
+            self.modal_epoch += 1;
+        } else if let Some(w) = window {
+            self.focus_handle.focus(w);
+        }
+        cx.notify();
     }
 
     /// Persist the current book's exact `(raw_spine, char_offset)` reading place
@@ -12925,31 +13050,29 @@ impl YeduApp {
     }
 
     pub fn open_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
-        self.open_menu = None;
         self.anki_picker = None;
         self.settings_page = page;
         self.settings_scroll
             .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
         self.sync_anki_card_inputs(cx);
         self.sync_numeric_inputs(cx);
-        self.active_modal = Some(ActiveModal::Settings);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::Settings);
         cx.notify();
     }
 
     pub fn open_vocab(&mut self, page: VocabPage, cx: &mut Context<Self>) {
-        self.open_menu = None;
         self.vocab_page = page;
-        self.active_modal = Some(ActiveModal::Vocabulary);
-        self.modal_epoch += 1;
+        self.vocab_clear_armed = false;
+        self.names_clear_armed = false;
+        self.vocab_lang_menu_open = false;
+        self.push_modal(ActiveModal::Vocabulary);
         cx.notify();
     }
 
     pub fn open_goal_modal(&mut self, cx: &mut Context<Self>) {
         self.goal_draft_mins = self.store.summary.goal.map(|g| g.minutes).unwrap_or(30);
         self.goal_draft_chars = self.store.summary.goal.map(|g| g.chars).unwrap_or(0);
-        self.active_modal = Some(ActiveModal::GoalEditor);
-        self.modal_epoch += 1;
+        self.push_modal(ActiveModal::GoalEditor);
         cx.notify();
     }
 
@@ -13009,15 +13132,8 @@ impl YeduApp {
         };
 
         if matches_action(self, "close-window") || key == "escape" {
-            if self.pending_delete_books.is_some() {
-                self.pending_delete_books = None;
-                cx.notify();
-            } else if self.active_modal.is_some() {
-                self.stop_voice_preview();
-                self.active_modal = None;
-                self.reading_dates = None;
-                self.focus_handle.focus(window);
-                cx.notify();
+            if self.active_modal.is_some() {
+                self.close_active_modal(Some(window), cx);
             } else if self.home_cover_menu.is_some() {
                 self.home_cover_menu = None;
                 cx.notify();
@@ -13026,6 +13142,11 @@ impl YeduApp {
                 cx.notify();
             } else if self.open_menu.is_some() {
                 self.open_menu = None;
+                cx.notify();
+            } else if self.lib_diff_menu_open || self.book_export_open || self.book_more_open {
+                self.lib_diff_menu_open = false;
+                self.book_export_open = false;
+                self.book_more_open = false;
                 cx.notify();
             } else if self.reader_context_menu.is_some() {
                 self.reader_context_menu = None;
@@ -13053,6 +13174,7 @@ impl YeduApp {
                 self.vn_card_hidden = false;
                 cx.notify();
             } else if self.reader_aa_open
+                || self.reader_more_open
                 || self.reader_contents_open
                 || self.reader_search_open
                 || self.reader_stats_open
@@ -13062,7 +13184,7 @@ impl YeduApp {
                 self.focus_handle.focus(window);
                 cx.notify();
             } else if self.route == Route::Reader {
-                self.navigate(Route::Home, cx);
+                self.exit_reader(cx);
             }
             return;
         }
@@ -13077,13 +13199,13 @@ impl YeduApp {
             return;
         }
 
-        let modal_open = self.active_modal.is_some() || self.pending_delete_books.is_some();
+        let modal_open = self.active_modal.is_some();
         if !modal_open && matches_action(self, "open") {
             self.pick_and_open_book(cx);
             return;
         }
         if !modal_open && matches_action(self, "settings") {
-            self.open_settings(SettingsPage::Appearance, cx);
+            self.open_settings(self.settings_page, cx);
             return;
         }
         if !modal_open && matches_action(self, "home") {
@@ -13106,20 +13228,44 @@ impl YeduApp {
             }
             return;
         }
-        if matches_action(self, "filter")
-            && self.route == Route::Reader
-            && self.active_modal.is_none()
-        {
-            let next = !self.reader_search_open;
-            self.close_reader_overlays();
-            self.reader_search_open = next;
-            if next {
-                self.reader_search_input.read(cx).focus(window);
-            } else {
-                self.focus_handle.focus(window);
+        if !modal_open && matches_action(self, "filter") {
+            match self.route {
+                Route::Reader => {
+                    let next = !self.reader_search_open;
+                    self.close_reader_overlays();
+                    self.reader_search_open = next;
+                    if next {
+                        self.reader_search_input.read(cx).focus(window);
+                    } else {
+                        self.focus_handle.focus(window);
+                    }
+                    cx.notify();
+                    return;
+                }
+                Route::Library => {
+                    self.library_tab = LibraryTab::Books;
+                    self.lib_search.read(cx).focus(window);
+                    cx.notify();
+                    return;
+                }
+                Route::Book => {
+                    match self.book_tab {
+                        BookTab::Characters => self.book_char_search.read(cx).focus(window),
+                        _ => {
+                            self.book_tab = BookTab::Words;
+                            self.book_word_search.read(cx).focus(window);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                Route::Home => {
+                    self.library_tab = LibraryTab::Books;
+                    self.navigate(Route::Library, cx);
+                    self.lib_search.read(cx).focus(window);
+                    return;
+                }
             }
-            cx.notify();
-            return;
         }
 
         if key == "enter"
@@ -13164,6 +13310,18 @@ impl YeduApp {
                         "Reading timer paused (P to resume)"
                     } else {
                         "Reading timer running"
+                    },
+                    cx,
+                );
+            } else if matches_action(self, "focus-mode") {
+                self.reader_prefs.autohide_bar = !self.reader_prefs.autohide_bar;
+                self.reader_bar_hovered = false;
+                self.save_reader_prefs();
+                self.push_toast(
+                    if self.reader_prefs.autohide_bar {
+                        "Focus mode on — move pointer to top edge to show toolbar"
+                    } else {
+                        "Focus mode off"
                     },
                     cx,
                 );
@@ -13324,7 +13482,11 @@ impl YeduApp {
                 } else {
                     match key {
                         "pageup" => self.step_reader_page(-1, cx),
-                        "pagedown" | "space" => self.step_reader_page(1, cx),
+                        "pagedown" => self.step_reader_page(1, cx),
+                        "space" => {
+                            let step = if ev.keystroke.modifiers.shift { -1 } else { 1 };
+                            self.step_reader_page(step, cx);
+                        }
                         _ => {}
                     }
                 }
@@ -13595,7 +13757,7 @@ impl YeduApp {
                     !has_book && last_book_id.is_none(),
                     &th,
                 )
-                .tooltip(tip("Open the built-in EPUB/TXT Reader with Yomitan popup & Read Aloud (Ctrl+4)", th.dark))
+                .tooltip(tip("Open the built-in EPUB/TXT Reader with dictionary lookup & Read aloud (Ctrl+4)", th.dark))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.store.open_book.is_some() {
                         this.navigate(Route::Reader, cx);
@@ -13617,9 +13779,9 @@ impl YeduApp {
                 )
                 .tooltip(tip(
                     if self.store.settings.duchinese.enabled {
-                        "Import local EPUB/TXT/HBOOK files or browse DuChinese, JJWXC, Slow Chinese & Duru (Ctrl+O)"
+                        "Import local EPUB/TXT files, .hbook packages, or browse DuChinese, JJWXC, Slow Chinese & 두루책방 (Ctrl+O)"
                     } else {
-                        "Import local EPUB/TXT/HBOOK files or browse JJWXC, Slow Chinese & Duru (Ctrl+O)"
+                        "Import local EPUB/TXT files, .hbook packages, or browse JJWXC, Slow Chinese & 두루책방 (Ctrl+O)"
                     },
                     th.dark,
                 ))
@@ -13637,32 +13799,33 @@ impl YeduApp {
                     "menu-vocab",
                     "Vocabulary",
                     Some(Icon::ListChecks),
-                    Some(Icon::CaretDown),
-                    self.open_menu == Some(OpenMenu::Vocabulary),
+                    None,
+                    self.active_modal == Some(ActiveModal::Vocabulary),
                     false,
                     &th,
                 )
-                .tooltip(tip("Manage known words, Anki decks, HSK/TOCFL/NIKL levels, lookups & forced names", th.dark))
+                .tooltip(tip("Manage known words, curriculum levels, imported lists, lookups & names", th.dark))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_menu = if this.open_menu == Some(OpenMenu::Vocabulary) {
-                        None
+                    if this.active_modal == Some(ActiveModal::Vocabulary) {
+                        this.modal_return = None;
+                        this.close_active_modal(None, cx);
                     } else {
-                        Some(OpenMenu::Vocabulary)
-                    };
-                    cx.notify();
+                        this.modal_return = None;
+                        this.open_vocab(this.vocab_page, cx);
+                    }
                 })),
             )
             .child(
                 compact_button(
                     "menu-help",
                     "Help",
-                    None,
+                    Some(Icon::Info),
                     Some(Icon::CaretDown),
                     self.open_menu == Some(OpenMenu::Help),
                     false,
                     &th,
                 )
-                .tooltip(tip("How analysis works, keyboard shortcuts, What's new & updates", th.dark))
+                .tooltip(tip("What's new, how analysis works, keyboard shortcuts & updates", th.dark))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_menu = if this.open_menu == Some(OpenMenu::Help) {
                         None
@@ -13726,9 +13889,10 @@ impl YeduApp {
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.active_modal == Some(ActiveModal::Sync) {
-                        this.active_modal = None;
-                        cx.notify();
+                        this.modal_return = None;
+                        this.close_active_modal(None, cx);
                     } else {
+                        this.modal_return = None;
                         this.open_sync_modal(SyncTab::AndroidLan, cx);
                     }
                 })),
@@ -13747,9 +13911,9 @@ impl YeduApp {
                 )
                 .tooltip(tip(
                     if self.dark_mode {
-                        "Switch to Catppuccin Latte (light theme)"
+                        "Switch to light theme"
                     } else {
-                        "Switch to Catppuccin Mocha (dark theme)"
+                        "Switch to dark theme"
                     },
                     th.dark,
                 ))
@@ -13783,18 +13947,25 @@ impl YeduApp {
                             format_update_tag(&rel.tag)
                         )
                     } else {
-                        "Settings — Appearance, Reader, Dictionary, Read aloud & AI (Ctrl+,)"
+                        "Settings — Appearance, Reader, Dictionary, Anki & Read aloud (Ctrl+,)"
                             .to_owned()
                     },
                     th.dark,
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.active_modal == Some(ActiveModal::Settings) {
-                        this.stop_voice_preview();
-                        this.active_modal = None;
-                        cx.notify();
+                        this.modal_return = None;
+                        this.close_active_modal(None, cx);
                     } else {
-                        this.open_settings(SettingsPage::Appearance, cx);
+                        this.modal_return = None;
+                        let target =
+                            if this.installed_update.is_some() || this.pending_update.is_some() {
+                                this.settings_about_tab = AboutTab::Updates;
+                                SettingsPage::About
+                            } else {
+                                this.settings_page
+                            };
+                        this.open_settings(target, cx);
                     }
                 })),
             );
@@ -13911,7 +14082,11 @@ impl YeduApp {
         bar
     }
 
-    fn render_open_dropdown(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn render_open_dropdown(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let menu = self.open_menu?;
         let th = self.theme();
         let reduce = self.reduce_motion;
@@ -13920,10 +14095,15 @@ impl YeduApp {
             return Some(self.render_update_popover(&th, reduce, cx));
         }
 
+        let left_inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
+            76.0
+        } else {
+            12.0
+        };
         let (left_px, pop) = match menu {
             OpenMenu::Update => unreachable!(),
             OpenMenu::AddBooks => (
-                12.0 + 304.0 * th.ui_scale,
+                left_inset + 296.0 * th.ui_scale + 24.0,
                 popover_surface(&th)
                     .min_w(th.sz(246.0))
                     .flex()
@@ -13982,43 +14162,19 @@ impl YeduApp {
                     .child(
                         menu_row(
                             "m-add-hbook",
-                            "Import audio package…",
+                            "Import audio package (.hbook)…",
                             Some(Icon::ArrowSquareIn),
                             None,
                             &th,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_catalogue_modal(CatalogueTab::AudioPackage, cx);
+                            this.open_menu = None;
+                            this.import_hbook_dialog(cx);
                         })),
                     ),
             ),
-            OpenMenu::Vocabulary => {
-                let items = [
-                    (VocabPage::Overview, "Known words"),
-                    (VocabPage::Anki, "Anki"),
-                    (VocabPage::Levels, "Vocabulary levels"),
-                    (VocabPage::Lists, "Imported lists"),
-                    (VocabPage::Manual, "Manually marked words"),
-                    (VocabPage::Learned, "Words learned from reading"),
-                    (VocabPage::LookedUp, "Looked up"),
-                    (VocabPage::Names, "Names & terms"),
-                    (VocabPage::Matching, "Matching rules"),
-                ];
-                let mut col = popover_surface(&th)
-                    .min_w(th.sz(240.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0));
-                for (page, label) in items {
-                    col = col.child(
-                        menu_row(("m-voc", page as usize), label, None, None, &th)
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_vocab(page, cx))),
-                    );
-                }
-                (12.0 + 414.0 * th.ui_scale, col)
-            }
             OpenMenu::Help => (
-                12.0 + 524.0 * th.ui_scale,
+                left_inset + 506.0 * th.ui_scale + 32.0,
                 popover_surface(&th)
                     .min_w(th.sz(230.0))
                     .flex()
@@ -14030,18 +14186,6 @@ impl YeduApp {
                                 this.open_whats_new(cx);
                             })),
                     )
-                    .child(
-                        menu_row(
-                            "m-help-sync",
-                            "Sync & Android LAN…",
-                            Some(Icon::ArrowClockwise),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_sync_modal(SyncTab::AndroidLan, cx);
-                        })),
-                    )
                     .child(divider_h(&th))
                     .child(
                         menu_row(
@@ -14052,7 +14196,8 @@ impl YeduApp {
                             &th,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings(SettingsPage::Method, cx);
+                            this.settings_about_tab = AboutTab::HowItWorks;
+                            this.open_settings(SettingsPage::About, cx);
                         })),
                     )
                     .child(
@@ -14070,35 +14215,52 @@ impl YeduApp {
                     .child(
                         menu_row(
                             "m-help-about",
-                            "About & updates",
+                            "About & updates…",
                             Some(Icon::Info),
                             None,
                             &th,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings_about_tab = AboutTab::Updates;
                             this.open_settings(SettingsPage::About, cx);
                         })),
                     ),
             ),
         };
 
+        let vp_w: f32 = window.viewport_size().width.into();
+        let clamped_left = left_px.min((vp_w - 260.0 * th.ui_scale).max(12.0));
+
         Some(
             div()
                 .id("dropdown-backdrop")
+                .occlude()
                 .absolute()
                 .top(th.sz(44.0))
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_menu = None;
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .absolute()
                         .top(px(6.0))
-                        .left(px(left_px))
+                        .left(px(clamped_left))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             pop.with_animation("drop-anim", motion::snappy(reduce), |el, t| {
@@ -14593,7 +14755,11 @@ impl YeduApp {
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
         let menu_w = 228.0_f32 * th.ui_scale;
-        let menu_h = 220.0_f32 * th.ui_scale;
+        let row_count = 3
+            + usize::from(cfg!(feature = "lastingtales"))
+            + usize::from(show_recent_opt)
+            + usize::from(show_reset_opt);
+        let menu_h = (row_count as f32 * 34.0 + 30.0) * th.ui_scale;
         let min_top = 52.0_f32 * th.ui_scale;
         let left_px = f32::from(menu.position.x)
             .min((vp_w - menu_w - 14.0).max(14.0))
@@ -14611,12 +14777,17 @@ impl YeduApp {
         let id_del = book_id.clone();
 
         let mut pop = popover_surface(&th).w(px(menu_w)).child(
-            menu_row("hc-overview", "Overview", Some(Icon::BookOpen), None, &th).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.home_cover_menu = None;
-                    this.open_book_in_analysis(&id_ov, cx);
-                }),
-            ),
+            menu_row(
+                "hc-overview",
+                "Overview",
+                Some(Icon::BookBookmark),
+                None,
+                &th,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.home_cover_menu = None;
+                this.open_book_in_analysis(&id_ov, cx);
+            })),
         );
         #[cfg(feature = "lastingtales")]
         {
@@ -14800,12 +14971,17 @@ impl YeduApp {
                         })),
                 )
                 .child(
-                    menu_row("sb-overview", "Overview", Some(Icon::Books), None, &th).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.stats_book_menu = None;
-                            this.open_book_in_analysis(&id_ov, cx);
-                        }),
-                    ),
+                    menu_row(
+                        "sb-overview",
+                        "Overview",
+                        Some(Icon::BookBookmark),
+                        None,
+                        &th,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.stats_book_menu = None;
+                        this.open_book_in_analysis(&id_ov, cx);
+                    })),
                 )
                 .child(divider_h(&th));
         }
@@ -14815,7 +14991,7 @@ impl YeduApp {
                 menu_row(
                     "sb-edit-dates",
                     "Edit reading dates…",
-                    Some(Icon::Check),
+                    Some(Icon::CheckCircle),
                     None,
                     &th,
                 )
@@ -14887,9 +15063,11 @@ impl YeduApp {
         )
     }
 
-    fn render_delete_books_confirm(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let targets = self.pending_delete_books.as_ref()?;
+    pub fn render_delete_books_confirm_dialog(&self, cx: &mut Context<Self>) -> Div {
         let th = self.theme();
+        let Some(targets) = self.pending_delete_books.as_ref() else {
+            return div();
+        };
         let n = targets.len();
         let sync_active = self.is_sync_active();
         let delete_all = sync_active && self.pending_delete_all_devices;
@@ -14943,183 +15121,145 @@ impl YeduApp {
         } else {
             "Delete books"
         };
-        Some(
-            div()
-                .id("delete-books-confirm-backdrop")
-                .occlude()
-                .absolute()
-                .inset_0()
-                .bg(th.scrim)
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.pending_delete_books = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
+
+        let content = div()
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .when_some(self.chinese_ui_font_family(), |d, f| d.font_family(f))
+                    .text_size(th.sz(13.0))
+                    .line_height(th.sz(19.0))
+                    .text_color(th.subtext1)
+                    .child(if sync_active { body } else { simple_body }),
+            )
+            .when(sync_active, |d| {
+                d.child(
                     div()
-                        .id("delete-books-confirm-card")
-                        .w(th.sz(450.0))
-                        .max_w_full()
-                        .p(px(22.0))
-                        .rounded(px(14.0))
-                        .bg(th.base)
-                        .border_1()
-                        .border_color(th.popover_border)
-                        .shadow(th.popover_shadow())
                         .flex()
                         .flex_col()
-                        .gap(px(14.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(gpui::rems(1.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(th.text)
-                                .child(heading),
-                        )
-                        .child(
-                            div()
-                                .when_some(self.chinese_ui_font_family(), |d, f| d.font_family(f))
-                                .text_size(gpui::rems(13.0 / 16.0))
-                                .line_height(gpui::rems(19.0 / 16.0))
-                                .text_color(th.subtext1)
-                                .child(if sync_active { body } else { simple_body }),
-                        )
-                        .when(sync_active, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("del-scope-all")
-                                            .px(px(12.0))
-                                            .py(px(10.0))
-                                            .rounded(px(10.0))
-                                            .border_1()
-                                            .border_color(if delete_all {
-                                                th.red
-                                            } else {
-                                                th.hairline
-                                            })
-                                            .bg(if delete_all {
-                                                with_alpha(th.red, 0.08)
-                                            } else {
-                                                th.surface0
-                                            })
-                                            .cursor(CursorStyle::PointingHand)
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.pending_delete_all_devices = true;
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .text_size(gpui::rems(13.0 / 16.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(if delete_all {
-                                                        th.red
-                                                    } else {
-                                                        th.text
-                                                    })
-                                                    .child("Delete on all devices"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(gpui::rems(11.5 / 16.0))
-                                                    .text_color(th.muted)
-                                                    .child("Removes from this PC, Dropbox, and synced devices."),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("del-scope-local")
-                                            .px(px(12.0))
-                                            .py(px(10.0))
-                                            .rounded(px(10.0))
-                                            .border_1()
-                                            .border_color(if !delete_all {
-                                                th.mauve
-                                            } else {
-                                                th.hairline
-                                            })
-                                            .bg(if !delete_all {
-                                                with_alpha(th.mauve, 0.08)
-                                            } else {
-                                                th.surface0
-                                            })
-                                            .cursor(CursorStyle::PointingHand)
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.pending_delete_all_devices = false;
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .text_size(gpui::rems(13.0 / 16.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(th.text)
-                                                    .child("Remove from this device only"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(gpui::rems(11.5 / 16.0))
-                                                    .text_color(th.muted)
-                                                    .child("Keeps copies on other devices and Dropbox; won’t auto-download here again."),
-                                            ),
-                                    ),
-                            )
-                        })
-                        .child(
-                            div()
-                                .pt(px(4.0))
+                                .id("del-scope-all")
+                                .px(px(12.0))
+                                .py(px(10.0))
+                                .rounded(px(10.0))
+                                .border_1()
+                                .border_color(if delete_all { th.red } else { th.hairline })
+                                .bg(if delete_all {
+                                    with_alpha(th.red, 0.08)
+                                } else {
+                                    th.surface0
+                                })
+                                .cursor(CursorStyle::PointingHand)
                                 .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(8.0))
+                                .flex_col()
+                                .gap(px(2.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pending_delete_all_devices = true;
+                                    cx.notify();
+                                }))
                                 .child(
-                                    crate::components::button(
-                                        "del-confirm-cancel",
-                                        "Cancel",
-                                        None,
-                                        crate::components::ButtonVariant::Secondary,
-                                        false,
-                                        &th,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.pending_delete_books = None;
-                                            cx.notify();
-                                        },
-                                    )),
+                                    div()
+                                        .text_size(th.sz(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if delete_all { th.red_ink } else { th.text })
+                                        .child("Delete on all devices"),
                                 )
                                 .child(
-                                    crate::components::button(
-                                        "del-confirm-ok",
-                                        confirm_label,
-                                        Some(Icon::Trash),
-                                        crate::components::ButtonVariant::Danger,
-                                        false,
-                                        &th,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.confirm_pending_delete_books(cx);
-                                        },
-                                    )),
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.muted)
+                                        .child("Removes from this PC, Dropbox, and synced devices."),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("del-scope-local")
+                                .px(px(12.0))
+                                .py(px(10.0))
+                                .rounded(px(10.0))
+                                .border_1()
+                                .border_color(if !delete_all { th.mauve } else { th.hairline })
+                                .bg(if !delete_all {
+                                    with_alpha(th.mauve, 0.08)
+                                } else {
+                                    th.surface0
+                                })
+                                .cursor(CursorStyle::PointingHand)
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pending_delete_all_devices = false;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(th.text)
+                                        .child("Remove from this device only"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.muted)
+                                        .child("Keeps copies on other devices and Dropbox; won’t auto-download here again."),
                                 ),
                         ),
-                ),
+                )
+            });
+
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                button(
+                    "del-confirm-cancel",
+                    "Cancel",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    &th,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_active_modal(Some(window), cx);
+                })),
+            )
+            .child(
+                button(
+                    "del-confirm-ok",
+                    confirm_label,
+                    Some(Icon::Trash),
+                    ButtonVariant::Danger,
+                    false,
+                    &th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_pending_delete_books(cx);
+                })),
+            );
+
+        let close_btn = icon_button("del-confirm-x", Icon::X, false, None, &th)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
+            }))
+            .into_any_element();
+
+        crate::components::modal_frame(
+            450.0,
+            None,
+            heading,
+            None,
+            close_btn,
+            content.into_any_element(),
+            Some(footer.into_any_element()),
+            &th,
         )
     }
 
@@ -15138,19 +15278,26 @@ impl YeduApp {
         } else if self.store.books.is_empty() {
             "Add books to start reading.".to_owned()
         } else {
-            format!(
-                "{} books · Catppuccin {}",
-                self.store.books.len(),
-                if self.dark_mode { "Mocha" } else { "Latte" }
-            )
+            let n = self.store.books.len();
+            format!("{n} {}", if n == 1 { "book" } else { "books" })
         };
 
-        // Expire old toast
-        let active_toast = self
-            .toast
+        // Collapse simultaneous background jobs into a single status pill so the right edge never overflows.
+        let mut job_parts: Vec<String> = Vec::new();
+        let can_stop_batch = self.batch_status.is_some();
+        if let Some(st) = &self.batch_status {
+            job_parts.push(st.clone());
+        } else if self.book_analyzing {
+            job_parts.push("Analysing book…".to_owned());
+        }
+        if let Some(st) = self
+            .style_rater
             .as_ref()
-            .filter(|(_, until)| Instant::now() < *until)
-            .map(|(m, _)| m.clone());
+            .and(self.style_rater_status.as_ref())
+        {
+            job_parts.push(st.clone());
+        }
+        let unified_job = (!job_parts.is_empty()).then(|| job_parts.join(" · "));
 
         div()
             .w_full()
@@ -15162,6 +15309,7 @@ impl YeduApp {
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(12.0))
             .text_size(gpui::rems(11.5 / 16.0))
             .text_color(th.muted)
             .child(div().min_w_0().truncate().child(left_text))
@@ -15170,8 +15318,8 @@ impl YeduApp {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
-                    .when_some(self.batch_status.clone(), |d, st| {
+                    .gap(px(10.0))
+                    .when_some(unified_job, |d, st| {
                         d.child(
                             div()
                                 .flex()
@@ -15185,107 +15333,155 @@ impl YeduApp {
                                 .border_color(with_alpha(th.blue, 0.36))
                                 .text_color(th.blue_ink)
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(div().max_w(px(340.0)).truncate().child(st))
-                                .child(
-                                    div()
-                                        .id("status-batch-stop")
-                                        .px(px(6.0))
-                                        .py(px(0.5))
-                                        .rounded(px(4.0))
-                                        .bg(with_alpha(th.red, 0.20))
-                                        .text_color(th.red_ink)
-                                        .cursor(CursorStyle::PointingHand)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.stop_batch_analysis(cx);
-                                        }))
-                                        .child("Stop"),
-                                ),
-                        )
-                    })
-                    .when(self.book_analyzing && self.batch_status.is_none(), |d| {
-                        d.child(
-                            div()
-                                .px(px(9.0))
-                                .py(px(1.5))
-                                .rounded_full()
-                                .bg(with_alpha(th.blue, 0.16))
-                                .border_1()
-                                .border_color(with_alpha(th.blue, 0.35))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(th.blue_ink)
-                                .child("Analysing book…"),
-                        )
-                    })
-                    .when_some(
-                        self.style_rater
-                            .as_ref()
-                            .and(self.style_rater_status.clone()),
-                        |d, st| {
-                            d.child(
-                                div()
-                                    .px(px(9.0))
-                                    .py(px(1.5))
-                                    .rounded_full()
-                                    .bg(with_alpha(th.peach, 0.16))
-                                    .border_1()
-                                    .border_color(with_alpha(th.peach, 0.35))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(th.peach_ink)
-                                    .child(div().max_w(px(260.0)).truncate().child(st)),
-                            )
-                        },
-                    )
-                    .when_some(
-                        self.pending_book_undo
-                            .as_ref()
-                            .filter(|u| Instant::now() < u.until)
-                            .and_then(|u| {
-                                let taken = &u.taken;
-                                if taken.len() == 1 {
-                                    Some(format!("Undo remove “{}”", taken[0].1.title))
-                                } else if !taken.is_empty() {
-                                    Some(format!("Undo remove {} books", taken.len()))
-                                } else {
-                                    None
-                                }
-                            }),
-                        |d, undo_label| {
-                            d.child(
-                                div()
-                                    .id("status-undo-book")
-                                    .px(px(9.0))
-                                    .py(px(2.0))
-                                    .rounded_full()
-                                    .bg(with_alpha(th.peach, 0.18))
-                                    .border_1()
-                                    .border_color(with_alpha(th.peach, 0.42))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(th.peach_ink)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.undo_remove_book(cx);
-                                    }))
-                                    .child(undo_label),
-                            )
-                        },
-                    )
-                    .when_some(active_toast, |d, msg| {
-                        d.child(
-                            div()
-                                .px(px(9.0))
-                                .py(px(2.0))
-                                .rounded_full()
-                                .bg(with_alpha(th.mauve, 0.16))
-                                .border_1()
-                                .border_color(with_alpha(th.mauve, 0.35))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(th.mauve_ink)
-                                .child(msg),
+                                .child(div().max_w(px(360.0)).truncate().child(st))
+                                .when(can_stop_batch, |p| {
+                                    p.child(
+                                        div()
+                                            .id("status-batch-stop")
+                                            .px(px(6.0))
+                                            .py(px(0.5))
+                                            .rounded(px(4.0))
+                                            .bg(with_alpha(th.red, 0.20))
+                                            .text_color(th.red_ink)
+                                            .cursor(CursorStyle::PointingHand)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.stop_batch_analysis(cx);
+                                            }))
+                                            .child("Stop"),
+                                    )
+                                }),
                         )
                     })
                     .child(self.render_status_version_pill(&th, cx)),
             )
+    }
+
+    /// Top-level passive notification & undo stack floating above both the Reader and modals.
+    fn render_floating_notifications(
+        &self,
+        in_reader: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let th = self.theme();
+        let now = Instant::now();
+        let active_toast = self
+            .toast
+            .as_ref()
+            .filter(|(_, until)| now < *until)
+            .map(|(m, _)| m.clone());
+        let active_undo = self
+            .pending_book_undo
+            .as_ref()
+            .filter(|u| now < u.until)
+            .and_then(|u| {
+                let taken = &u.taken;
+                if taken.len() == 1 {
+                    Some(format!("Removed “{}”", taken[0].1.title))
+                } else if !taken.is_empty() {
+                    Some(format!("Removed {} books", taken.len()))
+                } else {
+                    None
+                }
+            });
+
+        if active_toast.is_none() && active_undo.is_none() {
+            return None;
+        }
+
+        let bottom_offset = if in_reader {
+            if self.bottom_bar.has_any_text() {
+                44.0
+            } else {
+                16.0
+            }
+        } else {
+            40.0
+        };
+
+        let mut stack = div()
+            .absolute()
+            .right(px(16.0))
+            .bottom(th.sz(bottom_offset))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.0));
+
+        if let Some(undo_msg) = active_undo {
+            stack = stack.child(
+                div()
+                    .id("floating-undo-book")
+                    .max_w(th.sz(420.0))
+                    .px(th.sz(12.0))
+                    .py(th.sz(8.0))
+                    .rounded(px(10.0))
+                    .bg(th.popover_bg)
+                    .border_1()
+                    .border_color(with_alpha(th.peach, 0.45))
+                    .shadow(th.popover_shadow())
+                    .flex()
+                    .items_center()
+                    .gap(th.sz(10.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(th.sz(12.5))
+                            .text_color(th.text)
+                            .child(undo_msg),
+                    )
+                    .child(
+                        div()
+                            .id("floating-undo-btn")
+                            .flex_none()
+                            .px(th.sz(9.0))
+                            .py(th.sz(3.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(th.peach, 0.18))
+                            .border_1()
+                            .border_color(with_alpha(th.peach, 0.42))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(th.sz(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(th.peach_ink)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.undo_remove_book(cx);
+                            }))
+                            .child("Undo"),
+                    ),
+            );
+        }
+
+        if let Some(msg) = active_toast {
+            stack = stack.child(
+                div()
+                    .id("floating-toast")
+                    .max_w(th.sz(400.0))
+                    .px(th.sz(12.0))
+                    .py(th.sz(8.0))
+                    .rounded(px(10.0))
+                    .bg(th.popover_bg)
+                    .border_1()
+                    .border_color(with_alpha(th.mauve, 0.40))
+                    .shadow(th.popover_shadow())
+                    .flex()
+                    .items_center()
+                    .gap(th.sz(8.0))
+                    .child(icon(Icon::Info, 14.0, false, th.mauve_ink))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(th.sz(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(th.text)
+                            .child(msg),
+                    ),
+            );
+        }
+
+        Some(stack)
     }
 
     fn handle_modifiers_changed(
@@ -15419,7 +15615,7 @@ impl Render for YeduApp {
             .font_family(SharedString::from(FONT_UI))
             .map(|mut el| {
                 el.style().text.get_or_insert_default().font_fallbacks =
-                    Some(crate::icons::cjk_sans_fallbacks(false));
+                    Some(crate::icons::cjk_fallbacks(self.library_lang));
                 el
             })
             .text_size(th.sz(14.0))
@@ -15457,7 +15653,7 @@ impl Render for YeduApp {
         if mascot_above_settings {
             // Render modal first, then float the mascot crisp & un-dimmed above Settings
             // so users can judge size & design live and drag/click without closing Settings.
-            if let Some(dropdown) = self.render_open_dropdown(cx) {
+            if let Some(dropdown) = self.render_open_dropdown(window, cx) {
                 shell = shell.child(dropdown);
             }
             if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
@@ -15470,7 +15666,7 @@ impl Render for YeduApp {
             if let Some(m) = mascot_el {
                 shell = shell.child(m);
             }
-            if let Some(dropdown) = self.render_open_dropdown(cx) {
+            if let Some(dropdown) = self.render_open_dropdown(window, cx) {
                 shell = shell.child(dropdown);
             }
             if let Some(cover_menu) = self.render_home_cover_menu(window, cx) {
@@ -15484,8 +15680,8 @@ impl Render for YeduApp {
             }
         }
 
-        if let Some(confirm) = self.render_delete_books_confirm(cx) {
-            shell = shell.child(confirm);
+        if let Some(notifs) = self.render_floating_notifications(in_reader, cx) {
+            shell = shell.child(notifs);
         }
 
         if cfg!(target_os = "linux")

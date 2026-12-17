@@ -126,8 +126,6 @@ internal fun ShelfToolsPreview(
     var renameDraft by rememberSaveable { mutableStateOf("") }
     var deletingColumnId by rememberSaveable { mutableStateOf<String?>(null) }
     PreviewPanel {
-        ActionRow("Reading path", "Plan books and vocabulary study", Glyph.Open) { onOpen(LibraryTool.Path) }
-        ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
         ActionRow("Book audio", "Import or export .hbook packages and offline audio", Glyph.Play) { onOpen(LibraryTool.Audio) }
         if (onAutoDetectSeries != null && hasImportedBooks) {
             ActionRow(

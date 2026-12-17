@@ -66,6 +66,7 @@ impl TextInput {
         }
     }
 
+    #[allow(dead_code)]
     pub fn on_submit(
         mut self,
         f: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
@@ -74,12 +75,14 @@ impl TextInput {
         self
     }
 
+    #[allow(dead_code)]
     pub fn on_cancel(mut self, f: impl Fn(&mut Window, &mut Context<Self>) + 'static) -> Self {
         self.on_cancel = Some(Box::new(f));
         self
     }
 
     /// Select the whole value, so typing replaces it.
+    #[allow(dead_code)]
     pub fn select_everything(&mut self) {
         self.select_all();
     }

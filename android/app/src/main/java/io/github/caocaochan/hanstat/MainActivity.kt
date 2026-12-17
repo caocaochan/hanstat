@@ -8,26 +8,38 @@ import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -35,9 +47,18 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -55,22 +76,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import io.github.caocaochan.hanstat.jjwxc.JjwxcButton
 import io.github.caocaochan.hanstat.jjwxc.JjwxcFlow
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 internal class MainActivity : ComponentActivity() {
     private val readerKeyInput = ReaderKeyInput()
     private val offlineLibrary by viewModels<OfflineLibraryModel>()
+    @Volatile
+    private var initialPrefsLoaded = false
 
     override fun onStart() {
         super.onStart()
@@ -97,6 +125,8 @@ internal class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !initialPrefsLoaded }
         super.onCreate(savedInstanceState)
         CrashLogStore.install(applicationContext)
         intent?.data?.let {
@@ -141,6 +171,7 @@ internal class MainActivity : ComponentActivity() {
                 defaultVertical = readerPreferences.getBoolean("default_vertical", false)
                 readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(0, 600)
                 showSamples = readerPreferences.getBoolean("show_sample_books", false)
+                initialPrefsLoaded = true
             }
             YeduTheme(appearance, offlineLibrary.einkSettings, uiScale) {
                 val dark = LocalYedu.current.dark
@@ -242,6 +273,7 @@ private val SampleCardsSaver = listSaver<List<PreviewAnkiCard>, Any>(
     },
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun YeduApp(
     library: LibraryReader,
@@ -318,7 +350,7 @@ private fun YeduApp(
     var positions by rememberSaveable(stateSaver = ReadingPositionsSaver) {
         mutableStateOf(library.continuingBook?.let { mapOf(it.id to ReaderPosition(1.coerceAtMost(it.chapters.lastIndex))) }.orEmpty())
     }
-    var recentBooks by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var recentBooks by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var returnToBook by rememberSaveable { mutableStateOf(false) }
     var bookParent by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -331,6 +363,7 @@ private fun YeduApp(
     var sampleCards by rememberSaveable(stateSaver = SampleCardsSaver) { mutableStateOf(emptyList<PreviewAnkiCard>()) }
     var ankiAccess by rememberSaveable { mutableStateOf(AnkiPreviewAccess.Disconnected) }
     var shelfTool by rememberSaveable { mutableStateOf(LibraryTool.Tools) }
+    var librarySubTab by rememberSaveable { mutableStateOf(LibrarySubTab.Books) }
     val shelfSort = offlineLibrary.shelfPrefs.sort
     val shelfColumns = offlineLibrary.shelfPrefs.columns
     var largeShelf by rememberSaveable { mutableStateOf(false) }
@@ -447,7 +480,39 @@ private fun YeduApp(
 
     val immersive = fullscreen && detail == DetailScreen.Reader
     LaunchedEffect(immersive) { onFullscreen(immersive) }
-    BackHandler(enabled = detail != null, onBack = back)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val pendingUndo = offlineLibrary.pendingDeleteUndo
+    LaunchedEffect(pendingUndo) {
+        if (pendingUndo != null) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = pendingUndo.message,
+                actionLabel = "Undo",
+                withDismissAction = true,
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                offlineLibrary.undoDeleteBooks()
+            } else {
+                offlineLibrary.finalizePendingDeleteNow()
+            }
+        }
+    }
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    val motion = LocalYeduMotion.current
+    if (BuildConfig.EREADER_BUILD || !motion.enabled) {
+        BackHandler(enabled = detail != null, onBack = back)
+    } else {
+        PredictiveBackHandler(enabled = detail != null) { progress ->
+            try {
+                progress.collect { event -> backProgress = event.progress }
+                backProgress = 0f
+                back()
+            } catch (_: CancellationException) {
+                backProgress = 0f
+            }
+        }
+    }
     val drawingInsets = if (detail == DetailScreen.Reader && (tapToToggle || fullscreen)) {
         // ReaderScreen applies displayCutout directly to the viewport and control bars so the
         // fullscreen tracking button can sit above the text in the empty top-right cutout band.
@@ -455,8 +520,9 @@ private fun YeduApp(
     } else {
         WindowInsets.safeDrawing
     }
-    Column(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
-        if (detail == DetailScreen.Reader && selectedBook != null) {
+    CompositionLocalProvider(LocalYeduSnackbar provides snackbarHostState) {
+    if (detail == DetailScreen.Reader && selectedBook != null) {
+        Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
             val imported = selectedBook.imported
             screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}") {
                 val read: @Composable (
@@ -583,57 +649,400 @@ private fun YeduApp(
                     }
                 }
             }
-        } else if (detail == DetailScreen.Reader && !offlineLibrary.ready) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Loading library…") }
-        } else {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val useRail = maxWidth >= 700.dp
-                Row(Modifier.fillMaxSize()) {
-                    if (useRail && detail == null) {
-                        NavigationRail(Modifier.fillMaxHeight(), containerColor = p.mantle) {
-                            Destination.entries.forEach { destination ->
-                                NavigationRailItem(
-                                    selected = tab == destination,
-                                    onClick = { tab = destination },
-                                    icon = { Symbol(destination.glyph, if (tab == destination) p.accent else p.muted, filled = tab == destination) },
-                                    label = { FitText(destination.title, MaterialTheme.typography.labelMedium, Modifier.padding(horizontal = 2.dp)) },
-                                    colors = NavigationRailItemDefaults.colors(indicatorColor = p.accent.copy(alpha = 0.13f)),
-                                )
-                            }
+            YeduSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 520.dp),
+            )
+        }
+    } else if (detail == DetailScreen.Reader && !offlineLibrary.ready) {
+        Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.Center) {
+            Text("Loading library…")
+        }
+    } else {
+        val windowSize = LocalWindowSizeClass.current
+        val useRail = windowSize.useRail
+        val isExpanded = windowSize.isExpanded
+        val activeDetail = detail
+        val twoPaneLibrary = isExpanded && tab == Destination.Library && librarySubTab == LibrarySubTab.Books &&
+            (activeDetail == null || activeDetail == DetailScreen.Book)
+        val twoPaneSettings = isExpanded && tab == Destination.Settings &&
+            (activeDetail == null || activeDetail == DetailScreen.SettingsDetail)
+        val effectiveDetail = when {
+            twoPaneLibrary && activeDetail == DetailScreen.Book -> null
+            twoPaneSettings && activeDetail == DetailScreen.SettingsDetail -> null
+            else -> activeDetail
+        }
+        val showRail = useRail && (effectiveDetail == null || isExpanded)
+        val showBottomBar = !useRail && effectiveDetail == null
+
+        val renderBookPane: @Composable (LibraryBook) -> Unit = { targetBook ->
+            val imported = targetBook.imported
+            val catalogueSourceBadge = imported?.let { book ->
+                offlineLibrary.catalogueEditions.entries
+                    .firstOrNull { (_, rec) -> rec.bookId == book.id }
+                    ?.key
+                    ?.let { key ->
+                        when {
+                            key.startsWith("duchinese:") -> "DuChinese"
+                            key.startsWith("slow_chinese:") -> "Slow Chinese"
+                            key.startsWith("duru:") -> "두루책방"
+                            else -> null
                         }
                     }
-                    Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        val activeDetail = detail
+            }
+            BookScreen(
+                book = targetBook,
+                series = allSeries[targetBook.id].orEmpty(),
+                summary = offlineLibrary.shelfSummaries[targetBook.id],
+                readSeconds = offlineLibrary.bookSeconds[targetBook.id] ?: 0,
+                customColumns = offlineLibrary.customColumns,
+                defaultReadMinCount = offlineLibrary.shelfPrefs.readMinCount,
+                defaultReadPercent = offlineLibrary.shelfPrefs.readPercent,
+                sourceBadge = catalogueSourceBadge,
+                onSeries = { value, volTenths ->
+                    if (imported != null) {
+                        offlineLibrary.updateSeries(imported, value, volTenths)
+                    } else {
+                        series = HashMap(series).apply {
+                            if (value.isBlank()) remove(targetBook.id) else put(targetBook.id, value)
+                        }
+                    }
+                },
+                onAnalysis = {
+                    bookId = targetBook.id
+                    detail = DetailScreen.Analysis
+                },
+                onRead = { openReader(targetBook) },
+                onOptions = { editingBook = targetBook.id },
+                dayStartHour = offlineLibrary.trackerSettings.dayStartHour,
+                existingReadRecord = imported?.let { book ->
+                    offlineLibrary.vocabulary.readBooks.firstOrNull { it.bookId == book.id }
+                },
+                loadBookReadingTotals = imported?.let { book ->
+                    { offlineLibrary.loadBookTotals(book.id) }
+                },
+                onPreviewMarkRead = imported?.let { book ->
+                    { pct, minCount -> offlineLibrary.previewMarkBookRead(book, pct, minCount) }
+                },
+                onPreviewMarkReadFull = imported?.let { book ->
+                    { pct, minCount -> offlineLibrary.previewMarkBookReadFull(book, pct, minCount) }
+                },
+                onMarkRead = imported?.let { book ->
+                    { pct, minCount, started, finished, noWords ->
+                        offlineLibrary.markBookRead(book, pct, minCount, started, finished, noWords)
+                    }
+                },
+                onUnmarkRead = imported?.let { book ->
+                    { offlineLibrary.unmarkBookRead(book) }
+                },
+                onSetCustomValue = { colId, value ->
+                    offlineLibrary.setBookCustomValue(targetBook.id, colId, value)
+                },
+                onResetReadingData = imported?.let { book ->
+                    { offlineLibrary.resetBookReadingData(book) }
+                },
+                onDelete = imported?.let { book ->
+                    { deleteAllDevices ->
+                        offlineLibrary.deleteBook(book, deleteAllDevices)
+                        bookId = null
+                        detail = if (twoPaneLibrary) null else bookParent
+                    }
+                },
+                syncActive = offlineLibrary.isSyncActive,
+                lastingTalesSummary = imported?.let { offlineLibrary.lastingTales.bookSummary(it.id) },
+                lastingTalesActive = imported?.let { offlineLibrary.lastingTales.bookHasActiveJourney(it.id) } ?: false,
+                onLastingTales = imported?.let { book ->
+                    {
+                        val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
+                        lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
+                    }
+                },
+            )
+        }
+
+        val renderSettingsDetailPane: @Composable () -> Unit = {
+            screenState.SaveableStateProvider("settings/${settingsGroup.name}") {
+                SettingsDetail(
+                    settingsGroup, tapToToggle, onTapToToggle,
+                    defaultVertical, onDefaultVertical,
+                    readingGoal, onReadingGoal,
+                    trackerSettings = offlineLibrary.trackerSettings,
+                    onUpdateTrackerSettings = offlineLibrary::updateTrackerSettings,
+                    loadLanguageTotals = offlineLibrary::loadLanguageTotals,
+                    onResetAllStats = offlineLibrary::resetAllReadingStats,
+                    syncActive = offlineLibrary.isSyncActive,
+                    shortcuts, onShortcuts,
+                    dictionaries = offlineLibrary.dictionaries,
+                    onImportDictionary = pickDictionary,
+                    onToggleDictionary = offlineLibrary::setDictionaryEnabled,
+                    onMoveDictionary = offlineLibrary::moveDictionary,
+                    onRemoveDictionary = offlineLibrary::removeDictionary,
+                    installingDefaultDictId = offlineLibrary.installingDefaultDictId,
+                    defaultDictProgress = offlineLibrary.defaultDictProgress,
+                    defaultDictError = offlineLibrary.defaultDictError,
+                    onInstallDefaultDictionary = offlineLibrary::installDefaultDictionary,
+                    dictUpdates = offlineLibrary.dictUpdates,
+                    checkingDictUpdates = offlineLibrary.checkingDictUpdates,
+                    dictUpdateStatus = offlineLibrary.dictUpdateStatus,
+                    dictAutoCheckUpdates = offlineLibrary.dictAutoCheckUpdates,
+                    onSetDictAutoCheckUpdates = offlineLibrary::updateDictAutoCheckUpdates,
+                    onCheckDictUpdates = offlineLibrary::checkDictionaryUpdates,
+                    onApplyDictUpdate = offlineLibrary::applyDictionaryUpdate,
+                    popupSettings = offlineLibrary.popupSettings,
+                    onUpdatePopupSettings = offlineLibrary::updatePopupSettings,
+                    readAloudConfig = offlineLibrary.readAloudConfig,
+                    azureVoices = offlineLibrary.azureVoices,
+                    onUpdateReadAloud = offlineLibrary::updateReadAloudConfig,
+                    onFetchAzureVoices = offlineLibrary::refreshAzureVoices,
+                    ltpState = offlineLibrary.ltpState,
+                    ltpSizeBytes = offlineLibrary.ltpStore.sizeBytes,
+                    onDownloadLtp = offlineLibrary::downloadLtpModel,
+                    kiwiState = offlineLibrary.kiwiState,
+                    kiwiSizeBytes = offlineLibrary.kiwiStore.sizeBytes,
+                    kiwiUnpackedBytes = offlineLibrary.kiwiStore.unpackedBytes,
+                    onDownloadKiwi = offlineLibrary::downloadKiwiModel,
+                    onRemoveLtp = offlineLibrary::removeLtpModel,
+                    onRemoveKiwi = offlineLibrary::removeKiwiModel,
+                    sudachiState = offlineLibrary.sudachiState,
+                    sudachiSizeBytes = offlineLibrary.sudachiStore.zipSizeBytes,
+                    sudachiUnpackedBytes = offlineLibrary.sudachiStore.unpackedSizeBytes,
+                    onDownloadSudachi = offlineLibrary::downloadSudachiModel,
+                    onRemoveSudachi = offlineLibrary::removeSudachiModel,
+                    skipHapax = offlineLibrary.skipHapax,
+                    onSkipHapax = offlineLibrary::updateSkipHapax,
+                    preferJieba = offlineLibrary.preferJieba,
+                    onPreferJieba = offlineLibrary::updatePreferJieba,
+                    loadStorageUsage = offlineLibrary::computeStorageUsage,
+                    onClearAnalysisCache = offlineLibrary::clearAnalysisCache,
+                    onClearAudioCache = offlineLibrary::clearAllBookAudio,
+                    einkSettings = offlineLibrary.einkSettings,
+                    onUpdateEInkSettings = offlineLibrary::updateEInkSettings,
+                    onDefaultsChanged = offlineLibrary::notifyReaderDefaultsChanged,
+                )
+            }
+        }
+
+        val renderLibraryPane: @Composable (Boolean) -> Unit = { inTwoPane ->
+            screenState.SaveableStateProvider("library") {
+                LibraryScreen(
+                    library = visibleLibrary,
+                    sort = shelfSort,
+                    sortAscending = offlineLibrary.shelfPrefs.sortAscending,
+                    columns = shelfColumns,
+                    series = allSeries,
+                    summaries = offlineLibrary.shelfSummaries,
+                    bookSeconds = offlineLibrary.bookSeconds,
+                    customColumns = offlineLibrary.customColumns,
+                    analysisProgress = offlineLibrary.analysisProgress,
+                    onSort = offlineLibrary::updateShelfSort,
+                    onToggleSortDirection = offlineLibrary::toggleShelfSortDirection,
+                    onBook = { clicked ->
+                        if (inTwoPane) {
+                            bookId = clicked.id
+                            detail = null
+                        } else {
+                            openBook(clicked)
+                        }
+                    },
+                    onImport = pickBook,
+                    onBulkMarkRead = { targets, markRead ->
+                        if (markRead) marking = targets
+                        else targets.forEach(offlineLibrary::unmarkBookRead)
+                    },
+                    onBulkResetStats = offlineLibrary::resetBooksReadingData,
+                    onBulkDelete = offlineLibrary::deleteBooksWithUndo,
+                    syncActive = offlineLibrary.isSyncActive,
+                    subTab = librarySubTab,
+                    onSubTab = { librarySubTab = it },
+                    onOpenJjwxc = if (offlineLibrary.ready) ({ jjwxcOpen = true }) else null,
+                    onImportAudio = {
+                        shelfFromSettings = false
+                        shelfTool = LibraryTool.Audio
+                        detail = DetailScreen.ShelfTools
+                    },
+                    selectedBookId = if (inTwoPane) selectedBook?.id else null,
+                    trackerSettings = offlineLibrary.trackerSettings,
+                    measuredCpmZh = offlineLibrary.measuredCpmZh,
+                    measuredCpmKo = offlineLibrary.measuredCpmKo,
+                    readingPathContent = {
+                        ReadingPathPreview(
+                            books = visibleLibrary.books,
+                            offlineLibrary = offlineLibrary,
+                            current = visibleLibrary.continuingBook,
+                            known = wordIds,
+                            series = allSeries,
+                            onOpenBook = openBook,
+                        )
+                    },
+                    cataloguesContent = {
+                        CataloguesScreen(
+                            offlineLibrary = offlineLibrary,
+                            visibleBooks = visibleLibrary.books,
+                            onOpenBook = openBook,
+                            onOpenJjwxc = if (offlineLibrary.ready) ({ jjwxcOpen = true }) else null,
+                        )
+                    },
+                )
+            }
+        }
+
+        val renderSettingsListPane: @Composable (Boolean) -> Unit = { inTwoPane ->
+            val updateCount = offlineLibrary.dictUpdates.size
+            val enabledDictCount = offlineLibrary.dictionaries.count { it.enabled }
+            val dictBadge = when {
+                updateCount > 0 -> "$updateCount update${if (updateCount == 1) "" else "s"}"
+                enabledDictCount > 0 -> "$enabledDictCount active"
+                else -> null
+            }
+            val analysisReady = offlineLibrary.ltpState is LtpModelState.Ready || offlineLibrary.kiwiState is LtpModelState.Ready
+            val dropboxBadge = when {
+                offlineLibrary.dropbox.authExpired -> "Sign in"
+                offlineLibrary.dropbox.config.connected -> "Synced"
+                else -> null
+            }
+            SettingsPreview(
+                appearance = appearance,
+                onAppearance = onAppearance,
+                uiScale = uiScale,
+                onUiScale = onUiScale,
+                onSync = { detail = DetailScreen.Sync },
+                onDropbox = { detail = DetailScreen.Dropbox },
+                onLastingTales = { detail = DetailScreen.LastingTales },
+                badges = SettingsLiveBadges(
+                    readingGoalMinutes = offlineLibrary.trackerSettings.dailyGoalMinutes,
+                    dictBadge = dictBadge,
+                    dictHasUpdates = updateCount > 0,
+                    analysisBadge = if (analysisReady) "Ready" else null,
+                    dropboxBadge = dropboxBadge,
+                    dropboxError = offlineLibrary.dropbox.authExpired,
+                    lastingTalesConnected = offlineLibrary.lastingTales.connected,
+                    lastingTalesDetail = when {
+                        offlineLibrary.lastingTales.connected -> {
+                            val count = offlineLibrary.lastingTales.journeys.size
+                            if (count > 0) "$count open journey${if (count == 1) "" else "s"}"
+                            else offlineLibrary.lastingTales.postMode.label
+                        }
+                        offlineLibrary.lastingTales.signingIn -> "Connecting…"
+                        else -> "Track reading progress, journeys & chapter counts"
+                    },
+                ),
+                onUpdates = {
+                    updateToInstall = null
+                    detail = DetailScreen.Updates
+                },
+                onDetail = {
+                    settingsGroup = it
+                    if (!inTwoPane) detail = DetailScreen.SettingsDetail
+                },
+                selectedGroup = if (inTwoPane) settingsGroup else null,
+            )
+        }
+
+        val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+        val navKey = if (effectiveDetail != null) "detail:${effectiveDetail.name}" else "tab:${tab.name}"
+        LaunchedEffect(navKey) {
+            topBarScrollBehavior.state.contentOffset = 0f
+        }
+        Row(Modifier.fillMaxSize().background(p.base)) {
+            if (showRail) {
+                NavigationRail(
+                    modifier = Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding(),
+                    containerColor = if (BuildConfig.EREADER_BUILD) p.base else p.crust,
+                ) {
+                    Destination.entries.forEach { destination ->
+                        NavigationRailItem(
+                            selected = tab == destination,
+                            onClick = {
+                                tab = destination
+                                detail = null
+                            },
+                            icon = { Symbol(destination.glyph, if (tab == destination) p.accentText else p.muted, filled = tab == destination) },
+                            label = { FitText(destination.title, MaterialTheme.typography.labelMedium, Modifier.padding(horizontal = 2.dp)) },
+                            colors = NavigationRailItemDefaults.colors(
+                                indicatorColor = if (BuildConfig.EREADER_BUILD) p.surface else p.accent.copy(alpha = 0.16f),
+                                selectedTextColor = p.text,
+                                unselectedTextColor = p.muted,
+                            ),
+                        )
+                    }
+                }
+            }
+            Scaffold(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .nestedScroll(topBarScrollBehavior.nestedScrollConnection),
+                containerColor = p.base,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = {
+                    YeduSnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.widthIn(max = 520.dp),
+                    )
+                },
+                topBar = {
+                    val scrolled = topBarScrollBehavior.state.overlappedFraction.coerceIn(0f, 1f)
+                    val topBarColor = if (BuildConfig.EREADER_BUILD) p.base else lerp(p.base, p.mantle, scrolled)
+                    Surface(color = topBarColor) {
+                        Column(Modifier.fillMaxWidth()) {
                         Row(
-                            Modifier.fillMaxWidth().padding(start = if (activeDetail == null) 21.dp else 3.dp, end = 12.dp, top = 6.dp, bottom = 3.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(start = if (effectiveDetail == null) 20.dp else 4.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (activeDetail != null) {
+                            if (effectiveDetail != null) {
                                 GlyphButton(Glyph.Back, "Back") {
                                     if (backDispatcher != null) backDispatcher.onBackPressed() else back()
                                 }
                             }
                             Box(Modifier.weight(1f)) {
-                                if (tab == Destination.Home && activeDetail == null) BrandedTitle()
-                                else Text(
-                                    when (activeDetail) {
-                                        DetailScreen.ShelfTools -> shelfTool.title
-                                        DetailScreen.SettingsDetail -> settingsGroup.title
-                                        else -> activeDetail?.title ?: tab.title
-                                    },
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    modifier = Modifier.semantics { heading() },
-                                )
+                                if (tab == Destination.Home && effectiveDetail == null) {
+                                    HomeEditorialHeader()
+                                } else {
+                                    Text(
+                                        when (effectiveDetail) {
+                                            DetailScreen.ShelfTools -> shelfTool.title
+                                            DetailScreen.SettingsDetail -> settingsGroup.title
+                                            else -> effectiveDetail?.title ?: tab.title
+                                        },
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        modifier = Modifier.semantics { heading() },
+                                    )
+                                }
                             }
-                            if (activeDetail == null && (tab == Destination.Library || tab == Destination.Home)) {
+                            if (effectiveDetail == null && tab == Destination.Home) {
+                                val syncConnected = offlineLibrary.isSyncActive
+                                val pillShape = CircleShape
+                                val surface = LocalYeduSurface.current
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 40.dp)
+                                        .clip(pillShape)
+                                        .background(if (surface.eink) p.base else p.mantle)
+                                        .border(
+                                            if (surface.eink) 1.5.dp else 1.dp,
+                                            if (surface.eink) p.border else p.border.copy(alpha = 0.7f),
+                                            pillShape,
+                                        )
+                                        .clickable { detail = if (offlineLibrary.dropbox.config.connected) DetailScreen.Dropbox else DetailScreen.Sync }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (syncConnected) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (surface.eink) p.text else p.green))
+                                        Text("Synced", style = MaterialTheme.typography.labelMedium, color = p.text)
+                                    } else {
+                                        Symbol(Glyph.Sync, p.text, 16)
+                                        Text("Sync", style = MaterialTheme.typography.labelMedium, color = p.text)
+                                    }
+                                }
+                            }
+                            if (effectiveDetail == null && tab == Destination.Library) {
                                 GlyphButton(Glyph.Sync, "Sync with desktop") { detail = DetailScreen.Sync }
-                            }
-                            if (activeDetail == null && tab == Destination.Library && offlineLibrary.ready) {
-                                JjwxcButton { jjwxcOpen = true }
-                            }
-                            if (activeDetail == null && tab == Destination.Library) GlyphButton(Glyph.Add, "Add a book", onClick = pickBook)
-                            if (activeDetail == null && tab == Destination.Library) {
                                 GlyphButton(Glyph.More, "Library tools") {
                                     shelfFromSettings = false
                                     shelfTool = LibraryTool.Tools
@@ -641,360 +1050,246 @@ private fun YeduApp(
                                 }
                             }
                         }
-                        Box(Modifier.weight(1f).widthIn(max = 1060.dp).fillMaxWidth()) {
-                            when (activeDetail) {
-                                DetailScreen.Book -> if (selectedBook != null) {
-                                    val imported = selectedBook.imported
-                                    val catalogueSourceBadge = imported?.let { book ->
-                                        offlineLibrary.catalogueEditions.entries
-                                            .firstOrNull { (_, rec) -> rec.bookId == book.id }
-                                            ?.key
-                                            ?.let { key ->
-                                                when {
-                                                    key.startsWith("duchinese:") -> "DuChinese"
-                                                    key.startsWith("slow_chinese:") -> "Slow Chinese"
-                                                    key.startsWith("duru:") -> "두루책방"
-                                                    else -> null
-                                                }
-                                            }
-                                    }
-                                    BookScreen(
-                                        book = selectedBook,
-                                        series = allSeries[selectedBook.id].orEmpty(),
-                                        summary = offlineLibrary.shelfSummaries[selectedBook.id],
-                                        readSeconds = offlineLibrary.bookSeconds[selectedBook.id] ?: 0,
+                        if (scrolled > 0.02f) {
+                            HorizontalDivider(
+                                thickness = if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp,
+                                color = if (BuildConfig.EREADER_BUILD) p.border else p.border.copy(alpha = 0.55f * scrolled),
+                            )
+                        }
+                        }
+                    }
+                },
+                bottomBar = {
+                    if (showBottomBar) {
+                        NavigationBar(
+                            containerColor = if (BuildConfig.EREADER_BUILD) p.base else p.crust,
+                            tonalElevation = 0.dp,
+                        ) {
+                            Destination.entries.forEach { destination ->
+                                NavigationBarItem(
+                                    selected = tab == destination,
+                                    onClick = { tab = destination },
+                                    icon = { Symbol(destination.glyph, if (tab == destination) p.accentText else p.muted, filled = tab == destination) },
+                                    label = { FitText(destination.title, MaterialTheme.typography.labelSmall, Modifier.padding(horizontal = 2.dp)) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        indicatorColor = if (BuildConfig.EREADER_BUILD) p.surface else p.accent.copy(alpha = 0.16f),
+                                        selectedTextColor = p.text,
+                                        unselectedTextColor = p.muted,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                val enterAlpha = remember { Animatable(1f) }
+                val enterOffsetX = remember { Animatable(0f) }
+                var previousDetail by remember { mutableStateOf(effectiveDetail) }
+                LaunchedEffect(navKey, motion.enabled) {
+                    val wasDetail = previousDetail
+                    previousDetail = effectiveDetail
+                    if (!motion.enabled) {
+                        enterAlpha.snapTo(1f)
+                        enterOffsetX.snapTo(0f)
+                    } else {
+                        val enteringDetail = effectiveDetail != null && wasDetail == null
+                        val exitingDetail = effectiveDetail == null && wasDetail != null
+                        val startOffset = when {
+                            enteringDetail -> 28f
+                            exitingDetail -> -22f
+                            else -> 0f
+                        }
+                        enterAlpha.snapTo(0.84f)
+                        enterOffsetX.snapTo(startOffset)
+                        enterAlpha.animateTo(1f, tween(150, easing = FastOutSlowInEasing))
+                    }
+                }
+                LaunchedEffect(navKey, motion.enabled) {
+                    if (motion.enabled && enterOffsetX.value != 0f) {
+                        enterOffsetX.animateTo(0f, tween(190, easing = FastOutSlowInEasing))
+                    }
+                }
+                val contentMaxWidth = if (twoPaneLibrary || twoPaneSettings) 1440.dp else 1060.dp
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .let { m -> if (!showBottomBar) m.navigationBarsPadding() else m },
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = contentMaxWidth)
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = enterAlpha.value
+                                val dragScale = if (effectiveDetail != null && backProgress > 0f) {
+                                    1f - 0.045f * backProgress
+                                } else {
+                                    1f
+                                }
+                                scaleX = dragScale
+                                scaleY = dragScale
+                                translationX = enterOffsetX.value + if (effectiveDetail != null && backProgress > 0f) {
+                                    24.dp.toPx() * backProgress
+                                } else {
+                                    0f
+                                }
+                            },
+                    ) {
+                        when (effectiveDetail) {
+                            DetailScreen.Book -> if (selectedBook != null) renderBookPane(selectedBook)
+                            DetailScreen.Analysis -> if (selectedBook != null) {
+                                screenState.SaveableStateProvider("analysis/${selectedBook.id}") {
+                                    BookAnalysisScreen(selectedBook, offlineLibrary, wordIds, names, setKnown) { setNames(names + it) }
+                                }
+                            }
+                            DetailScreen.Sync -> LanSyncScreen(
+                                offlineLibrary.lan, offlineLibrary.books, offlineLibrary.places, fixtureLibrary,
+                            )
+                            DetailScreen.Dropbox -> screenState.SaveableStateProvider("dropbox") {
+                                DropboxSyncScreen(offlineLibrary.dropbox, offlineLibrary.books)
+                            }
+                            DetailScreen.LastingTales -> screenState.SaveableStateProvider("lastingtales") {
+                                LastingTalesSettingsScreen(
+                                    model = offlineLibrary.lastingTales,
+                                    localBooks = offlineLibrary.books,
+                                    onManageBook = { book ->
+                                        val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
+                                        lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
+                                    },
+                                    onFinishJourney = { journey, linked ->
+                                        lastingTalesModal = if (linked != null) {
+                                            val spine = offlineLibrary.places[linked.id]?.position?.spine?.toInt()
+                                            LastingTalesModalTarget.Book(linked, currentSpine = spine, initialTab = LtModalTab.Finish)
+                                        } else {
+                                            LastingTalesModalTarget.StandaloneJourney(journey)
+                                        }
+                                    },
+                                )
+                            }
+                            DetailScreen.ShelfTools -> screenState.SaveableStateProvider("shelf/${shelfTool.name}") {
+                                when (shelfTool) {
+                                    LibraryTool.Tools -> ShelfToolsPreview(
+                                        sort = shelfSort,
+                                        sortAscending = offlineLibrary.shelfPrefs.sortAscending,
+                                        columns = shelfColumns,
                                         customColumns = offlineLibrary.customColumns,
-                                        defaultReadMinCount = offlineLibrary.shelfPrefs.readMinCount,
-                                        defaultReadPercent = offlineLibrary.shelfPrefs.readPercent,
-                                        sourceBadge = catalogueSourceBadge,
-                                        onSeries = { value, volTenths ->
-                                            if (imported != null) {
-                                                offlineLibrary.updateSeries(imported, value, volTenths)
-                                            } else {
-                                                series = HashMap(series).apply {
-                                                    if (value.isBlank()) remove(selectedBook.id) else put(selectedBook.id, value)
-                                                }
-                                            }
-                                        },
-                                        onAnalysis = { detail = DetailScreen.Analysis },
-                                        onRead = { openReader(selectedBook) },
-                                        onOptions = { editingBook = selectedBook.id },
-                                        dayStartHour = offlineLibrary.trackerSettings.dayStartHour,
-                                        existingReadRecord = imported?.let { book ->
-                                            offlineLibrary.vocabulary.readBooks.firstOrNull { it.bookId == book.id }
-                                        },
-                                        loadBookReadingTotals = imported?.let { book ->
-                                            { offlineLibrary.loadBookTotals(book.id) }
-                                        },
-                                        onPreviewMarkRead = imported?.let { book ->
-                                            { pct, minCount -> offlineLibrary.previewMarkBookRead(book, pct, minCount) }
-                                        },
-                                        onPreviewMarkReadFull = imported?.let { book ->
-                                            { pct, minCount -> offlineLibrary.previewMarkBookReadFull(book, pct, minCount) }
-                                        },
-                                        onMarkRead = imported?.let { book ->
-                                            { pct, minCount, started, finished, noWords ->
-                                                offlineLibrary.markBookRead(book, pct, minCount, started, finished, noWords)
-                                            }
-                                        },
-                                        onUnmarkRead = imported?.let { book ->
-                                            { offlineLibrary.unmarkBookRead(book) }
-                                        },
-                                        onSetCustomValue = { colId, value ->
-                                            offlineLibrary.setBookCustomValue(selectedBook.id, colId, value)
-                                        },
-                                        onResetReadingData = imported?.let { book ->
-                                            { offlineLibrary.resetBookReadingData(book) }
-                                        },
-                                        onDelete = imported?.let { book ->
-                                            { deleteAllDevices ->
-                                                offlineLibrary.deleteBook(book, deleteAllDevices)
-                                                bookId = null
-                                                detail = bookParent
-                                            }
-                                        },
-                                        syncActive = offlineLibrary.isSyncActive,
-                                        lastingTalesSummary = imported?.let { offlineLibrary.lastingTales.bookSummary(it.id) },
-                                        lastingTalesActive = imported?.let { offlineLibrary.lastingTales.bookHasActiveJourney(it.id) } ?: false,
-                                        onLastingTales = imported?.let { book ->
-                                            {
-                                                val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
-                                                lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
-                                            }
+                                        onSort = offlineLibrary::updateShelfSort,
+                                        onToggleSortDirection = offlineLibrary::toggleShelfSortDirection,
+                                        onColumns = offlineLibrary::toggleShelfColumn,
+                                        onAddCustomColumn = offlineLibrary::addCustomColumn,
+                                        onToggleCustomColumn = offlineLibrary::setCustomColumnVisible,
+                                        onRenameCustomColumn = offlineLibrary::renameCustomColumn,
+                                        onMoveCustomColumn = offlineLibrary::moveCustomColumn,
+                                        onDeleteCustomColumn = offlineLibrary::deleteCustomColumn,
+                                        lastDeletedColumnName = offlineLibrary.lastDeletedColumn?.column?.name,
+                                        onUndoDeleteCustomColumn = offlineLibrary::undoDeleteCustomColumn,
+                                        showSampleBooks = showSampleBooks,
+                                        hasImportedBooks = importedBooks.isNotEmpty(),
+                                        onShowSampleBooks = onShowSampleBooks,
+                                        largeShelf = largeShelf,
+                                        loadingSamples = largeShelf && fixtureBooks.isEmpty(),
+                                        onLargeShelf = { largeShelf = it },
+                                        onAutoDetectSeries = offlineLibrary::autoDetectMissingSeries,
+                                        onOpen = { shelfTool = it },
+                                    )
+                                    LibraryTool.Path -> ReadingPathPreview(
+                                        books = visibleLibrary.books,
+                                        offlineLibrary = offlineLibrary,
+                                        current = visibleLibrary.continuingBook,
+                                        known = wordIds,
+                                        series = allSeries,
+                                        onOpenBook = openBook,
+                                    )
+                                    LibraryTool.Catalogues -> CataloguesScreen(
+                                        offlineLibrary = offlineLibrary,
+                                        visibleBooks = visibleLibrary.books,
+                                        onOpenBook = openBook,
+                                        onOpenJjwxc = { jjwxcOpen = true },
+                                    )
+                                    LibraryTool.Audio -> BookAudioScreen(
+                                        offlineLibrary = offlineLibrary,
+                                        onOpenVoiceSettings = {
+                                            settingsGroup = SettingsGroup.Voices
+                                            detail = DetailScreen.SettingsDetail
                                         },
                                     )
                                 }
-                                DetailScreen.Analysis -> if (selectedBook != null) {
-                                    screenState.SaveableStateProvider("analysis/${selectedBook.id}") {
-                                        BookAnalysisScreen(selectedBook, offlineLibrary, wordIds, names, setKnown) { setNames(names + it) }
-                                    }
-                                }
-                                DetailScreen.Sync -> LanSyncScreen(
-                                    offlineLibrary.lan, offlineLibrary.books, offlineLibrary.places, fixtureLibrary,
-                                )
-                                DetailScreen.Dropbox -> screenState.SaveableStateProvider("dropbox") {
-                                    DropboxSyncScreen(offlineLibrary.dropbox, offlineLibrary.books)
-                                }
-                                DetailScreen.LastingTales -> screenState.SaveableStateProvider("lastingtales") {
-                                    LastingTalesSettingsScreen(
-                                        model = offlineLibrary.lastingTales,
-                                        localBooks = offlineLibrary.books,
-                                        onManageBook = { book ->
+                            }
+                            DetailScreen.SettingsDetail -> renderSettingsDetailPane()
+                            DetailScreen.Updates -> UpdatesScreen(updateToInstall)
+                            DetailScreen.Reader -> Unit
+                            null -> when (tab) {
+                                Destination.Home -> Box(Modifier.fillMaxSize()) {
+                                    val context = androidx.compose.ui.platform.LocalContext.current
+                                    val showMascot = remember { mascotEnabled(context) }
+                                    val currentBook = visibleLibrary.books.firstOrNull { it.id !in offlineLibrary.hiddenRecentIds }
+                                        ?: visibleLibrary.continuingBook?.takeIf { it.id !in offlineLibrary.hiddenRecentIds }
+                                    val sourcePosition = currentBook?.let { offlineLibrary.places[it.id]?.position }
+                                    HomeScreen(
+                                        visibleLibrary, currentBook?.let { book ->
+                                            if (book.imported == null) positions[book.id]
+                                            else sourcePosition?.let { ReaderPosition(it.spine.toInt()) }
+                                        },
+                                        sourcePosition,
+                                        readingGoal, offlineLibrary.todayStats, showMascot, openReader, openBook, { tab = Destination.Library },
+                                        { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
+                                        trackerSettings = offlineLibrary.trackerSettings,
+                                        allTimeTotals = offlineLibrary.allTimeTotals,
+                                        readBooks = offlineLibrary.readBooksWithLengths(),
+                                        places = offlineLibrary.places,
+                                        hiddenRecentIds = offlineLibrary.hiddenRecentIds,
+                                        shelfSummaries = offlineLibrary.shelfSummaries,
+                                        measuredCpmZh = offlineLibrary.measuredCpmZh,
+                                        measuredCpmKo = offlineLibrary.measuredCpmKo,
+                                        statsVersion = offlineLibrary.statsVersion,
+                                        loadCombinedDailyTotals = offlineLibrary::loadCombinedDailyTotals,
+                                        onToggleRead = { book ->
+                                            if (book.read) offlineLibrary.unmarkBookRead(book)
+                                            else marking = listOf(book)
+                                        },
+                                        onHideRecent = offlineLibrary::hideFromRecent,
+                                        onResetBookData = offlineLibrary::resetBookReadingData,
+                                        onDeleteBook = offlineLibrary::deleteBook,
+                                        syncActive = offlineLibrary.isSyncActive,
+                                        lastingTalesSummary = offlineLibrary.lastingTales::bookSummary,
+                                        onOpenLastingTales = { book ->
                                             val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
                                             lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
                                         },
-                                        onFinishJourney = { journey, linked ->
-                                            lastingTalesModal = if (linked != null) {
-                                                val spine = offlineLibrary.places[linked.id]?.position?.spine?.toInt()
-                                                LastingTalesModalTarget.Book(linked, currentSpine = spine, initialTab = LtModalTab.Finish)
-                                            } else {
-                                                LastingTalesModalTarget.StandaloneJourney(journey)
+                                    )
+                                    if (showMascot) {
+                                        MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))
+                                    }
+                                }
+                                Destination.Library -> {
+                                    val activeBook = selectedBook ?: visibleLibrary.books.firstOrNull()
+                                    YeduListDetailLayout(
+                                        isExpanded = twoPaneLibrary,
+                                        showDetail = twoPaneLibrary && activeBook != null,
+                                        listPane = { renderLibraryPane(twoPaneLibrary) },
+                                        detailPane = { activeBook?.let { renderBookPane(it) } },
+                                        emptyDetailPane = {
+                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                Text("Select a book to view its overview.", color = p.muted)
                                             }
                                         },
                                     )
                                 }
-                                DetailScreen.ShelfTools -> screenState.SaveableStateProvider("shelf/${shelfTool.name}") {
-                                    when (shelfTool) {
-                                        LibraryTool.Tools -> ShelfToolsPreview(
-                                            sort = shelfSort,
-                                            sortAscending = offlineLibrary.shelfPrefs.sortAscending,
-                                            columns = shelfColumns,
-                                            customColumns = offlineLibrary.customColumns,
-                                            onSort = offlineLibrary::updateShelfSort,
-                                            onToggleSortDirection = offlineLibrary::toggleShelfSortDirection,
-                                            onColumns = offlineLibrary::toggleShelfColumn,
-                                            onAddCustomColumn = offlineLibrary::addCustomColumn,
-                                            onToggleCustomColumn = offlineLibrary::setCustomColumnVisible,
-                                            onRenameCustomColumn = offlineLibrary::renameCustomColumn,
-                                            onMoveCustomColumn = offlineLibrary::moveCustomColumn,
-                                            onDeleteCustomColumn = offlineLibrary::deleteCustomColumn,
-                                            lastDeletedColumnName = offlineLibrary.lastDeletedColumn?.column?.name,
-                                            onUndoDeleteCustomColumn = offlineLibrary::undoDeleteCustomColumn,
-                                            showSampleBooks = showSampleBooks,
-                                            hasImportedBooks = importedBooks.isNotEmpty(),
-                                            onShowSampleBooks = onShowSampleBooks,
-                                            largeShelf = largeShelf,
-                                            loadingSamples = largeShelf && fixtureBooks.isEmpty(),
-                                            onLargeShelf = { largeShelf = it },
-                                            onAutoDetectSeries = offlineLibrary::autoDetectMissingSeries,
-                                            onOpen = { shelfTool = it },
-                                        )
-                                        LibraryTool.Path -> ReadingPathPreview(
-                                            books = visibleLibrary.books,
-                                            offlineLibrary = offlineLibrary,
-                                            current = visibleLibrary.continuingBook,
-                                            known = wordIds,
-                                            series = allSeries,
-                                            onOpenBook = openBook,
-                                        )
-                                        LibraryTool.Catalogues -> CataloguesScreen(
-                                            offlineLibrary = offlineLibrary,
-                                            visibleBooks = visibleLibrary.books,
-                                            onOpenBook = openBook,
-                                        )
-                                        LibraryTool.Audio -> BookAudioScreen(
-                                            offlineLibrary = offlineLibrary,
-                                            onOpenVoiceSettings = {
-                                                settingsGroup = SettingsGroup.Voices
-                                                detail = DetailScreen.SettingsDetail
-                                            },
-                                        )
-                                    }
+                                Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
+                                    VocabularyScreen(offlineLibrary)
                                 }
-                                DetailScreen.SettingsDetail -> screenState.SaveableStateProvider("settings/${settingsGroup.name}") {
-                                    SettingsDetail(
-                                        settingsGroup, tapToToggle, onTapToToggle,
-                                        defaultVertical, onDefaultVertical,
-                                        readingGoal, onReadingGoal,
-                                        trackerSettings = offlineLibrary.trackerSettings,
-                                        onUpdateTrackerSettings = offlineLibrary::updateTrackerSettings,
-                                        loadLanguageTotals = offlineLibrary::loadLanguageTotals,
-                                        onResetAllStats = offlineLibrary::resetAllReadingStats,
-                                        syncActive = offlineLibrary.isSyncActive,
-                                        shortcuts, onShortcuts,
-                                        dictionaries = offlineLibrary.dictionaries,
-                                        onImportDictionary = pickDictionary,
-                                        onToggleDictionary = offlineLibrary::setDictionaryEnabled,
-                                        onMoveDictionary = offlineLibrary::moveDictionary,
-                                        onRemoveDictionary = offlineLibrary::removeDictionary,
-                                        installingDefaultDictId = offlineLibrary.installingDefaultDictId,
-                                        defaultDictProgress = offlineLibrary.defaultDictProgress,
-                                        defaultDictError = offlineLibrary.defaultDictError,
-                                        onInstallDefaultDictionary = offlineLibrary::installDefaultDictionary,
-                                        dictUpdates = offlineLibrary.dictUpdates,
-                                        checkingDictUpdates = offlineLibrary.checkingDictUpdates,
-                                        dictUpdateStatus = offlineLibrary.dictUpdateStatus,
-                                        dictAutoCheckUpdates = offlineLibrary.dictAutoCheckUpdates,
-                                        onSetDictAutoCheckUpdates = offlineLibrary::updateDictAutoCheckUpdates,
-                                        onCheckDictUpdates = offlineLibrary::checkDictionaryUpdates,
-                                        onApplyDictUpdate = offlineLibrary::applyDictionaryUpdate,
-                                        popupSettings = offlineLibrary.popupSettings,
-                                        onUpdatePopupSettings = offlineLibrary::updatePopupSettings,
-                                        readAloudConfig = offlineLibrary.readAloudConfig,
-                                        azureVoices = offlineLibrary.azureVoices,
-                                        onUpdateReadAloud = offlineLibrary::updateReadAloudConfig,
-                                        onFetchAzureVoices = offlineLibrary::refreshAzureVoices,
-                                        ltpState = offlineLibrary.ltpState,
-                                        ltpSizeBytes = offlineLibrary.ltpStore.sizeBytes,
-                                        onDownloadLtp = offlineLibrary::downloadLtpModel,
-                                        kiwiState = offlineLibrary.kiwiState,
-                                        kiwiSizeBytes = offlineLibrary.kiwiStore.sizeBytes,
-                                        kiwiUnpackedBytes = offlineLibrary.kiwiStore.unpackedBytes,
-                                        onDownloadKiwi = offlineLibrary::downloadKiwiModel,
-                                        onRemoveLtp = offlineLibrary::removeLtpModel,
-                                        onRemoveKiwi = offlineLibrary::removeKiwiModel,
-                                        sudachiState = offlineLibrary.sudachiState,
-                                        sudachiSizeBytes = offlineLibrary.sudachiStore.zipSizeBytes,
-                                        sudachiUnpackedBytes = offlineLibrary.sudachiStore.unpackedSizeBytes,
-                                        onDownloadSudachi = offlineLibrary::downloadSudachiModel,
-                                        onRemoveSudachi = offlineLibrary::removeSudachiModel,
-                                        skipHapax = offlineLibrary.skipHapax,
-                                        onSkipHapax = offlineLibrary::updateSkipHapax,
-                                        preferJieba = offlineLibrary.preferJieba,
-                                        onPreferJieba = offlineLibrary::updatePreferJieba,
-                                        loadStorageUsage = offlineLibrary::computeStorageUsage,
-                                        onClearAnalysisCache = offlineLibrary::clearAnalysisCache,
-                                        onClearAudioCache = offlineLibrary::clearAllBookAudio,
-                                        einkSettings = offlineLibrary.einkSettings,
-                                        onUpdateEInkSettings = offlineLibrary::updateEInkSettings,
-                                        onDefaultsChanged = offlineLibrary::notifyReaderDefaultsChanged,
-                                    )
+                                Destination.Stats -> screenState.SaveableStateProvider("stats/${statsPage.name}") {
+                                    StatsScreen(statsPage, { statsPage = it }, visibleLibrary.books, offlineLibrary, readingGoal, openBook, openReader)
                                 }
-                                DetailScreen.Updates -> UpdatesScreen(updateToInstall)
-                                DetailScreen.Reader -> Unit
-                                null -> when (tab) {
-                                    Destination.Home -> Box(Modifier.fillMaxSize()) {
-                                        val context = androidx.compose.ui.platform.LocalContext.current
-                                        val showMascot = remember { mascotEnabled(context) }
-                                        val currentBook = visibleLibrary.books.firstOrNull { it.id !in offlineLibrary.hiddenRecentIds }
-                                            ?: visibleLibrary.continuingBook?.takeIf { it.id !in offlineLibrary.hiddenRecentIds }
-                                        val sourcePosition = currentBook?.let { offlineLibrary.places[it.id]?.position }
-                                        HomeScreen(
-                                            visibleLibrary, currentBook?.let { book ->
-                                                if (book.imported == null) positions[book.id]
-                                                else sourcePosition?.let { ReaderPosition(it.spine.toInt()) }
-                                            },
-                                            sourcePosition,
-                                            readingGoal, offlineLibrary.todayStats, showMascot, openReader, openBook, { tab = Destination.Library },
-                                            { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
-                                            trackerSettings = offlineLibrary.trackerSettings,
-                                            allTimeTotals = offlineLibrary.allTimeTotals,
-                                            readBooks = offlineLibrary.readBooksWithLengths(),
-                                            places = offlineLibrary.places,
-                                            hiddenRecentIds = offlineLibrary.hiddenRecentIds,
-                                            shelfSummaries = offlineLibrary.shelfSummaries,
-                                            measuredCpmZh = offlineLibrary.measuredCpmZh,
-                                            measuredCpmKo = offlineLibrary.measuredCpmKo,
-                                            statsVersion = offlineLibrary.statsVersion,
-                                            loadCombinedDailyTotals = offlineLibrary::loadCombinedDailyTotals,
-                                            onToggleRead = { book ->
-                                                if (book.read) offlineLibrary.unmarkBookRead(book)
-                                                else marking = listOf(book)
-                                            },
-                                            onHideRecent = offlineLibrary::hideFromRecent,
-                                            onResetBookData = offlineLibrary::resetBookReadingData,
-                                            onDeleteBook = offlineLibrary::deleteBook,
-                                            syncActive = offlineLibrary.isSyncActive,
-                                            lastingTalesSummary = offlineLibrary.lastingTales::bookSummary,
-                                            onOpenLastingTales = { book ->
-                                                val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
-                                                lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
-                                            },
-                                        )
-                                        if (showMascot) {
-                                            MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))
-                                        }
-                                    }
-                                    Destination.Library -> screenState.SaveableStateProvider("library") {
-                                        LibraryScreen(
-                                            library = visibleLibrary,
-                                            sort = shelfSort,
-                                            sortAscending = offlineLibrary.shelfPrefs.sortAscending,
-                                            columns = shelfColumns,
-                                            series = allSeries,
-                                            summaries = offlineLibrary.shelfSummaries,
-                                            bookSeconds = offlineLibrary.bookSeconds,
-                                            customColumns = offlineLibrary.customColumns,
-                                            analysisProgress = offlineLibrary.analysisProgress,
-                                            onSort = offlineLibrary::updateShelfSort,
-                                            onToggleSortDirection = offlineLibrary::toggleShelfSortDirection,
-                                            onBook = openBook,
-                                            onImport = pickBook,
-                                            onBulkMarkRead = { targets, markRead ->
-                                                if (markRead) marking = targets
-                                                else targets.forEach(offlineLibrary::unmarkBookRead)
-                                            },
-                                            onBulkResetStats = offlineLibrary::resetBooksReadingData,
-                                            onBulkDelete = offlineLibrary::deleteBooksWithUndo,
-                                            syncActive = offlineLibrary.isSyncActive,
-                                        )
-                                    }
-                                    Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
-                                        VocabularyScreen(offlineLibrary)
-                                    }
-                                    Destination.Stats -> screenState.SaveableStateProvider("stats/${statsPage.name}") {
-                                        StatsScreen(statsPage, { statsPage = it }, visibleLibrary.books, offlineLibrary, readingGoal, openBook, openReader)
-                                    }
-                                    Destination.Settings -> SettingsPreview(
-                                        appearance = appearance,
-                                        onAppearance = onAppearance,
-                                        uiScale = uiScale,
-                                        onUiScale = onUiScale,
-                                        onSync = { detail = DetailScreen.Sync },
-                                        onDropbox = { detail = DetailScreen.Dropbox },
-                                        onLastingTales = { detail = DetailScreen.LastingTales },
-                                        lastingTalesDetail = when {
-                                            offlineLibrary.lastingTales.connected -> {
-                                                val count = offlineLibrary.lastingTales.journeys.size
-                                                if (count > 0) "Connected · $count open journey${if (count == 1) "" else "s"}"
-                                                else "Connected · ${offlineLibrary.lastingTales.postMode.label}"
-                                            }
-                                            offlineLibrary.lastingTales.signingIn -> "Connecting…"
-                                            else -> "Track reading progress, journeys & chapter counts"
-                                        },
-                                        onUpdates = {
-                                            updateToInstall = null
-                                            detail = DetailScreen.Updates
-                                        },
-                                        onDetail = { settingsGroup = it; detail = DetailScreen.SettingsDetail },
-                                        onCatalogues = {
-                                            shelfFromSettings = true
-                                            shelfTool = LibraryTool.Catalogues
-                                            detail = DetailScreen.ShelfTools
-                                        },
-                                    )
-                                }
-                            }
-                            offlineLibrary.pendingDeleteUndo?.let { pending ->
-                                Row(
-                                    Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        .fillMaxWidth()
-                                        .widthIn(max = 520.dp)
-                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
-                                        .background(p.surface)
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(pending.message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                    TextButton(onClick = offlineLibrary::undoDeleteBooks) {
-                                        Text("Undo", color = p.accentText)
-                                    }
-                                    GlyphButton(Glyph.Close, "Dismiss") { offlineLibrary.finalizePendingDeleteNow() }
-                                }
-                            }
-                        }
-                        if (!useRail && activeDetail == null) {
-                            NavigationBar(containerColor = p.mantle, tonalElevation = 0.dp) {
-                                Destination.entries.forEach { destination ->
-                                    NavigationBarItem(
-                                        selected = tab == destination,
-                                        onClick = { tab = destination },
-                                        icon = { Symbol(destination.glyph, if (tab == destination) p.accent else p.muted, filled = tab == destination) },
-                                        label = { FitText(destination.title, MaterialTheme.typography.labelSmall, Modifier.padding(horizontal = 2.dp)) },
-                                        colors = NavigationBarItemDefaults.colors(indicatorColor = p.accent.copy(alpha = 0.13f), selectedTextColor = p.text, unselectedTextColor = p.muted),
+                                Destination.Settings -> {
+                                    YeduListDetailLayout(
+                                        isExpanded = twoPaneSettings,
+                                        showDetail = twoPaneSettings,
+                                        listPane = { renderSettingsListPane(twoPaneSettings) },
+                                        detailPane = { renderSettingsDetailPane() },
+                                        emptyDetailPane = {},
                                     )
                                 }
                             }
@@ -1003,6 +1298,7 @@ private fun YeduApp(
                 }
             }
         }
+    }
     }
     (filePickerError ?: offlineLibrary.error)?.let { error ->
         val dismiss = {
@@ -1077,5 +1373,33 @@ private fun YeduApp(
             editingBook = null
             offlineLibrary.update(book, options)
         }, { editingBook = null })
+    }
+}
+
+@Composable
+private fun HomeEditorialHeader() {
+    val p = LocalYedu.current
+    val greeting = remember {
+        when (LocalTime.now().hour) {
+            in 5..11 -> "Good morning"
+            in 12..17 -> "Good afternoon"
+            else -> "Good evening"
+        }
+    }
+    val dateLine = remember {
+        LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")) + " · 夜读"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            greeting,
+            style = MaterialTheme.typography.titleLarge,
+            color = p.text,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            dateLine,
+            style = MaterialTheme.typography.bodySmall,
+            color = p.muted,
+        )
     }
 }

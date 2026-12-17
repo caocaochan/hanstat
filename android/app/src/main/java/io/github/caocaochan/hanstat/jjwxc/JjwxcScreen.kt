@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
@@ -41,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,7 +74,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -358,12 +359,13 @@ private fun SignInCard(
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { web.loadUrl(JjwxcLoginUrl) }
 
     fun submit() {
+        val password = passwordState.text.toString()
         if (busy || email.isBlank() || password.isBlank()) return
         busy = true
         error = null
@@ -391,7 +393,7 @@ private fun SignInCard(
         title = "Sign in to JJWXC",
         buttons = {
             TextButton(enabled = !busy, onClick = onCancel) { Text("Cancel") }
-            Button(enabled = !busy && email.isNotBlank() && password.isNotBlank(), onClick = ::submit) {
+            Button(enabled = !busy && email.isNotBlank() && passwordState.text.isNotBlank(), onClick = ::submit) {
                 Text(if (busy) "Signing in…" else "Sign in")
             }
         },
@@ -407,15 +409,12 @@ private fun SignInCard(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
+            OutlinedSecureTextField(
+                state = passwordState,
                 label = { Text("Password") },
-                singleLine = true,
                 enabled = !busy,
-                visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
+                onKeyboardAction = { submit() },
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(

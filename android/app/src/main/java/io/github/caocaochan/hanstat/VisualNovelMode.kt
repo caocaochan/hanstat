@@ -554,8 +554,6 @@ internal fun VisualNovelViewport(
     coveredByLookup: Boolean,
     hasPreviousChapter: Boolean,
     hasNextChapter: Boolean,
-    isBookRead: Boolean = false,
-    onMarkBookRead: (() -> Unit)? = null,
     onStepSlide: (Int) -> Unit,
     onChapterAdvance: (Boolean) -> Unit,
     onWordTap: (ViewportSelection, Int?) -> Unit,
@@ -564,12 +562,14 @@ internal fun VisualNovelViewport(
     onBlankTap: (() -> Unit)?,
     onOpenBacklog: () -> Unit,
     onOpenVnSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    isBookRead: Boolean = false,
+    onMarkBookRead: (() -> Unit)? = null,
     controller: VnViewportController? = null,
     autoPaused: Boolean = false,
     speakAndWait: (suspend (VnSlide.Text) -> Boolean)? = null,
     gateStore: VnSettingsStore? = null,
     chapterIndex: Int = 0,
-    modifier: Modifier = Modifier,
 ) {
     val safeIndex = slideIndex.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
     val current = slides.getOrNull(safeIndex)

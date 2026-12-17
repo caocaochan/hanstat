@@ -703,6 +703,310 @@ pub fn divider_v(height_px: f32, th: &YeduTheme) -> Div {
         .bg(th.hairline)
 }
 
+/// Full-width subtle section bar (e.g. Dictionary popup headers) so section boundaries
+/// stay visually distinct from rounded metadata pill badges.
+pub fn section_bar(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    collapsed: bool,
+    fg: Hsla,
+    rule_color: Hsla,
+    hover_bg: Hsla,
+    th: &YeduTheme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(th.sz(6.0))
+        .px(th.sz(6.0))
+        .py(th.sz(4.0))
+        .rounded(px(6.0))
+        .cursor(CursorStyle::PointingHand)
+        .hover(move |s| s.bg(hover_bg))
+        .child(icon(
+            if collapsed {
+                Icon::CaretRight
+            } else {
+                Icon::CaretDown
+            },
+            10.5,
+            false,
+            fg,
+        ))
+        .child(
+            div()
+                .flex_none()
+                .text_size(gpui::rems(11.0 / 16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg)
+                .whitespace_nowrap()
+                .child(label.into()),
+        )
+        .child(div().flex_1().h(px(1.0)).bg(rule_color))
+}
+
+/// Actionable empty-state view following KDE HIG's `PlaceholderMessage` pattern
+/// (icon + heading + concise explanation + optional primary action button).
+pub fn placeholder_message(
+    which: Icon,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    action: Option<AnyElement>,
+    th: &YeduTheme,
+) -> Div {
+    card(th)
+        .w_full()
+        .px(th.sz(28.0))
+        .py(th.sz(36.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(th.sz(10.0))
+        .child(
+            div()
+                .w(th.sz(44.0))
+                .h(th.sz(44.0))
+                .rounded(px(12.0))
+                .bg(with_alpha(th.mauve, if th.dark { 0.14 } else { 0.10 }))
+                .border_1()
+                .border_color(with_alpha(th.mauve, if th.dark { 0.28 } else { 0.22 }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(which, 22.0, false, th.mauve_ink)),
+        )
+        .child(
+            div()
+                .text_size(th.sz(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(th.text)
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .max_w(th.sz(460.0))
+                .text_center()
+                .text_size(th.sz(12.5))
+                .line_height(th.sz(18.0))
+                .text_color(th.muted)
+                .child(subtitle.into()),
+        )
+        .when_some(action, |d, btn| d.child(div().pt(th.sz(6.0)).child(btn)))
+}
+
+/// Inline two-step destructive confirmation button: first click arms (`Confirm …?`),
+/// second click executes. Eliminates accidental one-click bulk wipes.
+pub fn two_step_danger_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    confirm_label: impl Into<SharedString>,
+    leading: Option<Icon>,
+    armed: bool,
+    th: &YeduTheme,
+) -> Stateful<Div> {
+    if armed {
+        let mut el = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(th.sz(6.0))
+            .h(th.sz(30.0))
+            .px(th.sz(12.0))
+            .rounded(px(7.0))
+            .bg(th.red)
+            .border_1()
+            .border_color(th.red)
+            .text_size(th.sz(12.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(th.on_accent)
+            .cursor(CursorStyle::PointingHand)
+            .whitespace_nowrap()
+            .hover({
+                let hover_bg = mix(gpui::white(), th.red, 0.14);
+                move |s| s.bg(hover_bg)
+            });
+        el = el.child(icon(Icon::Warning, 13.5, true, th.on_accent));
+        el.child(confirm_label.into())
+    } else {
+        let mut el = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(th.sz(6.0))
+            .h(th.sz(30.0))
+            .px(th.sz(11.0))
+            .rounded(px(7.0))
+            .bg(with_alpha(th.red, 0.12))
+            .border_1()
+            .border_color(with_alpha(th.red, 0.30))
+            .text_size(th.sz(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(th.red_ink)
+            .cursor(CursorStyle::PointingHand)
+            .whitespace_nowrap()
+            .hover({
+                let hover_bg = with_alpha(th.red, 0.22);
+                move |s| s.bg(hover_bg)
+            });
+        if let Some(ic) = leading {
+            el = el.child(icon(ic, 13.5, false, th.red_ink));
+        }
+        el.child(label.into())
+    }
+}
+
+/// Unified KDE-HIG modal shell (`rounded(14)`, `popover_border`, consistent `48px`
+/// header with title + optional badge + `icon_button` close, body slot, and optional
+/// sticky footer).
+#[allow(clippy::too_many_arguments)]
+pub fn modal_frame(
+    width_px: f32,
+    height_px: Option<f32>,
+    title: impl Into<SharedString>,
+    badge: Option<AnyElement>,
+    close_btn: AnyElement,
+    body: AnyElement,
+    footer: Option<AnyElement>,
+    th: &YeduTheme,
+) -> Div {
+    let mut shell = div()
+        .w(th.sz(width_px))
+        .max_w_full()
+        .max_h_full()
+        .rounded(px(14.0))
+        .bg(th.base)
+        .border_1()
+        .border_color(th.popover_border)
+        .shadow(th.popover_shadow())
+        .overflow_hidden()
+        .flex()
+        .flex_col();
+    if let Some(h) = height_px {
+        shell = shell.h(th.sz(h));
+    }
+
+    let header = div()
+        .h(th.sz(48.0))
+        .flex_none()
+        .px(th.sz(18.0))
+        .border_b_1()
+        .border_color(th.hairline)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(th.sz(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(th.sz(10.0))
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(th.sz(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.text)
+                        .truncate()
+                        .child(title.into()),
+                )
+                .when_some(badge, |d, b| d.child(b)),
+        )
+        .child(close_btn);
+
+    shell = shell.child(header).child(body);
+    if let Some(ft) = footer {
+        shell = shell.child(
+            div()
+                .flex_none()
+                .px(th.sz(18.0))
+                .py(th.sz(12.0))
+                .border_t_1()
+                .border_color(th.hairline)
+                .bg(th.mantle)
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(th.sz(10.0))
+                .child(ft),
+        );
+    }
+    shell
+}
+
+/// Standardized two-pane modal frame (left navigation rail + 48 px header + content body)
+/// used by Settings and Vocabulary so both share identical geometry and chrome tokens.
+#[allow(clippy::too_many_arguments)]
+pub fn modal_frame_with_rail(
+    width_px: f32,
+    height_px: f32,
+    rail: AnyElement,
+    title: impl Into<SharedString>,
+    badge: Option<AnyElement>,
+    close_btn: AnyElement,
+    body: AnyElement,
+    th: &YeduTheme,
+) -> Div {
+    div()
+        .relative()
+        .w(th.sz(width_px))
+        .max_w_full()
+        .h(th.sz(height_px))
+        .max_h_full()
+        .rounded(px(14.0))
+        .overflow_hidden()
+        .bg(th.base)
+        .border_1()
+        .border_color(th.popover_border)
+        .shadow(th.popover_shadow())
+        .flex()
+        .child(rail)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .h(th.sz(48.0))
+                        .flex_none()
+                        .px(px(20.0))
+                        .border_b_1()
+                        .border_color(th.hairline)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(th.sz(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(th.sz(15.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(th.text)
+                                        .truncate()
+                                        .child(title.into()),
+                                )
+                                .when_some(badge, |d, b| d.child(b)),
+                        )
+                        .child(close_btn),
+                )
+                .child(body),
+        )
+}
+
 /// Dashed dropzone border helper for Empty-Library welcome.
 pub fn dropzone_card(th: &YeduTheme, content: AnyElement) -> Div {
     div()

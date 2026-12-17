@@ -9,6 +9,9 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +41,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,16 +52,19 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,7 +74,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -303,7 +309,7 @@ private fun ReaderDefaultSettings(
             sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         ) {
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(22.dp),
+                Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ReaderFontPanel(
@@ -325,7 +331,7 @@ private fun ReaderDefaultSettings(
             sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         ) {
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(22.dp),
+                Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ReaderThemePanel(
@@ -805,9 +811,7 @@ private fun DictionarySettings(
                         }
                         Box(
                             Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(p.crust)
+                                .minimumInteractiveComponentSize()
                                 .clickable { positionEdit = DictionaryPositionEdit(items, localIdx) }
                                 .clearAndSetSemantics {
                                     contentDescription = "Position ${localIdx + 1} of ${items.size}"
@@ -819,7 +823,19 @@ private fun DictionarySettings(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("${localIdx + 1}", style = MaterialTheme.typography.labelLarge, color = p.accentText)
+                            Box(
+                                Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(p.crust),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "${localIdx + 1}",
+                                    style = MaterialTheme.typography.labelLarge.tabular(),
+                                    color = p.accentText,
+                                )
+                            }
                         }
                         Column(Modifier.weight(1f)) {
                             AnalysisCheckRow(dict.title, counts.ifEmpty { dict.languageLabel }, dict.enabled) { enabled ->
@@ -1160,7 +1176,12 @@ private fun VoiceSettingsScreen(
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
     var regionDraft by rememberSaveable(config.azureRegion) { mutableStateOf(config.azureRegion) }
-    var keyDraft by rememberSaveable(config.azureKey) { mutableStateOf(config.azureKey) }
+    val keyState = rememberTextFieldState(initialText = config.azureKey)
+    LaunchedEffect(config.azureKey) {
+        if (keyState.text.toString() != config.azureKey) {
+            keyState.setTextAndPlaceCursorAtEnd(config.azureKey)
+        }
+    }
     var fetching by rememberSaveable { mutableStateOf(false) }
     var status by rememberSaveable { mutableStateOf<String?>(null) }
     var statusFailed by rememberSaveable { mutableStateOf(false) }
@@ -1228,12 +1249,9 @@ private fun VoiceSettingsScreen(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
     )
-    OutlinedTextField(
-        value = keyDraft,
-        onValueChange = { keyDraft = it },
+    OutlinedSecureTextField(
+        state = keyState,
         label = { Text("Subscription key (encrypted with Android Keystore)") },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
     )
@@ -1242,7 +1260,7 @@ private fun VoiceSettingsScreen(
             enabled = !fetching,
             onClick = {
                 val cleanRegion = regionDraft.trim().lowercase()
-                val cleanKey = keyDraft.trim()
+                val cleanKey = keyState.text.toString().trim()
                 onUpdate { it.copy(azureRegion = cleanRegion, azureKey = cleanKey) }
                 if (cleanRegion.isEmpty() && cleanKey.isEmpty()) {
                     statusFailed = false
@@ -1270,7 +1288,7 @@ private fun VoiceSettingsScreen(
         if (config.hasAzure) {
             TextButton(onClick = {
                 regionDraft = ""
-                keyDraft = ""
+                keyState.clearText()
                 onUpdate { it.copy(azureRegion = "", azureKey = "") }
                 statusFailed = false
                 status = "Cleared Azure credentials."
@@ -1395,7 +1413,7 @@ private fun StorageAndModelsSettings(
 ) {
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
-    var refreshKey by remember { mutableStateOf(0) }
+    var refreshKey by remember { mutableIntStateOf(0) }
     var usage by remember { mutableStateOf<StorageUsageSnapshot?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var confirmAction by remember { mutableStateOf<String?>(null) }
@@ -1748,7 +1766,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         save(m.copy(shuffle = it))
     }
     if (m.shuffle) {
-        var step by remember { mutableStateOf(shuffleStep(m.every).toFloat()) }
+        var step by remember { mutableFloatStateOf(shuffleStep(m.every).toFloat()) }
         Text(shuffleLabel(shuffleMinutes(step.toInt())), color = p.muted, style = MaterialTheme.typography.bodySmall)
         androidx.compose.material3.Slider(
             state = rememberSyncedSliderState(step, 0f..(SHUFFLE_STEPS - 1).toFloat()),

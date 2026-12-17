@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.TextUnit
@@ -45,6 +46,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -117,9 +121,13 @@ internal fun rememberSyncedSliderState(value: Float, valueRange: ClosedFloatingP
 }
 
 @Composable
-internal fun GlyphButton(glyph: Glyph, description: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun GlyphButton(glyph: Glyph, description: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     val p = LocalYedu.current
-    IconButton(onClick, enabled = enabled, modifier = modifier.semantics { contentDescription = description }) {
+    IconButton(
+        onClick,
+        enabled = enabled,
+        modifier = modifier.minimumInteractiveComponentSize().semantics { contentDescription = description },
+    ) {
         Symbol(glyph, if (enabled) p.text else p.muted.copy(alpha = 0.45f))
     }
 }
@@ -130,7 +138,7 @@ internal fun GlyphToggle(glyph: Glyph, on: Boolean, description: String, modifie
     val p = LocalYedu.current
     IconButton(
         onClick,
-        modifier = modifier.semantics {
+        modifier = modifier.minimumInteractiveComponentSize().semantics {
             contentDescription = description
             stateDescription = if (on) "On" else "Off"
         },
@@ -151,8 +159,8 @@ internal fun SectionHeading(title: String, action: String? = null, onAction: () 
             if (BuildConfig.EREADER_BUILD) {
                 TextButton(
                     onClick = onAction,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.heightIn(min = 30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.minimumInteractiveComponentSize(),
                 ) { Text(action, style = MaterialTheme.typography.labelMedium) }
             } else {
                 TextButton(onClick = onAction) { Text(action) }
@@ -205,7 +213,33 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
     val mono = eink.grayscaleImages
     val imgFilter = if (mono) EInkComposeGrayscaleFilter else null
     val bgTint = if (BuildConfig.EREADER_BUILD) p.base else book.coverTint
-    Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).background(bgTint)) {
+    val surface = LocalYeduSurface.current
+    val coverRadius = if (surface.eink) 6.dp else 9.dp
+    Box(
+        modifier
+            .aspectRatio(2f / 3f)
+            .clip(RoundedCornerShape(coverRadius))
+            .background(bgTint)
+            .drawWithContent {
+                drawContent()
+                if (surface.useSpineCrease) {
+                    val creaseWidth = 8.dp.toPx().coerceAtMost(size.width * 0.18f)
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0.0f to Color.White.copy(alpha = 0.22f),
+                            0.25f to Color.White.copy(alpha = 0.05f),
+                            0.48f to Color.Black.copy(alpha = 0.26f),
+                            0.72f to Color.White.copy(alpha = 0.08f),
+                            1.0f to Color.Transparent,
+                            startX = 0f,
+                            endX = creaseWidth,
+                        ),
+                        topLeft = Offset.Zero,
+                        size = Size(creaseWidth, size.height),
+                    )
+                }
+            },
+    ) {
         if (art != null) {
             Image(art, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, colorFilter = imgFilter)
         } else if (image != null) {
@@ -234,9 +268,9 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
                 autoSize = if (cjk) null else TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 17.sp, stepSize = 0.5.sp),
             )
         }
-        val borderWidth = if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp
-        val borderColor = if (BuildConfig.EREADER_BUILD) p.border else Color.White.copy(alpha = 0.13f)
-        Box(Modifier.matchParentSize().border(borderWidth, borderColor, RoundedCornerShape(8.dp)))
+        val borderWidth = if (surface.eink) 1.5.dp else 1.dp
+        val borderColor = if (surface.eink) p.border else Color.White.copy(alpha = 0.14f)
+        Box(Modifier.matchParentSize().border(borderWidth, borderColor, RoundedCornerShape(coverRadius)))
     }
 }
 
@@ -438,14 +472,15 @@ internal fun OperationStatus(message: String, failed: Boolean) {
 internal fun Metric(value: String, label: String, modifier: Modifier = Modifier, accent: Color = LocalYedu.current.text) {
     val p = LocalYedu.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        FitText(value, MaterialTheme.typography.titleLarge, color = accent)
+        FitText(value, MaterialTheme.typography.titleLarge.tabular(), color = accent)
         WordWrapText(label, MaterialTheme.typography.bodySmall, color = p.muted)
     }
 }
 
 private fun fitSize(style: TextStyle): TextAutoSize {
     val max: TextUnit = if (style.fontSize.isSp) style.fontSize else 14.sp
-    return TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = max, stepSize = 0.5.sp)
+    val min = if (max.value <= 10.5f) max else 10.5.sp
+    return TextAutoSize.StepBased(minFontSize = min, maxFontSize = max, stepSize = 0.5.sp)
 }
 
 /**
@@ -454,7 +489,7 @@ private fun fitSize(style: TextStyle): TextAutoSize {
  */
 @Composable
 internal fun FitText(text: String, style: TextStyle, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
-    Text(text, modifier, color = color, style = style, maxLines = 1, softWrap = false, autoSize = fitSize(style))
+    Text(text, modifier, color = color, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, autoSize = fitSize(style))
 }
 
 /**

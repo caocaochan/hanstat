@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026.12.17.03] - 2026-12-17
+
+### Added
+
+- **Desktop Reader Focus mode & unified overlay system.** Added opt-in **Focus mode** (`F`, `Aa → Layout`, `Settings → Reader`, or top-bar `•••`) to auto-hide the Reader toolbar and reveal it on top-edge hover, floating bottom-right toasts visible inside the Reader and above modals (with automatic 4-second expiry), Reader back-stack navigation (`Back`/`Esc` returns to `Library`, `Book`, or `Home`), modal return-stack across Settings and child dialogs, and bundled **Inter Medium (500)** (`Inter-Medium.ttf`) so medium UI weights render genuinely.
+- **Android adaptive tablet/foldable layouts, splash screen & predictive back.** Added `YeduListDetailLayout` (`material3-adaptive`) with hinge-aware foldable splits and resizable side-by-side panes on wide screens, side-docked Reader dictionary lookup sheets on wide displays, Material 3 `core-splashscreen` launch screen, and Android predictive back gesture support (`PredictiveBackHandler`).
+
+### Changed
+
+- **Decluttered desktop UI & Settings/Vocabulary consolidation.**
+  - **Shell & modals:** Turned `Vocabulary` into a single-click toolbar toggle, cleaned up the `Help` menu, routed `Import audio package…` directly to the `.hbook` file picker, quieted the bottom status bar, and standardized all modals onto a shared `modal_frame` with sticky footers and uniform close/cleanup handling.
+  - **Settings & Vocabulary:** Grouped the Settings rail into 4 sections; consolidated all Anki card creation, collection tracking, FSRS maturity, and searchable `uniform_list` deck/field filters into a 3-tab **Settings → Anki** page; split **Settings → Dictionary** into `Popup | Installed | Starter`; expanded only the active **Read aloud** provider with collapsible `Engine details`; folded `Data folder` + 4 collapsible model groups into **Storage & models**, `How analysis works` into **About & updates**, and Chinese `Traditional ↔ Simplified` matching onto **Vocabulary → Overview**; streamlined **Vocabulary** to 7 pages with a language dropdown, Chinese curriculum switcher (`HSK 3.0 2025/2021`, `HSK 2.0`, `TOCFL`), and two-step confirmations for destructive actions.
+  - **Reader & Dictionary popup:** Replaced the long scrolling `Aa` sheet with a tabbed `Layout | Text | Theme` (+ conditional `VN`) popover with Bottom Bar controls in `Layout`, moved `Voice settings…` inside the Read Aloud popover, slimmed the `Stats` popover, collapsed empty Reader footers, added click-outside dismissal + `×` headers, and compacted the Dictionary popup with a single quiet counts/lookups line, full-width dictionary section bars, shrink-to-fit short entries, and harmonic-mean frequency default for new installs.
+  - **Home, Library & Book views:** Slimmed the Hero card to 2 actions + `•••`, calmed Recently Read hover states, flattened Lifetime Totals and Coverage Milestones, defaulted fresh Library tables to 7 core columns (preserving existing saved `library-columns.json` layouts verbatim), replaced the 6 inline difficulty chips with a `Difficulty ▾` picker, added Select-All and a grouped Columns drawer, simplified the Book header to `Read`, `Export ▾`, and `⋯`, and added actionable empty states.
+- **Android Material 3 design system & Catppuccin harmonization.** Harmonized Android Mocha/Latte palettes with desktop (Mauve primary, Blue secondary, Teal tertiary), standardized `YeduShapes` and dual OLED/LCD vs. E-Ink surface specs (`YeduSurfaceSpec`), refined Home and Library (`Books | Path | Catalogues` sub-tabs, Material 3 bottom sheets, and `SnackbarHost` undo bars), and migrated LastingTales token synchronization to `ReentrantLock`.
+
 ## [2026.12.17.02] - 2026-12-17
 
 ### Added

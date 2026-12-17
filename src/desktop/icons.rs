@@ -8,6 +8,7 @@ use gpui::{App, Div, Hsla, SharedString, div, prelude::*};
 use std::borrow::Cow;
 
 pub(crate) static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+pub(crate) static INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
 pub(crate) static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
 pub(crate) static LXGW_WENKAI: &[u8] = include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf");
 static PHOSPHOR_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Phosphor.ttf");
@@ -201,6 +202,7 @@ pub fn warm_macos_cjk_fonts(cx: &App) {
 pub fn register_ui_fonts(cx: &App) {
     let fonts = vec![
         Cow::Borrowed(INTER_REGULAR),
+        Cow::Borrowed(INTER_MEDIUM),
         Cow::Borrowed(INTER_SEMIBOLD),
         Cow::Borrowed(PHOSPHOR_REGULAR),
         Cow::Borrowed(PHOSPHOR_FILL),

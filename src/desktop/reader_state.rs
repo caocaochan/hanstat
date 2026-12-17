@@ -1173,6 +1173,19 @@ impl Default for BottomBarConfig {
 }
 
 impl BottomBarConfig {
+    pub fn has_any_text(&self) -> bool {
+        self.page_number
+            || self.session_time
+            || self.session_chars
+            || self.session_speed
+            || self.chapter_time_left
+            || self.book_time_left
+            || self.chapter_chars
+            || self.book_chars
+            || self.chapter_percent
+            || self.book_percent
+    }
+
     #[allow(dead_code)]
     pub fn load() -> Self {
         ReaderPrefs::load().bottom_bar
@@ -1227,6 +1240,8 @@ pub struct ReaderPrefs {
     pub bottom_bar: BottomBarConfig,
     pub vn: crate::vn::VnSettings,
     pub theme: String,
+    /// Focus mode: auto-hide the Reader top bar while reading and reveal it on top-edge hover.
+    pub autohide_bar: bool,
     pub search_keep_open: bool,
     /// 简/繁 switch: Taiwan's official forms (臺, 祕, 瞭解) instead of the common ones (台, 秘, 了解).
     pub official_forms: bool,
@@ -1270,6 +1285,7 @@ impl Default for ReaderPrefs {
             bottom_bar: BottomBarConfig::default(),
             vn: crate::vn::VnSettings::default(),
             theme: "catppuccin-mocha".to_owned(),
+            autohide_bar: false,
             search_keep_open: false,
             official_forms: false,
             translation_target: hanstat::llm::TranslationTarget::Auto,
@@ -2450,5 +2466,40 @@ mod tests {
             loose.len(),
             tight.len()
         );
+    }
+
+    #[test]
+    fn autohide_bar_defaults_off_and_round_trips() {
+        let def = ReaderPrefs::default();
+        assert!(!def.autohide_bar);
+        let legacy: ReaderPrefs = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.autohide_bar);
+
+        let on = ReaderPrefs {
+            autohide_bar: true,
+            ..ReaderPrefs::default()
+        };
+        let json = serde_json::to_string(&on).unwrap();
+        let parsed: ReaderPrefs = serde_json::from_str(&json).unwrap();
+        assert!(parsed.autohide_bar);
+    }
+
+    #[test]
+    fn bottom_bar_has_any_text_detects_empty_footer() {
+        let mut bb = BottomBarConfig::default();
+        assert!(bb.has_any_text());
+        bb.page_number = false;
+        bb.session_time = false;
+        bb.session_chars = false;
+        bb.session_speed = false;
+        bb.chapter_time_left = false;
+        bb.book_time_left = false;
+        bb.chapter_percent = false;
+        bb.book_percent = false;
+        bb.chapter_chars = false;
+        bb.book_chars = false;
+        assert!(!bb.has_any_text());
+        bb.page_number = true;
+        assert!(bb.has_any_text());
     }
 }

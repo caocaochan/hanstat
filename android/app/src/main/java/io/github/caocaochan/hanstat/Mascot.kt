@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -350,6 +351,7 @@ internal fun mascotEnabled(context: Context) =
 internal fun MascotOnHome(modifier: Modifier = Modifier) {
     if (BuildConfig.EREADER_BUILD) return
     val context = LocalContext.current
+    val resources = LocalResources.current
     var prefs by remember { mutableStateOf(MascotPrefs.load(context)) }
     var design by remember { mutableIntStateOf(shuffleDue(context, prefs) ?: prefs.design) }
     var night by remember { mutableStateOf(isNight(prefs.nightStart, prefs.nightEnd)) }
@@ -414,7 +416,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
-                context.resources.openRawResourceFd(id).use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+                resources.openRawResourceFd(id).use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
                 setOnCompletionListener { speech = null; quietSince = System.nanoTime(); it.release(); player = null }
                 prepare()
                 start()

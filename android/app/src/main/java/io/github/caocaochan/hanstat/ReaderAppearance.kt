@@ -32,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -221,7 +223,7 @@ internal enum class ReaderTheme(
         /** The built-in theme the desktop saves as [id] (including legacy `"oled-black"`), if Android has it. */
         fun byId(id: String): ReaderTheme? {
             val resolved = if (id == "oled-black") "black" else id
-            return entries.firstOrNull { it.id == resolved && it.id != null }
+            return entries.firstOrNull { it.id == resolved }
         }
     }
 }
@@ -925,7 +927,7 @@ internal fun ReadingAppearancePanel(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            var lineDraft by remember(layout.effectiveLineSpacing) { mutableStateOf(layout.effectiveLineSpacing) }
+            var lineDraft by remember(layout.effectiveLineSpacing) { mutableFloatStateOf(layout.effectiveLineSpacing) }
             NumericSliderHeader(
                 label = "Line spacing",
                 displayValue = "${"%.2f".format(lineDraft)}×",
@@ -955,7 +957,7 @@ internal fun ReadingAppearancePanel(
                 },
             )
             if (!layout.bookDefaultParagraphSpacing) {
-                var paraDraft by remember(layout.effectiveParagraphSpacing) { mutableStateOf(layout.effectiveParagraphSpacing) }
+                var paraDraft by remember(layout.effectiveParagraphSpacing) { mutableFloatStateOf(layout.effectiveParagraphSpacing) }
                 NumericSliderHeader(
                     label = "Paragraph spacing",
                     displayValue = "${"%.2f".format(paraDraft)} em",
@@ -978,7 +980,7 @@ internal fun ReadingAppearancePanel(
                 )
             }
 
-            var mhDraft by remember(layout.effectiveMarginH) { mutableStateOf(layout.effectiveMarginH.toFloat()) }
+            var mhDraft by remember(layout.effectiveMarginH) { mutableFloatStateOf(layout.effectiveMarginH.toFloat()) }
             NumericSliderHeader(
                 label = "Side margins",
                 displayValue = "${mhDraft.toInt()} dp",
@@ -1000,7 +1002,7 @@ internal fun ReadingAppearancePanel(
                 onValueChangeFinished = { onLayout(layout.copy(marginH = mhDraft.toInt())) },
             )
 
-            var mvDraft by remember(layout.effectiveMarginV) { mutableStateOf(layout.effectiveMarginV.toFloat()) }
+            var mvDraft by remember(layout.effectiveMarginV) { mutableFloatStateOf(layout.effectiveMarginV.toFloat()) }
             NumericSliderHeader(
                 label = "Top & bottom margins",
                 displayValue = "${mvDraft.toInt()} dp",
@@ -1023,7 +1025,7 @@ internal fun ReadingAppearancePanel(
             )
 
             var maxWDraft by remember(layout.effectiveMaxLineWidthDp) {
-                mutableStateOf(if (layout.effectiveMaxLineWidthDp == 0) 320f else layout.effectiveMaxLineWidthDp.toFloat())
+                mutableFloatStateOf(if (layout.effectiveMaxLineWidthDp == 0) 320f else layout.effectiveMaxLineWidthDp.toFloat())
             }
             val maxWLabel = if (maxWDraft <= 340f) "Auto" else "${maxWDraft.toInt()} dp"
             NumericSliderHeader(
@@ -1120,7 +1122,7 @@ internal fun ReaderThemePanel(
         mutableStateOf(customColors ?: CustomReaderColors.fromPaperInk(pageColor, textColor))
     }
     var themeName by rememberSaveable { mutableStateOf("") }
-    var activeGroup by rememberSaveable { mutableStateOf(0) } // 0=Surface & Text, 1=Accents, 2=Word marks
+    var activeGroup by rememberSaveable { mutableIntStateOf(0) } // 0=Surface & Text, 1=Accents, 2=Word marks
     var editingRole by rememberSaveable { mutableStateOf<String?>(null) }
 
     SectionHeading("Page colours", "Back", onBack)

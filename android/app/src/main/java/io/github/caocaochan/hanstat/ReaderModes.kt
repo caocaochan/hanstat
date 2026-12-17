@@ -233,14 +233,14 @@ internal fun LivePlaybackControls(
             )
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphButton(Glyph.Previous, "Previous sentence", state.sentenceIndex > 0, onClick = onPrevious)
-            GlyphButton(Glyph.Restart, "Restart sentence", state.totalSentences > 0, onClick = onRestart)
+            GlyphButton(Glyph.Previous, "Previous sentence", enabled = state.sentenceIndex > 0, onClick = onPrevious)
+            GlyphButton(Glyph.Restart, "Restart sentence", enabled = state.totalSentences > 0, onClick = onRestart)
             GlyphButton(
                 if (state.playing) Glyph.Pause else Glyph.Play,
                 if (state.playing) "Pause read aloud" else "Play read aloud",
                 onClick = onPlayPause,
             )
-            GlyphButton(Glyph.Next, "Next sentence", state.sentenceIndex + 1 < state.totalSentences, onClick = onNext)
+            GlyphButton(Glyph.Next, "Next sentence", enabled = state.sentenceIndex + 1 < state.totalSentences, onClick = onNext)
             TextButton(
                 onClick = onSettings,
                 modifier = Modifier.weight(1f),
@@ -275,9 +275,9 @@ internal fun PreviewPlaybackControls(
 ) {
     val p = LocalYedu.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        GlyphButton(Glyph.Previous, "Previous sentence", hasPrevious, onClick = onPrevious)
+        GlyphButton(Glyph.Previous, "Previous sentence", enabled = hasPrevious, onClick = onPrevious)
         GlyphButton(if (playing) Glyph.Pause else Glyph.Play, if (playing) "Pause preview" else "Resume preview", onClick = onPlayPause)
-        GlyphButton(Glyph.Next, "Next sentence", hasNext, onClick = onNext)
+        GlyphButton(Glyph.Next, "Next sentence", enabled = hasNext, onClick = onNext)
         TextButton(
             onClick = onSettings,
             modifier = Modifier.weight(1f),
