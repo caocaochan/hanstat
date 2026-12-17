@@ -432,6 +432,13 @@ impl<'a> TermRecord<'a> {
         let mut p = at;
         get_str(b, &mut p)
     }
+
+    /// True if Wiktionary/Kaikki/wty tagged this record as `"non-lemma"`.
+    pub fn is_non_lemma(&self) -> bool {
+        self.def_tags.split_whitespace().any(|t| t == "non-lemma")
+            || self.term_tags.split_whitespace().any(|t| t == "non-lemma")
+            || self.rules.split_whitespace().any(|t| t == "non-lemma")
+    }
 }
 
 /// The first entry of a sorted (hash, offset) index with this hash.

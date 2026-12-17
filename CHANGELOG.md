@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- **Yomitan/Wiktionary (`wty`) deinflection redirects and `non-lemma` ranking across desktop and Android.** Filtered Yomitan deinflection-redirect-only glossary entries (`[["lemma", ["inflection"]]]`) out of displayed popup senses (including lazy-styled Android entries and Korean dictionaries) while following their redirect targets as fallback lemmas, ranked `non-lemma` entries below real deinflected lemmas in European lookups, and dropped empty non-unlisted popup groups.
 - **European reader highlights for inflected known words.** `highlight_european` now matches both lemmatized and normalized surface forms against known vocabulary and saved names, so marking an inflected word known suppresses its unknown highlight cleanly.
 - **Japanese, English, German, and French report exports, vocabulary sync, and Android analysis defaults.** Fixed report headings/labels, per-language synced word lists, and Android Book Analysis fallback speeds and Names tab copy that previously fell back to Chinese defaults.
 

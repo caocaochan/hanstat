@@ -331,11 +331,7 @@ impl Store {
                             .to_lowercase()
                             == lower)
                 {
-                    if lemma_only
-                        && (r.def_tags.split_whitespace().any(|t| t == "non-lemma")
-                            || r.term_tags.split_whitespace().any(|t| t == "non-lemma")
-                            || r.rules.split_whitespace().any(|t| t == "non-lemma"))
-                    {
+                    if lemma_only && r.is_non_lemma() {
                         continue;
                     }
                     return true;

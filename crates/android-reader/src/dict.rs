@@ -694,7 +694,8 @@ fn convert_with_paragraph(
                     len: 0,
                 };
                 if styled >= EAGER_STYLED_SENSES {
-                    if json.len() <= 2 {
+                    if json.len() <= 2 || hanstat_dict::lookup::is_deinflection_only_glossary(json)
+                    {
                         continue;
                     }
                     // One glossary walk per group at most for forms the
@@ -1646,5 +1647,70 @@ mod tests {
             groups as f64 / n,
             glossaries as f64 / n
         );
+    }
+
+    #[test]
+    fn latin_lookup_skips_wty_non_lemma_redirects_even_past_eager_limit() {
+        let root =
+            std::env::temp_dir().join(format!("hanstat-de-wty-redirects-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("wty-de-test.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            z.write_all(
+                br#"{"title":"wty-de-test","revision":"1","format":3,"sourceLanguage":"de"}"#,
+            )
+            .unwrap();
+            z.start_file("term_bank_1.json", opts).unwrap();
+            let bank = serde_json::json!([
+                [
+                    "Kühe",
+                    "Kühe",
+                    "non-lemma",
+                    "n",
+                    0,
+                    [["Kuh", ["Akkusativ Plural"]], ["Kuh", ["Genitiv Plural"]]],
+                    0,
+                    ""
+                ],
+                ["Kuh", "Kuh", "S Fem", "n", 0, ["sense 1"], 1, ""],
+                ["Kuh", "Kuh", "S Fem", "n", 0, ["sense 2"], 2, ""],
+                ["Kuh", "Kuh", "S Fem", "n", 0, ["sense 3"], 3, ""],
+                ["Kuh", "Kuh", "S Fem", "n", 0, ["sense 4"], 4, ""],
+                [
+                    "Kuh",
+                    "Kuh",
+                    "non-lemma",
+                    "n",
+                    0,
+                    [["Bulle", ["feminine"]]],
+                    5,
+                    ""
+                ]
+            ]);
+            z.write_all(bank.to_string().as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+        let engine =
+            DictionaryEngine::open(root.join("dicts").to_string_lossy().into_owned()).unwrap();
+        engine
+            .import_zip(zip_path.to_string_lossy().into_owned())
+            .unwrap();
+        engine.set_book_language("de".into());
+
+        let sent = "Sie hat die Kühe gemolken.".to_owned();
+        let off = sent.find("Kühe").unwrap() as u32;
+        let groups = engine.lookup_latin_in_context(sent, off, "de".into());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].term, "Kuh");
+        assert_eq!(groups[0].gender, "f");
+        // Must have only the 4 real senses (never the 5th non-lemma redirect sense!).
+        assert_eq!(groups[0].senses.len(), 4);
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
     }
 }

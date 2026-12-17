@@ -1209,7 +1209,7 @@ pub fn lookup_latin_context_coalesced(
         .iter()
         .take(5)
         .enumerate()
-        .map(|(gi, g)| {
+        .filter_map(|(gi, g)| {
             let mut pg = build_popup_group(
                 &guard.engine,
                 &guard.sheets,
@@ -1218,13 +1218,19 @@ pub fn lookup_latin_context_coalesced(
                 &res.text,
                 gi < 2,
             );
+            if !g.is_unlisted() && pg.entries.is_empty() {
+                return None;
+            }
             // Canonical lemma is what Latin books count & mark known (e.g. `anrufen`, `pick up`).
             if !g.headword.is_empty() {
                 pg.book_word = g.headword.clone();
             }
-            pg
+            Some(pg)
         })
         .collect();
+    if groups.is_empty() {
+        return Some(None);
+    }
     Some(Some((abs_ranges, std::sync::Arc::new(groups))))
 }
 
@@ -2511,6 +2517,16 @@ fn extract_gloss_lines(json_str: &str, out: &mut Vec<String>) {
         }
         return;
     };
+    // Top-level array items inside a Yomitan glossary array are deinflection/redirect
+    // entries (`["Kuh", ["Akkusativ Plural"]]`), not displayable definitions.
+    if let Value::Array(items) = &val {
+        for item in items {
+            if !item.is_array() {
+                collect_value_text(item, out);
+            }
+        }
+        return;
+    }
     collect_value_text(&val, out);
 }
 
@@ -3487,5 +3503,25 @@ mod lookup_key_close_tests {
         assert!(empty.harmonic_freq);
         let explicit_off: PopupConfig = serde_json::from_str(r#"{"harmonic_freq":false}"#).unwrap();
         assert!(!explicit_off.harmonic_freq);
+    }
+
+    #[test]
+    fn extract_gloss_lines_skips_yomitan_deinflection_arrays() {
+        let mut out = Vec::new();
+        extract_gloss_lines(
+            r#"[["Kuh",["Akkusativ Plural"]],["Kuh",["Genitiv Plural"]]]"#,
+            &mut out,
+        );
+        assert!(
+            out.is_empty(),
+            "redirect arrays must not become fallback lines: {out:?}"
+        );
+
+        let mut mixed = Vec::new();
+        extract_gloss_lines(
+            r#"["Muttertier des Hausrinds",["Bulle",["feminine"]]]"#,
+            &mut mixed,
+        );
+        assert_eq!(mixed, vec!["Muttertier des Hausrinds"]);
     }
 }

@@ -784,102 +784,18 @@ impl Engine {
             }
         }
 
-        let mut by_key: HashMap<(String, String), usize> = HashMap::new();
-        let mut groups: Vec<Group> = Vec::new();
-        let mut members: Vec<Vec<(usize, TermRef, u64)>> = Vec::new();
-        let mut rank_keys: Vec<(u8, bool, bool, usize, bool, usize)> = Vec::new();
-        let mut seen_terms: HashSet<(usize, u64)> = HashSet::new();
-        let mut buf: Vec<(TermRef, bool)> = Vec::new();
-        let mut found_direct = false;
-
-        // Helper to push matches for a candidate query string.
-        // `tier`: 0 = multi-span split verb / MWE, 1 = contiguous MWE, 2 = single word, 3 = compound parts
-        let mut probe_query = |query: &str,
-                               pos_mask: u16,
-                               matched_chars: usize,
-                               tier: u8,
-                               is_fallback: bool,
-                               trace: Vec<&'static str>,
-                               trace_note: Option<String>,
-                               extra_spans: Vec<std::ops::Range<usize>>|
-         -> bool {
-            let mut hit = false;
-            let norm = eu_morph::normalize_apostrophes(query);
-            let lower = norm.to_lowercase();
-            let queries: [&str; 2] = if norm != lower {
-                [norm.as_str(), lower.as_str()]
-            } else {
-                [norm.as_str(), ""]
-            };
-            for (qi, q) in queries.into_iter().enumerate() {
-                if q.is_empty() {
-                    continue;
-                }
-                let key = xxh64::key(q);
-                for &si in &stores {
-                    buf.clear();
-                    self.stores[si].terms_latin(q, key, &mut buf);
-                    for &(t, folded_hit) in &buf {
-                        let Some(r) = self.stores[si].record(t) else {
-                            continue;
-                        };
-                        let entry_flags = eu_morph::term_flags(r.rules);
-                        if pos_mask != eu_morph::pos::ANY && (entry_flags & pos_mask) == 0 {
-                            continue;
-                        }
-                        let exact_case_miss = folded_hit || qi > 0 || r.expr != query;
-                        let pos_miss = match pos_hint {
-                            Some(hint) if tier == 2 && hint != eu_morph::pos::ANY => {
-                                (entry_flags != eu_morph::pos::ANY && (entry_flags & hint) == 0)
-                                    || (pos_mask != eu_morph::pos::ANY && (pos_mask & hint) == 0)
-                            }
-                            _ => false,
-                        };
-                        if !seen_terms.insert((si, t.offset)) {
-                            continue;
-                        }
-                        hit = true;
-                        let new_rank = (
-                            tier,
-                            is_fallback,
-                            pos_miss,
-                            trace.len(),
-                            exact_case_miss,
-                            si,
-                        );
-                        let k = (r.expr.to_owned(), reading_key(r.reading));
-                        let gi = *by_key.entry(k).or_insert_with(|| {
-                            groups.push(Group {
-                                headword: r.expr.to_owned(),
-                                reading: r.reading.to_owned(),
-                                matched: matched_chars,
-                                gap: 0,
-                                picked: None,
-                                folded: exact_case_miss || is_fallback,
-                                trace: trace.clone(),
-                                trace_note: trace_note.clone(),
-                                extra_spans: extra_spans.clone(),
-                                gender: None,
-                                compound_parts: Vec::new(),
-                                pron: Vec::new(),
-                                pitch: Vec::new(),
-                                freqs: Vec::new(),
-                                parts: Vec::new(),
-                                forms: Vec::new(),
-                            });
-                            members.push(Vec::new());
-                            rank_keys.push(new_rank);
-                            groups.len() - 1
-                        });
-                        if new_rank < rank_keys[gi] {
-                            rank_keys[gi] = new_rank;
-                        }
-                        members[gi].push((si, t, r.order));
-                    }
-                }
-            }
-            hit
+        let mut state = LatinProbeState {
+            stores_idx: stores.clone(),
+            pos_hint,
+            by_key: HashMap::new(),
+            groups: Vec::new(),
+            members: Vec::new(),
+            rank_keys: Vec::new(),
+            seen_terms: HashSet::new(),
+            gloss_cache: HashMap::new(),
+            buf: Vec::new(),
         };
+        let mut found_direct = false;
 
         // 1. Discontinuous multi-span expressions (German separable verbs, English phrasal verbs, French reflexives/negation)
         let full_tok_span = spans[tok_idx].clone();
@@ -893,7 +809,8 @@ impl Engine {
                     let matched_c = sentence[hovered_span.clone()].chars().count();
                     let mut spans_pair = vec![m.verb_span.clone(), m.particle_span.clone()];
                     spans_pair.sort_by_key(|r| r.start);
-                    probe_query(
+                    state.probe(
+                        &mut self.stores,
                         &m.lemma,
                         eu_morph::pos::VERB,
                         matched_c,
@@ -902,6 +819,7 @@ impl Engine {
                         Vec::new(),
                         Some(m.trace),
                         spans_pair,
+                        None,
                     );
                 }
             }
@@ -912,7 +830,8 @@ impl Engine {
                     let matched_c = sentence[hovered_span.clone()].chars().count();
                     let mut spans_pair = vec![m.verb_span.clone(), m.particle_span.clone()];
                     spans_pair.sort_by_key(|r| r.start);
-                    probe_query(
+                    state.probe(
+                        &mut self.stores,
                         &m.lemma,
                         eu_morph::pos::ANY,
                         matched_c,
@@ -921,6 +840,7 @@ impl Engine {
                         Vec::new(),
                         Some(m.trace),
                         spans_pair,
+                        None,
                     );
                 }
             }
@@ -931,7 +851,8 @@ impl Engine {
                     let matched_c = sentence[hovered_span.clone()].chars().count();
                     let mut spans_pair = vec![m.primary_span.clone(), m.secondary_span.clone()];
                     spans_pair.sort_by_key(|r| r.start);
-                    probe_query(
+                    state.probe(
+                        &mut self.stores,
                         &m.lemma,
                         eu_morph::pos::ANY,
                         matched_c,
@@ -940,6 +861,7 @@ impl Engine {
                         Vec::new(),
                         Some(m.trace),
                         spans_pair,
+                        None,
                     );
                 }
             }
@@ -961,7 +883,8 @@ impl Engine {
             let mwe_range = spans[tok_idx].start..end_byte;
             let mwe_span = vec![mwe_range];
             // Exact phrase
-            probe_query(
+            state.probe(
+                &mut self.stores,
                 between,
                 eu_morph::pos::ANY,
                 matched_c,
@@ -970,6 +893,7 @@ impl Engine {
                 Vec::new(),
                 None,
                 mwe_span.clone(),
+                None,
             );
             // Lemmatized first word + rest of phrase (`gave up` → `give up`, `rendit compte` → `rendre compte`)
             let first_word = &sentence[spans[tok_idx].clone()];
@@ -984,7 +908,8 @@ impl Engine {
                     continue;
                 }
                 let lemma_phrase = format!("{} {rest_phrase}", c.text);
-                probe_query(
+                state.probe(
+                    &mut self.stores,
                     &lemma_phrase,
                     eu_morph::pos::ANY,
                     matched_c,
@@ -993,6 +918,7 @@ impl Engine {
                     c.trace,
                     None,
                     mwe_span.clone(),
+                    None,
                 );
             }
         }
@@ -1003,8 +929,11 @@ impl Engine {
             .unwrap_or(&sentence[hovered_span.clone()]);
         let hovered_chars = hovered_word.chars().count();
         let single_span = vec![hovered_span.clone()];
+        let mut dict_redirects: Vec<(String, Option<String>)> = Vec::new();
         for cand in deinflect_for_lang(lang, hovered_word) {
-            found_direct |= probe_query(
+            let collect = cand.trace.is_empty() && !cand.fallback;
+            found_direct |= state.probe(
+                &mut self.stores,
                 &cand.text,
                 cand.pos_mask,
                 hovered_chars,
@@ -1013,13 +942,15 @@ impl Engine {
                 cand.trace,
                 None,
                 single_span.clone(),
+                collect.then_some(&mut dict_redirects),
             );
         }
         // If French elided token had a lexicalized full form (`aujourd'hui`, `d'accord`), also probe full token
         if french_sub_word.is_some() {
             let full_span = vec![full_tok_span.clone()];
             for cand in deinflect_for_lang(lang, raw_tok).into_iter().take(3) {
-                found_direct |= probe_query(
+                found_direct |= state.probe(
+                    &mut self.stores,
                     &cand.text,
                     cand.pos_mask,
                     raw_tok.chars().count(),
@@ -1028,7 +959,45 @@ impl Engine {
                     cand.trace,
                     None,
                     full_span.clone(),
+                    None,
                 );
+            }
+        }
+
+        // 3b. Follow Yomitan dictionary deinflection redirects (`[["Kaktus", ["plural"]]]`)
+        // when direct + morphological deinflection found no real lemma (up to 2 hops).
+        if !found_direct && !dict_redirects.is_empty() {
+            let mut visited: HashSet<String> = HashSet::new();
+            visited.insert(eu_morph::normalize_apostrophes(hovered_word).to_lowercase());
+            let mut frontier = dict_redirects;
+            for _hop in 0..2 {
+                let mut next_frontier: Vec<(String, Option<String>)> = Vec::new();
+                for (target, reason) in frontier {
+                    let norm_target = eu_morph::normalize_apostrophes(&target).to_lowercase();
+                    if !visited.insert(norm_target) {
+                        continue;
+                    }
+                    let note = match reason.as_deref() {
+                        Some(r) if !r.is_empty() && r.chars().count() <= 28 => Some(r.to_owned()),
+                        _ => Some("inflected form".to_owned()),
+                    };
+                    found_direct |= state.probe(
+                        &mut self.stores,
+                        &target,
+                        eu_morph::pos::ANY,
+                        hovered_chars,
+                        2,
+                        false,
+                        Vec::new(),
+                        note,
+                        single_span.clone(),
+                        Some(&mut next_frontier),
+                    );
+                }
+                if found_direct || next_frontier.is_empty() {
+                    break;
+                }
+                frontier = next_frontier;
             }
         }
 
@@ -1048,7 +1017,8 @@ impl Engine {
             hdr.extra_spans = single_span.clone();
             compound_header = Some(hdr);
             for part in &parts {
-                probe_query(
+                state.probe(
+                    &mut self.stores,
                     part,
                     eu_morph::pos::ANY,
                     hovered_chars,
@@ -1057,11 +1027,19 @@ impl Engine {
                     Vec::new(),
                     Some("compound part".to_owned()),
                     single_span.clone(),
+                    None,
                 );
             }
         }
 
-        // Sort matched groups: tier → non-fallback → shorter trace → exact-case → dict order
+        // Sort matched groups: tier → non-fallback → lemma before non-lemma → POS match → shorter trace → exact-case → dict order
+        let LatinProbeState {
+            groups,
+            mut members,
+            rank_keys,
+            gloss_cache,
+            ..
+        } = state;
         let mut order: Vec<usize> = (0..groups.len()).collect();
         order.sort_by_key(|&i| {
             let first = members[i]
@@ -1077,21 +1055,33 @@ impl Engine {
         } else {
             limit
         };
-        order.truncate(cap);
 
         let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
-        let mut out = Vec::with_capacity(order.len() + usize::from(compound_header.is_some()));
+        let mut out = Vec::with_capacity(cap + usize::from(compound_header.is_some()));
         if let Some(hdr) = compound_header {
             out.push(hdr);
         }
+        let mut kept = 0usize;
         for i in order {
+            if kept >= cap {
+                break;
+            }
+            let parts = self.parts_with_cache(
+                std::mem::take(&mut members[i]),
+                skip_form_strip,
+                Some(&gloss_cache),
+            );
+            if parts.is_empty() {
+                continue;
+            }
             let mut g = taken[i].take().unwrap();
             g.freqs = self.freqs_in(lang, &g.headword, &g.reading);
             g.pron = self.pron_in(lang, &g.headword);
-            g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            g.parts = parts;
             g.forms = forms_of(&g.parts, &g.headword);
             g.gender = extract_gender(lang, &g.parts);
             out.push(g);
+            kept += 1;
         }
 
         Arc::new(Lookup {
@@ -1459,14 +1449,20 @@ impl Engine {
                 first.1,
             )
         });
-        order.truncate(max_groups);
         let has_other_freq =
             self.stores.iter().enumerate().any(|(si, s)| {
                 s.lang == Lang::Zh && s.meta.has_freq() && self.freq_sort != Some(si)
             });
-        let mut out = Vec::with_capacity(order.len());
+        let mut out = Vec::with_capacity(order.len().min(max_groups));
         let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
         for i in order {
+            if out.len() >= max_groups {
+                break;
+            }
+            let parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            if parts.is_empty() {
+                continue;
+            }
             let mut g = taken[i].take().unwrap();
             let mut sort_badge = sort_badges.get_mut(i).and_then(Option::take);
             if has_other_freq {
@@ -1487,7 +1483,7 @@ impl Engine {
             } else if let Some(b) = sort_badge {
                 g.freqs.push(b);
             }
-            g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            g.parts = parts;
             g.forms = forms_of(&g.parts, &g.headword);
             out.push(g);
         }
@@ -1496,7 +1492,16 @@ impl Engine {
 
     /// A group's definitions: its terms (dictionary, term, place in the
     /// dictionary) in dictionary order, one part per dictionary.
-    fn parts(&mut self, mut ms: Vec<(usize, TermRef, u64)>, skip_form_strip: bool) -> Vec<Part> {
+    fn parts(&mut self, ms: Vec<(usize, TermRef, u64)>, skip_form_strip: bool) -> Vec<Part> {
+        self.parts_with_cache(ms, skip_form_strip, None)
+    }
+
+    fn parts_with_cache(
+        &mut self,
+        mut ms: Vec<(usize, TermRef, u64)>,
+        skip_form_strip: bool,
+        gloss_cache: Option<&HashMap<(usize, u32), String>>,
+    ) -> Vec<Part> {
         ms.sort_by_key(|m| (m.0, m.2));
         let mut parts: Vec<Part> = Vec::new();
         for (si, t, _) in ms {
@@ -1510,7 +1515,15 @@ impl Engine {
                 r.expr.to_owned(),
                 r.score,
             );
-            let mut json = self.stores[si].glossary(slot);
+            let mut json = match gloss_cache.and_then(|c| c.get(&(si, slot))) {
+                Some(cached) => Ok(cached.clone()),
+                None => self.stores[si].glossary(slot),
+            };
+            // Skip Yomitan deinflection-redirect-only glossaries (`[["Kuh", ["..."]]]`),
+            // which carry redirect metadata rather than displayable definitions.
+            if json.as_deref().is_ok_and(is_deinflection_only_glossary) {
+                continue;
+            }
             let mut forms = Vec::new();
             let mut scripts = super::forms::Scripts::default();
             if !skip_form_strip
@@ -1656,14 +1669,20 @@ impl Engine {
                 first.1,
             )
         });
-        order.truncate(max_groups);
-        let mut out = Vec::with_capacity(order.len());
+        let mut out = Vec::with_capacity(order.len().min(max_groups));
         let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
         for i in order {
+            if out.len() >= max_groups {
+                break;
+            }
+            let parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            if parts.is_empty() {
+                continue;
+            }
             let mut g = taken[i].take().unwrap();
             g.freqs = self.freqs(&g.headword, &g.reading);
             g.pron = self.pron(&g.headword);
-            g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            g.parts = parts;
             g.forms = forms_of(&g.parts, &g.headword);
             out.push(g);
         }
@@ -1858,14 +1877,20 @@ impl Engine {
                 (by_reading, first.0, std::cmp::Reverse(score), first.1),
             )
         });
-        order.truncate(max_groups);
-        let mut out = Vec::with_capacity(order.len());
+        let mut out = Vec::with_capacity(order.len().min(max_groups));
         let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
         for i in order {
+            if out.len() >= max_groups {
+                break;
+            }
+            let parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            if parts.is_empty() {
+                continue;
+            }
             let mut g = taken[i].take().unwrap();
             g.freqs = self.freqs_in(Lang::Ja, &g.headword, &g.reading);
             g.pitch = self.pitch(&g.headword, &g.reading);
-            g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            g.parts = parts;
             g.forms = forms_of(&g.parts, &g.headword);
             out.push(g);
         }
@@ -2137,6 +2162,226 @@ impl Engine {
         }
         out
     }
+}
+
+struct LatinProbeState {
+    stores_idx: Vec<usize>,
+    pos_hint: Option<u16>,
+    by_key: HashMap<(String, String), usize>,
+    groups: Vec<Group>,
+    members: Vec<Vec<(usize, TermRef, u64)>>,
+    // (tier, is_fallback, is_non_lemma, pos_miss, trace_len, exact_case_miss, store_idx)
+    rank_keys: Vec<(u8, bool, bool, bool, usize, bool, usize)>,
+    seen_terms: HashSet<(usize, u64)>,
+    gloss_cache: HashMap<(usize, u32), String>,
+    buf: Vec<(TermRef, bool)>,
+}
+
+impl LatinProbeState {
+    /// Probe all enabled Latin stores for `query`, skipping Yomitan
+    /// deinflection-redirect-only records (`[["Kuh", ["Akkusativ Plural"]]]`).
+    /// `tier`: 0 = multi-span split verb / MWE, 1 = contiguous MWE, 2 = single word, 3 = compound parts
+    #[allow(clippy::too_many_arguments)]
+    fn probe(
+        &mut self,
+        stores: &mut [Store],
+        query: &str,
+        pos_mask: u16,
+        matched_chars: usize,
+        tier: u8,
+        is_fallback: bool,
+        trace: Vec<&'static str>,
+        trace_note: Option<String>,
+        extra_spans: Vec<std::ops::Range<usize>>,
+        mut redirects: Option<&mut Vec<(String, Option<String>)>>,
+    ) -> bool {
+        use hanstat_reading_core::eu_morph;
+        let mut hit = false;
+        let norm = eu_morph::normalize_apostrophes(query);
+        let lower = norm.to_lowercase();
+        let queries: [&str; 2] = if norm != lower {
+            [norm.as_str(), lower.as_str()]
+        } else {
+            [norm.as_str(), ""]
+        };
+        for (qi, q) in queries.into_iter().enumerate() {
+            if q.is_empty() {
+                continue;
+            }
+            let key = xxh64::key(q);
+            for &si in &self.stores_idx {
+                self.buf.clear();
+                stores[si].terms_latin(q, key, &mut self.buf);
+                let hits_len = self.buf.len();
+                for hi in 0..hits_len {
+                    let (t, folded_hit) = self.buf[hi];
+                    let Some((expr, reading, entry_flags, is_non_lemma, slot, order)) =
+                        stores[si].record(t).map(|r| {
+                            (
+                                r.expr.to_owned(),
+                                r.reading.to_owned(),
+                                eu_morph::term_flags(r.rules),
+                                r.is_non_lemma(),
+                                r.slot,
+                                r.order,
+                            )
+                        })
+                    else {
+                        continue;
+                    };
+                    if pos_mask != eu_morph::pos::ANY && (entry_flags & pos_mask) == 0 {
+                        continue;
+                    }
+                    let exact_case_miss = folded_hit || qi > 0 || expr != query;
+                    let pos_miss = match self.pos_hint {
+                        Some(hint) if tier == 2 && hint != eu_morph::pos::ANY => {
+                            (entry_flags != eu_morph::pos::ANY && (entry_flags & hint) == 0)
+                                || (pos_mask != eu_morph::pos::ANY && (pos_mask & hint) == 0)
+                        }
+                        _ => false,
+                    };
+                    let gloss_json = match self.gloss_cache.entry((si, slot)) {
+                        std::collections::hash_map::Entry::Occupied(e) => {
+                            Some(e.into_mut().as_str())
+                        }
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            stores[si].glossary(slot).ok().map(|j| e.insert(j).as_str())
+                        }
+                    };
+                    if let Some(json) = gloss_json
+                        && let Some(targets) = deinflection_only_targets(json)
+                    {
+                        if let Some(out) = redirects.as_deref_mut() {
+                            for (target, reason) in targets {
+                                if !target.is_empty() && !target.eq_ignore_ascii_case(query) {
+                                    out.push((target, reason));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if !self.seen_terms.insert((si, t.offset)) {
+                        continue;
+                    }
+                    hit = true;
+                    let new_rank = (
+                        tier,
+                        is_fallback,
+                        is_non_lemma,
+                        pos_miss,
+                        trace.len(),
+                        exact_case_miss,
+                        si,
+                    );
+                    let k = (expr.clone(), reading_key(&reading));
+                    let gi = *self.by_key.entry(k).or_insert_with(|| {
+                        self.groups.push(Group {
+                            headword: expr,
+                            reading,
+                            matched: matched_chars,
+                            gap: 0,
+                            picked: None,
+                            folded: exact_case_miss || is_fallback,
+                            trace: trace.clone(),
+                            trace_note: trace_note.clone(),
+                            extra_spans: extra_spans.clone(),
+                            gender: None,
+                            compound_parts: Vec::new(),
+                            pron: Vec::new(),
+                            pitch: Vec::new(),
+                            freqs: Vec::new(),
+                            parts: Vec::new(),
+                            forms: Vec::new(),
+                        });
+                        self.members.push(Vec::new());
+                        self.rank_keys.push(new_rank);
+                        self.groups.len() - 1
+                    });
+                    if new_rank < self.rank_keys[gi] {
+                        self.rank_keys[gi] = new_rank;
+                        self.groups[gi].folded = exact_case_miss || is_fallback;
+                        self.groups[gi].trace = trace.clone();
+                        self.groups[gi].trace_note = trace_note.clone();
+                        self.groups[gi].extra_spans = extra_spans.clone();
+                    }
+                    self.members[gi].push((si, t, order));
+                }
+            }
+        }
+        hit
+    }
+}
+
+/// If `json` is a Yomitan glossary array containing no displayable definitions
+/// (empty `[]` or composed solely of Yomitan deinflection/redirect arrays like
+/// `[["Kuh", ["Akkusativ Plural"]]]`), returns `Some(targets)` with each unique
+/// redirect target and its shortest inflection label.
+/// Returns `None` when the glossary contains at least one displayable definition.
+fn deinflection_only_targets(json: &str) -> Option<Vec<(String, Option<String>)>> {
+    let trimmed = json.trim();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let inner = trimmed[1..].trim_start();
+    if inner.starts_with(']') {
+        return Some(Vec::new());
+    }
+    // Fast path: real definitions start with `{` or `"`; only `[[...]]` can be all-arrays.
+    if !inner.starts_with('[') {
+        return None;
+    }
+    let serde_json::Value::Array(items) =
+        serde_json::from_str::<serde_json::Value>(trimmed).ok()?
+    else {
+        return None;
+    };
+    if !items.iter().all(serde_json::Value::is_array) {
+        return None;
+    }
+    let mut targets: Vec<(String, Option<String>)> = Vec::new();
+    for item in items {
+        let Some(arr) = item.as_array() else {
+            continue;
+        };
+        let Some(target) = arr.first().and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let target = target.trim();
+        if target.is_empty() {
+            continue;
+        }
+        let reason: Option<String> =
+            arr.get(1)
+                .and_then(serde_json::Value::as_array)
+                .and_then(|rs| {
+                    rs.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .min_by_key(|s| s.chars().count())
+                        .map(str::to_owned)
+                });
+        if let Some(existing) = targets.iter_mut().find(|(t, _)| t == target) {
+            if let Some(r) = reason {
+                let replace = existing
+                    .1
+                    .as_ref()
+                    .is_none_or(|cur| r.chars().count() < cur.chars().count());
+                if replace {
+                    existing.1 = Some(r);
+                }
+            }
+        } else {
+            targets.push((target.to_owned(), reason));
+        }
+    }
+    Some(targets)
+}
+
+/// True when a Yomitan glossary JSON string has no displayable definitions
+/// (empty or purely Yomitan deinflection/redirect entries `[["lemma", ["rule"]]]`).
+pub fn is_deinflection_only_glossary(json: &str) -> bool {
+    deinflection_only_targets(json).is_some()
 }
 
 fn deinflect_for_lang(lang: Lang, word: &str) -> Vec<hanstat_reading_core::eu_morph::Candidate> {
@@ -2480,5 +2725,215 @@ mod latin_tests {
             true,
         );
         assert_eq!(as_noun.groups[0].headword, "saw");
+    }
+
+    fn make_raw_yomitan_zip(lang: &str, title: &str, rows: &[serde_json::Value]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            let idx = serde_json::json!({
+                "title": title,
+                "revision": "1",
+                "format": 3,
+                "sourceLanguage": lang,
+            });
+            z.write_all(idx.to_string().as_bytes()).unwrap();
+            z.start_file("term_bank_1.json", opts).unwrap();
+            z.write_all(serde_json::to_string(rows).unwrap().as_bytes())
+                .unwrap();
+            z.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    fn engine_with_raw(
+        lang: Lang,
+        code: &str,
+        rows: &[serde_json::Value],
+    ) -> (tempfile::TempDir, Engine) {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_bytes = make_raw_yomitan_zip(code, "wty-test", rows);
+        let zip_path = dir.path().join("dict.zip");
+        std::fs::write(&zip_path, &zip_bytes).unwrap();
+        let store_root = dir.path().join("dicts");
+        std::fs::create_dir_all(&store_root).unwrap();
+        let prog = crate::import::Progress::default();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        crate::manage::install(&store_root, &zip_path, None, &prog, &cancel, |_| Ok(())).unwrap();
+        let (mut eng, errs) = Engine::load(&store_root, None);
+        assert!(errs.is_empty(), "load errors: {errs:?}");
+        eng.set_book_lang(lang);
+        (dir, eng)
+    }
+
+    #[test]
+    fn wty_deinflection_redirects_are_hidden_and_followed_as_fallback() {
+        let (_dir, mut eng) = engine_with_raw(
+            Lang::De,
+            "de",
+            &[
+                serde_json::json!([
+                    "Kühe",
+                    "Kühe",
+                    "non-lemma",
+                    "n",
+                    0,
+                    [
+                        ["Kuh", ["Akkusativ Plural"]],
+                        ["Kuh", ["Genitiv Plural"]],
+                        ["Kuh", ["Nominativ Plural"]]
+                    ],
+                    0,
+                    ""
+                ]),
+                serde_json::json!([
+                    "Kuh",
+                    "Kuh",
+                    "non-lemma",
+                    "n",
+                    0,
+                    [["Bulle", ["feminine"]]],
+                    1,
+                    ""
+                ]),
+                serde_json::json!([
+                    "Kuh",
+                    "Kuh",
+                    "S Fem",
+                    "n",
+                    0,
+                    ["Muttertier des Hausrinds"],
+                    2,
+                    ""
+                ]),
+                serde_json::json!([
+                    "Bulle",
+                    "Bulle",
+                    "S Masc",
+                    "n",
+                    0,
+                    ["männliches Rind"],
+                    3,
+                    ""
+                ]),
+                // Irregular Latin plural not covered by morphological deinflector:
+                serde_json::json!([
+                    "Kakteen",
+                    "Kakteen",
+                    "non-lemma",
+                    "n",
+                    0,
+                    [["Kaktus", ["plural"]]],
+                    4,
+                    ""
+                ]),
+                serde_json::json!([
+                    "Kaktus",
+                    "Kaktus",
+                    "S Masc",
+                    "n",
+                    0,
+                    ["stachelige Pflanze"],
+                    5,
+                    ""
+                ]),
+                // Two-hop redirect chain (`fooform` -> `foostem` -> `foolemma`):
+                serde_json::json!([
+                    "fooform",
+                    "fooform",
+                    "non-lemma",
+                    "adj",
+                    0,
+                    [["foostem", ["dative"]]],
+                    6,
+                    ""
+                ]),
+                serde_json::json!([
+                    "foostem",
+                    "foostem",
+                    "non-lemma",
+                    "v",
+                    0,
+                    [["foolemma", ["participle"]]],
+                    7,
+                    ""
+                ]),
+                serde_json::json!(["foolemma", "foolemma", "V", "v", 0, ["to foo"], 8, ""]),
+            ],
+        );
+
+        // 1. Hovering `Kühe` must show ONLY `die Kuh`, never the `Kühe` redirect stub,
+        //    and `Kuh` must NOT include its `[["Bulle", ["feminine"]]]` non-lemma record.
+        let s = "Sie hat die Kühe gemolken.";
+        let l = eng.lookup_latin_in_context(Lang::De, s, s.find("Kühe").unwrap(), 5, true);
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.groups[0].headword, "Kuh");
+        assert_eq!(l.groups[0].gender, Some(GrammaticalGender::Feminine));
+        assert_eq!(l.groups[0].parts.len(), 1);
+        assert_eq!(l.groups[0].parts[0].glossaries.len(), 1);
+        assert!(
+            l.groups[0].parts[0].glossaries[0]
+                .json
+                .as_deref()
+                .unwrap()
+                .contains("Muttertier")
+        );
+
+        // 2. Hovering `Kuh` directly must NOT pull in `Bulle`.
+        let l_kuh = eng.lookup_latin_in_context(Lang::De, "Eine Kuh.", 5, 5, true);
+        assert_eq!(l_kuh.groups.len(), 1);
+        assert_eq!(l_kuh.groups[0].headword, "Kuh");
+        assert_eq!(l_kuh.groups[0].parts[0].glossaries.len(), 1);
+
+        // 3. Irregular form `Kakteen` falls back to following the dictionary redirect to `Kaktus`.
+        let l_kak = eng.lookup_latin_in_context(Lang::De, "Viele Kakteen.", 6, 5, true);
+        assert_eq!(l_kak.groups.len(), 1);
+        assert_eq!(l_kak.groups[0].headword, "Kaktus");
+        assert_eq!(l_kak.groups[0].trace_note.as_deref(), Some("plural"));
+
+        // 4. Two-hop redirect chain resolves cleanly to the real lemma.
+        let l_hop = eng.lookup_latin_in_context(Lang::De, "fooform", 0, 5, true);
+        assert_eq!(l_hop.groups.len(), 1);
+        assert_eq!(l_hop.groups[0].headword, "foolemma");
+    }
+
+    #[test]
+    fn plain_text_non_lemma_ranks_below_real_deinflected_lemma() {
+        let (_dir, mut eng) = engine_with(
+            Lang::De,
+            "de",
+            &[
+                ("Kühe", "non-lemma n", "n", "plural of Kuh"),
+                ("Kuh", "n f", "n", "cow"),
+            ],
+        );
+        let l = eng.lookup_latin_in_context(Lang::De, "die Kühe", 4, 5, true);
+        assert_eq!(l.groups[0].headword, "Kuh");
+    }
+
+    #[test]
+    fn korean_deinflection_only_redirects_are_dropped() {
+        let (_dir, mut eng) = engine_with_raw(
+            Lang::Ko,
+            "ko",
+            &[
+                serde_json::json!([
+                    "환경보호",
+                    "",
+                    "",
+                    "n",
+                    0,
+                    [["환경 보호", ["붙여쓰기"]]],
+                    0,
+                    ""
+                ]),
+                serde_json::json!(["환경", "", "", "n", 0, ["environment"], 1, ""]),
+            ],
+        );
+        let l = eng.lookup_limit("환경보호", 5, true);
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.groups[0].headword, "환경");
     }
 }
