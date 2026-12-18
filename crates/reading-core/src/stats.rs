@@ -148,9 +148,18 @@ pub fn merge_session_totals(
     delta
 }
 
-/// Whether `session` ended after any book or global reading-stats reset watermark.
+/// Whether `session` survives individual session discard tombstones and any
+/// book or global reading-stats reset watermark.
 pub fn session_survives_tombstones(session: &SyncSession, tombstones: &SyncTombstones) -> bool {
-    let cutoff = tombstones.session_cutoff_ms(&session.book_id);
+    if tombstones.is_session_deleted(&session.id) {
+        return false;
+    }
+    let eff_book = tombstones
+        .resolve_rekey_target(&session.book_id)
+        .unwrap_or(&session.book_id);
+    let cutoff = tombstones
+        .session_cutoff_ms(&session.book_id)
+        .max(tombstones.session_cutoff_ms(eff_book));
     if cutoff == 0 {
         true
     } else {
@@ -180,11 +189,24 @@ pub fn merge_sync_sessions(
     incoming: &[SyncSession],
     tombstones: Option<&SyncTombstones>,
 ) -> usize {
+    let mut applied = 0usize;
+    if let Some(t) = tombstones {
+        let before = existing.len();
+        existing.retain(|s| session_survives_tombstones(s, t));
+        if existing.len() != before {
+            applied += before - existing.len();
+        }
+        for s in existing.iter_mut() {
+            if let Some(new_id) = t.resolve_rekey_target(&s.book_id) {
+                s.book_id = new_id.to_owned();
+                applied += 1;
+            }
+        }
+    }
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
     for (i, s) in existing.iter().enumerate() {
         index.entry(s.id.clone()).or_insert(i);
     }
-    let mut applied = 0usize;
     for s in incoming {
         if s.id.trim().is_empty() || sync_session_empty(s) {
             continue;
@@ -194,8 +216,20 @@ pub fn merge_sync_sessions(
         {
             continue;
         }
+        let target_book_id = tombstones
+            .and_then(|t| t.resolve_rekey_target(&s.book_id))
+            .unwrap_or(&s.book_id);
         if let Some(&pos) = index.get(&s.id) {
             let cur = &mut existing[pos];
+            let next_book_id = if cur.book_id != target_book_id
+                && tombstones
+                    .and_then(|t| t.resolve_rekey_target(&cur.book_id))
+                    .is_some()
+            {
+                target_book_id.to_owned()
+            } else {
+                cur.book_id.clone()
+            };
             let next_title = if cur.book_title.trim().is_empty() {
                 s.book_title.clone()
             } else {
@@ -219,7 +253,8 @@ pub fn merge_sync_sessions(
             let next_listen_chars = cur.listen_chars.max(s.listen_chars);
             let next_audio_ms = cur.audio_secs_ms.max(s.audio_secs_ms);
             let next_audio_chars = cur.audio_chars.max(s.audio_chars);
-            let changed = next_title != cur.book_title
+            let changed = next_book_id != cur.book_id
+                || next_title != cur.book_title
                 || next_lang != cur.lang()
                 || next_start != cur.started_secs
                 || next_end != cur.ended_secs
@@ -231,6 +266,7 @@ pub fn merge_sync_sessions(
                 || next_audio_ms > cur.audio_secs_ms.saturating_add(50)
                 || next_audio_chars != cur.audio_chars;
             if changed {
+                cur.book_id = next_book_id;
                 cur.book_title = next_title;
                 cur.set_lang(next_lang);
                 cur.started_secs = next_start;
@@ -245,8 +281,12 @@ pub fn merge_sync_sessions(
                 applied += 1;
             }
         } else {
+            let mut inserted = s.clone();
+            if inserted.book_id != target_book_id {
+                inserted.book_id = target_book_id.to_owned();
+            }
             let pos = existing.len();
-            existing.push(s.clone());
+            existing.push(inserted);
             index.insert(s.id.clone(), pos);
             applied += 1;
         }
@@ -807,14 +847,55 @@ mod tests {
         assert_eq!(merge_sync_sessions(&mut local, &[updated], None), 0);
 
         let mut tomb = SyncTombstones::default();
-        tomb.book_resets.insert(book.clone(), 2_000_000);
+        tomb.book_resets.insert(book.clone(), 1_600_000);
+        let kept = SyncSession {
+            id: "sess-new".into(),
+            started_secs: 1700,
+            ended_secs: 1800,
+            ..s1.clone()
+        };
+        let mut local_after = vec![kept];
         let stale = SyncSession {
             id: "sess-old".into(),
             ended_secs: 1500,
-            ..s1
+            ..s1.clone()
         };
-        assert_eq!(merge_sync_sessions(&mut local, &[stale], Some(&tomb)), 0);
-        assert_eq!(local.len(), 1);
+        assert_eq!(
+            merge_sync_sessions(&mut local_after, &[stale], Some(&tomb)),
+            0
+        );
+        assert_eq!(local_after.len(), 1);
+
+        // Single discarded session tombstone removes existing & ignores incoming.
+        tomb.deleted_sessions.insert("sess-new".into(), 2_000_000);
+        assert_eq!(merge_sync_sessions(&mut local_after, &[], Some(&tomb)), 1);
+        assert!(local_after.is_empty());
+
+        // Rekeyed book remaps incoming & existing sessions onto the new book ID without duplication.
+        let new_book = "cd".repeat(32);
+        let mut rekey_tomb = SyncTombstones::default();
+        rekey_tomb.rekeyed_books.insert(
+            book.clone(),
+            crate::lan::RekeyTombstone {
+                new_id: new_book.clone(),
+                at: 3_000_000,
+            },
+        );
+        let mut rekeyed_local = vec![SyncSession {
+            id: "sess-rk".into(),
+            book_id: book,
+            ..s1
+        }];
+        let inc_new = SyncSession {
+            id: "sess-rk".into(),
+            book_id: new_book.clone(),
+            read_secs: 120,
+            ..rekeyed_local[0].clone()
+        };
+        assert!(merge_sync_sessions(&mut rekeyed_local, &[inc_new], Some(&rekey_tomb)) > 0);
+        assert_eq!(rekeyed_local.len(), 1);
+        assert_eq!(rekeyed_local[0].book_id, new_book);
+        assert_eq!(rekeyed_local[0].read_secs, 120);
     }
 
     #[test]

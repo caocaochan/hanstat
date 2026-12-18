@@ -7,7 +7,9 @@ import io.github.caocaochan.hanstat.readerbridge.dropboxCloudAudioPackPath
 import io.github.caocaochan.hanstat.readerbridge.dropboxCloudBookPath
 import io.github.caocaochan.hanstat.readerbridge.dropboxDeviceStatePath
 import io.github.caocaochan.hanstat.readerbridge.dropboxGeneratePkcePair
+import io.github.caocaochan.hanstat.readerbridge.dropboxObsoleteAudioPackPaths
 import io.github.caocaochan.hanstat.readerbridge.dropboxPkceChallenge
+import io.github.caocaochan.hanstat.readerbridge.dropboxSanitizeAndValidateDeviceStateJson
 import io.github.caocaochan.hanstat.readerbridge.dropboxValidateDeviceStateJson
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -28,7 +30,16 @@ internal const val DropboxStateVersion = 1
 internal const val DropboxDevicesFolder = "/devices"
 internal const val DropboxBooksFolder = "/books"
 internal const val DropboxAudioFolder = "/audio"
+internal const val DropboxAssetsFontsFolder = "/assets/fonts"
+internal const val DropboxAssetsVnBgFolder = "/assets/vn-backgrounds"
+internal const val DropboxAssetsGoalSoundFolder = "/assets/goal-sound"
+internal const val DropboxAssetsDictsFolder = "/assets/dictionaries"
 internal const val DropboxMaxStateBytes = 16 * 1024 * 1024L
+internal const val DropboxStateSidecarThresholdBytes = 12 * 1024 * 1024
+internal const val DropboxMaxFontBytes = 32L * 1024 * 1024
+internal const val DropboxMaxVnBgBytes = 16L * 1024 * 1024
+internal const val DropboxMaxGoalSoundBytes = 8L * 1024 * 1024
+internal const val DropboxMaxDictBundleBytes = 120L * 1024 * 1024
 internal const val DropboxMaxAudioPackBytes = 100L * 1024 * 1024
 internal const val DropboxMaxAudioPacksPerBook = 64
 
@@ -88,6 +99,7 @@ internal data class CloudBookState(
     val hasCloudFile: Boolean,
     val place: LanPlace?,
     val options: ImportOptions? = null,
+    val optionsUpdatedAt: Long = 0L,
     val shelf: LanShelfMeta? = null,
     val savedItems: List<LanSavedItem> = emptyList(),
     val audioPacks: List<CloudAudioPack> = emptyList(),
@@ -101,6 +113,7 @@ internal data class CloudBookState(
         bytes = bytes,
         place = place,
         options = options,
+        optionsUpdatedAt = optionsUpdatedAt,
         shelf = shelf,
         savedItems = savedItems.takeIf { it.isNotEmpty() },
         addedAt = addedAt,
@@ -114,7 +127,7 @@ internal data class CloudBookState(
         .put("bytes", bytes ?: JSONObject.NULL)
         .put("has_cloud_file", hasCloudFile)
         .put("place", place?.json() ?: JSONObject.NULL)
-        .put("options", options?.lanJson() ?: JSONObject.NULL)
+        .put("options", options?.lanJson(optionsUpdatedAt) ?: JSONObject.NULL)
         .put("shelf", shelf?.json() ?: JSONObject.NULL)
         .put("saved_items", JSONArray(savedItems.map(LanSavedItem::json)))
         .apply {
@@ -137,7 +150,9 @@ internal data class CloudBookState(
             val bytes = if (obj.isNull("bytes")) null else obj.getLong("bytes")
             val hasCloudFile = obj.optBoolean("has_cloud_file", false)
             val place = obj.optJSONObject("place")?.readLanPlace()
-            val options = obj.optJSONObject("options")?.readOptions()
+            val optionsObj = obj.optJSONObject("options")
+            val options = optionsObj?.readOptions()
+            val optionsUpdatedAt = optionsObj?.optLong("updated_at", 0L)?.coerceAtLeast(0L) ?: 0L
             val shelf = obj.optJSONObject("shelf")?.readShelfMeta()
             val savedItems = obj.optJSONArray("saved_items")?.readSavedItems().orEmpty()
             val audioPacks = buildList {
@@ -169,6 +184,7 @@ internal data class CloudBookState(
                 hasCloudFile = hasCloudFile,
                 place = place,
                 options = options,
+                optionsUpdatedAt = optionsUpdatedAt,
                 shelf = shelf,
                 savedItems = savedItems,
                 audioPacks = audioPacks,
@@ -263,6 +279,21 @@ internal object DropboxSyncClient {
     fun cloudAudioPackPath(bookId: String, hash: String): String =
         dropboxCloudAudioPackPath(bookId, hash)
 
+    fun sanitizeAndValidateDeviceState(json: String): String =
+        dropboxSanitizeAndValidateDeviceStateJson(json)
+
+    fun obsoleteAudioPackPaths(
+        bookId: String,
+        oldPacks: List<CloudAudioPack>,
+        newPacks: List<CloudAudioPack>,
+        otherDevicePacks: List<CloudAudioPack>,
+    ): List<String> = dropboxObsoleteAudioPackPaths(
+        bookId,
+        JSONArray(oldPacks.map(CloudAudioPack::json)).toString(),
+        JSONArray(newPacks.map(CloudAudioPack::json)).toString(),
+        JSONArray(otherDevicePacks.map(CloudAudioPack::json)).toString(),
+    )
+
     fun base64UrlNoPad(bytes: ByteArray): String = dropboxBase64urlNoPad(bytes)
 
     /** Generate RFC 7636 PKCE `(codeVerifier, codeChallenge)` using S256 via shared Rust core. */
@@ -353,8 +384,18 @@ internal object DropboxSyncClient {
         }
     }
 
-    fun listFolderPaths(accessToken: String, folder: String, recursive: Boolean = false): List<String> {
-        val out = mutableListOf<String>()
+    fun listFolderPaths(accessToken: String, folder: String, recursive: Boolean = false): List<String> =
+        listFolderEntriesWithSize(accessToken, folder, recursive).map { it.first }
+
+    fun deviceExtraStatePath(deviceId: String): String =
+        "$DropboxDevicesFolder/${deviceId}_extra.json"
+
+    fun listFolderEntriesWithSize(
+        accessToken: String,
+        folder: String,
+        recursive: Boolean = false,
+    ): List<Pair<String, Long>> {
+        val out = mutableListOf<Pair<String, Long>>()
         var cursor: String? = null
         while (true) {
             val endpoint = if (cursor == null) {
@@ -394,7 +435,8 @@ internal object DropboxSyncClient {
                     val row = entries.optJSONObject(i) ?: continue
                     if (row.optString(".tag") == "file") {
                         val path = row.optString("path_display").trim()
-                        if (path.isNotEmpty()) out.add(path)
+                        val size = row.optLong("size", 0L)
+                        if (path.isNotEmpty()) out.add(path to size)
                     }
                 }
             }

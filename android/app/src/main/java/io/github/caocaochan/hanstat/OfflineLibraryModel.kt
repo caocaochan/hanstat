@@ -43,6 +43,11 @@ import io.github.caocaochan.hanstat.readerbridge.previewMarkRead
 import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsvV2
 import io.github.caocaochan.hanstat.readerbridge.setPreferJieba
 import io.github.caocaochan.hanstat.readerbridge.summarizeCachedProfiles
+import io.github.caocaochan.hanstat.readerbridge.syncMergeCataloguesJson
+import io.github.caocaochan.hanstat.readerbridge.syncMergeCustomThemesJson
+import io.github.caocaochan.hanstat.readerbridge.syncMergeGoalHistoryJson
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import kotlin.math.abs
@@ -67,6 +72,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val libraryMetaStore = LibraryMetadataStore(application)
     private val audioStore = BookAudioStore(application)
     private val cataloguesStore = CataloguesStore(application)
+    internal val savedWordsStore = SavedWordsStore(application)
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
     val ltpStore = LtpModelStore(application)
     val kiwiStore = KiwiModelStore(application)
@@ -123,6 +129,40 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var pendingDeleteUndo by mutableStateOf<PendingBookDelete?>(null)
         private set
     private var pendingDeleteJob: kotlinx.coroutines.Job? = null
+    var savedWordsVersion by mutableIntStateOf(0)
+        private set
+
+    internal fun pendingDeleteBookIds(): Set<String> =
+        pendingDeleteUndo?.books?.mapTo(hashSetOf()) { it.id }.orEmpty()
+
+    fun isWordSaved(word: String): Boolean = savedWordsStore.isSaved(word)
+
+    fun savedWordsCount(bookId: String? = null): Int = savedWordsStore.count(bookId)
+
+    fun saveWordToNotebook(bookId: String, word: String, fields: Map<String, String>) {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { savedWordsStore.saveWord(bookId, word, fields) }
+            if (saved) {
+                savedWordsVersion++
+                lan.notifyLocalChange()
+                dropbox.notifyLocalChange()
+            }
+        }
+    }
+
+    fun deleteSavedWord(word: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { savedWordsStore.deleteWord(word) }
+            if (removed) {
+                savedWordsVersion++
+                lan.notifyLocalChange()
+                dropbox.notifyLocalChange()
+            }
+        }
+    }
+
+    suspend fun exportSavedWordsCsv(bookId: String? = null): String? =
+        withContext(Dispatchers.IO) { savedWordsStore.exportCsv(bookId) }
     var dictionaries by mutableStateOf<List<InstalledDictionary>>(emptyList())
         private set
     var vocabulary by mutableStateOf(VocabularyState())
@@ -137,6 +177,64 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var preferJieba by mutableStateOf(libraryMetaStore.loadPreferJieba())
         private set
+    var studiedLanguages by mutableStateOf(libraryMetaStore.loadStudiedLanguages())
+        private set
+    var promptedLanguages by mutableStateOf(libraryMetaStore.loadPromptedLanguages())
+        private set
+    var pendingNewLanguageSetup by mutableStateOf<List<BookLanguage>>(emptyList())
+        private set
+
+    fun updateStudiedLanguages(codes: List<String>) {
+        val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
+        val clean = codes.map { it.trim().lowercase() }.filter { it in allowed }.distinct()
+        libraryMetaStore.saveStudiedLanguages(clean)
+        studiedLanguages = clean
+        if (clean.isNotEmpty()) {
+            val nextPrompted = promptedLanguages + clean
+            libraryMetaStore.savePromptedLanguages(nextPrompted)
+            promptedLanguages = nextPrompted
+        }
+        touchSyncSettingTs("studied_languages")
+    }
+
+    fun addStudiedLanguages(codes: Collection<String>) {
+        if (codes.isEmpty()) return
+        updateStudiedLanguages((studiedLanguages + codes).distinct())
+    }
+
+    fun markLanguagesPrompted(codes: Collection<String>) {
+        if (codes.isEmpty()) return
+        val next = promptedLanguages + codes.map { it.trim().lowercase() }
+        libraryMetaStore.savePromptedLanguages(next)
+        promptedLanguages = next
+    }
+
+    /**
+     * Check whether directly-imported books introduce any language(s) the user
+     * has not studied or dismissed setup for yet, and queue the New-Language mini-wizard.
+     */
+    fun maybePromptNewLanguages(languages: Collection<BookLanguage>) {
+        val readerPrefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+        if (!firstRunWizardCompleted(readerPrefs)) return
+        val unseen = languages
+            .map { BookLanguage.languageGroupFor(it) }
+            .distinctBy { it.dictCode }
+            .filter { lang ->
+                lang.dictCode !in studiedLanguages && lang.dictCode !in promptedLanguages
+            }
+        if (unseen.isNotEmpty()) {
+            val combined = (pendingNewLanguageSetup + unseen).distinctBy { it.dictCode }
+            pendingNewLanguageSetup = combined
+        }
+    }
+
+    fun dismissPendingNewLanguageSetup(markPrompted: Boolean = true) {
+        val cur = pendingNewLanguageSetup
+        if (markPrompted && cur.isNotEmpty()) {
+            markLanguagesPrompted(cur.map { it.dictCode })
+        }
+        pendingNewLanguageSetup = emptyList()
+    }
     var readingPathPlan by mutableStateOf(ReadingPathPlanPrefs())
         private set
     var bookAnalysisOverrides by mutableStateOf<Map<String, BookAnalysisOverrides>>(emptyMap())
@@ -205,6 +303,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     internal val dropbox = DropboxSyncModel(this, appContext, viewModelScope)
     internal val lastingTales = LastingTalesModel(this, appContext, viewModelScope)
     private val syncSettingsTs = appContext.getSharedPreferences("sync_settings_ts", android.content.Context.MODE_PRIVATE)
+    private val bookMetaTs = appContext.getSharedPreferences("book_meta_ts", android.content.Context.MODE_PRIVATE)
+
+    internal fun localFormFactor(): String = if (BuildConfig.EREADER_BUILD) "ereader" else "mobile"
+
+    internal fun touchBookMetaTs(kind: String, bookId: String, ts: Long = System.currentTimeMillis()) {
+        val k = "$kind:$bookId"
+        val prev = bookMetaTs.getLong(k, 0L)
+        if (ts > prev) bookMetaTs.edit().putLong(k, ts).apply()
+    }
+
+    internal fun getBookMetaTs(kind: String, bookId: String): Long =
+        bookMetaTs.getLong("$kind:$bookId", 0L).coerceAtLeast(0L)
 
     internal fun touchSyncSettingTs(vararg keys: String) {
         val now = System.currentTimeMillis()
@@ -217,7 +327,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     internal fun loadSyncSettingTimestamps(): Map<String, Long> {
-        val keys = listOf("direction", "typography", "theme", "dict_order", "dict_enabled", "tracker", "skip_hapax", "lastingtales")
+        val keys = listOf(
+            "direction", "typography", "theme", "dict_order", "dict_enabled", "tracker",
+            "skip_hapax", "lastingtales", "studied_languages",
+            "layout:mobile", "layout:ereader", "layout:desktop",
+            "reading_plan", "anki_config", "popup_settings", "reader_prefs", "reading_speeds",
+            "mascot_sound", "column_layout", "shortcuts", "dict_manifest",
+        )
         return buildMap {
             for (k in keys) {
                 val ts = syncSettingsTs.getLong(k, 0L)
@@ -226,11 +342,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    internal fun shouldApplyScalarSetting(key: String, incomingTs: Long, fallbackTs: Long = 0L): Boolean =
+    internal fun shouldApplyScalarSetting(key: String, incomingTs: Long): Boolean =
         io.github.caocaochan.hanstat.readerbridge.syncShouldApplyScalarSetting(
             syncSettingsTs.getLong(key, 0L).coerceAtLeast(0L).toULong(),
             incomingTs.coerceAtLeast(0L).toULong(),
-            fallbackTs.coerceAtLeast(0L).toULong(),
         )
 
     private fun adoptSyncSettingTs(key: String, ts: Long) {
@@ -368,6 +483,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.shelfSummaries = loaded.summaries
             this.catalogueEditions = loaded.editions
             synchronized(vocabLock) { matcherInstance = loaded.matcher }
+            // On existing installs that predated the setup wizard, pre-seed promptedLanguages
+            // with every language the user already has books or vocabulary in so only genuinely
+            // new languages trigger the New-Language mini-wizard later.
+            val readerPrefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+            if (firstRunWizardCompleted(readerPrefs) && promptedLanguages.isEmpty()) {
+                val existingCodes = activeLanguageCodes(loaded.books, loaded.vocab, studiedLanguages)
+                if (existingCodes.isNotEmpty()) {
+                    markLanguagesPrompted(existingCodes)
+                }
+            }
             vocabVersion++
             ready = true
             // Warm lookup tables & library word counts quietly in the background after initial paint.
@@ -1394,6 +1519,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (carriedPlace != null) places = places + (book.id to carriedPlace)
             catalogueEditions = updatedEditions
             if (hasAudio) audioVersion++
+            maybePromptNewLanguages(listOf(book.language))
         }
         viewModelScope.launch { ensureBookProfile(book) }
         return book
@@ -1643,11 +1769,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun clearBookAudio(book: ImportedBook) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { audioStore.clearBookAudio(book.id) }
+            withContext(Dispatchers.IO) {
+                audioStore.clearBookAudio(book.id)
+                tombstonesStore.recordAudioDeleted(book.id, "*")
+            }
             if (ReadAloudEngine.state.value.bookId == book.id) {
                 ReadAloudEngine.stop()
             }
             audioVersion++
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -2225,6 +2356,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
         }
         if (infoChanged) lookupsVersion++
+        touchSyncSettingTs("popup_settings")
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
     }
 
     fun setPopupInfo(showCounts: Boolean, showLookups: Boolean) {
@@ -2285,6 +2419,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             withContext(Dispatchers.IO) { stats.forgetLookup(key) }
             wordInfoCache.evictAll()
             lookupsVersion++
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -2721,7 +2857,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val minCount = shelfPrefs.readMinCount
         val tombstones = withContext(Dispatchers.IO) { tombstonesStore.load().synced }
         val result = withContext(Dispatchers.IO) {
-            stats.mergeLookups(v.lookups)
+            stats.mergeLookups(v.lookups, v.lookupRemoved)
             val incoming = v.readBooks.map {
                 ReadBookRecord(
                     bookId = it.id,
@@ -2856,6 +2992,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else {
             val stream = resolver.openInputStream(uri) ?: throw IOException("Could not open the selected dictionary file.")
             stream.use { dictStore.importZip(it) }
+        }
+    }
+
+    internal suspend fun reloadDictionariesFromDisk() {
+        val updated = withContext(Dispatchers.IO) {
+            dictStore.reload()
+            dictStore.list()
+        }
+        withContext(Dispatchers.Main) {
+            dictionaries = updated
         }
     }
 
@@ -3199,6 +3345,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 synchronized(statsWriteLock) {
                     stats.deleteSession(sessionId)
+                    tombstonesStore.recordSessionDeleted(sessionId)
                     Triple(
                         stats.todaySummary(todayEpoch, ts.goalListening),
                         stats.allTimeTotals(),
@@ -3211,6 +3358,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             bookSeconds = secs
             statsVersion++
             refreshMeasuredSpeedsAsync(ts)
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -3376,6 +3525,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             imported.lastOrNull()?.let { addedBook = it.id }
             if (imported.isNotEmpty()) {
+                maybePromptNewLanguages(imported.map { it.language })
                 viewModelScope.launch(Dispatchers.IO) {
                     imported.forEach { registerDuChineseBookIfNeeded(it) }
                 }
@@ -3423,6 +3573,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             books = books + book
             addedBook = book.id
+            maybePromptNewLanguages(listOf(book.language))
             viewModelScope.launch(Dispatchers.IO) { registerDuChineseBookIfNeeded(book) }
             viewModelScope.launch { ensureBookProfile(book) }
         }
@@ -3473,6 +3624,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 stats.rekeyBook(previous.id, incoming.id)
                 vocabStore.rekeyReadBook(previous.id, incoming.id)
                 libraryMetaStore.rekeyBook(previous.id, incoming.id)
+                savedWordsStore.rekeyBook(previous.id, incoming.id)
+                tombstonesStore.recordBookRekeyed(previous.id, incoming.id)
                 val overrides = libraryMetaStore.rekeyBookAnalysisOverrides(previous.id, incoming.id)
                 if (lastingTales.dataStore.rekey(previous.id, incoming.id)) {
                     lastingTales.reloadFromSync()
@@ -3503,6 +3656,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabVersion++
             addedBook = shelved.id
             viewModelScope.launch { ensureBookProfile(shelved) }
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -3529,8 +3684,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun update(book: ImportedBook, options: ImportOptions) {
         if (book.options == options) return
+        touchBookMetaTs("options", book.id)
         runLibraryTask("Updating reading options…") {
-            withContext(Dispatchers.IO) { applyOptions(book.id, options) }
+            withContext(Dispatchers.IO) { applyOptions(book.id, options, getBookMetaTs("options", book.id)) }
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -3637,9 +3795,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val deletedBooks = mutableListOf<ImportedBook>()
 
         withContext(Dispatchers.IO) {
-            // 1. Apply global reading-stats reset watermark.
+            // 1. Apply global reading-stats reset watermark & single-session discard tombstones.
             if (merged.synced.statsResetAt > prev.synced.statsResetAt) {
                 statsChanged = stats.pruneAllSessionsBefore(merged.synced.statsResetAt) || statsChanged
+            }
+            if (merged.synced.deletedSessions.isNotEmpty()) {
+                statsChanged = stats.deleteSessions(merged.synced.deletedSessions.keys) || statsChanged
             }
             // 2. Apply per-book reading data resets (prune sessions + clear older reading place).
             for ((bookId, resetTs) in merged.synced.bookResets) {
@@ -3647,11 +3808,39 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 if (resetTs > prevTs) {
                     statsChanged = stats.pruneBookSessionsBefore(bookId, resetTs) || statsChanged
                     val book = booksById[bookId]
-                    val localPlace = currentPlaces[bookId]
+                    val localPlace = currentPlace(bookId)
                     if (book != null && localPlace != null && localPlace.openedAt <= resetTs) {
                         storage.clearPlace(book, commit = true)
                         clearedPlaceIds.add(bookId)
                     }
+                }
+            }
+            // 2b. Apply cleared-audio tombstones.
+            for ((bookId, files) in merged.synced.deletedAudio) {
+                val wildTs = files["*"] ?: 0L
+                if (wildTs > 0L) {
+                    val localAudio = audioStore.collectBookAudioFiles(bookId)
+                    val newestMtime = localAudio.values.maxOfOrNull { it.lastModified() } ?: 0L
+                    if (localAudio.isNotEmpty() && wildTs > newestMtime) {
+                        audioStore.clearBookAudio(bookId)
+                    }
+                }
+            }
+            // 2c. Apply incoming rekeyed_books tombstones (migrate stats/columns/saved-words before deletion).
+            val pendingDeletes = pendingDeleteBookIds()
+            for ((oldId, rk) in merged.synced.rekeyedBooks) {
+                if (oldId in pendingDeletes) continue
+                val newId = merged.synced.resolveRekeyTarget(oldId) ?: rk.newId
+                if (oldId in booksById && newId != oldId) {
+                    stats.rekeyBook(oldId, newId)
+                    vocabStore.rekeyReadBook(oldId, newId)
+                    libraryMetaStore.rekeyBook(oldId, newId)
+                    savedWordsStore.rekeyBook(oldId, newId)
+                    libraryMetaStore.rekeyBookAnalysisOverrides(oldId, newId)
+                    if (lastingTales.dataStore.rekey(oldId, newId)) {
+                        lastingTales.reloadFromSync()
+                    }
+                    statsChanged = true
                 }
             }
             // 3. Apply saved-item deletion tombstones.
@@ -3662,8 +3851,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     savedPruned++
                 }
             }
-            // 4. Delete local books superseded by a global deletion tombstone.
+            // 4. Delete local books superseded by a global deletion tombstone (never during 8s undo).
             for (book in currentBooks) {
+                if (book.id in pendingDeletes) continue
                 if (merged.shouldDeleteLocalBook(book.id)) {
                     synchronized(sessionLock) {
                         if (cachedSessionKey == book.positionKey) {
@@ -3728,6 +3918,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val clean = series.trim()
         val nextIndex = if (clean.isEmpty()) null else indexTenths
         if (book.series == clean && book.seriesIndexTenths == nextIndex) return
+        touchBookMetaTs("series", book.id)
         viewModelScope.launch {
             val updated = withContext(Dispatchers.IO) {
                 storage.updateShelf(book, series = clean, seriesIndexTenths = nextIndex)
@@ -3747,12 +3938,37 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == id } } ?: return false
         // The reader follows it the next time the book opens.
         meta.script?.let { scriptStore.merge(id, it) }
-        // A shelf mark carries no time: one taken away anywhere stays away (a later mark arrives
-        // with its time among the read books).
-        val read = meta.read?.takeUnless { read ->
-            read && !book.read && id in withContext(Dispatchers.IO) { tombstonesStore.load().synced.unmarkedRead }
+        // Never uncheck book.read from stale meta.read == false (unmarking goes strictly via unmarkedRead tombstones).
+        val read = if (meta.read == true && !book.read) {
+            val unmarked = withContext(Dispatchers.IO) { tombstonesStore.load().synced.unmarkedRead }
+            if (id in unmarked) null else true
+        } else {
+            null
         }
-        val updated = storage.updateShelf(book, meta.title, meta.series, meta.seriesIndexTenths, read)
+        val localTitleAt = getBookMetaTs("title", id)
+        val applyTitle = when {
+            meta.title.isNullOrBlank() -> null
+            meta.titleAt > localTitleAt -> {
+                touchBookMetaTs("title", id, meta.titleAt)
+                meta.title
+            }
+            localTitleAt == 0L && book.title.isBlank() -> meta.title
+            else -> null
+        }
+        val localSeriesAt = getBookMetaTs("series", id)
+        val (applySeries, applySeriesIdx) = when {
+            meta.seriesCleared && meta.seriesAt > localSeriesAt -> {
+                touchBookMetaTs("series", id, meta.seriesAt)
+                "" to null
+            }
+            !meta.series.isNullOrBlank() && (meta.seriesAt > localSeriesAt || (localSeriesAt == 0L && book.series.isBlank())) -> {
+                if (meta.seriesAt > 0L) touchBookMetaTs("series", id, meta.seriesAt)
+                meta.series to meta.seriesIndexTenths
+            }
+            else -> null to null
+        }
+        if (applyTitle == null && applySeries == null && read == null) return true
+        val updated = storage.updateShelf(book, applyTitle, applySeries, applySeriesIdx, read)
         withContext(Dispatchers.Main) {
             books = books.map { if (it.id == id) updated else it }
         }
@@ -3804,61 +4020,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else null
         val vocabCfg = if (choice.vocabulary) {
             val v = vocabStore.load()
-            val extraLangs = buildMap {
-                fun putLang(code: String, levels: Set<Int>) {
-                    val bucket = LanVocabLangSync(
-                        levels = levels.sorted(),
-                        marked = v.markedKnown(code),
-                        unknown = v.markedUnknown(code),
-                        names = v.names(code),
-                        takenBack = v.takenBack(code),
-                    )
-                    if (!bucket.isEmpty) put(code, bucket)
-                }
-                putLang("ja", v.jlptLevels)
-                putLang("en", v.cefrEnLevels)
-                putLang("de", v.cefrDeLevels)
-                putLang("fr", v.cefrFrLevels)
-                putLang("es", v.cefrEsLevels)
+            val lookups = stats.allLookups().take(MaxLanLookups).map {
+                LanLookup(it.word, it.lang == "ko", it.count, it.firstS, it.lastS, it.book, lang = it.lang)
             }
-            LanVocabularyConfig(
-                hsk2025 = v.hsk2025Levels.sorted(),
-                hsk2021 = v.hsk2021Levels.sorted(),
-                hsk2 = v.hsk2Levels.sorted(),
-                tocfl = v.tocflLevels.sorted(),
-                koreanLevels = v.koreanLevels.sorted(),
-                markedZh = v.markedKnown("zh"),
-                unknownZh = v.markedUnknown("zh"),
-                namesZh = v.names("zh"),
-                markedKo = v.markedKnown("ko"),
-                unknownKo = v.markedUnknown("ko"),
-                namesKo = v.names("ko"),
-                langs = extraLangs,
-                lists = v.wordLists.take(MaxLanVocabLists).map {
-                    LanVocabularyListSync(it.name, it.lang == "ko", it.words, lang = it.lang)
-                },
-                readBooks = v.readBooks.take(MaxLanReadBooks).map {
-                    LanReadBook(
-                        id = it.bookId,
-                        korean = it.lang == "ko",
-                        title = it.title,
-                        read = it.markedAt / 1000,
-                        percent = it.percent,
-                        minCount = it.minCount,
-                        words = it.words,
-                        noWords = it.noWords || it.words.isEmpty(),
-                        started = it.started,
-                        finished = it.finished,
-                        han = it.han,
-                        lang = it.lang,
-                    )
-                },
-                takenBackZh = v.takenBack("zh"),
-                takenBackKo = v.takenBack("ko"),
-                lookups = stats.allLookups().take(MaxLanLookups).map {
-                    LanLookup(it.word, it.lang == "ko", it.count, it.firstS, it.lastS, it.book, lang = it.lang)
-                },
-            ).takeIf { it.any }
+            vocabStore.toWireConfig(v, lookups, stats.lookupRemovedMap()).takeIf { it.any }
         } else null
         val trackerCfg = if (choice.tracker) {
             val t = trackerSettings
@@ -3877,55 +4042,161 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else null
         val skipHapaxCfg = if (choice.skipHapax) libraryMetaStore.loadSkipHapax() else null
         val ltCfg = if (choice.lastingtales) loadLastingTalesSync() else null
+        val syncTs = loadSyncSettingTimestamps()
+        val studiedCfg = if (choice.studiedLanguages) {
+            val curStudied = libraryMetaStore.loadStudiedLanguages()
+            if (curStudied.isNotEmpty() || (syncTs["studied_languages"] ?: 0L) > 0L) curStudied else null
+        } else null
+        val form = localFormFactor()
+        val layoutByForm = if (choice.direction || choice.typography) {
+            val marginsHundredths = ((current.layout.effectiveMarginH / 20f) * 100f).roundToInt().coerceIn(40, 250)
+            mapOf(
+                form to LanFormFactorLayoutSettings(
+                    fontSize = current.layout.fontSize.roundToInt().coerceIn(12, 48),
+                    marginsHundredths = marginsHundredths,
+                    spread = current.layout.spread,
+                    lineSpacingHundredths = (current.layout.effectiveLineSpacing * 100f).roundToInt(),
+                    paragraphSpacingHundredths = if (current.layout.bookDefaultParagraphSpacing) null
+                    else (current.layout.effectiveParagraphSpacing * 100f).roundToInt(),
+                    continuousScroll = current.layout.continuousScroll,
+                ),
+            )
+        } else emptyMap()
+        val savedWordsJson = if (choice.savedWords) savedWordsStore.exportSyncJson() else null
+        val readingPlanJson = if (choice.readingPlan) {
+            libraryMetaStore.exportReadingPlanSyncJson(syncTs["reading_plan"] ?: 0L)
+        } else null
+        val analysisOverridesJson = if (choice.analysisOverrides) {
+            libraryMetaStore.exportAnalysisOverridesSyncJson()
+        } else null
+        val hiddenRecentJson = if (choice.hiddenRecent) {
+            val hr = hiddenRecentIds
+            if (hr.isNotEmpty()) {
+                org.json.JSONObject().put(
+                    "books",
+                    org.json.JSONObject().apply {
+                        hr.forEach { bid ->
+                            if (bid.length == 64) put(bid, org.json.JSONObject().put("value", true).put("at", 1L))
+                        }
+                    },
+                )
+            } else null
+        } else null
+        val popupSettingsJson = if (choice.popupSettings) {
+            val p = popupSettings
+            JSONObject()
+                .put("show_counts", p.showCounts)
+                .put("show_lookups", p.showLookups)
+                .put("show_levels", p.showLevels)
+                .put("show_dict_names", p.showDictNames)
+                .put("show_freq", p.showFreq)
+                .put("show_pitch", p.showPitchAccent)
+                .put("show_kanji", p.showKanji)
+                .put("harmonic_freq", p.harmonicFreq)
+                .put("tone_colors", p.toneColors)
+                .put("gender_colors", p.genderColors)
+                .put("popup_theme_id", p.popupThemeId)
+                .apply {
+                    val ts = syncTs["popup_settings"] ?: 0L
+                    if (ts > 0L) put("updated_at", ts)
+                }
+        } else null
+        val goalHistoryJson = if (choice.goalHistory) exportGoalHistorySyncJson() else null
+        val customThemesJson = if (choice.customThemes) exportCustomThemesSyncJson() else null
+        val cataloguesJson = if (choice.catalogues) exportCataloguesSyncJson() else null
+        val ankiConfigJson = if (choice.ankiSettings) exportAnkiConfigSyncJson(syncTs["anki_config"] ?: 0L) else null
+        val readerPrefsJson = if (choice.readerPrefs) exportReaderPrefsSyncJson(current, syncTs["reader_prefs"] ?: 0L) else null
+        val readingSpeedsJson = if (choice.readingSpeeds) exportReadingSpeedsSyncJson(syncTs["reading_speeds"] ?: 0L) else null
+        val mascotSoundJson = if (choice.mascotSound) exportMascotSoundSyncJson(syncTs["mascot_sound"] ?: 0L) else null
+        val columnLayoutJson = if (choice.columnLayout) exportColumnLayoutSyncJson(syncTs["column_layout"] ?: 0L) else null
+        val shortcutsJson = if (choice.shortcuts) exportShortcutsSyncJson(syncTs["shortcuts"] ?: 0L) else null
+        val dictManifestJson = if (choice.dictManifest) exportDictManifestSyncJson(syncTs["dict_manifest"] ?: 0L) else null
         return LanPortableSettings(
-            direction, typography, theme, dictionaries, vocabCfg,
-            trackerCfg, customColsCfg, skipHapaxCfg, ltCfg, loadSyncSettingTimestamps(),
+            direction = direction,
+            typography = typography,
+            theme = theme,
+            dictionaries = dictionaries,
+            vocabulary = vocabCfg,
+            tracker = trackerCfg,
+            customColumns = customColsCfg,
+            skipHapax = skipHapaxCfg,
+            lastingtales = ltCfg,
+            studiedLanguages = studiedCfg,
+            updatedAt = syncTs,
+            formFactor = form,
+            layoutByForm = layoutByForm,
+            readingPlanJson = readingPlanJson,
+            analysisOverridesJson = analysisOverridesJson,
+            hiddenRecentJson = hiddenRecentJson,
+            goalHistoryJson = goalHistoryJson,
+            customThemesJson = customThemesJson,
+            cataloguesJson = cataloguesJson,
+            ankiConfigJson = ankiConfigJson,
+            popupSettingsJson = popupSettingsJson,
+            readerPrefsJson = readerPrefsJson,
+            readingSpeedsJson = readingSpeedsJson,
+            savedWordsJson = savedWordsJson,
+            mascotSoundJson = mascotSoundJson,
+            columnLayoutJson = columnLayoutJson,
+            shortcutsJson = shortcutsJson,
+            dictManifestJson = dictManifestJson,
         )
     }
 
     suspend fun applyPortableSettings(
         incoming: LanPortableSettings,
         choice: LanSettingsChoice,
-        fallbackTs: Long = 0L,
+        syncLayoutAcrossFormFactors: Boolean = false,
     ): LanSettingsChoice {
-        val currentBooks = withContext(Dispatchers.Main) { books }
         val currentDefaults = defaults.get()
+        val myForm = localFormFactor()
+        val remoteForm = incoming.formFactor ?: "desktop"
+        val sameForm = remoteForm == myForm
+        val allowCrossFormLayout = sameForm || syncLayoutAcrossFormFactors
         var appliedDirection = false
         var appliedTypography = false
         var appliedTheme = false
         var appliedDictOrder = false
         var appliedDictEnabled = false
         var displayChanged = false
+        // Apply global defaults to ReaderDefaultsStore ONLY (never overwrite per-book ReaderDisplayStore overrides!).
+        // Decision D1: vertical, sans_default, and theme sync across all devices; font_size, margins,
+        // spread, and continuous_scroll are scoped by form factor unless syncLayoutAcrossFormFactors is on.
         if (choice.direction && incoming.direction != null) {
             val dir = incoming.direction
             val curLayout = currentDefaults.layout
+            val nextSpread = if (allowCrossFormLayout) dir.spread else curLayout.spread
+            val nextScroll = if (allowCrossFormLayout) dir.continuousScroll else curLayout.continuousScroll
             val changed = dir.vertical != curLayout.vertical ||
-                dir.spread != curLayout.spread ||
-                dir.continuousScroll != curLayout.continuousScroll
+                nextSpread != curLayout.spread ||
+                nextScroll != curLayout.continuousScroll
             if (changed) {
-                defaults.saveDirection(dir.vertical, dir.spread, dir.continuousScroll, recordSyncTs = false)
-                currentBooks.forEach {
-                    ReaderDisplayStore(appContext, it.id).applyDirection(dir.vertical, dir.spread, dir.continuousScroll)
-                }
+                defaults.saveDirection(dir.vertical, nextSpread, nextScroll, recordSyncTs = false)
                 displayChanged = true
             }
             appliedDirection = true
         }
         if (choice.typography && incoming.typography != null) {
             val typo = incoming.typography
-            val font = if (typo.sansDefault) ReaderFont.Sans else ReaderFont.Serif
-            val fontSize = typo.fontSize.toFloat().coerceIn(16f, 35f)
-            val lineSpacing = (typo.lineSpacingHundredths / 100f).coerceIn(1.2f, 2.6f)
-            val paraSpacing = typo.paragraphSpacingHundredths?.let { (it / 100f).coerceIn(0f, 2.0f) } ?: -1f
-            val spacing = ReaderSpacing.entries.minBy { abs(it.lines * 100f - typo.lineSpacingHundredths) }
-            val margins = when {
-                typo.marginsHundredths <= 82 -> ReaderMargins.Narrow
-                typo.marginsHundredths >= 122 -> ReaderMargins.Wide
-                else -> ReaderMargins.Standard
-            }
-            val marginH = ((typo.marginsHundredths / 100f) * 20f).roundToInt().coerceIn(4, 64)
-            val marginV = ((typo.marginsHundredths / 100f) * 18f).roundToInt().coerceIn(4, 48)
             val curLayout = currentDefaults.layout
+            val font = if (typo.sansDefault) ReaderFont.Sans else ReaderFont.Serif
+            val fontSize = if (allowCrossFormLayout) typo.fontSize.toFloat().coerceIn(16f, 35f) else curLayout.fontSize
+            val lineSpacing = if (allowCrossFormLayout) (typo.lineSpacingHundredths / 100f).coerceIn(1.2f, 2.6f) else curLayout.lineSpacing
+            val paraSpacing = if (allowCrossFormLayout) {
+                typo.paragraphSpacingHundredths?.let { (it / 100f).coerceIn(0f, 2.0f) } ?: -1f
+            } else curLayout.paragraphSpacing
+            val spacing = if (allowCrossFormLayout) {
+                ReaderSpacing.entries.minBy { abs(it.lines * 100f - typo.lineSpacingHundredths) }
+            } else curLayout.spacing
+            val margins = if (allowCrossFormLayout) {
+                when {
+                    typo.marginsHundredths <= 82 -> ReaderMargins.Narrow
+                    typo.marginsHundredths >= 122 -> ReaderMargins.Wide
+                    else -> ReaderMargins.Standard
+                }
+            } else curLayout.margins
+            val marginH = if (allowCrossFormLayout) ((typo.marginsHundredths / 100f) * 20f).roundToInt().coerceIn(4, 64) else curLayout.marginH
+            val marginV = if (allowCrossFormLayout) ((typo.marginsHundredths / 100f) * 18f).roundToInt().coerceIn(4, 48) else curLayout.marginV
             val changed = font != curLayout.font ||
                 abs(fontSize - curLayout.fontSize) > 0.01f ||
                 spacing != curLayout.spacing ||
@@ -3936,14 +4207,38 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 marginV != curLayout.marginV
             if (changed) {
                 defaults.saveTypography(font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV, recordSyncTs = false)
-                currentBooks.forEach {
-                    ReaderDisplayStore(appContext, it.id).applyTypography(
-                        font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV,
-                    )
-                }
                 displayChanged = true
             }
             appliedTypography = true
+        }
+        // Apply explicit matching form-factor layout (`layout:mobile` / `layout:ereader`) when newer.
+        val formLayoutKey = "layout:$myForm"
+        val matchingFormLayout = incoming.layoutByForm[myForm]
+        val incomingFormTs = incoming.updatedAt[formLayoutKey] ?: 0L
+        if ((choice.direction || choice.typography) && matchingFormLayout != null &&
+            shouldApplyScalarSetting(formLayoutKey, incomingFormTs)
+        ) {
+            val latest = defaults.get().layout
+            if (choice.direction && (matchingFormLayout.spread != latest.spread || matchingFormLayout.continuousScroll != latest.continuousScroll)) {
+                defaults.saveDirection(latest.vertical, matchingFormLayout.spread, matchingFormLayout.continuousScroll, recordSyncTs = false)
+                displayChanged = true
+            }
+            if (choice.typography) {
+                val fontSize = matchingFormLayout.fontSize.toFloat().coerceIn(16f, 35f)
+                val lineSpacing = (matchingFormLayout.lineSpacingHundredths / 100f).coerceIn(1.2f, 2.6f)
+                val paraSpacing = matchingFormLayout.paragraphSpacingHundredths?.let { (it / 100f).coerceIn(0f, 2.0f) } ?: -1f
+                val spacing = ReaderSpacing.entries.minBy { abs(it.lines * 100f - matchingFormLayout.lineSpacingHundredths) }
+                val margins = when {
+                    matchingFormLayout.marginsHundredths <= 82 -> ReaderMargins.Narrow
+                    matchingFormLayout.marginsHundredths >= 122 -> ReaderMargins.Wide
+                    else -> ReaderMargins.Standard
+                }
+                val marginH = ((matchingFormLayout.marginsHundredths / 100f) * 20f).roundToInt().coerceIn(4, 64)
+                val marginV = ((matchingFormLayout.marginsHundredths / 100f) * 18f).roundToInt().coerceIn(4, 48)
+                defaults.saveTypography(latest.font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV, recordSyncTs = false)
+                displayChanged = true
+            }
+            adoptSyncSettingTs(formLayoutKey, incomingFormTs)
         }
         if (!BuildConfig.EREADER_BUILD && choice.theme && incoming.theme != null) {
             val th = incoming.theme
@@ -3960,7 +4255,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 desktopId != defaults.desktopThemeId()
             if (changed) {
                 defaults.saveTheme(theme, paper, ink, desktopId, recordSyncTs = false)
-                currentBooks.forEach { ReaderDisplayStore(appContext, it.id).applyTheme(theme, paper, ink) }
                 displayChanged = true
             }
             appliedTheme = true
@@ -3979,29 +4273,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         var appliedVocab = false
         if (choice.vocabulary && incoming.vocabulary != null) {
             val v = incoming.vocabulary
-            mergeLanVocabulary(
-                hsk2025 = v.hsk2025,
-                hsk2021 = v.hsk2021,
-                hsk2 = v.hsk2,
-                tocfl = v.tocfl,
-                koreanLevels = v.koreanLevels,
-                markedZh = v.markedZh,
-                unknownZh = v.unknownZh,
-                namesZh = v.namesZh,
-                markedKo = v.markedKo,
-                unknownKo = v.unknownKo,
-                namesKo = v.namesKo,
-                langs = v.langs,
-                lists = v.lists.map {
-                    ImportedWordList(
-                        id = java.util.UUID.randomUUID().toString(),
-                        name = it.name,
-                        lang = normalizeVocabLang(it.lang ?: if (it.korean) "ko" else "zh"),
-                        enabled = true,
-                        words = it.words,
-                    )
-                },
-            )
+            val snap = anki.snapshot
+            val mergedVocab = withContext(Dispatchers.IO) {
+                val before = vocabStore.load()
+                val next = vocabStore.mergeLanVocabularyConfig(v)
+                if (next != before) {
+                    rebuildMatcher(next, snap)
+                    next
+                } else null
+            }
+            if (mergedVocab != null) {
+                withContext(Dispatchers.Main) {
+                    vocabulary = mergedVocab
+                    vocabVersion++
+                    refreshShelfSummariesAsync()
+                }
+            }
             mergeLanReadBooksAndLookups(v)
             appliedVocab = true
         }
@@ -4069,23 +4356,863 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             mergeLastingTalesSync(incoming.lastingtales)
             appliedLastingTales = true
         }
+        var appliedStudiedLangs = false
         val incTs = incoming.updatedAt
-        if (appliedDirection) adoptSyncSettingTs("direction", maxOf(incTs["direction"] ?: 0L, fallbackTs))
-        if (appliedTypography) adoptSyncSettingTs("typography", maxOf(incTs["typography"] ?: 0L, fallbackTs))
-        if (appliedTheme) adoptSyncSettingTs("theme", maxOf(incTs["theme"] ?: 0L, fallbackTs))
-        if (appliedDictOrder) adoptSyncSettingTs("dict_order", maxOf(incTs["dict_order"] ?: 0L, fallbackTs))
-        if (appliedDictEnabled) adoptSyncSettingTs("dict_enabled", maxOf(incTs["dict_enabled"] ?: 0L, fallbackTs))
-        if (appliedTracker) adoptSyncSettingTs("tracker", maxOf(incTs["tracker"] ?: 0L, fallbackTs))
-        if (appliedSkipHapax) adoptSyncSettingTs("skip_hapax", maxOf(incTs["skip_hapax"] ?: 0L, fallbackTs))
-        if (appliedLastingTales) adoptSyncSettingTs("lastingtales", maxOf(incTs["lastingtales"] ?: 0L, fallbackTs))
+        if (choice.studiedLanguages && incoming.studiedLanguages != null) {
+            val clean = incoming.studiedLanguages.distinct()
+            val studiedRts = incTs["studied_languages"] ?: 0L
+            if ((clean.isNotEmpty() || studiedRts > 0L) && libraryMetaStore.loadStudiedLanguages() != clean) {
+                libraryMetaStore.saveStudiedLanguages(clean)
+                val nextPrompted = libraryMetaStore.loadPromptedLanguages() + clean
+                libraryMetaStore.savePromptedLanguages(nextPrompted)
+                withContext(Dispatchers.Main) {
+                    studiedLanguages = clean
+                    promptedLanguages = nextPrompted
+                }
+            }
+            appliedStudiedLangs = true
+        }
+        // --- New v3 Default-ON categories ---
+        var appliedSavedWords = false
+        if (choice.savedWords && incoming.savedWordsJson != null) {
+            val changed = withContext(Dispatchers.IO) { savedWordsStore.mergeSyncJson(incoming.savedWordsJson) }
+            if (changed) {
+                withContext(Dispatchers.Main) { savedWordsVersion++ }
+            }
+            appliedSavedWords = true
+        }
+        var appliedReadingPlan = false
+        if (choice.readingPlan && incoming.readingPlanJson != null) {
+            val localPlanTs = syncSettingsTs.getLong("reading_plan", 0L)
+            val changed = withContext(Dispatchers.IO) {
+                libraryMetaStore.mergeReadingPlanSyncJson(incoming.readingPlanJson, localPlanTs)
+            }
+            if (changed) {
+                val planTs = incoming.readingPlanJson.optLong("settings_updated_at", 0L)
+                if (planTs > 0L) adoptSyncSettingTs("reading_plan", planTs)
+                withContext(Dispatchers.Main) { vocabVersion++ }
+            }
+            appliedReadingPlan = true
+        }
+        var appliedAnalysisOverrides = false
+        if (choice.analysisOverrides && incoming.analysisOverridesJson != null) {
+            val nextOv = withContext(Dispatchers.IO) {
+                libraryMetaStore.mergeAnalysisOverridesSyncJson(incoming.analysisOverridesJson)
+            }
+            if (nextOv != null) {
+                withContext(Dispatchers.Main) { bookAnalysisOverrides = nextOv }
+            }
+            appliedAnalysisOverrides = true
+        }
+        var appliedHiddenRecent = false
+        if (choice.hiddenRecent && incoming.hiddenRecentJson != null) {
+            val booksObj = incoming.hiddenRecentJson.optJSONObject("books")
+            if (booksObj != null) {
+                val next = hiddenRecentIds.toMutableSet()
+                val keys = booksObj.keys()
+                while (keys.hasNext()) {
+                    val bid = keys.next()
+                    val mark = booksObj.optJSONObject(bid) ?: continue
+                    if (mark.optBoolean("value", false)) next.add(bid) else next.remove(bid)
+                }
+                if (next != hiddenRecentIds) {
+                    homePrefs.edit().putStringSet("hidden_recent", next).apply()
+                    withContext(Dispatchers.Main) { hiddenRecentIds = next }
+                }
+                appliedHiddenRecent = true
+            }
+        }
+        var appliedPopupSettings = false
+        if (choice.popupSettings && incoming.popupSettingsJson != null) {
+            val pObj = incoming.popupSettingsJson
+            val pTs = maxOf(incTs["popup_settings"] ?: 0L, pObj.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("popup_settings", pTs)) {
+                val cur = popupSettings
+                val next = cur.copy(
+                    showCounts = pObj.optBoolean("show_counts", cur.showCounts),
+                    showLookups = pObj.optBoolean("show_lookups", cur.showLookups),
+                    showLevels = pObj.optBoolean("show_levels", cur.showLevels),
+                    showDictNames = pObj.optBoolean("show_dict_names", cur.showDictNames),
+                    showFreq = pObj.optBoolean("show_freq", cur.showFreq),
+                    showPitchAccent = pObj.optBoolean("show_pitch", cur.showPitchAccent),
+                    showKanji = pObj.optBoolean("show_kanji", cur.showKanji),
+                    harmonicFreq = pObj.optBoolean("harmonic_freq", cur.harmonicFreq),
+                    toneColors = pObj.optBoolean("tone_colors", cur.toneColors),
+                    genderColors = pObj.optBoolean("gender_colors", cur.genderColors),
+                    popupThemeId = pObj.optString("popup_theme_id", cur.popupThemeId),
+                )
+                if (next != cur) {
+                    popupStore.save(next)
+                    withContext(Dispatchers.Main) {
+                        popupSettings = next
+                        lookupsVersion++
+                    }
+                }
+                adoptSyncSettingTs("popup_settings", pTs)
+                appliedPopupSettings = true
+            }
+        }
+        var appliedGoalHistory = false
+        if (choice.goalHistory && incoming.goalHistoryJson != null) {
+            val changed = withContext(Dispatchers.IO) { mergeGoalHistorySyncJson(incoming.goalHistoryJson) }
+            if (changed) {
+                val updatedTracker = withContext(Dispatchers.IO) { trackerStore.load() }
+                val todayEpoch = localReadingDayEpoch(updatedTracker.dayStartHour)
+                val today = withContext(Dispatchers.IO) {
+                    stats.todaySummary(todayEpoch, updatedTracker.goalListening)
+                }
+                withContext(Dispatchers.Main) {
+                    trackerSettings = updatedTracker
+                    todayStats = today
+                    statsVersion++
+                }
+            }
+            appliedGoalHistory = true
+        }
+        var appliedCustomThemes = false
+        if (choice.customThemes && incoming.customThemesJson != null) {
+            val changed = withContext(Dispatchers.IO) { mergeCustomThemesSyncJson(incoming.customThemesJson) }
+            if (changed) displayChanged = true
+            appliedCustomThemes = true
+        }
+        var appliedCatalogues = false
+        if (choice.catalogues && incoming.cataloguesJson != null) {
+            val rekeys = withContext(Dispatchers.IO) { mergeCataloguesSyncJson(incoming.cataloguesJson) }
+            val updatedEds = withContext(Dispatchers.IO) { cataloguesStore.loadEditions() }
+            withContext(Dispatchers.Main) { catalogueEditions = updatedEds }
+            if (rekeys.isNotEmpty()) {
+                val nowMs = System.currentTimeMillis()
+                val synthRekeys = linkedMapOf<String, LanRekeyTombstone>()
+                val synthDeletes = linkedMapOf<String, Long>()
+                for ((loser, winner) in rekeys) {
+                    tombstonesStore.recordBookRekeyed(loser, winner, nowMs)
+                    synthRekeys[loser] = LanRekeyTombstone(winner, nowMs)
+                    synthDeletes[loser] = nowMs
+                }
+                applyRemoteTombstones(LanSyncTombstones(deletedBooks = synthDeletes, rekeyedBooks = synthRekeys))
+            }
+            appliedCatalogues = true
+        }
+        var appliedAnkiSettings = false
+        if (choice.ankiSettings && incoming.ankiConfigJson != null) {
+            val aTs = maxOf(incTs["anki_config"] ?: 0L, incoming.ankiConfigJson.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("anki_config", aTs)) {
+                val nextCfg = withContext(Dispatchers.IO) { applyAnkiConfigSyncJson(incoming.ankiConfigJson) }
+                if (nextCfg != null) {
+                    withContext(Dispatchers.Main) { anki = anki.copy(config = nextCfg) }
+                }
+                adoptSyncSettingTs("anki_config", aTs)
+                appliedAnkiSettings = true
+            }
+        }
+        var appliedReaderPrefs = false
+        if (choice.readerPrefs && incoming.readerPrefsJson != null) {
+            val rpTs = maxOf(incTs["reader_prefs"] ?: 0L, incoming.readerPrefsJson.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("reader_prefs", rpTs)) {
+                val (changed, nextBar) = withContext(Dispatchers.IO) { applyReaderPrefsSyncJson(incoming.readerPrefsJson) }
+                if (changed) {
+                    withContext(Dispatchers.Main) {
+                        if (nextBar != null) bottomBarSettings = nextBar
+                    }
+                    displayChanged = true
+                }
+                adoptSyncSettingTs("reader_prefs", rpTs)
+                appliedReaderPrefs = true
+            }
+        }
+        var appliedReadingSpeeds = false
+        if (choice.readingSpeeds && incoming.readingSpeedsJson != null) {
+            val rsTs = maxOf(incTs["reading_speeds"] ?: 0L, incoming.readingSpeedsJson.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("reading_speeds", rsTs)) {
+                val updatedTracker = withContext(Dispatchers.IO) { applyReadingSpeedsSyncJson(incoming.readingSpeedsJson) }
+                if (updatedTracker != null) {
+                    val updatedVocab = withContext(Dispatchers.IO) { vocabStore.load() }
+                    withContext(Dispatchers.Main) {
+                        trackerSettings = updatedTracker
+                        vocabulary = updatedVocab
+                        vocabVersion++
+                        statsVersion++
+                    }
+                }
+                adoptSyncSettingTs("reading_speeds", rsTs)
+                appliedReadingSpeeds = true
+            }
+        }
+        var appliedMascotSound = false
+        if (choice.mascotSound && incoming.mascotSoundJson != null) {
+            val msTs = maxOf(incTs["mascot_sound"] ?: 0L, incoming.mascotSoundJson.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("mascot_sound", msTs)) {
+                withContext(Dispatchers.IO) { applyMascotSoundSyncJson(incoming.mascotSoundJson) }
+                adoptSyncSettingTs("mascot_sound", msTs)
+                displayChanged = true
+                appliedMascotSound = true
+            }
+        }
+        var appliedColumnLayout = false
+        if (choice.columnLayout && incoming.columnLayoutJson != null) {
+            val clTs = maxOf(incTs["column_layout"] ?: 0L, incoming.columnLayoutJson.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("column_layout", clTs)) {
+                val updatedCols = withContext(Dispatchers.IO) { applyColumnLayoutSyncJson(incoming.columnLayoutJson) }
+                if (updatedCols != null) {
+                    withContext(Dispatchers.Main) { customColumns = updatedCols }
+                }
+                adoptSyncSettingTs("column_layout", clTs)
+                appliedColumnLayout = true
+            }
+        }
+        var appliedShortcuts = false
+        if (choice.shortcuts && incoming.shortcutsJson != null) {
+            val scTs = maxOf(incTs["shortcuts"] ?: 0L, incoming.shortcutsJson.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("shortcuts", scTs)) {
+                withContext(Dispatchers.IO) { applyShortcutsSyncJson(incoming.shortcutsJson) }
+                adoptSyncSettingTs("shortcuts", scTs)
+                appliedShortcuts = true
+            }
+        }
+        // Adopt ONLY explicit remote timestamps (never fallbackTs!).
+        if (appliedDirection) adoptSyncSettingTs("direction", incTs["direction"] ?: 0L)
+        if (appliedTypography) adoptSyncSettingTs("typography", incTs["typography"] ?: 0L)
+        if (appliedTheme) adoptSyncSettingTs("theme", incTs["theme"] ?: 0L)
+        if (appliedDictOrder) adoptSyncSettingTs("dict_order", incTs["dict_order"] ?: 0L)
+        if (appliedDictEnabled) adoptSyncSettingTs("dict_enabled", incTs["dict_enabled"] ?: 0L)
+        if (appliedTracker) adoptSyncSettingTs("tracker", incTs["tracker"] ?: 0L)
+        if (appliedSkipHapax) adoptSyncSettingTs("skip_hapax", incTs["skip_hapax"] ?: 0L)
+        if (appliedLastingTales) adoptSyncSettingTs("lastingtales", incTs["lastingtales"] ?: 0L)
+        if (appliedStudiedLangs) adoptSyncSettingTs("studied_languages", incTs["studied_languages"] ?: 0L)
         val applied = LanSettingsChoice(
-            appliedDirection, appliedTypography, appliedTheme, appliedDictOrder, appliedDictEnabled, appliedVocab,
-            appliedTracker, appliedCustomCols, appliedSkipHapax, appliedLastingTales,
+            direction = appliedDirection,
+            typography = appliedTypography,
+            theme = appliedTheme,
+            dictOrder = appliedDictOrder,
+            dictEnabled = appliedDictEnabled,
+            vocabulary = appliedVocab,
+            tracker = appliedTracker,
+            customColumns = appliedCustomCols,
+            skipHapax = appliedSkipHapax,
+            lastingtales = appliedLastingTales,
+            studiedLanguages = appliedStudiedLangs,
+            readingPlan = appliedReadingPlan,
+            analysisOverrides = appliedAnalysisOverrides,
+            hiddenRecent = appliedHiddenRecent,
+            goalHistory = appliedGoalHistory,
+            customThemes = appliedCustomThemes,
+            catalogues = appliedCatalogues,
+            ankiSettings = appliedAnkiSettings,
+            popupSettings = appliedPopupSettings,
+            readerPrefs = appliedReaderPrefs,
+            readingSpeeds = appliedReadingSpeeds,
+            savedWords = appliedSavedWords,
+            mascotSound = appliedMascotSound,
+            columnLayout = appliedColumnLayout,
+            shortcuts = appliedShortcuts,
         )
         if (displayChanged) {
             withContext(Dispatchers.Main) { settingsVersion++ }
         }
         return applied
+    }
+
+    private fun exportGoalHistorySyncJson(): JSONObject? {
+        val hist = trackerSettings.goalHistory
+        if (hist.isEmpty()) return null
+        val arr = JSONArray()
+        for (entry in hist) {
+            arr.put(
+                JSONObject()
+                    .put("from_day", entry.fromDay.toInt())
+                    .put("minutes", entry.minutes)
+                    .put("chars", entry.chars.toLong())
+                    .put("updated_at", 1L),
+            )
+        }
+        return JSONObject().put("goals", arr)
+    }
+
+    private fun mergeGoalHistorySyncJson(incoming: JSONObject): Boolean {
+        val localJson = exportGoalHistorySyncJson() ?: JSONObject()
+        val res = runCatching { syncMergeGoalHistoryJson(localJson.toString(), incoming.toString()) }.getOrNull()
+            ?: return false
+        if (!res.changed) return false
+        val merged = JSONObject(res.json)
+        val arr = merged.optJSONArray("goals") ?: return false
+        val entries = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    GoalHistoryEntry(
+                        fromDay = o.optLong("from_day", 0L),
+                        minutes = o.optInt("minutes", 0).coerceIn(0, 600),
+                        chars = o.optInt("chars", 0).coerceIn(0, 200_000),
+                    ),
+                )
+            }
+        }.sortedBy { it.fromDay }
+        val cur = trackerStore.load()
+        if (entries == cur.goalHistory) return false
+        trackerStore.save(cur.copy(goalHistory = entries))
+        return true
+    }
+
+    private fun exportCustomThemesSyncJson(): JSONObject? {
+        val themes = ReaderThemeStore(appContext).all()
+        if (themes.isEmpty()) return null
+        val arr = JSONArray()
+        for (t in themes) {
+            val c = t.colors
+            arr.put(
+                JSONObject()
+                    .put("id", "android-${t.name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}")
+                    .put("name", t.name)
+                    .put("dark", hexIsDark(t.paper))
+                    .put("page", c.page)
+                    .put("desk", c.desk)
+                    .put("bar", c.bar)
+                    .put("ink", c.ink)
+                    .put("text", c.text)
+                    .put("subtle", c.subtle)
+                    .put("muted", c.muted)
+                    .put("accent", c.accent)
+                    .put("yellow", c.yellow)
+                    .put("cyan", c.cyan)
+                    .put("red", c.red)
+                    .put("orange", c.orange)
+                    .put("updated_at", 1L),
+            )
+        }
+        return JSONObject().put("themes", arr)
+    }
+
+    private fun mergeCustomThemesSyncJson(incoming: JSONObject): Boolean {
+        val localJson = exportCustomThemesSyncJson() ?: JSONObject()
+        val res = runCatching { syncMergeCustomThemesJson(localJson.toString(), incoming.toString()) }.getOrNull()
+            ?: return false
+        if (!res.changed) return false
+        val merged = JSONObject(res.json)
+        val arr = merged.optJSONArray("themes") ?: return false
+        val themeStore = ReaderThemeStore(appContext)
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name").trim().ifBlank { o.optString("id").trim() }
+            val page = o.optString("page").trim()
+            val ink = o.optString("ink").trim()
+            if (name.isEmpty() || parsePageColor(page) == null || parsePageColor(ink) == null) continue
+            val base = CustomReaderColors.fromPaperInk(page, ink)
+            val colors = CustomReaderColors(
+                page = page,
+                desk = o.optString("desk").takeIf { parsePageColor(it) != null } ?: base.desk,
+                bar = o.optString("bar").takeIf { parsePageColor(it) != null } ?: base.bar,
+                ink = ink,
+                text = o.optString("text").takeIf { parsePageColor(it) != null } ?: base.text,
+                subtle = o.optString("subtle").takeIf { parsePageColor(it) != null } ?: base.subtle,
+                muted = o.optString("muted").takeIf { parsePageColor(it) != null } ?: base.muted,
+                accent = o.optString("accent").takeIf { parsePageColor(it) != null } ?: base.accent,
+                yellow = o.optString("yellow").takeIf { parsePageColor(it) != null } ?: base.yellow,
+                cyan = o.optString("cyan").takeIf { parsePageColor(it) != null } ?: base.cyan,
+                red = o.optString("red").takeIf { parsePageColor(it) != null } ?: base.red,
+                orange = o.optString("orange").takeIf { parsePageColor(it) != null } ?: base.orange,
+            )
+            themeStore.save(SavedReaderTheme(name = name, paper = page, ink = ink, colors = colors))
+            changed = true
+        }
+        return changed
+    }
+
+    private fun exportCataloguesSyncJson(): JSONObject? {
+        val eds = cataloguesStore.loadEditions()
+        if (eds.isEmpty()) return null
+        val entries = JSONObject()
+        eds.forEach { (key, rec) ->
+            if (key.isNotBlank() && rec.bookId.length == 64) {
+                entries.put(
+                    key,
+                    JSONObject()
+                        .put("book_id", rec.bookId)
+                        .put("chapter_count", rec.chapterCount.coerceAtLeast(0))
+                        .put("has_audio", rec.hasAudio)
+                        .put("updated_at", rec.updatedAt.coerceAtLeast(0L)),
+                )
+            }
+        }
+        if (entries.length() == 0) return null
+        return JSONObject().put("entries", entries)
+    }
+
+    private fun mergeCataloguesSyncJson(incoming: JSONObject): List<Pair<String, String>> {
+        val localJson = exportCataloguesSyncJson() ?: JSONObject()
+        val res = runCatching { syncMergeCataloguesJson(localJson.toString(), incoming.toString()) }.getOrNull()
+            ?: return emptyList()
+        if (res.changed) {
+            val merged = JSONObject(res.json)
+            val entries = merged.optJSONObject("entries")
+            if (entries != null) {
+                val keys = entries.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val o = entries.optJSONObject(key) ?: continue
+                    val bid = o.optString("book_id").trim()
+                    if (bid.length == 64) {
+                        cataloguesStore.recordEdition(
+                            key,
+                            CatalogueEditionRecord(
+                                bookId = bid,
+                                updatedAt = o.optLong("updated_at", 0L),
+                                chapterCount = o.optInt("chapter_count", 1),
+                                hasAudio = o.optBoolean("has_audio", false),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        return res.rekeys.map { it.oldBookId to it.newBookId }
+    }
+
+    private fun exportAnkiConfigSyncJson(updatedAt: Long): JSONObject? {
+        val cfg = ankiStore.loadConfig()
+        val profiles = JSONObject()
+        val langPairs = listOf(
+            "zh" to cfg.chinese,
+            "ko" to cfg.korean,
+            "ja" to cfg.japanese,
+            "en" to cfg.english,
+            "de" to cfg.german,
+            "fr" to cfg.french,
+            "es" to cfg.spanish,
+        )
+        for ((tag, prof) in langPairs) {
+            if (prof.deckName.isBlank() && prof.modelName.isBlank() && prof.fields.isEmpty()) continue
+            val fieldsObj = JSONObject()
+            for ((k, v) in prof.fields) fieldsObj.put(k, v)
+            val tagsArr = JSONArray(prof.tags.split(Regex("\\s+")).filter { it.isNotBlank() })
+            profiles.put(
+                tag,
+                JSONObject()
+                    .put("deck_name", prof.deckName)
+                    .put("model_name", prof.modelName)
+                    .put("fields", fieldsObj)
+                    .put("tags", tagsArr)
+                    .put("duplicate_scope", prof.duplicateScope.key),
+            )
+        }
+        val scanDecks = JSONArray(cfg.scanDecks.map { it.name }.filter { it.isNotBlank() })
+        val scanTypes = JSONArray()
+        for (nt in cfg.scanNoteTypes) {
+            if (nt.name.isBlank()) continue
+            scanTypes.put(
+                JSONObject()
+                    .put("note_type", nt.name)
+                    .put("fields", JSONArray(nt.fields)),
+            )
+        }
+        if (profiles.length() == 0 && scanDecks.length() == 0 && scanTypes.length() == 0) return null
+        return JSONObject()
+            .put("scan_decks", scanDecks)
+            .put("scan_note_types", scanTypes)
+            .put("profiles", profiles)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun applyAnkiConfigSyncJson(incoming: JSONObject): AnkiDroidConfig? {
+        val cur = ankiStore.loadConfig()
+        var next = cur
+        var changed = false
+        val decksByName = anki.decks.associateBy { it.name }
+        val modelsByName = anki.models.associateBy { it.name }
+        val profilesObj = incoming.optJSONObject("profiles")
+        if (profilesObj != null) {
+            val langMap = mapOf(
+                "zh" to BookLanguage.Simplified,
+                "ko" to BookLanguage.Korean,
+                "ja" to BookLanguage.Japanese,
+                "en" to BookLanguage.English,
+                "de" to BookLanguage.German,
+                "fr" to BookLanguage.French,
+                "es" to BookLanguage.Spanish,
+            )
+            for ((tag, lang) in langMap) {
+                val pObj = profilesObj.optJSONObject(tag) ?: continue
+                val deckName = pObj.optString("deck_name", "").trim()
+                val modelName = pObj.optString("model_name", "").trim()
+                val fieldsObj = pObj.optJSONObject("fields")
+                val fields = buildList {
+                    if (fieldsObj != null) {
+                        val fk = fieldsObj.keys()
+                        while (fk.hasNext()) {
+                            val k = fk.next()
+                            add(k to fieldsObj.optString(k, ""))
+                        }
+                    }
+                }
+                val tagsArr = pObj.optJSONArray("tags")
+                val tags = if (tagsArr != null) {
+                    (0 until tagsArr.length()).map { tagsArr.optString(it).trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+                } else {
+                    cur.profile(lang).tags
+                }
+                val dupScope = AnkiDuplicateScope.fromKey(pObj.optString("duplicate_scope", "deck"))
+                val curProf = next.profile(lang)
+                val resolvedDeckId = decksByName[deckName]?.id ?: if (deckName == curProf.deckName) curProf.deckId else -1L
+                val resolvedModelId = modelsByName[modelName]?.id ?: if (modelName == curProf.modelName) curProf.modelId else -1L
+                val updatedProf = curProf.copy(
+                    deckId = resolvedDeckId,
+                    deckName = deckName.ifBlank { curProf.deckName },
+                    modelId = resolvedModelId,
+                    modelName = modelName.ifBlank { curProf.modelName },
+                    fields = fields.ifEmpty { curProf.fields },
+                    tags = tags,
+                    duplicateScope = dupScope,
+                )
+                if (updatedProf != curProf) {
+                    next = next.withProfile(lang) { updatedProf }
+                    changed = true
+                }
+            }
+        }
+        val scanDecksArr = incoming.optJSONArray("scan_decks")
+        if (scanDecksArr != null && scanDecksArr.length() > 0) {
+            val names = (0 until scanDecksArr.length()).map { scanDecksArr.optString(it).trim() }.filter { it.isNotEmpty() }
+            val resolved = names.map { n ->
+                decksByName[n] ?: cur.scanDecks.firstOrNull { it.name == n } ?: AnkiDeckInfo(-1L, n)
+            }
+            if (resolved != next.scanDecks) {
+                next = next.copy(scanDecks = resolved)
+                changed = true
+            }
+        }
+        if (!changed) return null
+        ankiStore.saveConfig(next)
+        return next
+    }
+
+    private fun exportReaderPrefsSyncJson(current: ReaderDisplay, updatedAt: Long): JSONObject {
+        val rPrefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+        val bb = bottomBarSettings
+        val bbJson = JSONObject()
+            .put("page_number", bb.pageNumber)
+            .put("goal_bar", bb.goalBar)
+            .put("session_time", bb.sessionTime)
+            .put("session_chars", bb.sessionChars)
+            .put("session_speed", bb.sessionSpeed)
+            .put("chapter_time_left", bb.chapterTimeLeft)
+            .put("book_time_left", bb.bookTimeLeft)
+            .put("chapter_chars", bb.chapterChars)
+            .put("book_chars", bb.bookChars)
+            .put("chapter_percent", bb.chapterPercent)
+            .put("book_percent", bb.bookPercent)
+            .toString()
+        val hlMode = when (loadVocabHighlightMode(rPrefs)) {
+            VocabularyHighlightMode.Off -> "Off"
+            VocabularyHighlightMode.Unknown -> "Unknown"
+            VocabularyHighlightMode.Anki -> "Anki"
+        }
+        val vnJson = JSONObject()
+            .put("style", rPrefs.getString("vn_style", VnStyle.Wisteria.name))
+            .put("background", rPrefs.getString("vn_background", "").orEmpty())
+            .toString()
+        val langFonts = JSONObject()
+        ReaderTypefaces.init(appContext)
+        for ((wireKey, slot, lang) in listOf(
+            Triple("serif", ReaderFontSlot.Serif, BookLanguage.Simplified),
+            Triple("sans", ReaderFontSlot.Sans, BookLanguage.Simplified),
+            Triple("kai", ReaderFontSlot.Kai, BookLanguage.Simplified),
+            Triple("ko_serif", ReaderFontSlot.Serif, BookLanguage.Korean),
+            Triple("ko_sans", ReaderFontSlot.Sans, BookLanguage.Korean),
+            Triple("ja_serif", ReaderFontSlot.Serif, BookLanguage.Japanese),
+            Triple("ja_sans", ReaderFontSlot.Sans, BookLanguage.Japanese),
+            Triple("ja_kai", ReaderFontSlot.Kai, BookLanguage.Japanese),
+            Triple("latin_serif", ReaderFontSlot.Serif, BookLanguage.English),
+            Triple("latin_sans", ReaderFontSlot.Sans, BookLanguage.English),
+        )) {
+            ReaderTypefaces.chosen(slot, lang)?.family?.takeIf { it.isNotBlank() }?.let {
+                langFonts.put(wireKey, it)
+            }
+        }
+        val koBreaksWire = when (current.layout.koBreaks) {
+            KoreanLineBreaks.Auto -> "auto"
+            KoreanLineBreaks.Syllables -> "syllables"
+            KoreanLineBreaks.Words -> "words"
+        }
+        return JSONObject()
+            .put("ja_furigana", rPrefs.getString("ja_furigana", "").orEmpty())
+            .put("word_highlights", hlMode)
+            .put("bottom_bar", bbJson)
+            .put("official_forms", rPrefs.getBoolean("official_forms", false))
+            .put("vn_settings_json", vnJson)
+            .put("lang_fonts", langFonts)
+            .put("squeeze_punct", current.layout.squeezePunct)
+            .put("latin_gap", current.layout.latinGap)
+            .put("ko_breaks", koBreaksWire)
+            .put("ko_indent", current.layout.koIndent != KoreanParagraphIndent.None)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun applyReaderPrefsSyncJson(incoming: JSONObject): Pair<Boolean, ReaderBottomBarSettings?> {
+        val rPrefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+        var changed = false
+        val editor = rPrefs.edit()
+        val furi = incoming.optString("ja_furigana", "").trim()
+        if (furi.isNotEmpty() && rPrefs.getString("ja_furigana", "") != furi) {
+            editor.putString("ja_furigana", furi)
+            changed = true
+        }
+        val hlRaw = incoming.optString("word_highlights", "").trim()
+        val mappedHl = when (hlRaw.lowercase()) {
+            "off" -> VocabularyHighlightMode.Off
+            "unknown", "unknownonly" -> VocabularyHighlightMode.Unknown
+            "anki", "byankistatus" -> VocabularyHighlightMode.Anki
+            else -> null
+        }
+        if (mappedHl != null && loadVocabHighlightMode(rPrefs) != mappedHl) {
+            editor.putString("vocab_highlight_mode", mappedHl.name)
+            changed = true
+        }
+        if (incoming.has("official_forms")) {
+            val of = incoming.optBoolean("official_forms", false)
+            if (rPrefs.getBoolean("official_forms", false) != of) {
+                editor.putBoolean("official_forms", of)
+                changed = true
+            }
+        }
+        if (incoming.has("squeeze_punct")) {
+            editor.putBoolean("default_squeeze_punct", incoming.optBoolean("squeeze_punct", true))
+            changed = true
+        }
+        if (incoming.has("latin_gap")) {
+            editor.putBoolean("default_latin_gap", incoming.optBoolean("latin_gap", true))
+            changed = true
+        }
+        val kb = incoming.optString("ko_breaks", "").trim().lowercase()
+        val mappedKb = when (kb) {
+            "auto" -> KoreanLineBreaks.Auto
+            "syllables" -> KoreanLineBreaks.Syllables
+            "words" -> KoreanLineBreaks.Words
+            else -> null
+        }
+        if (mappedKb != null) {
+            editor.putString("default_ko_breaks", mappedKb.name)
+            changed = true
+        }
+        if (incoming.has("ko_indent")) {
+            val ki = if (incoming.optBoolean("ko_indent", false)) KoreanParagraphIndent.EveryParagraph else KoreanParagraphIndent.None
+            editor.putString("default_ko_indent", ki.name)
+            changed = true
+        }
+        val vnRaw = incoming.optString("vn_settings_json", "").trim()
+        if (vnRaw.startsWith("{")) {
+            runCatching {
+                val vn = JSONObject(vnRaw)
+                val bg = vn.optString("background", "").trim()
+                if (bg.isNotEmpty()) {
+                    editor.putString("vn_background", bg)
+                    changed = true
+                }
+                val st = vn.optString("style", "").trim()
+                if (VnStyle.entries.any { it.name.equals(st, ignoreCase = true) }) {
+                    val match = VnStyle.entries.first { it.name.equals(st, ignoreCase = true) }
+                    editor.putString("vn_style", match.name)
+                    changed = true
+                }
+            }
+        }
+        editor.apply()
+
+        var nextBar: ReaderBottomBarSettings? = null
+        val bbRaw = incoming.optString("bottom_bar", "").trim()
+        if (bbRaw.startsWith("{")) {
+            runCatching {
+                val b = JSONObject(bbRaw)
+                val cur = trackerStore.loadBottomBar()
+                val parsed = cur.copy(
+                    pageNumber = b.optBoolean("page_number", cur.pageNumber),
+                    goalBar = b.optBoolean("goal_bar", cur.goalBar),
+                    sessionTime = b.optBoolean("session_time", cur.sessionTime),
+                    sessionChars = b.optBoolean("session_chars", cur.sessionChars),
+                    sessionSpeed = b.optBoolean("session_speed", cur.sessionSpeed),
+                    chapterTimeLeft = b.optBoolean("chapter_time_left", cur.chapterTimeLeft),
+                    bookTimeLeft = b.optBoolean("book_time_left", cur.bookTimeLeft),
+                    chapterChars = b.optBoolean("chapter_chars", cur.chapterChars),
+                    bookChars = b.optBoolean("book_chars", cur.bookChars),
+                    chapterPercent = b.optBoolean("chapter_percent", cur.chapterPercent),
+                    bookPercent = b.optBoolean("book_percent", cur.bookPercent),
+                )
+                if (parsed != cur) {
+                    trackerStore.saveBottomBar(parsed)
+                    nextBar = parsed
+                    changed = true
+                }
+            }
+        }
+        return changed to nextBar
+    }
+
+    private fun exportReadingSpeedsSyncJson(updatedAt: Long): JSONObject {
+        val t = trackerSettings
+        val speeds = JSONObject()
+        if (t.manualChineseCpm > 0) speeds.put("zh", t.manualChineseCpm)
+        if (t.manualKoreanCpm > 0) speeds.put("ko", t.manualKoreanCpm)
+        if (t.manualJapaneseCpm > 0) speeds.put("ja", t.manualJapaneseCpm)
+        if (t.manualEnglishWpm > 0) speeds.put("en", t.manualEnglishWpm)
+        if (t.manualGermanWpm > 0) speeds.put("de", t.manualGermanWpm)
+        if (t.manualFrenchWpm > 0) speeds.put("fr", t.manualFrenchWpm)
+        if (t.manualSpanishWpm > 0) speeds.put("es", t.manualSpanishWpm)
+        val shelfPrefs = libraryMetaStore.loadPreferences()
+        return JSONObject()
+            .put("speeds", speeds)
+            .put("match_script_variants", vocabulary.matchScriptVariants)
+            .put("read_mark_percent", shelfPrefs.readPercent)
+            .put("read_mark_min_count", shelfPrefs.readMinCount)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun applyReadingSpeedsSyncJson(incoming: JSONObject): ReadingTrackerSettings? {
+        val cur = trackerStore.load()
+        val speeds = incoming.optJSONObject("speeds")
+        var next = cur
+        if (speeds != null) {
+            fun sp(key: String, fallback: Int) = speeds.optInt(key, fallback).coerceIn(0, 5_000)
+            next = next.copy(
+                manualChineseCpm = sp("zh", next.manualChineseCpm),
+                manualKoreanCpm = sp("ko", next.manualKoreanCpm),
+                manualJapaneseCpm = sp("ja", next.manualJapaneseCpm),
+                manualEnglishWpm = sp("en", next.manualEnglishWpm),
+                manualGermanWpm = sp("de", next.manualGermanWpm),
+                manualFrenchWpm = sp("fr", next.manualFrenchWpm),
+                manualSpanishWpm = sp("es", next.manualSpanishWpm),
+            )
+        }
+        var changed = false
+        if (next != cur) {
+            trackerStore.save(next)
+            changed = true
+        }
+        if (incoming.has("match_script_variants")) {
+            val v = vocabStore.load()
+            val nextMatch = incoming.optBoolean("match_script_variants", v.matchScriptVariants)
+            if (nextMatch != v.matchScriptVariants) {
+                vocabStore.setMatchingRules(nextMatch, v.matchKoreanForms)
+                changed = true
+            }
+        }
+        val pct = incoming.optInt("read_mark_percent", 0)
+        val minC = incoming.optInt("read_mark_min_count", 0)
+        if (pct in 10..100 && minC in 1..50) {
+            val sp = libraryMetaStore.loadPreferences()
+            if (sp.readPercent != pct || sp.readMinCount != minC) {
+                libraryMetaStore.saveReadRule(minC, pct)
+                changed = true
+            }
+        }
+        return if (changed) next else null
+    }
+
+    private fun exportMascotSoundSyncJson(updatedAt: Long): JSONObject {
+        val mp = MascotPrefs.load(appContext)
+        val enabled = mascotEnabled(appContext)
+        val goalSoundName = if (GoalClipStore(appContext).hasCustom) "goal-sound.opus" else ""
+        return JSONObject()
+            .put("enabled", enabled)
+            .put("design", mp.design.toString())
+            .put("shuffle", mp.shuffle)
+            .put("in_reader", mp.inReader)
+            .put("night_start_hour", (mp.nightStart / 60).coerceIn(0, 23))
+            .put("night_end_hour", (mp.nightEnd / 60).coerceIn(0, 23))
+            .put("goal_sound_name", goalSoundName)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun applyMascotSoundSyncJson(incoming: JSONObject) {
+        val rPrefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+        val design = incoming.optString("design", "").toIntOrNull()?.coerceIn(1, MASCOT_DESIGNS)
+        rPrefs.edit().apply {
+            if (incoming.has("enabled")) putBoolean("mascot", incoming.optBoolean("enabled", true))
+            if (design != null) putInt("mascot_design", design)
+            if (incoming.has("shuffle")) putBoolean("mascot_shuffle", incoming.optBoolean("shuffle", false))
+            if (incoming.has("in_reader")) putBoolean("mascot_in_reader", incoming.optBoolean("in_reader", true))
+            if (incoming.has("night_start_hour")) putInt("mascot_night", incoming.optInt("night_start_hour", 18).coerceIn(0, 23) * 60)
+            if (incoming.has("night_end_hour")) putInt("mascot_night_end", incoming.optInt("night_end_hour", 6).coerceIn(0, 23) * 60)
+        }.apply()
+    }
+
+    private fun exportColumnLayoutSyncJson(updatedAt: Long): JSONObject? {
+        val cols = libraryMetaStore.loadCustomColumns().columns
+        if (cols.isEmpty()) return null
+        val order = JSONArray(cols.map { it.name })
+        val hidden = JSONArray(cols.filter { !it.showOnShelf }.map { it.name })
+        return JSONObject()
+            .put("column_order", order)
+            .put("hidden_columns", hidden)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun applyColumnLayoutSyncJson(incoming: JSONObject): CustomColumnsState? {
+        val hiddenArr = incoming.optJSONArray("hidden_columns") ?: return null
+        val hiddenSet = (0 until hiddenArr.length()).map { hiddenArr.optString(it).lowercase() }.toSet()
+        var state = libraryMetaStore.loadCustomColumns()
+        var changed = false
+        for (col in state.columns) {
+            val shouldShow = col.name.lowercase() !in hiddenSet && col.id.lowercase() !in hiddenSet
+            if (col.showOnShelf != shouldShow) {
+                state = libraryMetaStore.setColumnVisible(col.id, shouldShow)
+                changed = true
+            }
+        }
+        return if (changed) state else null
+    }
+
+    private fun exportShortcutsSyncJson(updatedAt: Long): JSONObject? {
+        val rPrefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+        val map = loadReaderKeymap(rPrefs)
+        val obj = JSONObject()
+        for ((cmd, key) in map) {
+            if (key != cmd.default) {
+                obj.put("android:${cmd.name}", key?.let { "${it.code}:${it.modifiers}" }.orEmpty())
+            }
+        }
+        if (obj.length() == 0) return null
+        return JSONObject()
+            .put("reader_shortcuts", obj)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun applyShortcutsSyncJson(incoming: JSONObject) {
+        val rPrefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+        val obj = incoming.optJSONObject("reader_shortcuts") ?: return
+        val cur = loadReaderKeymap(rPrefs).toMutableMap()
+        var changed = false
+        for (cmd in ReaderCommand.entries) {
+            val keyName = "android:${cmd.name}"
+            if (!obj.has(keyName)) continue
+            val raw = obj.optString(keyName, "")
+            val parsed = if (raw.isBlank()) null else {
+                val code = raw.substringBefore(':').toIntOrNull()
+                val mod = raw.substringAfter(':', "0").toIntOrNull()
+                if (code != null && mod != null) ReaderKey(code, mod) else cur[cmd]
+            }
+            if (cur[cmd] != parsed) {
+                cur[cmd] = parsed
+                changed = true
+            }
+        }
+        if (changed) saveReaderKeymap(rPrefs, cur)
+    }
+
+    private fun exportDictManifestSyncJson(updatedAt: Long): JSONObject? {
+        val list = dictStore.list()
+        if (list.isEmpty()) return null
+        val arr = JSONArray()
+        for (d in list.take(MaxLanDictionaries)) {
+            arr.put(
+                JSONObject()
+                    .put("title", d.title)
+                    .put("revision", d.revision)
+                    .put("update_url", d.indexUrl)
+                    .put("lang", d.effectiveLanguage.ifBlank { d.sourceLanguage }),
+            )
+        }
+        return JSONObject()
+            .put("entries", arr)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
     }
 
     suspend fun exportSavedItems(book: ImportedBook): List<LanSavedItem> =
@@ -4179,13 +5306,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     suspend fun mergeSyncSessions(incoming: List<LanSyncSession>): Int = withContext(Dispatchers.IO) {
         val syncedTombstones = tombstonesStore.load().synced
         val records = incoming.mapNotNull {
-            val cutoff = syncedTombstones.sessionCutoffMs(it.bookId)
+            if (syncedTombstones.isSessionDeleted(it.id)) return@mapNotNull null
+            val targetBookId = syncedTombstones.resolveRekeyTarget(it.bookId) ?: it.bookId
+            val cutoff = maxOf(
+                syncedTombstones.sessionCutoffMs(it.bookId),
+                syncedTombstones.sessionCutoffMs(targetBookId),
+            )
             val endMs = maxOf(it.endedSecs, it.startedSecs) * 1000L
             if (cutoff > 0L && endMs <= cutoff) return@mapNotNull null
             val langCode = normalizeVocabLang(it.lang ?: if (it.korean) "ko" else "zh")
             ReadingSessionRecord(
                 id = it.id,
-                bookId = it.bookId,
+                bookId = targetBookId,
                 bookTitle = it.bookTitle,
                 korean = langCode == "ko",
                 dayEpoch = it.dayEpoch,
@@ -4385,8 +5517,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return book
     }
 
-    suspend fun applyOptions(id: String, options: ImportOptions): Boolean {
+    suspend fun applyOptions(id: String, options: ImportOptions, incomingUpdatedAt: Long = 0L): Boolean {
         val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == id } } ?: return false
+        val localTs = getBookMetaTs("options", id)
+        if (incomingUpdatedAt > 0L) {
+            if (incomingUpdatedAt < localTs) return false
+            touchBookMetaTs("options", id, incomingUpdatedAt)
+        } else if (localTs > 0L) {
+            // Untimestamped remote options must not clobber explicitly timestamped local options.
+            return false
+        }
         if (book.options == options) return true
         val updated = storage.update(book, options)
         closeCachedSession(id)
@@ -4414,7 +5554,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         if (!valid) return false
         return withContext(Dispatchers.Main) {
-            val current = places[offer.id]
+            val current = currentPlace(offer.id)
             if (current?.revision != expected?.revision) return@withContext false
             val progress = current?.takeIf { it.position == incoming.position }?.progress
                 ?: (100L * incoming.position.spine.toLong() / book.chapterCount).toInt()

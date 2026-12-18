@@ -31,6 +31,12 @@ pub struct LocalOffer {
     pub audio_paths: BTreeMap<String, PathBuf>,
 }
 
+#[derive(Clone)]
+pub struct LocalAssetOffer {
+    pub offer: lan::AssetOffer,
+    pub path: PathBuf,
+}
+
 pub struct AppliedTransfer {
     pub plan: TransferPlan,
     pub files: Vec<crate::books::Imported>,
@@ -44,6 +50,7 @@ pub struct AppliedTransfer {
     pub sessions: Vec<SyncSession>,
     pub tombstones: SyncTombstones,
     pub audio_files_stored: u32,
+    pub assets_stored: u32,
 }
 
 pub struct PendingPeer {
@@ -73,6 +80,8 @@ pub struct SessionInput {
     pub shelf: BTreeMap<String, PathBuf>,
     pub books_dir: PathBuf,
     pub audio_dir: PathBuf,
+    pub assets: Vec<LocalAssetOffer>,
+    pub assets_dir: PathBuf,
     pub grant: Option<PairingGrant>,
 }
 
@@ -230,6 +239,8 @@ impl Pairing {
                             shelf,
                             books_dir,
                             audio_dir,
+                            assets: Vec::new(),
+                            assets_dir: crate::models::app_dir(),
                             grant,
                         },
                         approved,
@@ -425,6 +436,8 @@ pub fn exchange(
         mut shelf,
         books_dir,
         audio_dir,
+        assets: local_assets,
+        assets_dir,
         grant,
     } = input;
     let books_dir = books_dir.as_path();
@@ -438,8 +451,11 @@ pub fn exchange(
         }
         offers.push(offer);
     }
+    let asset_offers: Vec<lan::AssetOffer> = local_assets.iter().map(|a| a.offer.clone()).collect();
     lan::validate_offers(&offers)
         .map_err(|e| io::Error::other(format!("Local offer validation failed: {e}")))?;
+    lan::validate_assets(&asset_offers)
+        .map_err(|e| io::Error::other(format!("Local asset offer validation failed: {e}")))?;
     lan::validate_settings(&offered_settings)
         .map_err(|e| io::Error::other(format!("Local settings validation failed: {e}")))?;
     lan::validate_sessions(&offered_sessions)
@@ -455,11 +471,14 @@ pub fn exchange(
             persistent: grant,
             revoked: false,
             tombstones: offered_tombstones,
+            assets: asset_offers.clone(),
         },
     )?;
     let proposal: Proposal = read_frame(stream)?;
     lan::validate_offers(&proposal.upload).map_err(io::Error::other)?;
     lan::select(&offers, &proposal.download).map_err(io::Error::other)?;
+    lan::validate_assets(&proposal.upload_assets).map_err(io::Error::other)?;
+    lan::select_assets(&asset_offers, &proposal.download_assets).map_err(io::Error::other)?;
     lan::validate_settings(&proposal.upload_settings).map_err(io::Error::other)?;
     lan::select_settings(&offered_settings, proposal.download_settings)
         .map_err(io::Error::other)?;
@@ -479,6 +498,10 @@ pub fn exchange(
         .map_err(|_| io::Error::other("Desktop approval expired."))?;
     let downloads = lan::select(&offers, &plan.download).map_err(io::Error::other)?;
     let uploads = lan::select(&proposal.upload, &plan.upload).map_err(io::Error::other)?;
+    let download_assets =
+        lan::select_assets(&asset_offers, &plan.download_assets).map_err(io::Error::other)?;
+    let upload_assets = lan::select_assets(&proposal.upload_assets, &plan.upload_assets)
+        .map_err(io::Error::other)?;
     if !plan.download_settings.within(proposal.download_settings) {
         return Err(io::Error::other(
             "Desktop confirmed settings outside the phone request.",
@@ -531,6 +554,23 @@ pub fn exchange(
                 outgoing.push((file, expected_bytes));
             }
         }
+    }
+    let asset_paths: BTreeMap<String, &Path> = local_assets
+        .iter()
+        .map(|a| (a.offer.key(), a.path.as_path()))
+        .collect();
+    for asset in download_assets {
+        let disk_path = asset_paths
+            .get(&asset.key())
+            .copied()
+            .ok_or_else(|| io::Error::other("Offered binary asset is no longer available."))?;
+        let file = File::open(disk_path)?;
+        if file.metadata()?.len() != asset.bytes {
+            return Err(io::Error::other(
+                "A selected local asset changed. Start a new sync.",
+            ));
+        }
+        outgoing.push((file, asset.bytes));
     }
     write_frame(stream, &plan)?;
     stream.sock.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
@@ -620,6 +660,14 @@ pub fn exchange(
             }
         }
     }
+    let mut assets_stored: u32 = 0;
+    for asset in upload_assets {
+        match receive_asset_file(stream, asset, &assets_dir) {
+            Ok(true) => assets_stored = assets_stored.saturating_add(1),
+            Ok(false) => {}
+            Err(error) => errors.push(format!("Asset {}: {error}", asset.key())),
+        }
+    }
     let incoming_settings = PortableSettings {
         direction: plan
             .upload_settings
@@ -664,6 +712,92 @@ pub fn exchange(
             .lastingtales
             .then_some(proposal.upload_settings.lastingtales)
             .flatten(),
+        studied_languages: plan
+            .upload_settings
+            .studied_languages
+            .then_some(proposal.upload_settings.studied_languages)
+            .flatten(),
+        form_factor: proposal.upload_settings.form_factor,
+        layout_by_form: if plan.upload_settings.direction || plan.upload_settings.typography {
+            proposal.upload_settings.layout_by_form
+        } else {
+            BTreeMap::new()
+        },
+        reading_plan: plan
+            .upload_settings
+            .reading_plan
+            .then_some(proposal.upload_settings.reading_plan)
+            .flatten(),
+        analysis_overrides: plan
+            .upload_settings
+            .analysis_overrides
+            .then_some(proposal.upload_settings.analysis_overrides)
+            .flatten(),
+        hidden_recent: plan
+            .upload_settings
+            .hidden_recent
+            .then_some(proposal.upload_settings.hidden_recent)
+            .flatten(),
+        goal_history: plan
+            .upload_settings
+            .goal_history
+            .then_some(proposal.upload_settings.goal_history)
+            .flatten(),
+        custom_themes: plan
+            .upload_settings
+            .custom_themes
+            .then_some(proposal.upload_settings.custom_themes)
+            .flatten(),
+        catalogues: plan
+            .upload_settings
+            .catalogues
+            .then_some(proposal.upload_settings.catalogues)
+            .flatten(),
+        anki_config: plan
+            .upload_settings
+            .anki_settings
+            .then_some(proposal.upload_settings.anki_config)
+            .flatten(),
+        popup_settings: plan
+            .upload_settings
+            .popup_settings
+            .then_some(proposal.upload_settings.popup_settings)
+            .flatten(),
+        reader_prefs: plan
+            .upload_settings
+            .reader_prefs
+            .then_some(proposal.upload_settings.reader_prefs)
+            .flatten(),
+        reading_speeds: plan
+            .upload_settings
+            .reading_speeds
+            .then_some(proposal.upload_settings.reading_speeds)
+            .flatten(),
+        saved_words: plan
+            .upload_settings
+            .saved_words
+            .then_some(proposal.upload_settings.saved_words)
+            .flatten(),
+        mascot_sound: plan
+            .upload_settings
+            .mascot_sound
+            .then_some(proposal.upload_settings.mascot_sound)
+            .flatten(),
+        column_layout: plan
+            .upload_settings
+            .column_layout
+            .then_some(proposal.upload_settings.column_layout)
+            .flatten(),
+        shortcuts: plan
+            .upload_settings
+            .shortcuts
+            .then_some(proposal.upload_settings.shortcuts)
+            .flatten(),
+        dict_manifest: plan
+            .upload_settings
+            .dict_manifest
+            .then_some(proposal.upload_settings.dict_manifest)
+            .flatten(),
         updated_at: proposal.upload_settings.updated_at,
     };
     let incoming_sessions = if plan.upload_sessions {
@@ -684,6 +818,7 @@ pub fn exchange(
         sessions: incoming_sessions,
         tombstones: proposal.tombstones,
         audio_files_stored,
+        assets_stored,
     })));
     let desktop = applied
         .recv_timeout(REVIEW_TIMEOUT)
@@ -692,6 +827,204 @@ pub fn exchange(
     stream.conn.send_close_notify();
     stream.flush()?;
     Ok(())
+}
+
+fn is_safe_bundle_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 180
+        && !name.starts_with('.')
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.chars().any(char::is_control)
+}
+
+/// Deterministic filename slug (`<16hex>.zip`) for a compiled dictionary bundle,
+/// derived from the trimmed dictionary title so Desktop and Android match by title.
+pub fn dict_bundle_slug(title: &str) -> String {
+    use sha2::Digest as _;
+    let sum = sha2::Sha256::digest(title.trim().as_bytes());
+    let mut out = String::with_capacity(20);
+    for b in &sum[..8] {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+    }
+    out.push_str(".zip");
+    out
+}
+
+/// Stream a compiled dictionary directory (`meta.json`, `gloss.bin`, …) into a
+/// single `.zip` archive on disk without loading Yomitan JSONs into memory.
+pub fn pack_dict_bundle_zip(dir: &Path, zip_path: &Path, max_bytes: u64) -> Result<u64, String> {
+    if let Some(parent) = zip_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = zip_path.with_extension("zip.tmp");
+    let res = (|| -> Result<u64, String> {
+        let f = File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let mut total = 0u64;
+        let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_safe_bundle_filename(fname) {
+                continue;
+            }
+            let sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
+            total = total.saturating_add(sz);
+            if total > max_bytes {
+                return Err("Dictionary bundle exceeds transfer size limit".to_owned());
+            }
+            zw.start_file(fname, opts).map_err(|e| e.to_string())?;
+            let mut src = File::open(&p).map_err(|e| e.to_string())?;
+            io::copy(&mut src, &mut zw).map_err(|e| e.to_string())?;
+        }
+        let mut f = zw.finish().map_err(|e| e.to_string())?;
+        f.flush().map_err(|e| e.to_string())?;
+        drop(f);
+        let zip_len = std::fs::metadata(&tmp).map_err(|e| e.to_string())?.len();
+        if zip_len == 0 || zip_len > max_bytes {
+            return Err("Dictionary bundle archive exceeds transfer size limit".to_owned());
+        }
+        if std::fs::rename(&tmp, zip_path).is_err() {
+            std::fs::copy(&tmp, zip_path).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(zip_len)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Unpack a pre-compiled dictionary bundle `.zip` into `dict_root` if its format
+/// version matches and no dictionary with the same title is already installed.
+pub fn install_dict_bundle_zip(
+    dict_root: &Path,
+    zip_path: &Path,
+    max_bytes: u64,
+) -> Result<bool, String> {
+    let file = File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let meta_bytes = {
+        let mut mf = archive
+            .by_name(crate::dict::format::META)
+            .map_err(|e| e.to_string())?;
+        let mut buf = Vec::new();
+        mf.by_ref()
+            .take(4 << 20)
+            .read_to_end(&mut buf)
+            .map_err(|e| e.to_string())?;
+        buf
+    };
+    let meta: crate::dict::format::Meta =
+        serde_json::from_slice(&meta_bytes).map_err(|e| e.to_string())?;
+    let clean_title = meta.title.trim();
+    if meta.version != crate::dict::format::VERSION || clean_title.is_empty() {
+        return Ok(false);
+    }
+    let title_lower = clean_title.to_lowercase();
+    let already_installed = crate::dict::manage::list(dict_root)
+        .into_iter()
+        .any(|(_, m)| {
+            m.is_some_and(|existing| existing.title.trim().to_lowercase() == title_lower)
+        });
+    if already_installed {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(dict_root).map_err(|e| e.to_string())?;
+    let id = crate::dict::format::new_id();
+    let tmp_dir = crate::dict::manage::tmp_dir(dict_root, &id);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let mut total_unpacked = 0u64;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Ok(name) = entry.name().map(|n| n.into_owned()) else {
+            continue;
+        };
+        if !is_safe_bundle_filename(&name) {
+            continue;
+        }
+        let out_path = tmp_dir.join(&name);
+        let mut out_f = File::create(&out_path).map_err(|e| e.to_string())?;
+        let mut limited = entry
+            .by_ref()
+            .take(max_bytes.saturating_sub(total_unpacked));
+        let n = io::copy(&mut limited, &mut out_f).map_err(|e| e.to_string())?;
+        total_unpacked = total_unpacked.saturating_add(n);
+    }
+    if let Err(e) = crate::dict::manage::swap(dict_root, &id)
+        .and_then(|_| crate::dict::manage::add_to_manifest(dict_root, &id))
+    {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(e);
+    }
+    Ok(true)
+}
+
+fn receive_asset_file<R: Read>(
+    stream: &mut R,
+    asset: &lan::AssetOffer,
+    assets_dir: &Path,
+) -> io::Result<bool> {
+    if !lan::is_valid_asset_offer(asset) {
+        return Err(io::Error::other("Invalid LAN asset offer."));
+    }
+    if asset.kind == "dict_bundle" {
+        let dict_root = assets_dir.join("dictionaries");
+        std::fs::create_dir_all(&dict_root)?;
+        let tmp_zip = dict_root.join(format!(".lan-dict-{}", asset.name));
+        let copy_res = (|| -> io::Result<()> {
+            let mut out = File::create(&tmp_zip)?;
+            copy_exact(stream, &mut out, asset.bytes)?;
+            out.flush()?;
+            Ok(())
+        })();
+        if let Err(err) = copy_res {
+            let _ = std::fs::remove_file(&tmp_zip);
+            return Err(err);
+        }
+        let install_res = install_dict_bundle_zip(&dict_root, &tmp_zip, lan::MAX_LAN_ASSET_BYTES)
+            .map_err(io::Error::other);
+        let _ = std::fs::remove_file(&tmp_zip);
+        return install_res;
+    }
+    let dest = match asset.kind.as_str() {
+        "font" => assets_dir.join("fonts").join(&asset.name),
+        "vn_bg" => assets_dir.join("vn-backgrounds").join(&asset.name),
+        "goal_sound" => assets_dir.join("goal-sound.opus"),
+        "voice" => assets_dir.join("voices").join(&asset.name),
+        _ => {
+            let mut sink = io::sink();
+            copy_exact(stream, &mut sink, asset.bytes)?;
+            return Ok(false);
+        }
+    };
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = dest.with_extension("lan-tmp");
+    let res = (|| -> io::Result<()> {
+        let mut out = File::create(&tmp)?;
+        copy_exact(stream, &mut out, asset.bytes)?;
+        out.flush()?;
+        std::fs::rename(&tmp, &dest)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return res.map(|_| false);
+    }
+    Ok(true)
 }
 
 pub fn read_position(
@@ -1058,6 +1391,7 @@ mod tests {
                 series_index_tenths: Some(10),
                 read: Some(false),
                 script: None,
+                ..Default::default()
             }),
             saved_items: Some(vec![SavedItem {
                 id: "desk-saved-1".into(),
@@ -1183,6 +1517,7 @@ mod tests {
                         series_index_tenths: Some(20),
                         read: Some(true),
                         script: None,
+                        ..Default::default()
                     }),
                     saved_items: Some(vec![SavedItem {
                         id: "phone-saved-1".into(),
@@ -1240,6 +1575,8 @@ mod tests {
                     audio_chars: 0,
                 }],
                 tombstones: SyncTombstones::default(),
+                download_assets: Vec::new(),
+                upload_assets: Vec::new(),
             };
             write_frame(&mut stream, &proposal).unwrap();
 
@@ -1275,6 +1612,7 @@ mod tests {
                 },
                 sessions: 1,
                 audio_files: 1,
+                assets: 0,
                 errors: Vec::new(),
             };
             write_frame(&mut stream, &phone_receipt).unwrap();
@@ -1327,6 +1665,7 @@ mod tests {
                         },
                         download_sessions: proposal.download_sessions,
                         upload_sessions: !proposal.upload_sessions.is_empty(),
+                        ..TransferPlan::default()
                     };
                     pairing.review.send(plan).unwrap();
                 }
@@ -1372,6 +1711,7 @@ mod tests {
                             },
                             sessions: 1,
                             audio_files: 1,
+                            assets: 0,
                             errors: Vec::new(),
                         })
                         .unwrap();
@@ -1542,13 +1882,7 @@ mod tests {
             write_frame(
                 &mut stream,
                 &Proposal {
-                    download: Vec::new(),
-                    upload: Vec::new(),
-                    download_settings: SettingsChoice::default(),
-                    upload_settings: PortableSettings::default(),
-                    download_sessions: false,
-                    upload_sessions: Vec::new(),
-                    tombstones: SyncTombstones::default(),
+                    ..Proposal::default()
                 },
             )
             .unwrap();
@@ -1578,5 +1912,45 @@ mod tests {
         }
         assert!(got_paired);
         client.join().unwrap();
+    }
+
+    #[test]
+    fn dict_bundle_pack_install_and_skip_existing_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src_dict");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let meta = crate::dict::format::Meta {
+            version: crate::dict::format::VERSION,
+            title: "CC-CEDICT Test".to_owned(),
+            revision: "2026-01".to_owned(),
+            ..Default::default()
+        };
+        std::fs::write(
+            src_dir.join(crate::dict::format::META),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(src_dir.join("gloss.bin"), b"compiled-gloss-bytes").unwrap();
+
+        let slug = dict_bundle_slug("CC-CEDICT Test");
+        assert!(slug.ends_with(".zip") && slug.len() == 20);
+
+        let zip_path = dir.path().join(&slug);
+        let zip_len = pack_dict_bundle_zip(&src_dir, &zip_path, lan::MAX_LAN_ASSET_BYTES).unwrap();
+        assert!(zip_len > 0);
+
+        let dest_root = dir.path().join("dictionaries");
+        let installed =
+            install_dict_bundle_zip(&dest_root, &zip_path, lan::MAX_LAN_ASSET_BYTES).unwrap();
+        assert!(installed, "first install should succeed");
+        let list = crate::dict::manage::list(&dest_root);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].1.as_ref().unwrap().title, "CC-CEDICT Test");
+
+        // Second install of the same dictionary title must skip cleanly.
+        let installed_again =
+            install_dict_bundle_zip(&dest_root, &zip_path, lan::MAX_LAN_ASSET_BYTES).unwrap();
+        assert!(!installed_again, "duplicate title should skip cleanly");
+        assert_eq!(crate::dict::manage::list(&dest_root).len(), 1);
     }
 }

@@ -141,8 +141,14 @@ pub struct MoveResult {
     pub cleanup_warnings: Vec<String>,
 }
 
-/// Default OS per-user data folder (ignoring any custom override).
+/// Default OS per-user data folder (ignoring any custom override, unless
+/// `HANSTAT_DATA_DIR` is set for isolated scratch runs).
 pub fn default_app_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("HANSTAT_DATA_DIR")
+        && !d.is_empty()
+    {
+        return PathBuf::from(d);
+    }
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {

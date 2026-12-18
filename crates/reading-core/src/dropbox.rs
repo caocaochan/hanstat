@@ -37,7 +37,16 @@ pub const DEVICES_FOLDER: &str = "/devices";
 pub const BOOKS_FOLDER: &str = "/books";
 pub const AUDIO_FOLDER: &str = "/audio";
 pub const VOICES_FOLDER: &str = "/voices";
+pub const ASSETS_FONTS_FOLDER: &str = "/assets/fonts";
+pub const ASSETS_VN_BG_FOLDER: &str = "/assets/vn-backgrounds";
+pub const ASSETS_GOAL_SOUND_FOLDER: &str = "/assets/goal-sound";
+pub const ASSETS_DICTS_FOLDER: &str = "/assets/dicts";
 pub const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
+pub const STATE_SIDECAR_THRESHOLD_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_CLOUD_FONT_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_CLOUD_VN_BG_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_CLOUD_GOAL_SOUND_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_CLOUD_DICT_BUNDLE_BYTES: u64 = 120 * 1024 * 1024;
 pub const DEFAULT_AUDIO_PACK_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_CLOUD_AUDIO_PACK_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_AUDIO_PACKS_PER_BOOK: usize = 64;
@@ -131,6 +140,191 @@ pub fn cloud_voice_path(voice_id: &str) -> String {
 /// Remote Dropbox path for a device's state file.
 pub fn device_state_path(device_id: &str) -> String {
     format!("{DEVICES_FOLDER}/{device_id}.json")
+}
+
+/// Optional sidecar path for oversized vocab/saved-words payloads when the main
+/// device state approaches [`MAX_STATE_BYTES`].
+pub fn device_extra_state_path(device_id: &str) -> String {
+    format!("{DEVICES_FOLDER}/{device_id}_extra.json")
+}
+
+/// Optional sidecar state uploaded to `/devices/<device_id>_extra.json` when the
+/// primary `/devices/<device_id>.json` approaches [`MAX_STATE_BYTES`].
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct DeviceExtraState {
+    pub version: u32,
+    pub device_id: String,
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_words: Option<lan::SavedWordsSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocabulary: Option<lan::VocabularyConfig>,
+}
+
+impl DeviceExtraState {
+    pub fn is_empty(&self) -> bool {
+        self.saved_words.is_none() && self.vocabulary.is_none()
+    }
+}
+
+/// Return Dropbox paths of compacted/replaced audio packs for `book_id` that are
+/// no longer referenced by either `new_packs` or any other remote device's `other_device_packs`.
+pub fn obsolete_audio_pack_paths(
+    book_id: &str,
+    old_packs: &[CloudAudioPack],
+    new_packs: &[CloudAudioPack],
+    other_device_packs: &[CloudAudioPack],
+) -> Vec<String> {
+    if !lan::is_book_id(book_id) {
+        return Vec::new();
+    }
+    let keep: std::collections::BTreeSet<&str> = new_packs
+        .iter()
+        .chain(other_device_packs.iter())
+        .map(|p| p.hash.as_str())
+        .collect();
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for old in old_packs {
+        if is_audio_pack_hash(&old.hash)
+            && !keep.contains(old.hash.as_str())
+            && seen.insert(old.hash.as_str())
+        {
+            out.push(cloud_audio_pack_path(book_id, &old.hash));
+        }
+    }
+    out
+}
+
+/// Sanitize a `DeviceCloudState` in-place before uploading so oversized fields,
+/// control characters, duplicate session IDs, or tombstone growth can never cause
+/// upload or remote validation failure.
+pub fn sanitize_device_state(state: &mut DeviceCloudState) {
+    fn strip_ctrl(s: &str, allow_newlines: bool) -> String {
+        s.chars()
+            .filter(|&c| !c.is_control() || (allow_newlines && (c == '\n' || c == '\t')))
+            .collect()
+    }
+    state.version = STATE_VERSION;
+    state
+        .books
+        .retain(|id, b| id == &b.id && lan::is_book_id(id));
+    for book in state.books.values_mut() {
+        book.title = lan::truncate_utf8_bytes(&strip_ctrl(&book.title, false), 1024).to_owned();
+        let clean_name: String = book
+            .filename
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':'))
+            .collect();
+        let trimmed = lan::truncate_utf8_bytes(clean_name.trim(), 255);
+        book.filename = if trimmed.is_empty() {
+            format!("{}.{}", &book.id[..12], book.format.extension())
+        } else {
+            trimmed.to_owned()
+        };
+        if book
+            .bytes
+            .is_some_and(|sz| sz == 0 || sz > book.format.max_bytes())
+        {
+            book.bytes = None;
+            book.has_cloud_file = false;
+        }
+        if let Some(shelf) = &mut book.shelf {
+            if let Some(t) = &mut shelf.title {
+                *t = lan::truncate_utf8_bytes(&strip_ctrl(t, false), 1024).to_owned();
+            }
+            if let Some(s) = &mut shelf.series {
+                *s = lan::truncate_utf8_bytes(&strip_ctrl(s, false), 512).to_owned();
+            }
+            if let Some(idx) = &mut shelf.series_index_tenths {
+                *idx = (*idx).min(100_000);
+            }
+        }
+        book.saved_items.retain(|it| {
+            !it.id.trim().is_empty()
+                && it.id.len() <= 64
+                && !it.id.chars().any(char::is_control)
+                && it.end >= it.start
+        });
+        for it in &mut book.saved_items {
+            if let Some(p) = &mut it.passage {
+                *p = lan::truncate_utf8_bytes(p, 4096).to_owned();
+            }
+            it.note = lan::truncate_utf8_bytes(&it.note, 4096).to_owned();
+        }
+        book.saved_items.truncate(lan::MAX_SAVED_ITEMS_PER_BOOK);
+        book.audio_packs.retain(|p| {
+            is_audio_pack_hash(&p.hash)
+                && p.bytes > 0
+                && p.bytes <= MAX_CLOUD_AUDIO_PACK_BYTES
+                && !p.files.is_empty()
+                && p.files.len() <= lan::MAX_AUDIO_FILES_PER_BOOK
+                && p.files.iter().all(|f| lan::is_valid_audio_rel_path(f))
+        });
+        book.audio_packs.truncate(MAX_AUDIO_PACKS_PER_BOOK);
+    }
+    if state.books.len() > lan::MAX_BOOKS {
+        // Keep the most recently updated/added books deterministically.
+        let mut ranked: Vec<(u64, String)> = state
+            .books
+            .iter()
+            .map(|(id, b)| {
+                let ts = b
+                    .place
+                    .as_ref()
+                    .map(|p| p.updated_at)
+                    .unwrap_or(0)
+                    .max(b.added_at);
+                (ts, id.clone())
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let keep: std::collections::BTreeSet<String> = ranked
+            .into_iter()
+            .take(lan::MAX_BOOKS)
+            .map(|(_, id)| id)
+            .collect();
+        state.books.retain(|id, _| keep.contains(id));
+    }
+    state
+        .voices
+        .retain(|id, v| id == &v.id && lan::is_voice_id(id));
+    for v in state.voices.values_mut() {
+        v.name = lan::truncate_utf8_bytes(&strip_ctrl(&v.name, false), 256).to_owned();
+    }
+    while state.voices.len() > MAX_CLOUD_VOICES {
+        if let Some(k) = state.voices.keys().next().cloned() {
+            state.voices.remove(&k);
+        }
+    }
+    lan::sanitize_settings(&mut state.settings);
+    let mut seen_sessions = std::collections::BTreeSet::new();
+    state.sessions.retain(|s| {
+        !s.id.trim().is_empty()
+            && s.id.len() <= 64
+            && !s.id.chars().any(char::is_control)
+            && lan::is_book_id(&s.book_id)
+            && seen_sessions.insert(s.id.clone())
+    });
+    for s in &mut state.sessions {
+        s.book_title = lan::truncate_utf8_bytes(&strip_ctrl(&s.book_title, false), 512).to_owned();
+        s.read_secs = s.read_secs.min(86_400 * 7);
+        s.listen_secs = s.listen_secs.min(86_400 * 7);
+        s.read_chars = s.read_chars.min(50_000_000);
+        s.listen_chars = s.listen_chars.min(50_000_000);
+        s.audio_secs_ms = s.audio_secs_ms.min(86_400_000 * 7);
+        s.audio_chars = s.audio_chars.min(50_000_000);
+    }
+    if state.sessions.len() > lan::MAX_SYNC_SESSIONS {
+        state.sessions.sort_by(|a, b| {
+            b.ended_secs
+                .cmp(&a.ended_secs)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        state.sessions.truncate(lan::MAX_SYNC_SESSIONS);
+    }
+    state.tombstones.prune_to_limit();
 }
 
 /// Remote Dropbox path for an uploaded book binary.
@@ -649,5 +843,88 @@ mod tests {
         assert!(extract_audio_pack_zip_to_dir(zip_path, "0000000000000000", &dst_dir).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sanitize_device_state_and_obsolete_audio_pack_cleanup() {
+        let book_id = "a".repeat(64);
+        let mut state = DeviceCloudState {
+            version: 0,
+            device_id: "desk_01".into(),
+            device_name: "Workstation".into(),
+            platform: "desktop".into(),
+            updated_at: 1_770_000_000,
+            books: BTreeMap::from([(
+                book_id.clone(),
+                CloudBookState {
+                    id: book_id.clone(),
+                    title: "长".repeat(500), // > 1024 UTF-8 bytes
+                    filename: "bad/name:file.epub".into(),
+                    format: BookFormat::Epub,
+                    bytes: Some(1024),
+                    has_cloud_file: true,
+                    place: None,
+                    options: None,
+                    shelf: None,
+                    saved_items: vec![SavedItem {
+                        id: "s1".into(),
+                        spine: 0,
+                        start: 1,
+                        end: 5,
+                        passage: Some("文".repeat(2000)), // > 4096 bytes
+                        note: "注".repeat(2000),
+                        updated_at: 100,
+                    }],
+                    audio_packs: Vec::new(),
+                    added_at: 100,
+                },
+            )]),
+            settings: PortableSettings {
+                custom_columns: Some(lan::CustomColumnsSync {
+                    columns: vec![lan::CustomColumnDefSync {
+                        id: "1".into(),
+                        name: "Notes".into(),
+                        kind: "text".into(),
+                        created_at: 1,
+                        ..Default::default()
+                    }],
+                    values: BTreeMap::from([(
+                        book_id.clone(),
+                        BTreeMap::from([("1".into(), "x".repeat(5_000))]), // > 4096 bytes
+                    )]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            sessions: Vec::new(),
+            voices: BTreeMap::new(),
+            tombstones: SyncTombstones::default(),
+        };
+        assert!(validate_device_state(&state).is_err());
+        sanitize_device_state(&mut state);
+        assert!(validate_device_state(&state).is_ok());
+
+        let old_p1 = CloudAudioPack {
+            hash: "0123456789abcdef".into(),
+            bytes: 100,
+            files: vec!["native/0.mp3".into()],
+        };
+        let old_p2 = CloudAudioPack {
+            hash: "fedcba9876543210".into(),
+            bytes: 100,
+            files: vec!["native/1.mp3".into()],
+        };
+        let compacted = CloudAudioPack {
+            hash: "aaaaaaaaaaaaaaaa".into(),
+            bytes: 200,
+            files: vec!["native/0.mp3".into(), "native/1.mp3".into()],
+        };
+        // old_p2 is still referenced by another device, so only old_p1 is safe to delete.
+        let obsolete =
+            obsolete_audio_pack_paths(&book_id, &[old_p1, old_p2.clone()], &[compacted], &[old_p2]);
+        assert_eq!(
+            obsolete,
+            vec![cloud_audio_pack_path(&book_id, "0123456789abcdef")]
+        );
     }
 }

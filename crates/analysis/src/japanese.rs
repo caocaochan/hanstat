@@ -1434,6 +1434,79 @@ pub fn analyze_japanese(
     Ok(Some(out))
 }
 
+/// Lightweight Japanese fallback analysis when SudachiDict has not been downloaded.
+/// Counts kana/kanji characters, character classes, and splits contiguous counted-character
+/// runs as words (matching Android's offline fallback). `None` when cancelled.
+pub fn analyze_japanese_fallback(
+    book: &hanstat_reading_core::extract::Book,
+    progress: &(dyn Fn(usize, usize) + Sync),
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Vec<SectionStats>>, String> {
+    let total = book.sections.iter().map(|s| s.paragraphs.len()).sum();
+    let mut done = 0;
+    let mut out = Vec::with_capacity(book.sections.len());
+    for section in &book.sections {
+        if cancel() {
+            return Ok(None);
+        }
+        let mut stats = SectionStats::default();
+        for text in &section.paragraphs {
+            if cancel() {
+                return Ok(None);
+            }
+            count_paragraph_fallback(&mut stats, text);
+            done += 1;
+            progress(done, total);
+        }
+        out.push(stats);
+    }
+    Ok(Some(out))
+}
+
+/// Count one Japanese paragraph without Sudachi by extracting contiguous kana/kanji runs.
+pub fn count_paragraph_fallback(stats: &mut SectionStats, text: &str) {
+    use unicode_normalization::UnicodeNormalization;
+    let nfc: String = text.nfc().collect();
+    for c in nfc.chars() {
+        if is_counted_char(c) {
+            stats.class_counts[0] += 1;
+            *stats.han.entry(c).or_default() += 1;
+        } else {
+            match chars::classify(c) {
+                Class::Han => stats.class_counts[class_index(Class::Letter)] += 1,
+                class => stats.class_counts[class_index(class)] += 1,
+            }
+        }
+    }
+    let mut had_word = false;
+    let mut iter = nfc.char_indices().peekable();
+    while let Some(&(start_b, ch)) = iter.peek() {
+        if !is_counted_char(ch) {
+            iter.next();
+            continue;
+        }
+        let mut end_b = start_b;
+        while let Some(&(b, c)) = iter.peek() {
+            if !is_counted_char(c) {
+                break;
+            }
+            end_b = b + c.len_utf8();
+            iter.next();
+        }
+        let word = &nfc[start_b..end_b];
+        *stats.words.entry(word.to_owned()).or_default() += 1;
+        had_word = true;
+    }
+    if had_word {
+        stats.paragraphs += 1;
+        let sent = nfc
+            .chars()
+            .filter(|c| matches!(c, '。' | '！' | '？' | '!' | '?'))
+            .count() as u64;
+        stats.sentences += sent.max(1);
+    }
+}
+
 fn unit(list: &MorphemeList<&JapaneseDictionary>, i: usize, start: usize) -> Unit {
     let m = list.get(i);
     Unit {
@@ -1950,5 +2023,16 @@ mod tests {
         let lemma = find_lemma_ranges_in_tokens(&tokens, &["食べる".to_owned()]);
         assert_eq!(lemma.len(), 1);
         assert_eq!(&text[lemma[0].clone()], "食べた");
+    }
+
+    #[test]
+    fn japanese_fallback_counts_kana_kanji_runs_without_sudachi() {
+        let mut stats = SectionStats::default();
+        count_paragraph_fallback(&mut stats, "夜が更けても、もう一ページだけ。");
+        assert_eq!(stats.class_counts[0], 14);
+        assert_eq!(stats.words.get("夜が更けても"), Some(&1));
+        assert_eq!(stats.words.get("もう一ページだけ"), Some(&1));
+        assert_eq!(stats.paragraphs, 1);
+        assert_eq!(stats.sentences, 1);
     }
 }

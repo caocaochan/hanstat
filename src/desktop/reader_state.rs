@@ -124,89 +124,107 @@ impl BookmarksStore {
                 }
             }
         }
-        if let Ok(raw) = std::fs::read_to_string(Self::legacy_gpui_path())
+        let legacy_path = Self::legacy_gpui_path();
+        if let Ok(raw) = std::fs::read_to_string(&legacy_path)
             && let Ok(old) = serde_json::from_str::<Self>(&raw)
         {
+            let mut migrated_books: HashSet<String> = HashSet::new();
             for (bid, list) in old.bookmarks {
-                let target = store.bookmarks.entry(bid).or_default();
+                let target = store.bookmarks.entry(bid.clone()).or_default();
                 for it in list {
                     if !target
                         .iter()
                         .any(|x| x.chapter == it.chapter && x.excerpt == it.excerpt)
                     {
                         target.push(it);
+                        migrated_books.insert(bid.clone());
                     }
                 }
             }
             for (bid, list) in old.passages {
-                let target = store.passages.entry(bid).or_default();
+                let target = store.passages.entry(bid.clone()).or_default();
                 for it in list {
                     if !target
                         .iter()
                         .any(|x| x.chapter == it.chapter && x.excerpt == it.excerpt)
                     {
                         target.push(it);
+                        migrated_books.insert(bid.clone());
                     }
                 }
             }
+            for bid in migrated_books {
+                store.save_book(&bid);
+            }
+            // Rename legacy file after one-time migration so deleted items never resurrect on restart.
+            let migrated_path = legacy_path.with_extension("json.migrated");
+            let _ = std::fs::rename(&legacy_path, &migrated_path);
         }
         store
+    }
+
+    fn to_lan_bookmark(b: &SavedItem) -> LanSavedItem {
+        LanSavedItem {
+            id: if b.id.is_empty() {
+                format!("bm-{}-{}", b.chapter, b.created)
+            } else {
+                b.id.clone()
+            },
+            spine: b.chapter as u32,
+            start: b.start,
+            end: b.end,
+            passage: None,
+            note: b.note.clone(),
+            updated_at: if b.updated_at > 0 {
+                b.updated_at
+            } else {
+                b.created.saturating_mul(1000)
+            },
+        }
+    }
+
+    fn to_lan_passage(p: &SavedItem) -> LanSavedItem {
+        LanSavedItem {
+            id: if p.id.is_empty() {
+                format!("ps-{}-{}", p.chapter, p.created)
+            } else {
+                p.id.clone()
+            },
+            spine: p.chapter as u32,
+            start: p.start,
+            end: p.end,
+            passage: Some(p.excerpt.clone()),
+            note: p.note.clone(),
+            updated_at: if p.updated_at > 0 {
+                p.updated_at
+            } else {
+                p.created.saturating_mul(1000)
+            },
+        }
     }
 
     pub fn save_book(&self, book_id: &str) {
         let mut combined: Vec<LanSavedItem> = Vec::new();
         if let Some(bms) = self.bookmarks.get(book_id) {
             for b in bms {
-                combined.push(LanSavedItem {
-                    id: if b.id.is_empty() {
-                        format!("bm-{}-{}", b.chapter, b.created)
-                    } else {
-                        b.id.clone()
-                    },
-                    spine: b.chapter as u32,
-                    start: b.start,
-                    end: b.end,
-                    passage: None,
-                    note: if b.note.is_empty() {
-                        b.excerpt.clone()
-                    } else {
-                        b.note.clone()
-                    },
-                    updated_at: if b.updated_at > 0 {
-                        b.updated_at
-                    } else {
-                        b.created.saturating_mul(1000)
-                    },
-                });
+                combined.push(Self::to_lan_bookmark(b));
             }
         }
         if let Some(ps) = self.passages.get(book_id) {
             for p in ps {
-                combined.push(LanSavedItem {
-                    id: if p.id.is_empty() {
-                        format!("ps-{}-{}", p.chapter, p.created)
-                    } else {
-                        p.id.clone()
-                    },
-                    spine: p.chapter as u32,
-                    start: p.start,
-                    end: p.end,
-                    passage: Some(p.excerpt.clone()),
-                    note: p.note.clone(),
-                    updated_at: if p.updated_at > 0 {
-                        p.updated_at
-                    } else {
-                        p.created.saturating_mul(1000)
-                    },
-                });
+                combined.push(Self::to_lan_passage(p));
             }
         }
-        let path = Self::book_path(book_id);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(bytes) = serde_json::to_vec(&combined) {
-            let _ = hanstat::saver::write(&path, bytes);
+        if hanstat_reading_core::lan::is_book_id(book_id) {
+            let _ = hanstat::android_lan_core::saved::write_book(book_id, &combined);
+        } else {
+            let path = Self::book_path(book_id);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(bytes) = serde_json::to_vec(&combined) {
+                let _ = hanstat::saver::write(&path, bytes);
+            }
         }
     }
 
@@ -216,6 +234,7 @@ impl BookmarksStore {
             .is_some_and(|v| v.iter().any(|b| b.chapter == chapter))
     }
 
+    #[allow(dead_code)]
     pub fn toggle_bookmark(
         &mut self,
         book_id: &str,
@@ -223,21 +242,25 @@ impl BookmarksStore {
         label: String,
         excerpt: String,
     ) -> bool {
+        self.toggle_bookmark_at(book_id, chapter, 0, label, excerpt)
+    }
+
+    pub fn toggle_bookmark_at(
+        &mut self,
+        book_id: &str,
+        chapter: usize,
+        offset: u32,
+        label: String,
+        excerpt: String,
+    ) -> bool {
         let list = self.bookmarks.entry(book_id.to_owned()).or_default();
         if let Some(pos) = list.iter().position(|b| b.chapter == chapter) {
             let removed = list.remove(pos);
-            let del_id = if removed.id.is_empty() {
-                format!("bm-{}-{}", removed.chapter, removed.created)
-            } else {
-                removed.id
-            };
-            let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-            ts.record_saved_item_deleted(
-                book_id,
-                &del_id,
-                hanstat::android_lan_core::tombstones::now_unix_ms(),
-            );
-            let _ = ts.save();
+            let lan_item = Self::to_lan_bookmark(&removed);
+            let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+            let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
+                ts.record_saved_item_deleted_item(book_id, &lan_item, now_ms);
+            });
             self.save_book(book_id);
             false
         } else {
@@ -246,8 +269,8 @@ impl BookmarksStore {
             list.push(SavedItem {
                 id: format!("bm-{chapter}-{now_ms}"),
                 chapter,
-                start: 0,
-                end: 0,
+                start: offset,
+                end: offset,
                 chapter_label: label,
                 excerpt,
                 note: String::new(),
@@ -259,7 +282,20 @@ impl BookmarksStore {
         }
     }
 
+    #[allow(dead_code)]
     pub fn add_passage(&mut self, book_id: &str, chapter: usize, label: String, excerpt: String) {
+        self.add_passage_with_offsets(book_id, chapter, 0, 0, label, excerpt);
+    }
+
+    pub fn add_passage_with_offsets(
+        &mut self,
+        book_id: &str,
+        chapter: usize,
+        start: u32,
+        end: u32,
+        label: String,
+        excerpt: String,
+    ) {
         let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
         let now = now_ms / 1000;
         let list = self.passages.entry(book_id.to_owned()).or_default();
@@ -268,8 +304,8 @@ impl BookmarksStore {
             SavedItem {
                 id: format!("ps-{chapter}-{now_ms}"),
                 chapter,
-                start: 0,
-                end: 0,
+                start,
+                end: end.max(start),
                 chapter_label: label,
                 excerpt,
                 note: String::new(),
@@ -285,20 +321,30 @@ impl BookmarksStore {
             && idx < list.len()
         {
             let removed = list.remove(idx);
-            let del_id = if removed.id.is_empty() {
-                format!("ps-{}-{}", removed.chapter, removed.created)
-            } else {
-                removed.id
-            };
-            let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-            ts.record_saved_item_deleted(
-                book_id,
-                &del_id,
-                hanstat::android_lan_core::tombstones::now_unix_ms(),
-            );
-            let _ = ts.save();
+            let lan_item = Self::to_lan_passage(&removed);
+            let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+            let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
+                ts.record_saved_item_deleted_item(book_id, &lan_item, now_ms);
+            });
             self.save_book(book_id);
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn remove_bookmark_by_id(&mut self, book_id: &str, item_id: &str) -> bool {
+        if let Some(list) = self.bookmarks.get_mut(book_id)
+            && let Some(pos) = list.iter().position(|b| b.id == item_id)
+        {
+            let removed = list.remove(pos);
+            let lan_item = Self::to_lan_bookmark(&removed);
+            let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+            let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
+                ts.record_saved_item_deleted_item(book_id, &lan_item, now_ms);
+            });
+            self.save_book(book_id);
+            return true;
+        }
+        false
     }
 }
 

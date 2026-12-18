@@ -7,7 +7,17 @@ use hanstat_reading_core::lan::LocalSyncTombstones as CoreLocalSyncTombstones;
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TOMBSTONES_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    TOMBSTONES_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -39,12 +49,29 @@ impl LocalSyncTombstones {
     }
 
     pub fn load() -> Self {
+        let _g = lock();
         crate::saver::load_json(&Self::path()).unwrap_or_default()
     }
 
     pub fn save(&self) -> Result<(), String> {
+        let _g = lock();
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         crate::saver::write(&Self::path(), bytes)
+    }
+
+    /// Atomically load, mutate, and persist tombstones under a process-wide lock
+    /// so background sync threads and foreground UI edits can never clobber each other.
+    pub fn update<R>(f: impl FnOnce(&mut Self) -> R) -> Result<R, String> {
+        let _g = lock();
+        let mut state: Self = crate::saver::load_json(&Self::path()).unwrap_or_default();
+        let before = state.clone();
+        let res = f(&mut state);
+        if state != before {
+            state.synced.prune_to_limit();
+            let bytes = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
+            crate::saver::write(&Self::path(), bytes)?;
+        }
+        Ok(res)
     }
 
     /// Drop the read marks in `known` taken away later on some device. True if

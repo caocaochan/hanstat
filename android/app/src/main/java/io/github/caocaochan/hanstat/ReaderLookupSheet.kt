@@ -185,6 +185,9 @@ internal fun ReaderLookupSheet(
     onMarkKnown: (String, BookLanguage, Boolean) -> Unit,
     isName: (String, BookLanguage) -> Boolean,
     onToggleName: (String, BookLanguage) -> Unit,
+    savedWordsVersion: Int = 0,
+    isWordSaved: (String) -> Boolean = { false },
+    onToggleSaveWord: ((DictionaryLookupGroup, BookLanguage) -> Unit)? = null,
     wordInfo: (String, BookLanguage) -> String?,
     wordInfoVersion: Int,
     onSampleMarkKnown: (PreviewWord, Boolean) -> Unit,
@@ -543,6 +546,7 @@ internal fun ReaderLookupSheet(
                             val term = group.term
                             val status = remember(term, activeLanguage, vocabVersion) { knowledgeStatus(term, activeLanguage) }
                             val named = remember(term, activeLanguage, vocabVersion) { isName(term, activeLanguage) }
+                            val saved = remember(term, savedWordsVersion) { isWordSaved(term) }
                             val info = remember(term, activeLanguage, wordInfoVersion) { wordInfo(term, activeLanguage) }
                             val openAnkiDialog: () -> Unit = {
                                 val typed = typedUnlisted[term]
@@ -559,6 +563,13 @@ internal fun ReaderLookupSheet(
                                 allowLatinLookup = hasLatinDicts,
                                 onMarkKnown = { onMarkKnown(term, activeLanguage, !status.listedOrStudied) },
                                 onToggleName = { onToggleName(term, activeLanguage) },
+                                saved = saved,
+                                onToggleSaveWord = onToggleSaveWord?.let { cb ->
+                                    {
+                                        cb(group, activeLanguage)
+                                        notifyFeedback(if (saved) "Removed \"$term\" from Saved words" else "Saved \"$term\"")
+                                    }
+                                },
                                 onAnki = {
                                     if (isDup && !allowAnkiDuplicates) {
                                         notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")
@@ -955,7 +966,7 @@ private fun UnlistedFields(word: String) {
     }
 }
 
-private fun DictionaryLookupGroup.ankiMeaning(): String = buildString {
+internal fun DictionaryLookupGroup.ankiMeaning(): String = buildString {
     if (readings.isNotEmpty()) appendLine(readings.joinToString(" · "))
     val firstSense = senses.firstOrNull()
     val glossTexts = firstSense?.glosses?.take(3).orEmpty().ifEmpty {
@@ -1008,6 +1019,8 @@ private fun LookupTerm(
     onLookup: ((NestedLookupRequest) -> Unit)?,
     onMarkKnown: () -> Unit,
     onToggleName: () -> Unit,
+    saved: Boolean = false,
+    onToggleSaveWord: (() -> Unit)? = null,
     onAnki: () -> Unit,
     onAnkiLongPress: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1125,6 +1138,8 @@ private fun LookupTerm(
                 named = named,
                 onMarkKnown = onMarkKnown,
                 onToggleName = onToggleName,
+                saved = saved,
+                onToggleSaveWord = onToggleSaveWord,
                 onAnki = onAnki,
                 onAnkiLongPress = onAnkiLongPress,
                 ankiDuplicate = ankiDuplicate,
@@ -1207,6 +1222,8 @@ internal fun LookupActions(
     named: Boolean,
     onMarkKnown: () -> Unit,
     onToggleName: () -> Unit,
+    saved: Boolean = false,
+    onToggleSaveWord: (() -> Unit)? = null,
     onAnki: () -> Unit,
     onAnkiLongPress: () -> Unit = onAnki,
     ankiDuplicate: Boolean = false,
@@ -1249,6 +1266,9 @@ internal fun LookupActions(
             GlyphToggle(Glyph.CheckCircle, known, if (known) "Known (tap to unmark)" else "Mark known", size, onMarkKnown)
         }
         GlyphToggle(Glyph.Person, named, if (named) "Name (tap to unmark)" else "Mark as a name", size, onToggleName)
+        if (onToggleSaveWord != null) {
+            GlyphToggle(Glyph.Bookmark, saved, if (saved) "Saved word (tap to remove)" else "Save word", size, onToggleSaveWord)
+        }
         Box(
             modifier = size
                 .clip(CircleShape)

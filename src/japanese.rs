@@ -18,8 +18,7 @@ static TOKEN_CACHE: Mutex<Vec<CachedTokens>> = Mutex::new(Vec::new());
 static SHARED: Mutex<Option<Arc<Analyzer>>> = Mutex::new(None);
 
 /// The analyzer with forced `names` (see [`Analyzer::load_with_names`]),
-/// loading the dictionary (and downloading it) on first use. Kept while the
-/// names stay the same.
+/// loading the cached dictionary. Never downloads automatically.
 pub fn shared(names: &[String]) -> Result<Arc<Analyzer>, String> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(a) = &*shared
@@ -27,7 +26,13 @@ pub fn shared(names: &[String]) -> Result<Arc<Analyzer>, String> {
     {
         return Ok(a.clone());
     }
-    let dir = models::SUDACHI.ensure(&|_, _| {})?;
+    if !models::SUDACHI.is_cached() {
+        return Err(
+            "SudachiDict Japanese analysis model is not downloaded. Download it from Settings → Storage or the Setup Wizard."
+                .to_owned(),
+        );
+    }
+    let dir = models::SUDACHI.dir();
     let a = Arc::new(Analyzer::load_with_names(
         &dir.join("system_core.dic"),
         names,

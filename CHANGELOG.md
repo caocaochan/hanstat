@@ -1,5 +1,31 @@
 # Changelog
 
+## [2026.12.18.01] - 2026-12-18
+
+### Added
+
+- **First-Run & New-Language Setup Wizard across desktop and Android.**
+  - Guides fresh installs (and manual re-runs from **Settings → System**, plus a compact mini-wizard when importing a book in a newly encountered language) through selecting studied languages, explicitly opting Yes/No into downloading analysis models (LTP, Kiwi, Sudachi), starter dictionaries, reader fonts, optional desktop AI/TTS models, vocabulary levels, Anki & Sync, and personalization (theme, daily goal, mascot).
+  - Merges the Early Version notice into the Welcome step on brand-new installations.
+- **Zero-download offline CJK analysis fallbacks.** Chinese (`jieba`), Korean (`korean-fallback`), and Japanese (`japanese-fallback`) books now analyze cleanly offline with zero automatic network downloads when full segmentation models are not installed, using distinct fallback cache identities so installing LTP, Kiwi, or Sudachi later automatically upgrades cached analysis.
+- **Sync v3 category expansion & Android Saved Words parity (Dropbox & LAN).**
+  - **New Default-ON sync categories** (auto-enabled on existing setups via zero-data-loss `v1/v2 → v3` config migration while preserving every existing toggle): Saved Words, Reading Plan, per-book Analysis Overrides, Hidden Recent books, Goal History, Custom Themes, Catalogue Registry (with deterministic auto-merge of independent editions via `rekeyed_books`), Anki Config (deck/model/template settings by name, excluding local URL/API key), Popup Settings, Reader Prefs, and Reading Speeds.
+  - **New Opt-IN sync categories (`false` by default) & binary asset sync:** Layout across form factors (`sync_layout_across_form_factors`), Mascot & Goal Sound, Column Layout, Shortcuts, Custom Fonts, VN Backgrounds, and Dictionary Manifest / streaming compiled Dictionary Bundles (over both Dropbox `/assets/` and backward-compatible LAN asset transfer).
+  - **Android Saved Words parity:** Added `SavedWordsStore` (`saved_words.db` with deletion tombstones and RFC 4180 UTF-8 BOM CSV export), a Save Word bookmark toggle in the Reader dictionary lookup sheet, and Saved Words CSV export in Vocabulary.
+  - **Desktop manual series editor & grouped sync controls:** Added **Edit series…** in the Book menu (stored in `settings.json` without forcing re-analysis) with Reading Path `keep_series` support, grouped Desktop LAN/Dropbox sync chips into four titled sections, and gave active Android sync chips a crisp mauve outline, tint, and checkmark icon.
+
+### Changed
+
+- **Form-factor-scoped reader layout sync.** `font_size`, `margins`, `spread`, and `continuous_scroll` now sync independently per form factor (`desktop`, `mobile`, `ereader`) unless the opt-in **Layout across devices** toggle is enabled, while `vertical`, `sans_default`, and `theme` continue sharing across devices.
+- **One-time Library re-analysis.** Because `src/analyze.rs`, `src/segment.rs`, `src/korean.rs`, `src/profile.rs`, and `crates/analysis/src/{japanese,korean}.rs` were updated for offline CJK fallback analysis and cache identities, your Library will automatically re-analyse once after updating.
+
+### Fixed
+
+- **Sync data-loss, delete-propagation, and duplication hardening across Dropbox and LAN.**
+  - Stopped stale `shelf.read = false` from clearing read marks (unmarking now propagates strictly via `unmarked_read` tombstones), removed `fallback_ts` inflation so untouched defaults never overwrite customized peer settings, guarded concurrent disk state with atomic reload-merge-save and in-flight reader position / 8-second undo-delete checks, preserved per-book Android `ReaderDisplayStore` overrides, added `/devices/<id>_extra.json` sidecar overflow above 12 MiB, keyed multi-device position conflicts by `(book_id, device_id)`, and surfaced sync warnings in UI banners.
+  - Added LWW state maps and deletion tombstones for vocabulary levels/words/names/word lists/lookups, single-session discards (`deleted_sessions`), cleared audio (`deleted_audio`), rekeyed books (`rekeyed_books`, including `reader-script.json`), saved-item content fingerprints (with real Desktop bookmark/passage offsets), stable custom-column UIDs so renames update in place without duplicating columns, obsolete Dropbox audio-pack cleanup after compaction, and one-time duplicate-session deduplication preserving pre-session day totals.
+  - Fixed Android QR pairing to apply incoming tombstones before snapshotting local books/places and enable v3 defaults on newly paired devices.
+
 ## [2026.12.18.00] - 2026-12-18
 
 ### Added

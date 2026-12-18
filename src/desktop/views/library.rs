@@ -130,11 +130,20 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                 .items_center()
                 .gap(th.sz(12.0))
                 .child({
-                    // The languages with books, and the one shown.
-                    let mut langs = app.store.book_langs();
+                    // Studied languages, languages with books, and the one shown.
+                    let mut langs: Vec<hanstat_reading_core::lang::Lang> = Vec::new();
+                    for &l in &app.store.settings.studied_languages {
+                        if !langs.contains(&l) {
+                            langs.push(l);
+                        }
+                    }
+                    for l in app.store.book_langs() {
+                        if !langs.contains(&l) {
+                            langs.push(l);
+                        }
+                    }
                     if !langs.contains(&lang) {
                         langs.push(lang);
-                        langs.sort();
                     }
                     let mut track = segmented_track(&th);
                     for l in langs {
@@ -327,7 +336,10 @@ fn render_books_tab(
             {
                 return m.clone();
             }
-            let m = Rc::new(book_columns::series_of(books));
+            let m = Rc::new(book_columns::series_of_with_overrides(
+                books,
+                &app.store.settings.book_series,
+            ));
             *c.borrow_mut() = Some((key, m.clone()));
             m
         })

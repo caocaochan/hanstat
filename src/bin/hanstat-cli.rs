@@ -991,6 +991,7 @@ fn main() {
     let mut suggest: Option<usize> = None;
     let mut auto_dict = false;
     let mut llm_review = false;
+    let mut download_models = false;
     let mut no_cache = false;
     let mut add_history = false;
     let mut pa = PlanArgs::default();
@@ -1127,6 +1128,7 @@ fn main() {
             "--words-csv" => words_csv = args.next().map(PathBuf::from),
             "--auto-dict" => auto_dict = true,
             "--llm-review" => llm_review = true,
+            "--download-models" => download_models = true,
             "--no-cache" => no_cache = true,
             "--suggest" => suggest = Some(args.next().and_then(|s| s.parse().ok()).unwrap_or(40)),
             // `--history`: its name before the History became the Library.
@@ -1337,15 +1339,22 @@ fn main() {
         hanstat::segment::model_for(kind.for_book(&book, hanstat::script::classify(tr, si)))
         && !m.is_cached()
     {
-        eprintln!(
-            "Downloading {} ({:.0} MB, first use only) to {} ...",
-            m.title,
-            m.total_size() as f64 / 1e6,
-            m.dir().display()
-        );
-        if let Err(e) = m.ensure(&|_, _| {}) {
-            eprintln!("{e}");
-            std::process::exit(1);
+        if download_models {
+            eprintln!(
+                "Downloading {} ({:.0} MB) to {} ...",
+                m.title,
+                m.total_size() as f64 / 1e6,
+                m.dir().display()
+            );
+            if let Err(e) = m.ensure(&|_, _| {}) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        } else {
+            eprintln!(
+                "note: {} is not downloaded; using built-in fallback analysis (pass --download-models to download it)",
+                m.title
+            );
         }
     }
     struct ShutdownLlm;
@@ -1358,14 +1367,21 @@ fn main() {
     if llm_review && book.lang.is_zh() && hanstat::seg_llm::supported() {
         let dl = hanstat::seg_llm::download_size();
         if dl > 0 {
-            eprintln!(
-                "Downloading llama.cpp and Qwen3.5-4B ({:.1} GB, first use only) ...",
-                dl as f64 / 1e9
-            );
-            if let Err(e) = hanstat::seg_llm::ensure_models(&|_, _| {}) {
+            if download_models {
                 eprintln!(
-                    "warning: cannot download local AI model ({e}); continuing without --llm-review"
+                    "Downloading llama.cpp and Qwen3.5-4B ({:.1} GB) ...",
+                    dl as f64 / 1e9
                 );
+                if let Err(e) = hanstat::seg_llm::ensure_models(&|_, _| {}) {
+                    eprintln!(
+                        "warning: cannot download local AI model ({e}); continuing without --llm-review"
+                    );
+                }
+            } else {
+                eprintln!(
+                    "note: local LLM review models are not downloaded; continuing without --llm-review (pass --download-models to download)"
+                );
+                llm_review = false;
             }
         }
     }

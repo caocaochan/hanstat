@@ -17,6 +17,20 @@ pub struct LangSpeed {
 }
 use std::path::{Path, PathBuf};
 
+/// Manual book series override stored in `settings.json` (Decision D6: keeps
+/// manual overrides durable across re-analyses without modifying `history/row.rs`
+/// or forcing a one-time Library re-analysis).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BookSeriesOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_index_tenths: Option<u32>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -120,6 +134,26 @@ pub struct Settings {
     /// redraws (a hover animation) runs at thousands of frames a second, which
     /// can make a GPU whine. Read at startup only (the app's `startup` module).
     pub vsync: bool,
+    /// Languages the user is actively studying (ordered, deduplicated).
+    /// Empty means unfiltered / show all 7 languages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studied_languages: Vec<Lang>,
+    /// Whether the first-run setup wizard has been completed or skipped.
+    #[serde(default)]
+    pub first_run_completed: bool,
+    /// Languages for which this device has already run or dismissed setup
+    /// (prevents repeating the New-Language mini-wizard for the same language).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub language_setup_prompted: Vec<Lang>,
+    /// Manual book series/volume overrides keyed by book SHA-256 ID (synced with Android).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_series: BTreeMap<String, BookSeriesOverride>,
+    /// Per-book Unix ms timestamps when `book_inputs` (options/overrides) were edited.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_inputs_updated: BTreeMap<String, u64>,
+    /// Per-book Unix ms timestamps when book titles were manually renamed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_titles_updated: BTreeMap<String, u64>,
 }
 
 /// Which books the Library's Books table shows by their marked-read status.
@@ -499,6 +533,12 @@ impl Default for Settings {
             #[cfg(feature = "lastingtales")]
             lastingtales: LastingTales::default(),
             vsync: true,
+            studied_languages: Vec::new(),
+            first_run_completed: false,
+            language_setup_prompted: Vec::new(),
+            book_series: BTreeMap::new(),
+            book_inputs_updated: BTreeMap::new(),
+            book_titles_updated: BTreeMap::new(),
         }
     }
 }
@@ -561,6 +601,109 @@ impl Settings {
     /// ([`crate::saver::load_json`]).
     pub fn load() -> Self {
         crate::saver::load_json(&Self::path()).unwrap_or_default()
+    }
+
+    /// True when this data directory looks like a brand-new install with no
+    /// saved `settings.json`, `known.json`, or existing books/history.
+    pub fn is_fresh_install() -> bool {
+        let dir = crate::models::app_dir();
+        if dir.join("settings.json").is_file() || dir.join("known.json").is_file() {
+            return false;
+        }
+        let hist = crate::history::History::path();
+        if hist.is_file() {
+            return false;
+        }
+        let books_dir = dir.join("books");
+        books_dir
+            .read_dir()
+            .ok()
+            .and_then(|mut it| it.next())
+            .is_none()
+    }
+
+    /// Whether adding a book in `lang` should pop up the New-Language mini-wizard.
+    pub fn needs_language_setup(&self, lang: Lang) -> bool {
+        self.first_run_completed
+            && !self.studied_languages.contains(&lang)
+            && !self.language_setup_prompted.contains(&lang)
+    }
+
+    /// Add `lang` to `studied_languages` (and `language_setup_prompted`) if not present.
+    pub fn add_studied_language(&mut self, lang: Lang) -> bool {
+        let mut changed = false;
+        if !self.studied_languages.contains(&lang) {
+            self.studied_languages.push(lang);
+            changed = true;
+        }
+        if !self.language_setup_prompted.contains(&lang) {
+            self.language_setup_prompted.push(lang);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Mark `langs` as prompted on this device so the New-Language mini-wizard
+    /// does not repeat for them.
+    pub fn mark_languages_prompted(&mut self, langs: impl IntoIterator<Item = Lang>) -> bool {
+        let mut changed = false;
+        for lang in langs {
+            if !self.language_setup_prompted.contains(&lang) {
+                self.language_setup_prompted.push(lang);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Partition `Lang::ALL` into `(active, other)` where `active` contains
+    /// `studied_languages` unioned with `extra_active` (e.g. languages that have
+    /// books in the Library). When empty or all 7 are active, `other` is empty.
+    pub fn partition_languages(&self, extra_active: &[Lang]) -> (Vec<Lang>, Vec<Lang>) {
+        if self.studied_languages.is_empty() && extra_active.is_empty() {
+            return (Lang::ALL.to_vec(), Vec::new());
+        }
+        let mut active = Vec::new();
+        for &l in &self.studied_languages {
+            if !active.contains(&l) {
+                active.push(l);
+            }
+        }
+        for &l in extra_active {
+            if !active.contains(&l) {
+                active.push(l);
+            }
+        }
+        let other: Vec<Lang> = Lang::ALL
+            .into_iter()
+            .filter(|l| !active.contains(l))
+            .collect();
+        if active.is_empty() || other.is_empty() {
+            (Lang::ALL.to_vec(), Vec::new())
+        } else {
+            (active, other)
+        }
+    }
+
+    /// Canonical BCP-47 tags for syncing `studied_languages`.
+    pub fn studied_language_tags(&self) -> Vec<String> {
+        self.studied_languages
+            .iter()
+            .map(|l| l.tag().to_owned())
+            .collect()
+    }
+
+    /// Parse synced BCP-47 tags into a deduplicated `Vec<Lang>`.
+    pub fn parse_studied_language_tags(tags: &[String]) -> Vec<Lang> {
+        let mut out = Vec::new();
+        for t in tags {
+            if let Some(l) = Lang::from_code(t)
+                && !out.contains(&l)
+            {
+                out.push(l);
+            }
+        }
+        out
     }
 
     pub fn inputs_for(&self, path: &Path, id: Option<&str>) -> InputOptions {
@@ -852,5 +995,33 @@ mod tests {
                 .unwrap()
                 .contains("speeds")
         );
+    }
+
+    #[test]
+    fn studied_languages_and_new_language_prompt_tracking() {
+        use hanstat_reading_core::lang::Lang;
+        let mut s = Settings::default();
+        assert!(!s.first_run_completed);
+        assert!(!s.needs_language_setup(Lang::Ja));
+
+        s.first_run_completed = true;
+        s.add_studied_language(Lang::Zh);
+        assert!(!s.needs_language_setup(Lang::Zh));
+        assert!(s.needs_language_setup(Lang::Ja));
+
+        let (active, other) = s.partition_languages(&[Lang::Ko]);
+        assert_eq!(active, vec![Lang::Zh, Lang::Ko]);
+        assert_eq!(other.len(), 5);
+        assert!(!other.contains(&Lang::Zh));
+        assert!(!other.contains(&Lang::Ko));
+
+        // Dismissing setup for Japanese prevents future nags without adding it to studied_languages.
+        s.mark_languages_prompted([Lang::Ja]);
+        assert!(!s.needs_language_setup(Lang::Ja));
+        assert!(!s.studied_languages.contains(&Lang::Ja));
+
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
     }
 }

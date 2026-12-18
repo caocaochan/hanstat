@@ -468,7 +468,9 @@ internal fun <T> YeduKeyedDropdown(
 internal fun activeLanguageCodes(
     books: List<ImportedBook>,
     vocab: VocabularyState,
+    studiedLanguages: List<String> = emptyList(),
 ): Set<String> = buildSet {
+    addAll(studiedLanguages)
     books.forEach { add(it.language.dictCode) }
     vocab.readBooks.forEach { add(it.lang) }
     vocab.wordLists.forEach { add(it.lang) }

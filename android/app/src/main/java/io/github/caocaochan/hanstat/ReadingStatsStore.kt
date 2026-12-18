@@ -166,7 +166,7 @@ internal fun lookupKey(word: String, language: BookLanguage): String =
 
 /** SQLite-backed reading session tracker with stable UUID session IDs for idempotent sync. */
 internal class ReadingStatsStore(context: Context, name: String = "reading_stats.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 5) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 6) {
 
     @Volatile private var lookupCountsLoaded = false
     private val lookupCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -224,6 +224,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_lang_day ON sessions(lang, day_epoch)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_book ON sessions(book_id)")
         createLookups(db)
+        createLookupRemoved(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -231,6 +232,18 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         if (oldVersion < 3) addAudioColumns(db)
         if (oldVersion < 4) addLangColumn(db)
         if (oldVersion < 5) upgradeToV5(db)
+        if (oldVersion < 6) createLookupRemoved(db)
+    }
+
+    private fun createLookupRemoved(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS lookup_removed (
+                key TEXT PRIMARY KEY NOT NULL,
+                deleted_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
     }
 
     private fun upgradeToV5(db: SQLiteDatabase) {
@@ -342,11 +355,22 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
      * Lookups from another device, merged per word as the desktop does (`reading_stats::merge_lookups`):
      * the larger count, the earliest first and the latest last lookup, so a repeated sync changes nothing.
      */
-    fun mergeLookups(incoming: List<LanLookup>): Int {
-        if (incoming.isEmpty()) return 0
+    fun mergeLookups(incoming: List<LanLookup>, incomingRemoved: Map<String, Long> = emptyMap()): Int {
+        var removedCount = 0
+        if (incomingRemoved.isNotEmpty()) {
+            removedCount = mergeLookupRemoved(incomingRemoved)
+        }
+        val effectiveRemoved = lookupRemovedMap()
+        val filteredIncoming = incoming.filter { l ->
+            val lCode = normalizeVocabLang(l.lang ?: if (l.korean) "ko" else "zh")
+            val key = lookupKey(l.word, lCode)
+            val delMs = effectiveRemoved[key] ?: 0L
+            delMs == 0L || l.last * 1000L > delMs
+        }
+        if (filteredIncoming.isEmpty()) return removedCount
         val existingByKey = LinkedHashMap<String, LookedUpWord>()
         val existingWire = JSONArray()
-        for (l in incoming) {
+        for (l in filteredIncoming) {
             val lCode = normalizeVocabLang(l.lang ?: if (l.korean) "ko" else "zh")
             val key = lookupKey(l.word, lCode)
             if (key.isEmpty() || l.count <= 0 || key in existingByKey) continue
@@ -365,12 +389,12 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                 )
             }
         }
-        val incomingWire = JSONArray(incoming.map(LanLookup::json))
+        val incomingWire = JSONArray(filteredIncoming.map(LanLookup::json))
         val res = syncMergeLookupsJson(existingWire.toString(), incomingWire.toString())
-        if (!res.changed) return 0
+        if (!res.changed) return removedCount
         val mergedArr = JSONArray(res.json)
         val db = writableDatabase
-        var changed = 0
+        var changed = removedCount
         db.beginTransaction()
         try {
             for (i in 0 until mergedArr.length()) {
@@ -405,9 +429,58 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         return changed
     }
 
-    fun forgetLookup(key: String) {
-        writableDatabase.delete("lookups", "key = ?", arrayOf(key))
+    fun forgetLookup(key: String, nowMs: Long = System.currentTimeMillis()) {
+        val db = writableDatabase
+        val prevLastMs = lookupOf(key)?.lastS?.times(1000L) ?: 0L
+        val delMs = maxOf(nowMs, prevLastMs + 1000L)
+        db.delete("lookups", "key = ?", arrayOf(key))
+        db.insertWithOnConflict("lookup_removed", null, ContentValues().apply {
+            put("key", key)
+            put("deleted_at", delMs)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
         lookupCountCache.remove(key)
+    }
+
+    fun lookupRemovedMap(): Map<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        readableDatabase.rawQuery("SELECT key, deleted_at FROM lookup_removed", null).use { c ->
+            while (c.moveToNext()) {
+                val ts = c.getLong(1)
+                if (ts > 0L) out[c.getString(0)] = ts
+            }
+        }
+        return out
+    }
+
+    fun mergeLookupRemoved(incoming: Map<String, Long>): Int {
+        if (incoming.isEmpty()) return 0
+        val db = writableDatabase
+        var pruned = 0
+        val existing = lookupRemovedMap()
+        db.beginTransaction()
+        try {
+            for ((key, ts) in incoming) {
+                if (key.isBlank() || ts <= 0L) continue
+                val curTs = existing[key] ?: 0L
+                val bestTs = maxOf(curTs, ts)
+                if (bestTs > curTs) {
+                    db.insertWithOnConflict("lookup_removed", null, ContentValues().apply {
+                        put("key", key)
+                        put("deleted_at", bestTs)
+                    }, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                val curLookup = lookupOf(key)
+                if (curLookup != null && curLookup.lastS * 1000L <= bestTs) {
+                    db.delete("lookups", "key = ?", arrayOf(key))
+                    lookupCountCache.remove(key)
+                    pruned++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return pruned
     }
 
     private fun android.database.Cursor.toLookedUp(): LookedUpWord {
@@ -456,6 +529,25 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
 
     fun deleteSession(sessionId: String) {
         writableDatabase.delete("sessions", "id = ? OR id LIKE ?", arrayOf(sessionId, "${sessionId}_d%"))
+    }
+
+    fun deleteSessions(sessionIds: Collection<String>): Boolean {
+        if (sessionIds.isEmpty()) return false
+        var changed = false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (sid in sessionIds) {
+                if (sid.isBlank()) continue
+                if (db.delete("sessions", "id = ? OR id LIKE ?", arrayOf(sid, "${sid}_d%")) > 0) {
+                    changed = true
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return changed
     }
 
     fun resetBookStats(bookId: String) {

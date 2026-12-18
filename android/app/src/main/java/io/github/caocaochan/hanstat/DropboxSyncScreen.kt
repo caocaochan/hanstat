@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -246,6 +245,12 @@ internal fun DropboxSyncScreen(
             }
         }
 
+        model.warningMessage?.let { warn ->
+            item {
+                OperationStatus(warn, failed = false)
+            }
+        }
+
         model.statusMessage?.let { status ->
             if (model.errorMessage == null && busy == null) {
                 item {
@@ -289,10 +294,10 @@ internal fun DropboxSyncScreen(
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = { model.resolveConflict(c.bookId, useCloud = false) }) {
+                                OutlinedButton(onClick = { model.resolveConflict(c.bookId, useCloud = false, deviceName = c.deviceName) }) {
                                     Text("Keep phone")
                                 }
-                                Button(onClick = { model.resolveConflict(c.bookId, useCloud = true) }) {
+                                Button(onClick = { model.resolveConflict(c.bookId, useCloud = true, deviceName = c.deviceName) }) {
                                     Text("Use cloud")
                                 }
                             }
@@ -339,30 +344,57 @@ internal fun DropboxSyncScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            FilterChip(prefs.bookFiles, { model.updatePrefs { it.copy(bookFiles = !it.bookFiles) } }, { Text("Book files") })
-                            FilterChip(prefs.audio, { model.updatePrefs { it.copy(audio = !it.audio) } }, { Text("Audio") })
-                            FilterChip(prefs.places, { model.updatePrefs { it.copy(places = !it.places) } }, { Text("Positions") })
-                            FilterChip(prefs.sessions, { model.updatePrefs { it.copy(sessions = !it.sessions) } }, { Text("Sessions") })
-                            FilterChip(prefs.savedItems, { model.updatePrefs { it.copy(savedItems = !it.savedItems) } }, { Text("Saved notes") })
-                            FilterChip(prefs.shelf, { model.updatePrefs { it.copy(shelf = !it.shelf) } }, { Text("Shelf metadata") })
+                            SyncOptionChip("Book files", prefs.bookFiles) { model.updatePrefs { it.copy(bookFiles = !it.bookFiles) } }
+                            SyncOptionChip("Audio", prefs.audio) { model.updatePrefs { it.copy(audio = !it.audio) } }
+                            SyncOptionChip("Positions", prefs.places) { model.updatePrefs { it.copy(places = !it.places) } }
+                            SyncOptionChip("Sessions", prefs.sessions) { model.updatePrefs { it.copy(sessions = !it.sessions) } }
+                            SyncOptionChip("Saved notes", prefs.savedItems) { model.updatePrefs { it.copy(savedItems = !it.savedItems) } }
+                            SyncOptionChip("Shelf metadata", prefs.shelf) { model.updatePrefs { it.copy(shelf = !it.shelf) } }
+                            SyncOptionChip("Hidden recent", prefs.hiddenRecent) { model.updatePrefs { it.copy(hiddenRecent = !it.hiddenRecent) } }
+                            SyncOptionChip("Catalogues", prefs.catalogues) { model.updatePrefs { it.copy(catalogues = !it.catalogues) } }
                         }
                         Text("Study & settings", style = MaterialTheme.typography.labelMedium, color = p.muted)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            FilterChip(prefs.vocabulary, { model.updatePrefs { it.copy(vocabulary = !it.vocabulary) } }, { Text("Vocabulary") })
-                            FilterChip(prefs.lastingtales, { model.updatePrefs { it.copy(lastingtales = !it.lastingtales) } }, { Text("LastingTales") })
-                            FilterChip(prefs.direction, { model.updatePrefs { it.copy(direction = !it.direction) } }, { Text("Direction") })
-                            FilterChip(prefs.typography, { model.updatePrefs { it.copy(typography = !it.typography) } }, { Text("Typography") })
+                            SyncOptionChip("Vocabulary", prefs.vocabulary) { model.updatePrefs { it.copy(vocabulary = !it.vocabulary) } }
+                            SyncOptionChip("Saved words", prefs.savedWords) { model.updatePrefs { it.copy(savedWords = !it.savedWords) } }
+                            SyncOptionChip("Reading plan", prefs.readingPlan) { model.updatePrefs { it.copy(readingPlan = !it.readingPlan) } }
+                            SyncOptionChip("Analysis overrides", prefs.analysisOverrides) { model.updatePrefs { it.copy(analysisOverrides = !it.analysisOverrides) } }
+                            SyncOptionChip("Languages", prefs.studiedLanguages) { model.updatePrefs { it.copy(studiedLanguages = !it.studiedLanguages) } }
+                            SyncOptionChip("LastingTales", prefs.lastingtales) { model.updatePrefs { it.copy(lastingtales = !it.lastingtales) } }
+                            SyncOptionChip("Direction", prefs.direction) { model.updatePrefs { it.copy(direction = !it.direction) } }
+                            SyncOptionChip("Typography", prefs.typography) { model.updatePrefs { it.copy(typography = !it.typography) } }
+                            SyncOptionChip("Reader prefs", prefs.readerPrefs) { model.updatePrefs { it.copy(readerPrefs = !it.readerPrefs) } }
                             if (!BuildConfig.EREADER_BUILD) {
-                                FilterChip(prefs.theme, { model.updatePrefs { it.copy(theme = !it.theme) } }, { Text("Reader theme") })
+                                SyncOptionChip("Reader theme", prefs.theme) { model.updatePrefs { it.copy(theme = !it.theme) } }
+                                SyncOptionChip("Custom themes", prefs.customThemes) { model.updatePrefs { it.copy(customThemes = !it.customThemes) } }
                             }
-                            FilterChip(prefs.dictOrder, { model.updatePrefs { it.copy(dictOrder = !it.dictOrder) } }, { Text("Dict order") })
-                            FilterChip(prefs.dictEnabled, { model.updatePrefs { it.copy(dictEnabled = !it.dictEnabled) } }, { Text("Dict enabled") })
-                            FilterChip(prefs.tracker, { model.updatePrefs { it.copy(tracker = !it.tracker) } }, { Text("Goals & timer") })
-                            FilterChip(prefs.customColumns, { model.updatePrefs { it.copy(customColumns = !it.customColumns) } }, { Text("Custom columns") })
-                            FilterChip(prefs.skipHapax, { model.updatePrefs { it.copy(skipHapax = !it.skipHapax) } }, { Text("Skip hapax") })
+                            SyncOptionChip("Dict order", prefs.dictOrder) { model.updatePrefs { it.copy(dictOrder = !it.dictOrder) } }
+                            SyncOptionChip("Dict enabled", prefs.dictEnabled) { model.updatePrefs { it.copy(dictEnabled = !it.dictEnabled) } }
+                            SyncOptionChip("Popup settings", prefs.popupSettings) { model.updatePrefs { it.copy(popupSettings = !it.popupSettings) } }
+                            SyncOptionChip("Anki config", prefs.ankiSettings) { model.updatePrefs { it.copy(ankiSettings = !it.ankiSettings) } }
+                            SyncOptionChip("Goals & timer", prefs.tracker) { model.updatePrefs { it.copy(tracker = !it.tracker) } }
+                            SyncOptionChip("Goal history", prefs.goalHistory) { model.updatePrefs { it.copy(goalHistory = !it.goalHistory) } }
+                            SyncOptionChip("Reading speeds", prefs.readingSpeeds) { model.updatePrefs { it.copy(readingSpeeds = !it.readingSpeeds) } }
+                            SyncOptionChip("Custom columns", prefs.customColumns) { model.updatePrefs { it.copy(customColumns = !it.customColumns) } }
+                            SyncOptionChip("Skip hapax", prefs.skipHapax) { model.updatePrefs { it.copy(skipHapax = !it.skipHapax) } }
+                        }
+                        Text("Optional (opt-in)", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SyncOptionChip("Layout across devices", prefs.syncLayoutAcrossFormFactors) {
+                                model.updatePrefs { it.copy(syncLayoutAcrossFormFactors = !it.syncLayoutAcrossFormFactors) }
+                            }
+                            SyncOptionChip("Mascot & sound", prefs.mascotSound) { model.updatePrefs { it.copy(mascotSound = !it.mascotSound) } }
+                            SyncOptionChip("Column layout", prefs.columnLayout) { model.updatePrefs { it.copy(columnLayout = !it.columnLayout) } }
+                            SyncOptionChip("Shortcuts", prefs.shortcuts) { model.updatePrefs { it.copy(shortcuts = !it.shortcuts) } }
+                            SyncOptionChip("Custom fonts", prefs.customFonts) { model.updatePrefs { it.copy(customFonts = !it.customFonts) } }
+                            SyncOptionChip("VN backgrounds", prefs.vnBackgrounds) { model.updatePrefs { it.copy(vnBackgrounds = !it.vnBackgrounds) } }
+                            SyncOptionChip("Dict bundles", prefs.dictBundles) { model.updatePrefs { it.copy(dictBundles = !it.dictBundles) } }
                         }
                     }
                 }

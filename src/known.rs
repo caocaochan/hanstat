@@ -22,12 +22,55 @@
 
 use crate::anki::{self, Knowledge};
 use crate::chars;
+use hanstat_reading_core::lan::{VocabWordMark, VocabWordStatus};
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::vocab::{self, Curriculum};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn new_stable_id(prefix: &str) -> String {
+    let mut buf = [0u8; 8];
+    let _ = getrandom::fill(&mut buf);
+    format!("{prefix}-{}", hanstat_reading_core::pake::hex_encode(&buf))
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VocabSyncMeta {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub level_states: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub word_states: BTreeMap<String, BTreeMap<String, VocabWordMark>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub name_states: BTreeMap<String, BTreeMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub taken_back_states: BTreeMap<String, BTreeMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_lists: BTreeMap<String, u64>,
+}
+
+impl VocabSyncMeta {
+    pub fn is_empty(&self) -> bool {
+        self.level_states.is_empty()
+            && self.word_states.is_empty()
+            && self.name_states.is_empty()
+            && self.taken_back_states.is_empty()
+            && self.deleted_lists.is_empty()
+    }
+}
 
 /// The bundled lists, shared with Android (`hanstat_reading_core::vocab`):
 /// (level, word), each word once, at the lowest level it is introduced.
@@ -308,6 +351,16 @@ pub struct WordList {
     /// Where it was imported from; importing the same file again replaces it.
     pub path: PathBuf,
     pub words: Vec<String>,
+    /// Stable cross-device list identifier so renames update in place without duplication.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Unix milliseconds when this list's name/metadata was last modified.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub word_added: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub word_removed: BTreeMap<String, u64>,
 }
 
 /// A book marked read in the Library: the words it counts as known.
@@ -425,6 +478,9 @@ pub struct Settings {
     /// still does (the popup can't change Anki).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
+    /// Per-item LWW sync timestamps and removal tombstones for cross-device sync.
+    #[serde(default, skip_serializing_if = "VocabSyncMeta::is_empty")]
+    pub sync_meta: VocabSyncMeta,
 }
 
 /// The words known in a language other than Chinese (Chinese has its own
@@ -531,6 +587,61 @@ impl Settings {
 
     /// Mark `word` known (or not) in `lang`, which keeps its words in a
     /// [`LangWords`]; false for Chinese or when nothing changed.
+    pub fn record_level_state(&mut self, prefix: &str, level: u8, on: bool) {
+        let ts = now_unix_ms().max(1) as i64;
+        self.sync_meta
+            .level_states
+            .insert(format!("{prefix}:{level}"), if on { ts } else { -ts });
+    }
+
+    pub fn record_word_state(&mut self, lang: Lang, word: &str, status: VocabWordStatus) {
+        let w = word.trim();
+        if w.is_empty() {
+            return;
+        }
+        let ts = now_unix_ms().max(1);
+        self.sync_meta
+            .word_states
+            .entry(lang.tag().to_owned())
+            .or_default()
+            .insert(w.to_owned(), VocabWordMark { status, at: ts });
+    }
+
+    pub fn record_name_state(&mut self, lang: Lang, name: &str, present: bool) {
+        let n = name.trim();
+        if n.is_empty() {
+            return;
+        }
+        let ts = now_unix_ms().max(1) as i64;
+        self.sync_meta
+            .name_states
+            .entry(lang.tag().to_owned())
+            .or_default()
+            .insert(n.to_owned(), if present { ts } else { -ts });
+    }
+
+    pub fn record_taken_back_state(&mut self, lang: Lang, word: &str, back: bool) {
+        let w = word.trim();
+        if w.is_empty() {
+            return;
+        }
+        let ts = now_unix_ms().max(1) as i64;
+        self.sync_meta
+            .taken_back_states
+            .entry(lang.tag().to_owned())
+            .or_default()
+            .insert(w.to_owned(), if back { ts } else { -ts });
+    }
+
+    pub fn record_list_deleted(&mut self, lang: Lang, list: &WordList) {
+        let ts = now_unix_ms().max(list.updated_at.saturating_add(1)).max(1);
+        if !list.id.is_empty() {
+            self.sync_meta.deleted_lists.insert(list.id.clone(), ts);
+        }
+        let legacy_key = format!("{}|{}", lang.tag(), list.name.trim());
+        self.sync_meta.deleted_lists.insert(legacy_key, ts);
+    }
+
     pub fn mark_lang(&mut self, lang: Lang, word: &str, on: bool) -> bool {
         let Some(lw) = self.lang_words_mut(lang) else {
             return false;
@@ -542,7 +653,20 @@ impl Settings {
         } else if !on && had {
             lw.marked.retain(|w| w != word);
         }
-        had != on
+        if had != on {
+            self.record_word_state(
+                lang,
+                word,
+                if on {
+                    VocabWordStatus::Known
+                } else {
+                    VocabWordStatus::Removed
+                },
+            );
+            true
+        } else {
+            false
+        }
     }
 
     /// [`Settings::lang_words`], or an empty set when `lang` has none.
@@ -646,6 +770,7 @@ impl Settings {
             self.hsk2021.push(band);
             self.hsk2021.sort_unstable();
         }
+        self.record_level_state("hsk2021", band, on);
     }
 
     pub fn hsk2_on(&self, level: u8) -> bool {
@@ -658,6 +783,7 @@ impl Settings {
             self.hsk2.push(level);
             self.hsk2.sort_unstable();
         }
+        self.record_level_state("hsk2", level, on);
     }
 
     pub fn tocfl_on(&self, level: u8) -> bool {
@@ -670,6 +796,7 @@ impl Settings {
             self.tocfl.push(level);
             self.tocfl.sort_unstable();
         }
+        self.record_level_state("tocfl", level, on);
     }
 
     pub fn is_marked(&self, w: &str) -> bool {
@@ -684,7 +811,20 @@ impl Settings {
         } else if !on && had {
             self.marked.retain(|m| m != w);
         }
-        on != had
+        if on != had {
+            self.record_word_state(
+                Lang::Zh,
+                w,
+                if on {
+                    VocabWordStatus::Known
+                } else {
+                    VocabWordStatus::Removed
+                },
+            );
+            true
+        } else {
+            false
+        }
     }
 
     pub fn band_on(&self, band: u8) -> bool {
@@ -697,12 +837,24 @@ impl Settings {
             self.levels.push(band);
             self.levels.sort_unstable();
         }
+        self.record_level_state("hsk2025", band, on);
     }
 
     /// Add a list, replacing one imported from the same file.
-    pub fn add_list(&mut self, l: WordList) {
+    pub fn add_list(&mut self, mut l: WordList) {
+        if l.id.is_empty() {
+            l.id = new_stable_id("wl");
+        }
+        if l.updated_at == 0 {
+            l.updated_at = now_unix_ms().max(1);
+        }
         match self.lists.iter_mut().find(|x| x.path == l.path) {
-            Some(x) => *x = l,
+            Some(x) => {
+                if !x.id.is_empty() {
+                    l.id = x.id.clone();
+                }
+                *x = l;
+            }
             None => self.lists.push(l),
         }
     }
@@ -726,18 +878,26 @@ impl Settings {
         fold: bool,
     ) -> usize {
         let mut n = 0;
+        let mut changed_words = Vec::new();
         for w in words {
             if back {
                 if !self.is_taken_back(w, fold) {
                     self.taken_back.push(w.to_owned());
+                    changed_words.push(w.to_owned());
                     n += 1;
                 }
             } else {
                 let k = anki::fold(w, fold);
                 let before = self.taken_back.len();
                 self.taken_back.retain(|t| anki::fold(t, fold) != k);
-                n += (self.taken_back.len() != before) as usize;
+                if self.taken_back.len() != before {
+                    changed_words.push(w.to_owned());
+                    n += 1;
+                }
             }
+        }
+        for w in changed_words {
+            self.record_taken_back_state(Lang::Zh, &w, back);
         }
         n
     }
@@ -759,12 +919,18 @@ impl Settings {
                 return false;
             }
             self.unknown.push(w.to_owned());
+            self.record_word_state(Lang::Zh, w, VocabWordStatus::Unknown);
             true
         } else {
             let k = anki::fold(w, fold);
             let before = self.unknown.len();
             self.unknown.retain(|t| anki::fold(t, fold) != k);
-            self.unknown.len() != before
+            if self.unknown.len() != before {
+                self.record_word_state(Lang::Zh, w, VocabWordStatus::Removed);
+                true
+            } else {
+                false
+            }
         }
     }
 
@@ -986,6 +1152,9 @@ pub fn read_word_list(path: &Path) -> Result<WordList, String> {
             .unwrap_or_default(),
         path: path.to_owned(),
         words,
+        id: new_stable_id("wl"),
+        updated_at: now_unix_ms(),
+        ..Default::default()
     })
 }
 
@@ -1023,6 +1192,9 @@ pub fn read_korean_list(path: &Path) -> Result<WordList, String> {
             .into_owned(),
         path: path.to_owned(),
         words,
+        id: new_stable_id("wl"),
+        updated_at: now_unix_ms(),
+        ..Default::default()
     })
 }
 
@@ -1059,6 +1231,9 @@ pub fn read_japanese_list(path: &Path) -> Result<WordList, String> {
             .into_owned(),
         path: path.to_owned(),
         words,
+        id: new_stable_id("wl"),
+        updated_at: now_unix_ms(),
+        ..Default::default()
     })
 }
 
@@ -1104,6 +1279,9 @@ pub fn read_european_list(lang: Lang, path: &Path) -> Result<WordList, String> {
             .into_owned(),
         path: path.to_owned(),
         words,
+        id: new_stable_id("wl"),
+        updated_at: now_unix_ms(),
+        ..Default::default()
     })
 }
 
@@ -1383,6 +1561,7 @@ mod tests {
             name: "a.txt".into(),
             path: r"C:\lists\a.txt".into(),
             words: vec!["你好".into(), "學習".into()],
+            ..Default::default()
         });
         s.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), (s.clone(), None));
@@ -1391,6 +1570,7 @@ mod tests {
             name: "a.txt".into(),
             path: r"C:\lists\a.txt".into(),
             words: vec!["再见".into()],
+            ..Default::default()
         });
         assert_eq!(s.lists.len(), 1);
         s.save_to(&p).unwrap();
@@ -1453,6 +1633,7 @@ mod tests {
                 name: "a.txt".into(),
                 path: "a.txt".into(),
                 words: vec!["我".into(), "看".into(), "學習".into()],
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -1566,6 +1747,7 @@ mod tests {
             name: "a.txt".into(),
             path: "a.txt".into(),
             words: vec!["学习".into(), "你好".into(), "学习".into()],
+            ..Default::default()
         });
         assert_eq!(s.segmenter_words(), ["你好", "学习"]);
         s.lists.clear();
@@ -1718,6 +1900,7 @@ mod tests {
             name: "ja.txt".into(),
             path: "ja.txt".into(),
             words: vec!["猫".into()],
+            ..Default::default()
         }];
         assert!(!s.mark_lang(Lang::Zh, "猫", true));
 

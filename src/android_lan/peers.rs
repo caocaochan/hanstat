@@ -130,8 +130,12 @@ pub struct PairedPeer {
     pub revoked: bool,
 }
 
+pub const PEERS_CONFIG_VERSION: u32 = 3;
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct StoredPeers {
+    #[serde(default)]
+    config_version: u32,
     #[serde(default)]
     peers: Vec<PairedPeer>,
 }
@@ -155,15 +159,26 @@ impl PeerStore {
 
     pub fn load_in(dir: &Path) -> Self {
         let path = dir.join("peers.json");
-        let stored: StoredPeers = hanstat::saver::load_json(&path).unwrap_or_default();
-        Self {
+        let mut stored: StoredPeers = hanstat::saver::load_json(&path).unwrap_or_default();
+        let migrated = stored.config_version < PEERS_CONFIG_VERSION && !stored.peers.is_empty();
+        if migrated {
+            for peer in &mut stored.peers {
+                peer.prefs.migrate_to_v3(stored.config_version);
+            }
+        }
+        let store = Self {
             path,
             peers: stored.peers,
+        };
+        if migrated {
+            let _ = store.save();
         }
+        store
     }
 
     pub fn save(&self) -> Result<(), String> {
         let data = serde_json::to_vec_pretty(&StoredPeers {
+            config_version: PEERS_CONFIG_VERSION,
             peers: self.peers.clone(),
         })
         .map_err(|e| e.to_string())?;

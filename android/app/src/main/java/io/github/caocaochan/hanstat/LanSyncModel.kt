@@ -315,22 +315,27 @@ internal class LanSyncModel(
         val session = connection ?: return
         lastAppDark = appDark
         val offered = review.offers.associateBy { it.id }
-        val local = library.books.associateBy { it.id }
-        val places = library.places
         state = LanState.Transferring("Waiting for desktop confirmation…")
         operation = scope.launch {
             try {
-                val (phone, desktop) = withContext(Dispatchers.IO) {
+                // Apply incoming tombstones BEFORE snapshotting local books/places so deleted books
+                // and reset places are not uploaded right back during QR pairing!
+                val (local, places, exchangeResult) = withContext(Dispatchers.IO) {
                     library.applyRemoteTombstones(review.tombstones)
-                    executeExchange(
+                    val (freshLocal, freshPlaces) = withContext(Dispatchers.Main) {
+                        val bMap = library.books.associateBy { it.id }
+                        val pMap = bMap.keys.mapNotNull { id -> library.currentPlace(id)?.let { id to it } }.toMap()
+                        bMap to pMap
+                    }
+                    val res = executeExchange(
                         session = session,
                         offered = offered,
                         remoteSettings = review.settings,
                         remoteSessions = review.sessions,
-                        local = local,
-                        places = places,
+                        local = freshLocal,
+                        places = freshPlaces,
                         download = download,
-                        upload = upload,
+                        upload = upload.filter { it.id in freshLocal },
                         downloadSettings = downloadSettings,
                         uploadSettings = uploadSettings,
                         downloadSessions = downloadSessions,
@@ -338,7 +343,9 @@ internal class LanSyncModel(
                         appDark = appDark,
                         onProgress = { msg -> report(session, msg) },
                     )
+                    Triple(freshLocal, freshPlaces, res)
                 }
+                val (phone, desktop) = exchangeResult
                 for (id in desktop.places) {
                     val book = local[id] ?: continue
                     val place = places[id]?.portable
@@ -363,16 +370,17 @@ internal class LanSyncModel(
                             (review.offers.isEmpty() && local.isEmpty()),
                         savedItems = !hasAnySaved || download.any { it.savedItems } || upload.any { it.savedItems },
                         sessions = if (hasAnySessions) (downloadSessions || uploadSessions) else true,
-                        vocabulary = downloadSettings.vocabulary || uploadSettings.vocabulary,
+                        vocabulary = downloadSettings.vocabulary || uploadSettings.vocabulary || review.settings.vocabulary == null,
                         direction = downloadSettings.direction || review.settings.direction == null,
                         typography = downloadSettings.typography || review.settings.typography == null,
                         theme = !BuildConfig.EREADER_BUILD && (downloadSettings.theme || review.settings.theme == null),
                         dictOrder = downloadSettings.dictOrder || review.settings.dictionaries == null,
                         dictEnabled = downloadSettings.dictEnabled || review.settings.dictionaries == null,
                         tracker = downloadSettings.tracker || review.settings.tracker == null,
-                        customColumns = downloadSettings.customColumns || uploadSettings.customColumns,
+                        customColumns = downloadSettings.customColumns || uploadSettings.customColumns || review.settings.customColumns == null,
                         skipHapax = downloadSettings.skipHapax || review.settings.skipHapax == null,
                         lastingtales = downloadSettings.lastingtales || uploadSettings.lastingtales || review.settings.lastingtales == null,
+                        studiedLanguages = downloadSettings.studiedLanguages || uploadSettings.studiedLanguages || review.settings.studiedLanguages == null,
                     )
                     val peer = PairedDesktop(
                         desktopId = grant.desktopId,
@@ -539,7 +547,10 @@ internal class LanSyncModel(
                         val tombOutcome = library.applyRemoteTombstones(manifest.tombstones)
                         val mergedTombstones = tombOutcome.tombstones
                         val (local, places) = withContext(Dispatchers.Main) {
-                            library.books.associateBy { it.id } to library.places
+                            val pendingDeletes = library.pendingDeleteBookIds()
+                            val bMap = library.books.filterNot { it.id in pendingDeletes }.associateBy { it.id }
+                            val pMap = bMap.keys.mapNotNull { id -> library.currentPlace(id)?.let { id to it } }.toMap()
+                            bMap to pMap
                         }
                         val offered = manifest.offers.associateBy { it.id }
                         val prefs = desktop.prefs
@@ -661,6 +672,22 @@ internal class LanSyncModel(
                             customColumns = desired.customColumns && manifest.settings.customColumns != null,
                             skipHapax = takeRemoteScalar("skip_hapax", desired.skipHapax, manifest.settings.skipHapax != null),
                             lastingtales = desired.lastingtales && manifest.settings.lastingtales != null,
+                            studiedLanguages = takeRemoteScalar("studied_languages", desired.studiedLanguages, manifest.settings.studiedLanguages != null),
+                            readingPlan = desired.readingPlan && manifest.settings.readingPlanJson != null,
+                            analysisOverrides = desired.analysisOverrides && manifest.settings.analysisOverridesJson != null,
+                            hiddenRecent = desired.hiddenRecent && manifest.settings.hiddenRecentJson != null,
+                            goalHistory = desired.goalHistory && manifest.settings.goalHistoryJson != null,
+                            customThemes = desired.customThemes && manifest.settings.customThemesJson != null,
+                            catalogues = desired.catalogues && manifest.settings.cataloguesJson != null,
+                            ankiSettings = takeRemoteScalar("anki_config", desired.ankiSettings, manifest.settings.ankiConfigJson != null),
+                            popupSettings = takeRemoteScalar("popup_settings", desired.popupSettings, manifest.settings.popupSettingsJson != null),
+                            readerPrefs = takeRemoteScalar("reader_prefs", desired.readerPrefs, manifest.settings.readerPrefsJson != null),
+                            readingSpeeds = takeRemoteScalar("reading_speeds", desired.readingSpeeds, manifest.settings.readingSpeedsJson != null),
+                            savedWords = desired.savedWords && manifest.settings.savedWordsJson != null,
+                            mascotSound = takeRemoteScalar("mascot_sound", desired.mascotSound, manifest.settings.mascotSoundJson != null),
+                            columnLayout = takeRemoteScalar("column_layout", desired.columnLayout, manifest.settings.columnLayoutJson != null),
+                            shortcuts = takeRemoteScalar("shortcuts", desired.shortcuts, manifest.settings.shortcutsJson != null),
+                            dictManifest = takeRemoteScalar("dict_manifest", desired.dictManifest, manifest.settings.dictManifestJson != null),
                         )
                         // Merge additive settings + newer scalar settings back up to desktop automatically.
                         val uploadSettings = LanSettingsChoice(
@@ -674,6 +701,22 @@ internal class LanSyncModel(
                             customColumns = desired.customColumns,
                             skipHapax = sendLocalScalar("skip_hapax", desired.skipHapax, downloadSettings.skipHapax),
                             lastingtales = desired.lastingtales,
+                            studiedLanguages = sendLocalScalar("studied_languages", desired.studiedLanguages, downloadSettings.studiedLanguages),
+                            readingPlan = desired.readingPlan,
+                            analysisOverrides = desired.analysisOverrides,
+                            hiddenRecent = desired.hiddenRecent,
+                            goalHistory = desired.goalHistory,
+                            customThemes = desired.customThemes,
+                            catalogues = desired.catalogues,
+                            ankiSettings = sendLocalScalar("anki_config", desired.ankiSettings, downloadSettings.ankiSettings),
+                            popupSettings = sendLocalScalar("popup_settings", desired.popupSettings, downloadSettings.popupSettings),
+                            readerPrefs = sendLocalScalar("reader_prefs", desired.readerPrefs, downloadSettings.readerPrefs),
+                            readingSpeeds = sendLocalScalar("reading_speeds", desired.readingSpeeds, downloadSettings.readingSpeeds),
+                            savedWords = desired.savedWords,
+                            mascotSound = sendLocalScalar("mascot_sound", desired.mascotSound, downloadSettings.mascotSound),
+                            columnLayout = sendLocalScalar("column_layout", desired.columnLayout, downloadSettings.columnLayout),
+                            shortcuts = sendLocalScalar("shortcuts", desired.shortcuts, downloadSettings.shortcuts),
+                            dictManifest = sendLocalScalar("dict_manifest", desired.dictManifest, downloadSettings.dictManifest),
                         )
                         val downloadSessions = prefs.sessions && manifest.sessions.isNotEmpty()
                         val uploadSessions = prefs.sessions
@@ -692,6 +735,8 @@ internal class LanSyncModel(
                             downloadSessions = downloadSessions,
                             uploadSessions = uploadSessions,
                             appDark = appDark,
+                            remoteAssets = manifest.assets,
+                            prefs = prefs,
                             onProgress = {},
                         )
                         AutoSyncOutcome.Success(phoneReceipt, desktopReceipt, local, places, newConflicts)
@@ -767,6 +812,8 @@ internal class LanSyncModel(
         downloadSessions: Boolean,
         uploadSessions: Boolean,
         appDark: Boolean,
+        remoteAssets: List<LanAssetOffer> = emptyList(),
+        prefs: LanPeerSyncPrefs = LanPeerSyncPrefs(),
         onProgress: suspend (String) -> Unit,
     ): Pair<LanReceipt, LanReceipt> {
         val localTombstones = library.tombstonesStore.load()
@@ -824,6 +871,33 @@ internal class LanSyncModel(
         }
         val offeredSettings = library.exportPortableSettings(uploadSettings, appDark)
         val outgoingSessions = if (uploadSessions) library.exportSyncSessions() else emptyList()
+        val localAssetsMap = collectLocalLanAssets(prefs)
+        val remoteAssetsByKey = remoteAssets.associateBy { it.key }
+        fun assetAllowed(kind: String): Boolean = when (kind) {
+            "font" -> prefs.customFonts
+            "vn_bg" -> prefs.vnBackgrounds
+            "goal_sound" -> prefs.mascotSound
+            "dict_bundle" -> prefs.dictBundles
+            else -> false
+        }
+        val downloadAssets = remoteAssets
+            .filter { a ->
+                assetAllowed(a.kind) && if (a.kind == "dict_bundle") {
+                    a.key !in localAssetsMap
+                } else {
+                    localAssetsMap[a.key]?.first?.bytes != a.bytes
+                }
+            }
+            .map { it.key }
+        val uploadAssets = localAssetsMap.values
+            .map { it.first }
+            .filter { a ->
+                assetAllowed(a.kind) && if (a.kind == "dict_bundle") {
+                    a.key !in remoteAssetsByKey
+                } else {
+                    remoteAssetsByKey[a.key]?.bytes != a.bytes
+                }
+            }
         val proposal = LanProposal(
             download,
             submissions,
@@ -832,6 +906,8 @@ internal class LanSyncModel(
             downloadSessions && remoteSessions.isNotEmpty(),
             outgoingSessions,
             localTombstones.synced,
+            downloadAssets,
+            uploadAssets,
         )
         val plan = session.confirm(proposal)
         val stored = mutableListOf<String>()
@@ -923,9 +999,33 @@ internal class LanSyncModel(
                 }
             }
         }
+        var assetsStored = 0
+        var dictBundlesInstalled = 0
+        for (assetKey in plan.downloadAssets) {
+            val offer = remoteAssetsByKey[assetKey] ?: continue
+            val input = session.incoming(offer.bytes)
+            try {
+                if (receiveLanAsset(offer, input)) {
+                    assetsStored++
+                    if (offer.kind == "dict_bundle") dictBundlesInstalled++
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                errors.add("${offer.name}: ${bookError(failure)}")
+                input.copyTo(Discard, 64 * 1024)
+            }
+        }
+        if (dictBundlesInstalled > 0) {
+            runCatching { library.reloadDictionariesFromDisk() }
+        }
         val appliedSettings = if (plan.downloadSettings.any) {
             try {
-                library.applyPortableSettings(remoteSettings, plan.downloadSettings)
+                library.applyPortableSettings(
+                    remoteSettings,
+                    plan.downloadSettings,
+                    syncLayoutAcrossFormFactors = prefs.syncLayoutAcrossFormFactors,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -948,7 +1048,7 @@ internal class LanSyncModel(
         } else 0
         val receipt = LanReceipt(
             stored, relocated, errors.take(MaxLanBooks), updated, shelfUpdated,
-            appliedSettings, savedUpdated, appliedSessions, audioStored,
+            appliedSettings, savedUpdated, appliedSessions, audioStored, assetsStored,
         )
         session.downloaded(receipt)
         val submitted = submissions.associateBy { it.id }
@@ -968,8 +1068,108 @@ internal class LanSyncModel(
                 }
             }
         }
+        for (assetKey in plan.uploadAssets) {
+            val pair = localAssetsMap[assetKey] ?: continue
+            onProgress("Sending ${pair.first.name}…")
+            session.uploadAudio(pair.second, pair.first.bytes)
+        }
         onProgress("Waiting for desktop to save the transfer…")
         return receipt to session.finish(plan, outgoingSessions.size)
+    }
+
+    private fun collectLocalLanAssets(prefs: LanPeerSyncPrefs): Map<String, Pair<LanAssetOffer, java.io.File>> {
+        val out = linkedMapOf<String, Pair<LanAssetOffer, java.io.File>>()
+        fun scan(kind: String, dir: java.io.File, exts: Set<String>, maxBytes: Long) {
+            dir.listFiles()?.forEach { f ->
+                if (out.size >= MaxLanAssets || !f.isFile) return@forEach
+                val ext = f.name.substringAfterLast('.', "").lowercase()
+                val offer = LanAssetOffer(kind, f.name, f.length())
+                if (ext in exts && f.length() in 1L..maxBytes && isValidLanAssetOffer(offer)) {
+                    out[offer.key] = offer to f
+                }
+            }
+        }
+        if (prefs.customFonts) {
+            scan("font", java.io.File(appContext.filesDir, "fonts"), setOf("ttf", "otf", "woff2", "ttc"), DropboxMaxFontBytes)
+        }
+        if (prefs.vnBackgrounds) {
+            scan("vn_bg", java.io.File(appContext.filesDir, "vn-backgrounds"), setOf("jpg", "jpeg", "png", "webp"), DropboxMaxVnBgBytes)
+        }
+        if (prefs.mascotSound && out.size < MaxLanAssets) {
+            val gs = GoalClipStore(appContext).file
+            if (gs.isFile && gs.length() in 1L..DropboxMaxGoalSoundBytes) {
+                val offer = LanAssetOffer("goal_sound", "goal-sound.opus", gs.length())
+                out[offer.key] = offer to gs
+            }
+        }
+        if (prefs.dictBundles && out.size < MaxLanAssets) {
+            val dictRoot = java.io.File(appContext.filesDir, "dictionaries")
+            val stageDir = java.io.File(appContext.cacheDir, "lan-dict-stage").apply { mkdirs() }
+            for ((slug, dir) in DictBundleSyncHelper.collectLocalBundles(dictRoot).entries.take(24)) {
+                if (out.size >= MaxLanAssets) break
+                val stagedZip = java.io.File(stageDir, slug)
+                val metaFile = java.io.File(dir, "meta.json")
+                val cachedLen = if (stagedZip.isFile &&
+                    stagedZip.length() in 1L..MaxLanAssetBytes &&
+                    stagedZip.lastModified() >= metaFile.lastModified()
+                ) {
+                    stagedZip.length()
+                } else {
+                    DictBundleSyncHelper.packBundleZip(dir, stagedZip, MaxLanAssetBytes)
+                }
+                if (cachedLen != null && cachedLen in 1L..MaxLanAssetBytes) {
+                    val offer = LanAssetOffer("dict_bundle", slug, cachedLen)
+                    if (isValidLanAssetOffer(offer)) {
+                        out[offer.key] = offer to stagedZip
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun receiveLanAsset(offer: LanAssetOffer, input: java.io.InputStream): Boolean {
+        if (offer.kind == "dict_bundle") {
+            val tmpZip = java.io.File(appContext.cacheDir, ".lan-dict-${offer.name}")
+            return try {
+                tmpZip.outputStream().buffered(64 * 1024).use { out -> input.copyTo(out, 64 * 1024) }
+                if (tmpZip.length() != offer.bytes) {
+                    false
+                } else {
+                    val dictRoot = java.io.File(appContext.filesDir, "dictionaries")
+                    DictBundleSyncHelper.installBundleZip(dictRoot, tmpZip, MaxLanAssetBytes)
+                }
+            } finally {
+                tmpZip.delete()
+            }
+        }
+        val dest = when (offer.kind) {
+            "font" -> java.io.File(java.io.File(appContext.filesDir, "fonts").apply { mkdirs() }, offer.name)
+            "vn_bg" -> java.io.File(java.io.File(appContext.filesDir, "vn-backgrounds").apply { mkdirs() }, offer.name)
+            "goal_sound" -> GoalClipStore(appContext).file
+            else -> {
+                input.copyTo(Discard, 64 * 1024)
+                return false
+            }
+        }
+        dest.parentFile?.mkdirs()
+        val tmp = java.io.File(dest.parentFile, ".lan-tmp-${offer.name}")
+        return try {
+            tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+            if (tmp.length() != offer.bytes) {
+                tmp.delete()
+                false
+            } else {
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                true
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
     }
 
     fun reset() {

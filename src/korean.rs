@@ -120,7 +120,13 @@ impl Analyzer {
 
     fn open(names: &[String]) -> Result<Self, String> {
         let model = models::KIWI.ok_or("Kiwi is unavailable on this platform")?;
-        let dir = model.ensure(&|_, _| {})?;
+        if !model.is_cached() {
+            return Err(
+                "Kiwi Korean analysis model is not downloaded. Download it from Settings → Storage or the Setup Wizard."
+                    .to_owned(),
+            );
+        }
+        let dir = model.dir();
         let api = Api::load(&dir.join(libloading::library_filename("kiwi")))?;
         let path = CString::new(dir.to_str().ok_or("Kiwi model path is not UTF-8")?)
             .map_err(|e| e.to_string())?;

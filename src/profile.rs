@@ -414,17 +414,12 @@ pub fn analyse_file_ext(
     let book = input.load(path, cache)?;
     let (tr, si) = analyze::detect_variant(&book);
     let variant = crate::script::classify(tr, si);
-    if let Some(m) = crate::segment::model_for(kind.for_book(&book, variant))
-        && !m.is_cached()
-    {
-        m.ensure(&|_, _| {})?;
-    }
     let zh = book.lang.is_zh();
-    if options.llm_review && zh && crate::seg_llm::supported() && !crate::seg_llm::models_ready() {
-        // Best-effort download in background batch; if offline, seg_llm::review
-        // falls back gracefully to baseline segmentation.
-        let _ = crate::seg_llm::ensure_models(&|_, _| {});
-    }
+    // Models are never downloaded automatically; missing models fall back cleanly
+    // inside `analyze_book_with_variant_ext` (and `seg_llm` skips if uncached).
+    let options = crate::analyze::AnalysisOptions {
+        llm_review: options.llm_review && zh && crate::seg_llm::models_ready(),
+    };
     let user = if zh {
         words.to_vec()
     } else {

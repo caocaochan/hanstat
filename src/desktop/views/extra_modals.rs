@@ -1308,147 +1308,327 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         )
                                     }),
                             )
-                            .child(
+                            .child({
+                                let grp = |title: &'static str, row: Div| {
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_size(gpui::rems(9.5 / 16.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(th.muted)
+                                                .child(title),
+                                        )
+                                        .child(row)
+                                };
                                 div()
                                     .flex()
-                                    .flex_wrap()
-                                    .gap(px(5.0))
-                                    .child(
-                                        pref_chip(
-                                            "pp-bk",
-                                            "Books",
-                                            "Sync EPUB/TXT book files with this Android device",
-                                            prefs.book_files,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut np = prefs;
-                                                np.book_files = !np.book_files;
-                                                this.update_lan_peer_prefs(id0.clone(), np, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        pref_chip(
-                                            "pp-au",
-                                            "Audio",
-                                            if app.store.settings.duchinese.enabled {
-                                                "Sync DuChinese native audio and cached TTS clips"
-                                            } else {
-                                                "Sync native chapter audio and cached TTS clips"
-                                            },
-                                            prefs.audio,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut np = prefs;
-                                                np.audio = !np.audio;
-                                                this.update_lan_peer_prefs(id_au.clone(), np, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        pref_chip(
-                                            "pp-pl",
-                                            "Positions",
-                                            "Sync chapter & page reading positions bidirectionally",
-                                            prefs.places,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut np = prefs;
-                                                np.places = !np.places;
-                                                this.update_lan_peer_prefs(id1.clone(), np, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        pref_chip(
-                                            "pp-ss",
-                                            "Stats",
-                                            "Sync reading sessions, streaks & daily time totals",
-                                            prefs.sessions,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut np = prefs;
-                                                np.sessions = !np.sessions;
-                                                this.update_lan_peer_prefs(id2.clone(), np, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        pref_chip(
-                                            "pp-sv",
-                                            "Saved",
-                                            "Sync bookmarks and saved passages",
-                                            prefs.saved_items,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut np = prefs;
-                                                np.saved_items = !np.saved_items;
-                                                this.update_lan_peer_prefs(id3.clone(), np, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        pref_chip(
-                                            "pp-vc",
-                                            "Vocabulary",
-                                            "Sync known words, lookups, and marked-read books",
-                                            prefs.vocabulary,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut np = prefs;
-                                                np.vocabulary = !np.vocabulary;
-                                                this.update_lan_peer_prefs(id4.clone(), np, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        pref_chip(
-                                            "pp-st",
-                                            "Settings",
-                                            "Sync reader theme, typography, layout, dictionaries & goals",
-                                            prefs.theme && prefs.typography,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let mut np = prefs;
-                                                let next = !(np.theme && np.typography);
-                                                np.theme = next;
-                                                np.typography = next;
-                                                np.direction = next;
-                                                np.dict_order = next;
-                                                np.dict_enabled = next;
-                                                np.tracker = next;
-                                                np.custom_columns = next;
-                                                np.skip_hapax = next;
-                                                np.shelf = next;
-                                                this.update_lan_peer_prefs(id5.clone(), np, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .when(cfg!(feature = "lastingtales"), |row| {
-                                        row.child(
-                                            pref_chip(
-                                                "pp-lt",
-                                                "LastingTales",
-                                                "Sync LastingTales book links, offsets & settings",
-                                                prefs.lastingtales,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
+                                    .flex_col()
+                                    .gap(px(7.0))
+                                    .child(grp(
+                                        "LIBRARY & READING",
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(5.0))
+                                            .child(
+                                                pref_chip(
+                                                    "pp-bk",
+                                                    "Books",
+                                                    "Sync EPUB/TXT book files with this Android device",
+                                                    prefs.book_files,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
                                                     let mut np = prefs;
-                                                    np.lastingtales = !np.lastingtales;
-                                                    this.update_lan_peer_prefs(id_lt.clone(), np, cx);
+                                                    np.book_files = !np.book_files;
+                                                    this.update_lan_peer_prefs(id0.clone(), np, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-au",
+                                                    "Audio",
+                                                    if app.store.settings.duchinese.enabled {
+                                                        "Sync DuChinese native audio and cached TTS clips"
+                                                    } else {
+                                                        "Sync native chapter audio and cached TTS clips"
+                                                    },
+                                                    prefs.audio,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut np = prefs;
+                                                    np.audio = !np.audio;
+                                                    this.update_lan_peer_prefs(id_au.clone(), np, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-pl",
+                                                    "Positions",
+                                                    "Sync chapter & page reading positions bidirectionally",
+                                                    prefs.places,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut np = prefs;
+                                                    np.places = !np.places;
+                                                    this.update_lan_peer_prefs(id1.clone(), np, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-ss",
+                                                    "Stats",
+                                                    "Sync reading sessions, streaks & daily time totals",
+                                                    prefs.sessions,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut np = prefs;
+                                                    np.sessions = !np.sessions;
+                                                    this.update_lan_peer_prefs(id2.clone(), np, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-sv",
+                                                    "Saved",
+                                                    "Sync bookmarks and saved passages",
+                                                    prefs.saved_items,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut np = prefs;
+                                                    np.saved_items = !np.saved_items;
+                                                    this.update_lan_peer_prefs(id3.clone(), np, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-rp",
+                                                    "Reading Path",
+                                                    "Sync Reading Path settings, exclusions & manual order",
+                                                    prefs.reading_plan,
+                                                )
+                                                .on_click({
+                                                    let id_rp = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.reading_plan = !np.reading_plan;
+                                                        this.update_lan_peer_prefs(id_rp.clone(), np, cx);
+                                                    })
                                                 }),
                                             ),
-                                        )
-                                    }),
-                            ),
+                                    ))
+                                    .child(grp(
+                                        "STUDY & VOCABULARY",
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(5.0))
+                                            .child(
+                                                pref_chip(
+                                                    "pp-vc",
+                                                    "Vocabulary",
+                                                    "Sync known words, lookups, and marked-read books",
+                                                    prefs.vocabulary,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut np = prefs;
+                                                    np.vocabulary = !np.vocabulary;
+                                                    this.update_lan_peer_prefs(id4.clone(), np, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-sw",
+                                                    "Saved words",
+                                                    "Sync your Saved Words notebook & CSV vocabulary entries",
+                                                    prefs.saved_words,
+                                                )
+                                                .on_click({
+                                                    let id_sw = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.saved_words = !np.saved_words;
+                                                        this.update_lan_peer_prefs(id_sw.clone(), np, cx);
+                                                    })
+                                                }),
+                                            )
+                                            .when(cfg!(feature = "lastingtales"), |row| {
+                                                row.child(
+                                                    pref_chip(
+                                                        "pp-lt",
+                                                        "LastingTales",
+                                                        "Sync LastingTales book links, offsets & settings",
+                                                        prefs.lastingtales,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.lastingtales = !np.lastingtales;
+                                                        this.update_lan_peer_prefs(id_lt.clone(), np, cx);
+                                                    })),
+                                                )
+                                            }),
+                                    ))
+                                    .child(grp(
+                                        "READER & SETTINGS",
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(5.0))
+                                            .child(
+                                                pref_chip(
+                                                    "pp-st",
+                                                    "Settings",
+                                                    "Sync reader theme, typography, layout, dictionaries, Anki templates, columns & goals",
+                                                    prefs.theme && prefs.typography,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut np = prefs;
+                                                    let next = !(np.theme && np.typography);
+                                                    np.theme = next;
+                                                    np.typography = next;
+                                                    np.direction = next;
+                                                    np.dict_order = next;
+                                                    np.dict_enabled = next;
+                                                    np.tracker = next;
+                                                    np.custom_columns = next;
+                                                    np.skip_hapax = next;
+                                                    np.shelf = next;
+                                                    np.custom_themes = next;
+                                                    np.anki_settings = next;
+                                                    np.popup_settings = next;
+                                                    np.reader_prefs = next;
+                                                    np.reading_speeds = next;
+                                                    np.goal_history = next;
+                                                    np.hidden_recent = next;
+                                                    np.analysis_overrides = next;
+                                                    np.catalogues = next;
+                                                    this.update_lan_peer_prefs(id5.clone(), np, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-xl",
+                                                    "Cross-device layout",
+                                                    "Optional: share font size, margins & spread across desktop, phone, and e-reader",
+                                                    prefs.sync_layout_across_form_factors,
+                                                )
+                                                .on_click({
+                                                    let id_xl = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.sync_layout_across_form_factors =
+                                                            !np.sync_layout_across_form_factors;
+                                                        this.update_lan_peer_prefs(id_xl.clone(), np, cx);
+                                                    })
+                                                }),
+                                            ),
+                                    ))
+                                    .child(grp(
+                                        "OPTIONAL ASSETS & LAYOUT",
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(5.0))
+                                            .child(
+                                                pref_chip(
+                                                    "pp-ms",
+                                                    "Mascot & sound",
+                                                    "Optional: sync mascot preferences and goal celebration sound",
+                                                    prefs.mascot_sound,
+                                                )
+                                                .on_click({
+                                                    let id_ms = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.mascot_sound = !np.mascot_sound;
+                                                        this.update_lan_peer_prefs(id_ms.clone(), np, cx);
+                                                    })
+                                                }),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-cl",
+                                                    "Column layout",
+                                                    "Optional: sync Library column visibility and order",
+                                                    prefs.column_layout,
+                                                )
+                                                .on_click({
+                                                    let id_cl = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.column_layout = !np.column_layout;
+                                                        this.update_lan_peer_prefs(id_cl.clone(), np, cx);
+                                                    })
+                                                }),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-sc",
+                                                    "Shortcuts",
+                                                    "Optional: sync custom keyboard shortcuts",
+                                                    prefs.shortcuts,
+                                                )
+                                                .on_click({
+                                                    let id_sc = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.shortcuts = !np.shortcuts;
+                                                        this.update_lan_peer_prefs(id_sc.clone(), np, cx);
+                                                    })
+                                                }),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-ft",
+                                                    "Fonts",
+                                                    "Optional: sync custom imported reader fonts",
+                                                    prefs.custom_fonts,
+                                                )
+                                                .on_click({
+                                                    let id_ft = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.custom_fonts = !np.custom_fonts;
+                                                        this.update_lan_peer_prefs(id_ft.clone(), np, cx);
+                                                    })
+                                                }),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-vn",
+                                                    "VN backgrounds",
+                                                    "Optional: sync custom Visual Novel background images",
+                                                    prefs.vn_backgrounds,
+                                                )
+                                                .on_click({
+                                                    let id_vn = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.vn_backgrounds = !np.vn_backgrounds;
+                                                        this.update_lan_peer_prefs(id_vn.clone(), np, cx);
+                                                    })
+                                                }),
+                                            )
+                                            .child(
+                                                pref_chip(
+                                                    "pp-db",
+                                                    "Dictionaries",
+                                                    "Optional: sync Yomitan dictionary manifest / bundles",
+                                                    prefs.dict_bundles,
+                                                )
+                                                .on_click({
+                                                    let id_db = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.dict_bundles = !np.dict_bundles;
+                                                        this.update_lan_peer_prefs(id_db.clone(), np, cx);
+                                                    })
+                                                }),
+                                            ),
+                                    ))
+                            }),
                     );
                 }
             }
@@ -1696,6 +1876,33 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .child(st),
                         )
                     })
+                    .when(!app.dropbox_warnings.is_empty(), |d| {
+                        let warns = app.dropbox_warnings.clone();
+                        let mut box_el = div()
+                            .px(px(11.0))
+                            .py(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(with_alpha(th.yellow, if th.dark { 0.14 } else { 0.12 }))
+                            .border_1()
+                            .border_color(with_alpha(th.yellow, if th.dark { 0.45 } else { 0.55 }))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(kicker(
+                                format!("SYNC WARNINGS ({})", warns.len()),
+                                th.yellow_ink,
+                            ));
+                        for w in warns.into_iter().take(4) {
+                            box_el = box_el.child(
+                                div()
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .line_height(th.sz(17.0))
+                                    .text_color(th.text)
+                                    .child(w),
+                            );
+                        }
+                        d.child(box_el)
+                    })
                     .child(
                         div()
                             .flex()
@@ -1782,131 +1989,300 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                 ),
                                         ),
                                 )
-                                .child(
+                                .child({
+                                    let grp = |title: &'static str, row: Div| {
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.5))
+                                            .child(
+                                                div()
+                                                    .text_size(gpui::rems(9.5 / 16.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(th.muted)
+                                                    .child(title),
+                                            )
+                                            .child(row)
+                                    };
                                     div()
                                         .flex()
-                                        .flex_wrap()
-                                        .gap(px(6.0))
-                                        .child(
-                                            dbx_chip(
-                                                "dbx-p-bk",
-                                                "Books",
-                                                "Automatically upload and download EPUB/TXT book files",
-                                                dprefs.book_files,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut np = dprefs;
-                                                np.book_files = !np.book_files;
-                                                this.update_dropbox_prefs(np, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            dbx_chip(
-                                                "dbx-p-au",
-                                                "Audio",
-                                                if app.store.settings.duchinese.enabled {
-                                                    "Sync DuChinese native narration, cached TTS audio, and custom .voice files"
-                                                } else {
-                                                    "Sync native chapter narration, cached TTS audio, and custom .voice files"
-                                                },
-                                                dprefs.audio,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut np = dprefs;
-                                                np.audio = !np.audio;
-                                                this.update_dropbox_prefs(np, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            dbx_chip(
-                                                "dbx-p-pl",
-                                                "Positions",
-                                                "Sync reading positions across devices",
-                                                dprefs.places,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut np = dprefs;
-                                                np.places = !np.places;
-                                                this.update_dropbox_prefs(np, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            dbx_chip(
-                                                "dbx-p-ss",
-                                                "Stats",
-                                                "Sync reading & listening sessions, streaks, and daily totals",
-                                                dprefs.sessions,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut np = dprefs;
-                                                np.sessions = !np.sessions;
-                                                this.update_dropbox_prefs(np, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            dbx_chip(
-                                                "dbx-p-sv",
-                                                "Saved",
-                                                "Sync bookmarks, highlights, and saved notes",
-                                                dprefs.saved_items,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut np = dprefs;
-                                                np.saved_items = !np.saved_items;
-                                                this.update_dropbox_prefs(np, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            dbx_chip(
-                                                "dbx-p-vc",
-                                                "Vocabulary",
-                                                "Sync known words, lookups, word lists, and read books",
-                                                dprefs.vocabulary,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut np = dprefs;
-                                                np.vocabulary = !np.vocabulary;
-                                                this.update_dropbox_prefs(np, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            dbx_chip(
-                                                "dbx-p-st",
-                                                "Settings",
-                                                "Sync reader theme, typography, layout, dictionaries, columns & goals",
-                                                dprefs.theme && dprefs.typography,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut np = dprefs;
-                                                let next = !(np.theme && np.typography);
-                                                np.theme = next;
-                                                np.typography = next;
-                                                np.direction = next;
-                                                np.dict_order = next;
-                                                np.dict_enabled = next;
-                                                np.tracker = next;
-                                                np.custom_columns = next;
-                                                np.skip_hapax = next;
-                                                np.shelf = next;
-                                                this.update_dropbox_prefs(np, cx);
-                                            })),
-                                        )
-                                        .when(cfg!(feature = "lastingtales"), |row| {
-                                            row.child(
-                                                dbx_chip(
-                                                    "dbx-p-lt",
-                                                    "LastingTales",
-                                                    "Sync LastingTales book links, chapter offsets & settings",
-                                                    dprefs.lastingtales,
+                                        .flex_col()
+                                        .gap(px(9.0))
+                                        .child(grp(
+                                            "LIBRARY & READING",
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-bk",
+                                                        "Books",
+                                                        "Automatically upload and download EPUB/TXT book files",
+                                                        dprefs.book_files,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.book_files = !np.book_files;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
                                                 )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut np = dprefs;
-                                                    np.lastingtales = !np.lastingtales;
-                                                    this.update_dropbox_prefs(np, cx);
-                                                })),
-                                            )
-                                        }),
-                                ),
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-au",
+                                                        "Audio",
+                                                        if app.store.settings.duchinese.enabled {
+                                                            "Sync DuChinese native narration, cached TTS audio, and custom .voice files"
+                                                        } else {
+                                                            "Sync native chapter narration, cached TTS audio, and custom .voice files"
+                                                        },
+                                                        dprefs.audio,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.audio = !np.audio;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-pl",
+                                                        "Positions",
+                                                        "Sync reading positions across devices",
+                                                        dprefs.places,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.places = !np.places;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-ss",
+                                                        "Stats",
+                                                        "Sync reading & listening sessions, streaks, and daily totals",
+                                                        dprefs.sessions,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.sessions = !np.sessions;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-sv",
+                                                        "Saved",
+                                                        "Sync bookmarks, highlights, and saved notes",
+                                                        dprefs.saved_items,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.saved_items = !np.saved_items;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-rp",
+                                                        "Reading Path",
+                                                        "Sync Reading Path settings, exclusions & manual order",
+                                                        dprefs.reading_plan,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.reading_plan = !np.reading_plan;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                ),
+                                        ))
+                                        .child(grp(
+                                            "STUDY & VOCABULARY",
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-vc",
+                                                        "Vocabulary",
+                                                        "Sync known words, lookups, word lists, and read books",
+                                                        dprefs.vocabulary,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.vocabulary = !np.vocabulary;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-sw",
+                                                        "Saved words",
+                                                        "Sync your Saved Words notebook & CSV vocabulary entries",
+                                                        dprefs.saved_words,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.saved_words = !np.saved_words;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .when(cfg!(feature = "lastingtales"), |row| {
+                                                    row.child(
+                                                        dbx_chip(
+                                                            "dbx-p-lt",
+                                                            "LastingTales",
+                                                            "Sync LastingTales book links, chapter offsets & settings",
+                                                            dprefs.lastingtales,
+                                                        )
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            np.lastingtales = !np.lastingtales;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                    )
+                                                }),
+                                        ))
+                                        .child(grp(
+                                            "READER & SETTINGS",
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-st",
+                                                        "Settings",
+                                                        "Sync reader theme, typography, layout, dictionaries, Anki templates, columns & goals",
+                                                        dprefs.theme && dprefs.typography,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        let next = !(np.theme && np.typography);
+                                                        np.theme = next;
+                                                        np.typography = next;
+                                                        np.direction = next;
+                                                        np.dict_order = next;
+                                                        np.dict_enabled = next;
+                                                        np.tracker = next;
+                                                        np.custom_columns = next;
+                                                        np.skip_hapax = next;
+                                                        np.shelf = next;
+                                                        np.custom_themes = next;
+                                                        np.anki_settings = next;
+                                                        np.popup_settings = next;
+                                                        np.reader_prefs = next;
+                                                        np.reading_speeds = next;
+                                                        np.goal_history = next;
+                                                        np.hidden_recent = next;
+                                                        np.analysis_overrides = next;
+                                                        np.catalogues = next;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-xl",
+                                                        "Cross-device layout",
+                                                        "Optional: share font size, margins & spread across desktop, phone, and e-reader",
+                                                        dprefs.sync_layout_across_form_factors,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.sync_layout_across_form_factors =
+                                                            !np.sync_layout_across_form_factors;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                ),
+                                        ))
+                                        .child(grp(
+                                            "OPTIONAL ASSETS & LAYOUT",
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-ms",
+                                                        "Mascot & sound",
+                                                        "Optional: sync mascot preferences and goal celebration sound",
+                                                        dprefs.mascot_sound,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.mascot_sound = !np.mascot_sound;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-cl",
+                                                        "Column layout",
+                                                        "Optional: sync Library column visibility and order",
+                                                        dprefs.column_layout,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.column_layout = !np.column_layout;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-sc",
+                                                        "Shortcuts",
+                                                        "Optional: sync custom keyboard shortcuts",
+                                                        dprefs.shortcuts,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.shortcuts = !np.shortcuts;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-ft",
+                                                        "Fonts",
+                                                        "Optional: sync custom imported reader fonts",
+                                                        dprefs.custom_fonts,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.custom_fonts = !np.custom_fonts;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-vn",
+                                                        "VN backgrounds",
+                                                        "Optional: sync custom Visual Novel background images",
+                                                        dprefs.vn_backgrounds,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.vn_backgrounds = !np.vn_backgrounds;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-db",
+                                                        "Dictionaries",
+                                                        "Optional: sync Yomitan dictionary manifest / bundles",
+                                                        dprefs.dict_bundles,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.dict_bundles = !np.dict_bundles;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                ),
+                                        ))
+                                }),
                         )
                     }),
             )
@@ -2137,11 +2513,17 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .h(th.sz(24.0))
                                 .px(px(8.0))
                                 .text_size(gpui::rems(11.0 / 16.0))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.resolve_sync_conflict(bid_d.clone(), false, cx);
-                                    },
-                                )),
+                                .on_click({
+                                    let dev_d = conf.source_device.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.resolve_sync_conflict(
+                                            bid_d.clone(),
+                                            dev_d.clone(),
+                                            false,
+                                            cx,
+                                        );
+                                    })
+                                }),
                             )
                             .child(
                                 button(
@@ -2155,11 +2537,17 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .h(th.sz(24.0))
                                 .px(px(8.0))
                                 .text_size(gpui::rems(11.0 / 16.0))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.resolve_sync_conflict(bid_r.clone(), true, cx);
-                                    },
-                                )),
+                                .on_click({
+                                    let dev_r = conf.source_device.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.resolve_sync_conflict(
+                                            bid_r.clone(),
+                                            dev_r.clone(),
+                                            true,
+                                            cx,
+                                        );
+                                    })
+                                }),
                             ),
                     ),
             );

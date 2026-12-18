@@ -172,7 +172,7 @@ fn analyze_book_impl(
     let llm_review = options.llm_review && !korean && !japanese && !european;
     let words = normalize_words(user_words);
     let known = normalize_words(known_words);
-    let resolved = kind.for_book(book, variant);
+    let resolved = segment::resolve_available(kind.for_book(book, variant), variant);
     let total: usize = book.sections.iter().map(|s| s.paragraphs.len()).sum();
     let prepared = |stats: Vec<SectionStats>,
                     auto_names: Vec<String>,
@@ -223,29 +223,47 @@ fn analyze_book_impl(
         return Err(CANCELLED.to_owned());
     }
     if korean {
-        let analyzer = crate::korean::Analyzer::shared(&words)?;
-        let stats = hanstat_analysis::korean::analyze_korean(
-            book,
-            &|text| analyzer.analyze(text),
-            &|done, _| progress(done, total),
-            &cancelled,
-        )?
-        .ok_or_else(|| CANCELLED.to_owned())?;
+        let stats = if crate::models::KIWI.as_ref().is_some_and(|m| m.is_cached()) {
+            let analyzer = crate::korean::Analyzer::shared(&words)?;
+            hanstat_analysis::korean::analyze_korean(
+                book,
+                &|text| analyzer.analyze(text),
+                &|done, _| progress(done, total),
+                &cancelled,
+            )?
+            .ok_or_else(|| CANCELLED.to_owned())?
+        } else {
+            hanstat_analysis::korean::analyze_korean_fallback(
+                book,
+                &|done, _| progress(done, total),
+                &cancelled,
+            )?
+            .ok_or_else(|| CANCELLED.to_owned())?
+        };
         if let (Some(cache), Some(key)) = (cache, &base_key) {
             let _ = cache.put(key, &stats, &[], None);
         }
         return Ok(prepared(stats, Vec::new(), false, None));
     }
     if japanese {
-        let analyzer = crate::japanese::shared(&words)?;
-        let stats = hanstat_analysis::japanese::analyze_japanese(
-            book,
-            &analyzer,
-            None,
-            &|done, _| progress(done, total),
-            &cancelled,
-        )?
-        .ok_or_else(|| CANCELLED.to_owned())?;
+        let stats = if crate::models::SUDACHI.is_cached() {
+            let analyzer = crate::japanese::shared(&words)?;
+            hanstat_analysis::japanese::analyze_japanese(
+                book,
+                &analyzer,
+                None,
+                &|done, _| progress(done, total),
+                &cancelled,
+            )?
+            .ok_or_else(|| CANCELLED.to_owned())?
+        } else {
+            hanstat_analysis::japanese::analyze_japanese_fallback(
+                book,
+                &|done, _| progress(done, total),
+                &cancelled,
+            )?
+            .ok_or_else(|| CANCELLED.to_owned())?
+        };
         if let (Some(cache), Some(key)) = (cache, &base_key) {
             let _ = cache.put(key, &stats, &[], None);
         }

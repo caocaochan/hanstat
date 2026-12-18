@@ -144,31 +144,46 @@ pub fn render_vocab_modal(
                 )),
         )
         .when(app.vocab_lang_menu_open, |d| {
-            d.child(
-                popover_surface(th)
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .children(Lang::ALL.iter().map(|&l| {
-                        let is_sel = l == lang;
-                        menu_row(
-                            gpui::SharedString::from(format!("voc-lang-{}", l.tag())),
-                            format!("{} · {}", l.spec().native, l.name()),
-                            if is_sel { Some(Icon::Check) } else { None },
-                            None,
-                            th,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.vocab_lang = l;
-                            this.vocab_lang_menu_open = false;
-                            this.vocab_clear_armed = false;
-                            this.names_clear_armed = false;
-                            this.vocab_learned_limit = 200;
-                            cx.notify();
-                        }))
-                    })),
-            )
+            let extra_langs = app.store.book_langs();
+            let (primary_langs, other_langs) = app.store.settings.partition_languages(&extra_langs);
+            let make_row = |l: Lang, cx: &mut Context<YeduApp>| {
+                let is_sel = l == lang;
+                menu_row(
+                    gpui::SharedString::from(format!("voc-lang-{}", l.tag())),
+                    format!("{} · {}", l.spec().native, l.name()),
+                    if is_sel { Some(Icon::Check) } else { None },
+                    None,
+                    th,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.vocab_lang = l;
+                    this.vocab_lang_menu_open = false;
+                    this.vocab_clear_armed = false;
+                    this.names_clear_armed = false;
+                    this.vocab_learned_limit = 200;
+                    cx.notify();
+                }))
+            };
+            let mut pop = popover_surface(th)
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .children(primary_langs.into_iter().map(|l| make_row(l, cx)));
+            if !other_langs.is_empty() {
+                pop = pop
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .pt(px(6.0))
+                            .pb(px(2.0))
+                            .border_t_1()
+                            .border_color(th.hairline)
+                            .child(kicker("OTHER LANGUAGES", th.muted)),
+                    )
+                    .children(other_langs.into_iter().map(|l| make_row(l, cx)));
+            }
+            d.child(pop)
         });
 
     let mut rail = div()

@@ -9,8 +9,8 @@ use crate::app::{
     SyncTab, YeduApp,
 };
 use crate::components::{
-    ButtonVariant, button, card, icon_button, kicker, modal_frame, pill_badge, segmented_item,
-    segmented_track, text_input, tip, toggle_switch,
+    ButtonVariant, button, card, divider_h, icon_button, kicker, modal_frame, pill_badge,
+    segmented_item, segmented_track, text_input, tip, toggle_switch,
 };
 use crate::dict_popup::LookupModifier;
 use crate::icons::{Icon, icon};
@@ -66,13 +66,19 @@ pub fn render_modal_overlay(
             crate::views::extra_modals::render_voice_designer_modal(app, &th, window, cx)
         }
         ActiveModal::ReadingDates => render_reading_dates(app, &th, window, cx),
+        ActiveModal::EditSeries => render_edit_series(app, &th, window, cx),
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
         ActiveModal::DeleteBooksConfirm => app.render_delete_books_confirm_dialog(cx),
+        ActiveModal::SetupWizard => crate::views::wizard::render_wizard_modal(app, &th, cx),
         #[cfg(feature = "lastingtales")]
         ActiveModal::LastingTales => {
             crate::lastingtales::render_lastingtales_modal(app, &th, window, cx)
         }
     };
+
+    let block_scrim_dismiss = matches!(modal, ActiveModal::SetupWizard)
+        && (matches!(app.wizard.mode, crate::views::wizard::WizardMode::FirstRun)
+            || app.wizard.downloads_started);
 
     Some(
         div()
@@ -88,8 +94,10 @@ pub fn render_modal_overlay(
             .on_scroll_wheel(|_, _, cx| {
                 cx.stop_propagation();
             })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.close_active_modal(Some(window), cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !block_scrim_dismiss {
+                    this.close_active_modal(Some(window), cx);
+                }
             }))
             .child(
                 dialog
@@ -244,6 +252,119 @@ fn render_reading_dates(
         460.0,
         None,
         heading,
+        None,
+        close_btn,
+        body.into_any_element(),
+        Some(footer.into_any_element()),
+        th,
+    )
+}
+
+fn render_edit_series(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let Some(form) = &app.book_series_edit else {
+        return div();
+    };
+    let body = div()
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .text_color(th.text)
+        .child(div().font_weight(FontWeight::MEDIUM).truncate().child(form.title.clone()))
+        .child(
+            div()
+                .flex()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(div().text_size(th.sz(12.0)).text_color(th.subtext1).child("Series name"))
+                        .child(text_input(&form.series, th, window, cx)),
+                )
+                .child(
+                    div()
+                        .w(px(110.0))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(div().text_size(th.sz(12.0)).text_color(th.subtext1).child("Volume #"))
+                        .child(text_input(&form.volume, th, window, cx)),
+                ),
+        )
+        .child(
+            div()
+                .text_size(th.sz(12.0))
+                .line_height(th.sz(18.0))
+                .text_color(th.muted)
+                .child("Manual series overrides sync across Desktop and Android and are honored by the Series column and Reading Path."),
+        )
+        .when_some(form.error.clone(), |d, e| {
+            d.child(div().text_size(th.sz(12.0)).text_color(th.red_ink).child(e))
+        });
+
+    let footer = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.0))
+        .justify_end()
+        .when(form.has_existing, |d| {
+            d.child(
+                button(
+                    "series-clear",
+                    "Clear series",
+                    None,
+                    ButtonVariant::Danger,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.save_book_series(true, cx))),
+            )
+        })
+        .child(
+            button(
+                "series-cancel",
+                "Cancel",
+                None,
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
+            })),
+        )
+        .child(
+            button(
+                "series-save",
+                "Save",
+                None,
+                ButtonVariant::Primary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.save_book_series(false, cx))),
+        );
+
+    let close_btn = icon_button("series-close-x", Icon::X, false, None, th)
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.close_active_modal(Some(window), cx);
+        }))
+        .into_any_element();
+
+    modal_frame(
+        460.0,
+        None,
+        "Edit book series",
         None,
         close_btn,
         body.into_any_element(),
@@ -763,7 +884,9 @@ fn render_settings_appearance(
     let night_preview = mascot::is_night_now(&app.store.settings);
 
     let mut mascot_lang_track = segmented_track(th).flex_wrap();
-    for lang in Lang::ALL {
+    let (studied_m, other_m) = app.store.settings.partition_languages(&[]);
+    let mascot_lang_order: Vec<Lang> = studied_m.into_iter().chain(other_m).collect();
+    for lang in mascot_lang_order {
         let spec = lang.spec();
         mascot_lang_track = mascot_lang_track.child(
             segmented_item(
@@ -4309,7 +4432,29 @@ fn render_settings_dictionary(
                     .text_color(th.muted)
                     .child("Install recommended open-source dictionaries with one click."),
             );
-        for (si, spec) in hanstat_dict::defaults::ALL.iter().enumerate() {
+        let extra_langs = app.store.book_langs();
+        let (active_langs, other_langs) = app.store.settings.partition_languages(&extra_langs);
+        let ordered_specs: Vec<(usize, &'static hanstat_dict::defaults::DefaultDict, bool)> =
+            hanstat_dict::defaults::ALL
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| active_langs.contains(&s.lang))
+                .map(|(i, s)| (i, s, true))
+                .chain(
+                    hanstat_dict::defaults::ALL
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| other_langs.contains(&s.lang))
+                        .map(|(i, s)| (i, s, false)),
+                )
+                .collect();
+        let mut shown_other_hdr = false;
+        for (si, spec, is_primary) in ordered_specs {
+            if !is_primary && !shown_other_hdr {
+                shown_other_hdr = true;
+                starter_card = starter_card
+                    .child(div().pt(px(6.0)).child(kicker("OTHER LANGUAGES", th.muted)));
+            }
             let installed = installed_titles
                 .iter()
                 .any(|t| spec.match_tokens.iter().any(|tok| t.contains(tok)));
@@ -6648,7 +6793,7 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
             .flex_col()
             .child(setting_row(
                 "Chinese segmenter",
-                "Auto uses LTP for Simplified and Jieba for Traditional; Korean always uses Kiwi",
+                "Auto uses LTP when downloaded, else built-in Jieba; Korean uses Kiwi and Japanese uses Sudachi when downloaded",
                 segmented_track(th)
                     .child(
                         segmented_item(
@@ -6854,6 +6999,57 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                 th,
             )),
     )
+    .child({
+        let mut models_card = card(th)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(kicker("LANGUAGE ANALYSIS MODELS", th.muted))
+            .child(
+                div()
+                    .text_size(th.sz(12.0))
+                    .text_color(th.muted)
+                    .child("Models are never downloaded automatically. Without a model, Chinese uses built-in Jieba and Korean/Japanese use fast built-in fallback analysis."),
+            );
+        for (mi, lang) in [Lang::Zh, Lang::Ko, Lang::Ja].into_iter().enumerate() {
+            if let Some(model) = hanstat::models::analysis_model_for(lang) {
+                let cached = model.is_cached();
+                let mb = model.total_bytes() as f64 / 1_000_000.0;
+                let downloading = app.model_downloading.as_deref() == Some(model.title);
+                let act: gpui::AnyElement = if cached {
+                    pill_badge("Downloaded", th.green, th.green_ink, th.dark).into_any_element()
+                } else {
+                    button(
+                        ("an-dl-model", mi),
+                        if downloading {
+                            "Downloading…".to_owned()
+                        } else {
+                            format!("Download ({mb:.0} MB)")
+                        },
+                        Some(Icon::Download),
+                        ButtonVariant::Secondary,
+                        downloading || app.model_downloading.is_some(),
+                        th,
+                    )
+                    .h(th.sz(26.0))
+                    .px(px(10.0))
+                    .text_size(th.sz(11.5))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.download_model_bg(model, cx);
+                    }))
+                    .into_any_element()
+                };
+                models_card = models_card.child(setting_row(
+                    format!("{} · {}", lang.name(), model.title),
+                    model.description,
+                    act,
+                    th,
+                ));
+            }
+        }
+        models_card
+    })
 }
 
 fn render_settings_path(
@@ -7739,10 +7935,82 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
         .map(|s| s.paired_peers().len())
         .unwrap_or(0);
 
+    let mut studied_pills = div().flex().flex_wrap().gap(px(6.0));
+    for &l in &Lang::ALL {
+        let on = app.store.settings.studied_languages.contains(&l);
+        studied_pills = studied_pills.child(
+            button(
+                ("sys-studied-lang", l as usize),
+                format!("{} {}", l.spec().native, l.name()),
+                if on { Some(Icon::Check) } else { None },
+                if on {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                false,
+                th,
+            )
+            .h(th.sz(28.0))
+            .px(px(10.0))
+            .text_size(th.sz(12.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(pos) = this
+                    .store
+                    .settings
+                    .studied_languages
+                    .iter()
+                    .position(|&x| x == l)
+                {
+                    this.store.settings.studied_languages.remove(pos);
+                } else {
+                    this.store.settings.add_studied_language(l);
+                }
+                let _ = this.store.settings.save();
+                crate::sync_backend::touch_sync_settings(&["studied_languages"]);
+                cx.notify();
+            })),
+        );
+    }
+
     div()
         .flex()
         .flex_col()
         .gap(px(16.0))
+        .child(
+            card(th)
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(kicker("STUDIED LANGUAGES & SETUP", th.muted))
+                .child(
+                    div()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.muted)
+                        .child("Prioritized in Library, Vocabulary, Starter Dictionaries, and Fonts (synced across devices)."),
+                )
+                .child(studied_pills)
+                .child(divider_h(th))
+                .child(setting_row(
+                    "Setup wizard",
+                    "Choose languages, download models, starter dictionaries, and fonts, or configure Anki & Sync",
+                    button(
+                        "sys-run-wizard",
+                        "Run setup wizard…",
+                        Some(Icon::Globe),
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .h(th.sz(28.0))
+                    .px(px(10.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_setup_wizard(crate::views::wizard::WizardMode::Rerun, cx);
+                    })),
+                    th,
+                )),
+        )
         .child(
             card(th)
                 .flex()

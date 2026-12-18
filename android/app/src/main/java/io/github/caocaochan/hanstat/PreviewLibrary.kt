@@ -79,6 +79,9 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             Simplified, Korean, Japanese, English, German, French, Spanish,
         )
 
+        fun languageGroupFor(lang: BookLanguage): BookLanguage =
+            if (lang == Traditional) Simplified else lang
+
         fun fromTag(tag: String?): BookLanguage = when (tag?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
             "ko", "kor" -> Korean
             "ja", "jpn" -> Japanese

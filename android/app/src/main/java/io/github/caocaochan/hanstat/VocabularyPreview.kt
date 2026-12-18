@@ -124,6 +124,25 @@ internal fun VocabularyScreen(
     val listPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) offlineLibrary.importWordLists(uris, selectedLang)
     }
+    var savedWordsStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    val savedWordsExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val csv = offlineLibrary.exportSavedWordsCsv()
+            if (csv == null) {
+                savedWordsStatus = "No saved words to export."
+                return@launch
+            }
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csv.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+            }
+            savedWordsStatus = if (ok) "Exported Saved words CSV." else "Couldn’t write Saved words CSV."
+        }
+    }
     val namesExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         val namesList = state.names(selectedLangCode)
@@ -583,6 +602,46 @@ internal fun VocabularyScreen(
 
                 VocabularyTab.Lists -> {
                     val visibleLists = state.wordLists.filter { it.lang == selectedLangCode }
+                    item(key = "saved-words-notebook") {
+                        val savedWordsCount = remember(offlineLibrary.savedWordsVersion) {
+                            offlineLibrary.savedWordsCount()
+                        }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(p.mantle)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Saved words", style = MaterialTheme.typography.titleSmall, color = p.text)
+                                    Text(
+                                        "$savedWordsCount word(s) saved from dictionary lookups (synced across devices)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = p.muted,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        savedWordsStatus = null
+                                        try {
+                                            savedWordsExporter.launch("yedu-saved-words.csv")
+                                        } catch (_: ActivityNotFoundException) {
+                                            savedWordsStatus = "No Android file picker is available."
+                                        }
+                                    },
+                                    enabled = savedWordsCount > 0,
+                                ) { Text("Export CSV") }
+                            }
+                            savedWordsStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.muted) }
+                        }
+                    }
                     item(key = "lists-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionHeading("Imported word lists")

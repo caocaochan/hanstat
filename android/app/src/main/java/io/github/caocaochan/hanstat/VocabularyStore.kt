@@ -6,6 +6,7 @@ import io.github.caocaochan.hanstat.readerbridge.LangVocabInput
 import io.github.caocaochan.hanstat.readerbridge.VocabSnapshotInput
 import io.github.caocaochan.hanstat.readerbridge.foldChineseT2s
 import io.github.caocaochan.hanstat.readerbridge.syncMergeReadBooksJson
+import io.github.caocaochan.hanstat.readerbridge.syncMergeVocabularyJson
 import java.io.File
 import java.util.UUID
 import org.json.JSONArray
@@ -29,6 +30,9 @@ internal data class ImportedWordList(
     val lang: String,
     val enabled: Boolean,
     val words: List<String>,
+    val updatedAt: Long = 0L,
+    val wordAdded: Map<String, Long> = emptyMap(),
+    val wordRemoved: Map<String, Long> = emptyMap(),
 )
 
 internal data class ReadBookRecord(
@@ -68,6 +72,13 @@ internal data class VocabularyState(
     val takenBackByLang: Map<String, List<String>> = emptyMap(),
     val matchScriptVariants: Boolean = true,
     val matchKoreanForms: Boolean = true,
+    // LWW sync metadata so unchecked levels, removed words, Unknown->Known promotions,
+    // deleted lists, and removed names/taken-back words propagate reliably across devices.
+    val levelStates: Map<String, Long> = emptyMap(),
+    val wordStates: Map<String, Map<String, LanVocabWordMark>> = emptyMap(),
+    val nameStates: Map<String, Map<String, Long>> = emptyMap(),
+    val takenBackStates: Map<String, Map<String, Long>> = emptyMap(),
+    val deletedLists: Map<String, Long> = emptyMap(),
 ) {
     fun markedKnown(lang: String): List<String> = markedKnownByLang[normalizeVocabLang(lang)].orEmpty()
     fun markedUnknown(lang: String): List<String> = markedUnknownByLang[normalizeVocabLang(lang)].orEmpty()
@@ -154,11 +165,49 @@ internal class VocabularyStore(context: Context) {
         }
     }
 
+    private fun levelStateKey(kind: CurriculumKind, level: Int): String = when (kind) {
+        CurriculumKind.HSK2025 -> "hsk2025:$level"
+        CurriculumKind.HSK2021 -> "hsk2021:$level"
+        CurriculumKind.HSK2 -> "hsk2:$level"
+        CurriculumKind.TOCFL -> "tocfl:$level"
+        CurriculumKind.KOREAN -> "ko:$level"
+        CurriculumKind.JLPT -> "ja:$level"
+        CurriculumKind.CEFR_EN -> "en:$level"
+        CurriculumKind.CEFR_DE -> "de:$level"
+        CurriculumKind.CEFR_FR -> "fr:$level"
+        CurriculumKind.CEFR_ES -> "es:$level"
+    }
+
+    private fun nextWordMark(cur: VocabularyState, code: String, word: String, status: String, nowMs: Long): Map<String, Map<String, LanVocabWordMark>> {
+        val prevMap = cur.wordStates[code].orEmpty()
+        val prevAt = prevMap[word]?.at ?: 0L
+        val ts = maxOf(nowMs, prevAt + 1L)
+        return cur.wordStates + (code to (prevMap + (word to LanVocabWordMark(status, ts))))
+    }
+
+    private fun nextSigned(
+        outer: Map<String, Map<String, Long>>,
+        code: String,
+        words: Collection<String>,
+        positive: Boolean,
+        nowMs: Long,
+    ): Map<String, Map<String, Long>> {
+        if (words.isEmpty()) return outer
+        val prevMap = outer[code].orEmpty().toMutableMap()
+        for (w in words) {
+            val prevAbs = kotlin.math.abs(prevMap[w] ?: 0L)
+            val ts = maxOf(nowMs, prevAbs + 1L)
+            prevMap[w] = if (positive) ts else -ts
+        }
+        return outer + (code to prevMap)
+    }
+
     fun setWordKnown(word: String, lang: String, known: Boolean): VocabularyState = synchronized(lock) {
         val clean = word.trim()
         if (clean.isEmpty()) return load()
         val code = normalizeVocabLang(lang)
         val cur = load()
+        val nowMs = System.currentTimeMillis()
         val foldZh = code == "zh" && cur.matchScriptVariants
         val key = if (foldZh) foldChineseT2s(clean) else clean
         val matches: (String) -> Boolean = { candidate ->
@@ -168,9 +217,11 @@ internal class VocabularyStore(context: Context) {
         val prevUnknown = cur.markedUnknown(code)
         val nextKnown = if (known) prevKnown.filterNot(matches) + clean else prevKnown.filterNot(matches)
         val nextUnknown = if (known) prevUnknown.filterNot(matches) else prevUnknown.filterNot(matches) + clean
+        val status = if (known) "known" else "unknown"
         val updated = cur.copy(
             markedKnownByLang = cur.markedKnownByLang + (code to nextKnown),
             markedUnknownByLang = cur.markedUnknownByLang + (code to nextUnknown),
+            wordStates = nextWordMark(cur, code, clean, status, nowMs),
         )
         save(updated)
         updated
@@ -181,6 +232,7 @@ internal class VocabularyStore(context: Context) {
         if (clean.isEmpty()) return load()
         val code = normalizeVocabLang(lang)
         val cur = load()
+        val nowMs = System.currentTimeMillis()
         val foldZh = code == "zh" && cur.matchScriptVariants
         val key = if (foldZh) foldChineseT2s(clean) else clean
         val matches: (String) -> Boolean = { candidate ->
@@ -188,6 +240,7 @@ internal class VocabularyStore(context: Context) {
         }
         val updated = cur.copy(
             markedUnknownByLang = cur.markedUnknownByLang + (code to cur.markedUnknown(code).filterNot(matches)),
+            wordStates = nextWordMark(cur, code, clean, "removed", nowMs),
         )
         save(updated)
         updated
@@ -196,9 +249,16 @@ internal class VocabularyStore(context: Context) {
     fun clearManualMarks(lang: String): VocabularyState = synchronized(lock) {
         val code = normalizeVocabLang(lang)
         val cur = load()
+        val nowMs = System.currentTimeMillis()
+        val prevMap = cur.wordStates[code].orEmpty().toMutableMap()
+        (cur.markedKnown(code) + cur.markedUnknown(code)).forEach { w ->
+            val prevAt = prevMap[w]?.at ?: 0L
+            prevMap[w] = LanVocabWordMark("removed", maxOf(nowMs, prevAt + 1L))
+        }
         val updated = cur.copy(
             markedKnownByLang = cur.markedKnownByLang - code,
             markedUnknownByLang = cur.markedUnknownByLang - code,
+            wordStates = if (prevMap.isNotEmpty()) cur.wordStates + (code to prevMap) else cur.wordStates,
         )
         save(updated)
         updated
@@ -206,18 +266,23 @@ internal class VocabularyStore(context: Context) {
 
     fun toggleLevel(kind: CurriculumKind, level: Int, enabled: Boolean): VocabularyState = synchronized(lock) {
         val cur = load()
+        val nowMs = System.currentTimeMillis()
         fun Set<Int>.applyToggle() = if (enabled) this + level else this - level
+        val lKey = levelStateKey(kind, level)
+        val prevAbs = kotlin.math.abs(cur.levelStates[lKey] ?: 0L)
+        val ts = maxOf(nowMs, prevAbs + 1L)
+        val nextLevelStates = cur.levelStates + (lKey to if (enabled) ts else -ts)
         val updated = when (kind) {
-            CurriculumKind.HSK2025 -> cur.copy(hsk2025Levels = cur.hsk2025Levels.applyToggle())
-            CurriculumKind.HSK2021 -> cur.copy(hsk2021Levels = cur.hsk2021Levels.applyToggle())
-            CurriculumKind.HSK2 -> cur.copy(hsk2Levels = cur.hsk2Levels.applyToggle())
-            CurriculumKind.TOCFL -> cur.copy(tocflLevels = cur.tocflLevels.applyToggle())
-            CurriculumKind.KOREAN -> cur.copy(koreanLevels = cur.koreanLevels.applyToggle())
-            CurriculumKind.JLPT -> cur.copy(jlptLevels = cur.jlptLevels.applyToggle())
-            CurriculumKind.CEFR_EN -> cur.copy(cefrEnLevels = cur.cefrEnLevels.applyToggle())
-            CurriculumKind.CEFR_DE -> cur.copy(cefrDeLevels = cur.cefrDeLevels.applyToggle())
-            CurriculumKind.CEFR_FR -> cur.copy(cefrFrLevels = cur.cefrFrLevels.applyToggle())
-            CurriculumKind.CEFR_ES -> cur.copy(cefrEsLevels = cur.cefrEsLevels.applyToggle())
+            CurriculumKind.HSK2025 -> cur.copy(hsk2025Levels = cur.hsk2025Levels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.HSK2021 -> cur.copy(hsk2021Levels = cur.hsk2021Levels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.HSK2 -> cur.copy(hsk2Levels = cur.hsk2Levels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.TOCFL -> cur.copy(tocflLevels = cur.tocflLevels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.KOREAN -> cur.copy(koreanLevels = cur.koreanLevels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.JLPT -> cur.copy(jlptLevels = cur.jlptLevels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.CEFR_EN -> cur.copy(cefrEnLevels = cur.cefrEnLevels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.CEFR_DE -> cur.copy(cefrDeLevels = cur.cefrDeLevels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.CEFR_FR -> cur.copy(cefrFrLevels = cur.cefrFrLevels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.CEFR_ES -> cur.copy(cefrEsLevels = cur.cefrEsLevels.applyToggle(), levelStates = nextLevelStates)
         }
         save(updated)
         updated
@@ -225,17 +290,29 @@ internal class VocabularyStore(context: Context) {
 
     fun setLevels(kind: CurriculumKind, levels: Set<Int>): VocabularyState = synchronized(lock) {
         val cur = load()
+        val nowMs = System.currentTimeMillis()
+        val prev = cur.levelsFor(kind)
+        val nextLevelStates = cur.levelStates.toMutableMap()
+        for (lv in (prev + levels)) {
+            val on = lv in levels
+            if (on != (lv in prev)) {
+                val lKey = levelStateKey(kind, lv)
+                val prevAbs = kotlin.math.abs(nextLevelStates[lKey] ?: 0L)
+                val ts = maxOf(nowMs, prevAbs + 1L)
+                nextLevelStates[lKey] = if (on) ts else -ts
+            }
+        }
         val updated = when (kind) {
-            CurriculumKind.HSK2025 -> cur.copy(hsk2025Levels = levels)
-            CurriculumKind.HSK2021 -> cur.copy(hsk2021Levels = levels)
-            CurriculumKind.HSK2 -> cur.copy(hsk2Levels = levels)
-            CurriculumKind.TOCFL -> cur.copy(tocflLevels = levels)
-            CurriculumKind.KOREAN -> cur.copy(koreanLevels = levels)
-            CurriculumKind.JLPT -> cur.copy(jlptLevels = levels)
-            CurriculumKind.CEFR_EN -> cur.copy(cefrEnLevels = levels)
-            CurriculumKind.CEFR_DE -> cur.copy(cefrDeLevels = levels)
-            CurriculumKind.CEFR_FR -> cur.copy(cefrFrLevels = levels)
-            CurriculumKind.CEFR_ES -> cur.copy(cefrEsLevels = levels)
+            CurriculumKind.HSK2025 -> cur.copy(hsk2025Levels = levels, levelStates = nextLevelStates)
+            CurriculumKind.HSK2021 -> cur.copy(hsk2021Levels = levels, levelStates = nextLevelStates)
+            CurriculumKind.HSK2 -> cur.copy(hsk2Levels = levels, levelStates = nextLevelStates)
+            CurriculumKind.TOCFL -> cur.copy(tocflLevels = levels, levelStates = nextLevelStates)
+            CurriculumKind.KOREAN -> cur.copy(koreanLevels = levels, levelStates = nextLevelStates)
+            CurriculumKind.JLPT -> cur.copy(jlptLevels = levels, levelStates = nextLevelStates)
+            CurriculumKind.CEFR_EN -> cur.copy(cefrEnLevels = levels, levelStates = nextLevelStates)
+            CurriculumKind.CEFR_DE -> cur.copy(cefrDeLevels = levels, levelStates = nextLevelStates)
+            CurriculumKind.CEFR_FR -> cur.copy(cefrFrLevels = levels, levelStates = nextLevelStates)
+            CurriculumKind.CEFR_ES -> cur.copy(cefrEsLevels = levels, levelStates = nextLevelStates)
         }
         save(updated)
         updated
@@ -245,14 +322,21 @@ internal class VocabularyStore(context: Context) {
         val cleanName = name.trim().ifEmpty { "Imported list" }
         val cleanWords = words.map(String::trim).filter(String::isNotEmpty).distinct()
         val cur = load()
+        val code = normalizeVocabLang(lang)
+        val nowMs = System.currentTimeMillis()
+        val listId = UUID.randomUUID().toString()
         val entry = ImportedWordList(
-            id = UUID.randomUUID().toString(),
+            id = listId,
             name = cleanName,
-            lang = normalizeVocabLang(lang),
+            lang = code,
             enabled = true,
             words = cleanWords,
+            updatedAt = nowMs,
         )
-        val updated = cur.copy(wordLists = cur.wordLists + entry)
+        val updated = cur.copy(
+            wordLists = cur.wordLists + entry,
+            deletedLists = cur.deletedLists - "$code:$cleanName" - listId,
+        )
         save(updated)
         updated
     }
@@ -266,7 +350,20 @@ internal class VocabularyStore(context: Context) {
 
     fun removeWordList(id: String): VocabularyState = synchronized(lock) {
         val cur = load()
-        val updated = cur.copy(wordLists = cur.wordLists.filterNot { it.id == id })
+        val target = cur.wordLists.firstOrNull { it.id == id }
+        val nowMs = System.currentTimeMillis()
+        val nextDeleted = if (target != null) {
+            val delTs = maxOf(nowMs, target.updatedAt + 1L)
+            val m = cur.deletedLists.toMutableMap()
+            val nameKey = "${target.lang}:${target.name}"
+            m[nameKey] = maxOf(m[nameKey] ?: 0L, delTs)
+            if (target.id.isNotBlank()) m[target.id] = maxOf(m[target.id] ?: 0L, delTs)
+            m
+        } else cur.deletedLists
+        val updated = cur.copy(
+            wordLists = cur.wordLists.filterNot { it.id == id },
+            deletedLists = nextDeleted,
+        )
         save(updated)
         updated
     }
@@ -276,7 +373,11 @@ internal class VocabularyStore(context: Context) {
         if (clean.isEmpty()) return load()
         val code = normalizeVocabLang(lang)
         val cur = load()
-        val updated = cur.copy(namesByLang = cur.namesByLang + (code to (cur.names(code) + clean).distinct().sorted()))
+        val nowMs = System.currentTimeMillis()
+        val updated = cur.copy(
+            namesByLang = cur.namesByLang + (code to (cur.names(code) + clean).distinct().sorted()),
+            nameStates = nextSigned(cur.nameStates, code, clean, positive = true, nowMs = nowMs),
+        )
         save(updated)
         updated
     }
@@ -284,7 +385,11 @@ internal class VocabularyStore(context: Context) {
     fun removeName(name: String, lang: String): VocabularyState = synchronized(lock) {
         val code = normalizeVocabLang(lang)
         val cur = load()
-        val updated = cur.copy(namesByLang = cur.namesByLang + (code to cur.names(code).filterNot { it == name }))
+        val nowMs = System.currentTimeMillis()
+        val updated = cur.copy(
+            namesByLang = cur.namesByLang + (code to cur.names(code).filterNot { it == name }),
+            nameStates = nextSigned(cur.nameStates, code, listOf(name), positive = false, nowMs = nowMs),
+        )
         save(updated)
         updated
     }
@@ -292,7 +397,12 @@ internal class VocabularyStore(context: Context) {
     fun clearAllNames(lang: String): VocabularyState = synchronized(lock) {
         val code = normalizeVocabLang(lang)
         val cur = load()
-        val updated = cur.copy(namesByLang = cur.namesByLang - code)
+        val nowMs = System.currentTimeMillis()
+        val prevNames = cur.names(code)
+        val updated = cur.copy(
+            namesByLang = cur.namesByLang - code,
+            nameStates = nextSigned(cur.nameStates, code, prevNames, positive = false, nowMs = nowMs),
+        )
         save(updated)
         updated
     }
@@ -371,7 +481,11 @@ internal class VocabularyStore(context: Context) {
         }
         val prev = cur.takenBack(code)
         val next = if (takenBack) prev.filterNot(matches) + clean else prev.filterNot(matches)
-        val updated = cur.copy(takenBackByLang = cur.takenBackByLang + (code to next))
+        val nowMs = System.currentTimeMillis()
+        val updated = cur.copy(
+            takenBackByLang = cur.takenBackByLang + (code to next),
+            takenBackStates = nextSigned(cur.takenBackStates, code, listOf(clean), positive = takenBack, nowMs = nowMs),
+        )
         save(updated)
         updated
     }
@@ -562,6 +676,168 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    /**
+     * Full LWW + tombstone vocabulary merge via shared Rust `hanstat_reading_core::lan::VocabularyConfig::merge`.
+     * Propagates unchecked curriculum levels, removed manual words, `Unknown -> Known` promotions,
+     * deleted word lists, and removed names/taken-back words without resurrection.
+     */
+    fun mergeLanVocabularyConfig(incoming: LanVocabularyConfig): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val localWire = toWireConfig(cur)
+        val res = syncMergeVocabularyJson(localWire.json().toString(), incoming.json().toString())
+        if (!res.changed) return cur
+        val mergedWire = JSONObject().put("vocabulary", JSONObject(res.json)).readPortableSettings().vocabulary
+            ?: return cur
+        val enabledById = cur.wordLists.associate { it.id to it.enabled }
+        val enabledByKey = cur.wordLists.associate { (it.lang to it.name) to it.enabled }
+        val nextKnown = LinkedHashMap<String, List<String>>()
+        val nextUnknown = LinkedHashMap<String, List<String>>()
+        val nextNames = LinkedHashMap<String, List<String>>()
+        val nextTakenBack = LinkedHashMap<String, List<String>>()
+        if (mergedWire.markedZh.isNotEmpty()) nextKnown["zh"] = mergedWire.markedZh
+        if (mergedWire.unknownZh.isNotEmpty()) nextUnknown["zh"] = mergedWire.unknownZh
+        if (mergedWire.namesZh.isNotEmpty()) nextNames["zh"] = mergedWire.namesZh
+        if (mergedWire.takenBackZh.isNotEmpty()) nextTakenBack["zh"] = mergedWire.takenBackZh
+        if (mergedWire.markedKo.isNotEmpty()) nextKnown["ko"] = mergedWire.markedKo
+        if (mergedWire.unknownKo.isNotEmpty()) nextUnknown["ko"] = mergedWire.unknownKo
+        if (mergedWire.namesKo.isNotEmpty()) nextNames["ko"] = mergedWire.namesKo
+        if (mergedWire.takenBackKo.isNotEmpty()) nextTakenBack["ko"] = mergedWire.takenBackKo
+        var jlpt = emptySet<Int>()
+        var cefrEn = emptySet<Int>()
+        var cefrDe = emptySet<Int>()
+        var cefrFr = emptySet<Int>()
+        var cefrEs = emptySet<Int>()
+        mergedWire.langs.forEach { (rawCode, bucket) ->
+            val code = normalizeVocabLang(rawCode)
+            if (code == "zh" || code == "ko") return@forEach
+            if (bucket.marked.isNotEmpty()) nextKnown[code] = bucket.marked
+            if (bucket.unknown.isNotEmpty()) nextUnknown[code] = bucket.unknown
+            if (bucket.names.isNotEmpty()) nextNames[code] = bucket.names
+            if (bucket.takenBack.isNotEmpty()) nextTakenBack[code] = bucket.takenBack
+            when (code) {
+                "ja" -> jlpt = bucket.levels.toSet()
+                "en" -> cefrEn = bucket.levels.toSet()
+                "de" -> cefrDe = bucket.levels.toSet()
+                "fr" -> cefrFr = bucket.levels.toSet()
+                "es" -> cefrEs = bucket.levels.toSet()
+            }
+        }
+        val nextLists = mergedWire.lists.map { l ->
+            val code = normalizeVocabLang(l.lang ?: if (l.korean) "ko" else "zh")
+            val stableId = l.id.ifBlank { UUID.randomUUID().toString() }
+            val enabled = enabledById[stableId] ?: enabledByKey[code to l.name] ?: true
+            ImportedWordList(
+                id = stableId,
+                name = l.name,
+                lang = code,
+                enabled = enabled,
+                words = l.words,
+                updatedAt = l.updatedAt,
+                wordAdded = l.wordAdded,
+                wordRemoved = l.wordRemoved,
+            )
+        }
+        val updated = cur.copy(
+            hsk2025Levels = mergedWire.hsk2025.toSet(),
+            hsk2021Levels = mergedWire.hsk2021.toSet(),
+            hsk2Levels = mergedWire.hsk2.toSet(),
+            tocflLevels = mergedWire.tocfl.toSet(),
+            koreanLevels = mergedWire.koreanLevels.toSet(),
+            jlptLevels = jlpt,
+            cefrEnLevels = cefrEn,
+            cefrDeLevels = cefrDe,
+            cefrFrLevels = cefrFr,
+            cefrEsLevels = cefrEs,
+            markedKnownByLang = nextKnown,
+            markedUnknownByLang = nextUnknown,
+            namesByLang = nextNames,
+            takenBackByLang = nextTakenBack,
+            wordLists = nextLists,
+            levelStates = mergedWire.levelStates,
+            wordStates = mergedWire.wordStates,
+            nameStates = mergedWire.nameStates,
+            takenBackStates = mergedWire.takenBackStates,
+            deletedLists = mergedWire.deletedLists,
+        )
+        save(updated)
+        updated
+    }
+
+    internal fun toWireConfig(
+        v: VocabularyState,
+        lookups: List<LanLookup> = emptyList(),
+        lookupRemoved: Map<String, Long> = emptyMap(),
+    ): LanVocabularyConfig {
+        val extraLangs = buildMap {
+            fun putLang(code: String, levels: Set<Int>) {
+                val bucket = LanVocabLangSync(
+                    levels = levels.sorted(),
+                    marked = v.markedKnown(code),
+                    unknown = v.markedUnknown(code),
+                    names = v.names(code),
+                    takenBack = v.takenBack(code),
+                )
+                if (!bucket.isEmpty) put(code, bucket)
+            }
+            putLang("ja", v.jlptLevels)
+            putLang("en", v.cefrEnLevels)
+            putLang("de", v.cefrDeLevels)
+            putLang("fr", v.cefrFrLevels)
+            putLang("es", v.cefrEsLevels)
+        }
+        return LanVocabularyConfig(
+            hsk2025 = v.hsk2025Levels.sorted(),
+            hsk2021 = v.hsk2021Levels.sorted(),
+            hsk2 = v.hsk2Levels.sorted(),
+            tocfl = v.tocflLevels.sorted(),
+            koreanLevels = v.koreanLevels.sorted(),
+            markedZh = v.markedKnown("zh"),
+            unknownZh = v.markedUnknown("zh"),
+            namesZh = v.names("zh"),
+            markedKo = v.markedKnown("ko"),
+            unknownKo = v.markedUnknown("ko"),
+            namesKo = v.names("ko"),
+            langs = extraLangs,
+            lists = v.wordLists.take(MaxLanVocabLists).map {
+                LanVocabularyListSync(
+                    name = it.name,
+                    korean = it.lang == "ko",
+                    words = it.words,
+                    lang = it.lang,
+                    id = it.id,
+                    updatedAt = it.updatedAt,
+                    wordAdded = it.wordAdded,
+                    wordRemoved = it.wordRemoved,
+                )
+            },
+            readBooks = v.readBooks.take(MaxLanReadBooks).map {
+                LanReadBook(
+                    id = it.bookId,
+                    korean = it.lang == "ko",
+                    title = it.title,
+                    read = it.markedAt / 1000,
+                    percent = it.percent,
+                    minCount = it.minCount,
+                    words = it.words,
+                    noWords = it.noWords || it.words.isEmpty(),
+                    started = it.started,
+                    finished = it.finished,
+                    han = it.han,
+                    lang = it.lang,
+                )
+            },
+            takenBackZh = v.takenBack("zh"),
+            takenBackKo = v.takenBack("ko"),
+            lookups = lookups,
+            levelStates = v.levelStates,
+            wordStates = v.wordStates,
+            nameStates = v.nameStates,
+            takenBackStates = v.takenBackStates,
+            deletedLists = v.deletedLists,
+            lookupRemoved = lookupRemoved,
+        )
+    }
+
     private fun serializeState(state: VocabularyState): JSONObject = JSONObject().apply {
         put("version", 2)
         put("hsk2025", JSONArray(state.hsk2025Levels.sorted()))
@@ -632,9 +908,49 @@ internal class VocabularyStore(context: Context) {
                     put("korean", list.lang == "ko")
                     put("enabled", list.enabled)
                     put("words", JSONArray(list.words))
+                    if (list.updatedAt > 0L) put("updatedAt", list.updatedAt)
+                    if (list.wordAdded.isNotEmpty()) {
+                        put("wordAdded", JSONObject().apply { list.wordAdded.forEach { (w, t) -> if (t > 0L) put(w, t) } })
+                    }
+                    if (list.wordRemoved.isNotEmpty()) {
+                        put("wordRemoved", JSONObject().apply { list.wordRemoved.forEach { (w, t) -> if (t > 0L) put(w, t) } })
+                    }
                 })
             }
         })
+        if (state.levelStates.isNotEmpty()) {
+            put("levelStates", JSONObject().apply { state.levelStates.forEach { (k, t) -> if (t != 0L) put(k, t) } })
+        }
+        if (state.wordStates.isNotEmpty()) {
+            put("wordStates", JSONObject().apply {
+                state.wordStates.forEach { (langTag, map) ->
+                    if (map.isNotEmpty()) {
+                        put(langTag, JSONObject().apply { map.forEach { (w, m) -> put(w, m.json()) } })
+                    }
+                }
+            })
+        }
+        if (state.nameStates.isNotEmpty()) {
+            put("nameStates", JSONObject().apply {
+                state.nameStates.forEach { (langTag, map) ->
+                    if (map.isNotEmpty()) {
+                        put(langTag, JSONObject().apply { map.forEach { (w, t) -> if (t != 0L) put(w, t) } })
+                    }
+                }
+            })
+        }
+        if (state.takenBackStates.isNotEmpty()) {
+            put("takenBackStates", JSONObject().apply {
+                state.takenBackStates.forEach { (langTag, map) ->
+                    if (map.isNotEmpty()) {
+                        put(langTag, JSONObject().apply { map.forEach { (w, t) -> if (t != 0L) put(w, t) } })
+                    }
+                }
+            })
+        }
+        if (state.deletedLists.isNotEmpty()) {
+            put("deletedLists", JSONObject().apply { state.deletedLists.forEach { (k, t) -> if (t > 0L) put(k, t) } })
+        }
     }
 
     private fun parseState(json: JSONObject): VocabularyState {
@@ -663,6 +979,14 @@ internal class VocabularyStore(context: Context) {
                     val words = stringListFrom(obj, "words")
                     val rawLang = obj.optString("lang").takeIf { it.isNotBlank() }
                     val lang = normalizeVocabLang(rawLang ?: if (obj.optBoolean("korean", false)) "ko" else "zh")
+                    val wordAdded = LinkedHashMap<String, Long>()
+                    obj.optJSONObject("wordAdded")?.let { m ->
+                        m.keys().forEach { k -> val t = m.optLong(k, 0L); if (t > 0L) wordAdded[k] = t }
+                    }
+                    val wordRemoved = LinkedHashMap<String, Long>()
+                    obj.optJSONObject("wordRemoved")?.let { m ->
+                        m.keys().forEach { k -> val t = m.optLong(k, 0L); if (t > 0L) wordRemoved[k] = t }
+                    }
                     add(
                         ImportedWordList(
                             id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
@@ -670,6 +994,9 @@ internal class VocabularyStore(context: Context) {
                             lang = lang,
                             enabled = obj.optBoolean("enabled", true),
                             words = words,
+                            updatedAt = obj.optLong("updatedAt", 0L).coerceAtLeast(0L),
+                            wordAdded = wordAdded,
+                            wordRemoved = wordRemoved,
                         ),
                     )
                 }
@@ -739,6 +1066,47 @@ internal class VocabularyStore(context: Context) {
             }
         }
 
+        val levelStates = LinkedHashMap<String, Long>()
+        json.optJSONObject("levelStates")?.let { m ->
+            m.keys().forEach { k -> val t = m.optLong(k, 0L); if (t != 0L) levelStates[k] = t }
+        }
+        val wordStates = LinkedHashMap<String, Map<String, LanVocabWordMark>>()
+        json.optJSONObject("wordStates")?.let { outer ->
+            outer.keys().forEach { langTag ->
+                val innerObj = outer.optJSONObject(langTag) ?: return@forEach
+                val inner = LinkedHashMap<String, LanVocabWordMark>()
+                innerObj.keys().forEach { w ->
+                    val mo = innerObj.optJSONObject(w) ?: return@forEach
+                    val st = mo.optString("status", "")
+                    val at = mo.optLong("at", 0L)
+                    if (st.isNotEmpty() && at > 0L) inner[w] = LanVocabWordMark(st, at)
+                }
+                if (inner.isNotEmpty()) wordStates[langTag] = inner
+            }
+        }
+        val nameStates = LinkedHashMap<String, Map<String, Long>>()
+        json.optJSONObject("nameStates")?.let { outer ->
+            outer.keys().forEach { langTag ->
+                val innerObj = outer.optJSONObject(langTag) ?: return@forEach
+                val inner = LinkedHashMap<String, Long>()
+                innerObj.keys().forEach { w -> val t = innerObj.optLong(w, 0L); if (t != 0L) inner[w] = t }
+                if (inner.isNotEmpty()) nameStates[langTag] = inner
+            }
+        }
+        val takenBackStates = LinkedHashMap<String, Map<String, Long>>()
+        json.optJSONObject("takenBackStates")?.let { outer ->
+            outer.keys().forEach { langTag ->
+                val innerObj = outer.optJSONObject(langTag) ?: return@forEach
+                val inner = LinkedHashMap<String, Long>()
+                innerObj.keys().forEach { w -> val t = innerObj.optLong(w, 0L); if (t != 0L) inner[w] = t }
+                if (inner.isNotEmpty()) takenBackStates[langTag] = inner
+            }
+        }
+        val deletedLists = LinkedHashMap<String, Long>()
+        json.optJSONObject("deletedLists")?.let { m ->
+            m.keys().forEach { k -> val t = m.optLong(k, 0L); if (t > 0L) deletedLists[k] = t }
+        }
+
         return VocabularyState(
             hsk2025Levels = intSet("hsk2025"),
             hsk2021Levels = intSet("hsk2021"),
@@ -759,6 +1127,11 @@ internal class VocabularyStore(context: Context) {
             takenBackByLang = takenBackByLang,
             matchScriptVariants = json.optBoolean("matchScriptVariants", true),
             matchKoreanForms = json.optBoolean("matchKoreanForms", true),
+            levelStates = levelStates,
+            wordStates = wordStates,
+            nameStates = nameStates,
+            takenBackStates = takenBackStates,
+            deletedLists = deletedLists,
         )
     }
 }

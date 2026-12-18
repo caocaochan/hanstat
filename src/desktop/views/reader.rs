@@ -7579,6 +7579,7 @@ fn render_contents_drawer(
                     for (i, bm) in items.iter().enumerate() {
                         let target = bm.chapter;
                         let bm_book_del = open.id.clone();
+                        let bm_id_del = bm.id.clone();
                         let bm_label = open
                             .chapters
                             .get(target)
@@ -7639,11 +7640,9 @@ fn render_contents_drawer(
                                                     cx.stop_propagation();
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.bookmarks.toggle_bookmark(
+                                                    this.bookmarks.remove_bookmark_by_id(
                                                         &bm_book_del,
-                                                        target,
-                                                        String::new(),
-                                                        String::new(),
+                                                        &bm_id_del,
                                                     );
                                                     cx.notify();
                                                 }))
@@ -8378,9 +8377,11 @@ fn render_more_popover(
                 is_bookmarked,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                let added = this.bookmarks.toggle_bookmark(
+                let offset = this.current_bookmark_offset();
+                let added = this.bookmarks.toggle_bookmark_at(
                     &bm_book_id,
                     ch_idx,
+                    offset,
                     bm_label.clone(),
                     bm_excerpt.clone(),
                 );
@@ -11615,8 +11616,46 @@ fn render_reader_context_menu(
             row("rctx-ps", "Save passage", Icon::BookBookmark).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.reader_context_menu = None;
-                    this.bookmarks
-                        .add_passage(&book_id, ch_idx, ch_label.clone(), text_ps.clone());
+                    let (start_off, end_off) = this
+                        .store
+                        .open_book
+                        .as_ref()
+                        .and_then(|b| b.chapters.get(ch_idx))
+                        .map(|ch| {
+                            let before_chars: usize = ch
+                                .paragraphs
+                                .iter()
+                                .take(para_idx)
+                                .map(|p| p.chars().count())
+                                .sum();
+                            let in_para = ch
+                                .paragraphs
+                                .get(para_idx)
+                                .and_then(|p| {
+                                    p.find(text_ps.as_str())
+                                        .map(|byte_ix| p[..byte_ix].chars().count())
+                                })
+                                .unwrap_or(0);
+                            let counted_start = before_chars + in_para;
+                            let counted_end = counted_start + text_ps.chars().count();
+                            let s = ch
+                                .source_for_counted_offset(counted_start)
+                                .unwrap_or(counted_start as u32);
+                            let e = ch
+                                .source_for_counted_offset(counted_end)
+                                .unwrap_or(counted_end as u32)
+                                .max(s);
+                            (s, e)
+                        })
+                        .unwrap_or((0, 0));
+                    this.bookmarks.add_passage_with_offsets(
+                        &book_id,
+                        ch_idx,
+                        start_off,
+                        end_off,
+                        ch_label.clone(),
+                        text_ps.clone(),
+                    );
                     this.push_toast("Saved passage to Contents → Passages", cx);
                 },
             )),

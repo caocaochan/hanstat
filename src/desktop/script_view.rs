@@ -436,6 +436,22 @@ impl SavedState {
         true
     }
 
+    /// Migrate a book's saved 简/繁 view mark when a book is rekeyed (rebuilt/replaced).
+    pub fn rekey(old_id: &str, new_id: &str) -> bool {
+        if old_id.is_empty() || new_id.is_empty() || old_id == new_id {
+            return false;
+        }
+        let mut state = Self::load();
+        let Some(old_mark) = state.books.remove(old_id) else {
+            return false;
+        };
+        if ScriptMark::newer(state.mark(new_id), old_mark) {
+            state.books.insert(new_id.to_owned(), old_mark);
+        }
+        state.save();
+        true
+    }
+
     fn save(&self) {
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let _ = hanstat::saver::write(&Self::path(), json);

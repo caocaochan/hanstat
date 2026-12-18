@@ -97,14 +97,20 @@ internal class LanPeerStore(context: Context) {
         return runCatching {
             val raw = String(file.readFully(), Charsets.UTF_8)
             val root = JSONObject(raw)
+            val version = root.optInt("version", 1)
             val arr = root.optJSONArray("peers") ?: return emptyList()
-            buildList {
+            val needsMigration = version < LanPeersConfigVersion
+            val loaded = buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val id = obj.optString("desktop_id").trim()
                     val pin = obj.optString("cert_pin").trim().lowercase()
                     val secret = decodeSecret(obj.optString("secret", "")) ?: continue
                     if (id.isEmpty() || pin.length != 64 || secret.length != 64) continue
+                    var prefs = LanPeerSyncPrefs.fromJson(obj.optJSONObject("prefs"))
+                    if (needsMigration) {
+                        prefs = prefs.migrateToV3(version)
+                    }
                     add(
                         PairedDesktop(
                             desktopId = id,
@@ -115,11 +121,15 @@ internal class LanPeerStore(context: Context) {
                             lastPort = obj.optInt("last_port", LanDefaultPersistentPort).coerceIn(1, 65535),
                             lastSyncMs = obj.optLong("last_sync_ms", 0L).coerceAtLeast(0L),
                             autoSync = obj.optBoolean("auto_sync", true),
-                            prefs = LanPeerSyncPrefs.fromJson(obj.optJSONObject("prefs")),
+                            prefs = prefs,
                         ),
                     )
                 }
             }
+            if (needsMigration) {
+                runCatching { saveLocked(loaded) }
+            }
+            loaded
         }.getOrDefault(emptyList())
     }
 
@@ -140,7 +150,7 @@ internal class LanPeerStore(context: Context) {
             )
         }
         val payload = JSONObject()
-            .put("version", 1)
+            .put("version", LanPeersConfigVersion)
             .put("peers", arr)
             .toString()
             .toByteArray(Charsets.UTF_8)
@@ -195,6 +205,7 @@ internal class LanPeerStore(context: Context) {
     }
 
     private companion object {
+        const val LanPeersConfigVersion = 3
         const val KeyAlias = "yedu-lan-peer-secret"
     }
 }

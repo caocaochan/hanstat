@@ -759,7 +759,7 @@ internal fun ReadingPathPreview(
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
-                activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary)
+                activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.studiedLanguages)
             }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 YeduLanguageDropdown(

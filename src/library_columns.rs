@@ -443,14 +443,48 @@ impl Columns {
         let key = hanstat_reading_core::lan::canonical_column_key(ty.wire_kind(), &trimmed);
         let prev_del = self.deleted_fields.remove(&key).unwrap_or(0);
         let created_at = now_millis().max(prev_del.saturating_add(1));
+        let mut raw = [0u8; 8];
+        let _ = getrandom::fill(&mut raw);
+        let uid = format!("col-{}", hanstat_reading_core::pake::hex_encode(&raw));
         self.fields.push(Field {
             id,
             name: trimmed,
             ty,
             created_at,
+            uid,
+            renamed_at: 0,
         });
         self.order.push((HistCol::Field(id), true));
         id
+    }
+
+    /// Rename a user column in place while preserving its stable `uid` and
+    /// emitting a legacy old-name tombstone so older peers don't resurrect the old name.
+    pub fn rename_field(&mut self, id: u32, new_name: &str) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() || !self.name_free(trimmed, Some(id)) {
+            return false;
+        }
+        let Some(f) = self.fields.iter_mut().find(|f| f.id == id) else {
+            return false;
+        };
+        if f.name == trimmed {
+            return false;
+        }
+        let old_key = f.canonical_key();
+        let now = now_millis().max(f.renamed_at.saturating_add(1)).max(1);
+        if f.uid.is_empty() {
+            let mut raw = [0u8; 8];
+            let _ = getrandom::fill(&mut raw);
+            f.uid = format!("col-{}", hanstat_reading_core::pake::hex_encode(&raw));
+        }
+        f.name = trimmed.to_owned();
+        f.renamed_at = now;
+        let new_key = f.canonical_key();
+        self.deleted_fields.remove(&new_key);
+        let entry = self.deleted_fields.entry(old_key).or_insert(0);
+        *entry = (*entry).max(now);
+        true
     }
 
     /// Whether `name` is free for a user column (case ignored).
@@ -474,9 +508,13 @@ impl Columns {
         let fi = self.fields.iter().position(|f| f.id == id)?;
         let field = self.fields.remove(fi);
         let del_key = field.canonical_key();
-        let del_ts = now_millis().max(field.created_at.saturating_add(1));
+        let del_ts = now_millis().max(field.created_at.max(field.renamed_at).saturating_add(1));
         let entry = self.deleted_fields.entry(del_key).or_insert(0);
         *entry = (*entry).max(del_ts);
+        if !field.uid.is_empty() {
+            let u_entry = self.deleted_fields.entry(field.uid.clone()).or_insert(0);
+            *u_entry = (*u_entry).max(del_ts);
+        }
         let mut values = Vec::new();
         for (book, vals) in &mut self.values {
             if let Some(v) = vals.remove(&id) {
@@ -513,6 +551,9 @@ impl Columns {
     pub fn restore(&mut self, d: Deleted) {
         let id = d.field.id;
         self.deleted_fields.remove(&d.field.canonical_key());
+        if !d.field.uid.is_empty() {
+            self.deleted_fields.remove(&d.field.uid);
+        }
         self.fields
             .insert(d.field_at.min(self.fields.len()), d.field);
         self.order
@@ -852,6 +893,8 @@ mod tests {
                 name: "Author".into(),
                 ty: FieldType::Text,
                 created_at: 0,
+                uid: String::new(),
+                renamed_at: 0,
             }],
             next_id: 0,
             values: BTreeMap::new(),

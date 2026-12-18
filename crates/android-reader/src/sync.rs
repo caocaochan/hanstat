@@ -1,9 +1,10 @@
 use crate::ReaderError;
 use hanstat_reading_core::dropbox::{self, CloudAudioPack, DeviceCloudState};
 use hanstat_reading_core::lan::{
-    self, BookFormat, Choice, CustomColumnsSync, LastingTalesSync, LocalSyncTombstones, LookupSync,
-    Place, PlaceChange, ReadBookSync, Receipt, SavedItem, SettingsChoice, SyncTombstones,
-    VocabularyConfig,
+    self, AnalysisOverridesSync, BookFormat, CatalogueRegistrySync, Choice, CustomColumnsSync,
+    CustomThemesSync, GoalHistorySync, HiddenRecentSync, LastingTalesSync, LocalSyncTombstones,
+    LookupSync, Place, PlaceChange, ReadBookSync, ReadingPlanSync, Receipt, SavedItem,
+    SavedWordsSync, SettingsChoice, SyncTombstones, VocabularyConfig,
 };
 use hanstat_reading_core::pake::{self, ClientHandshake};
 use std::collections::BTreeMap;
@@ -13,6 +14,19 @@ use std::path::{Path, PathBuf};
 pub struct SyncMergeJson {
     pub json: String,
     pub changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncRekeyPair {
+    pub old_book_id: String,
+    pub new_book_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncCatalogueMergeJson {
+    pub json: String,
+    pub changed: bool,
+    pub rekeys: Vec<SyncRekeyPair>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -269,8 +283,8 @@ pub fn sync_place_push_history(mut history: Vec<String>, rev: String) -> Vec<Str
 }
 
 #[uniffi::export]
-pub fn sync_should_apply_scalar_setting(local_ts: u64, incoming_ts: u64, fallback_ts: u64) -> bool {
-    lan::should_apply_scalar_setting(local_ts, incoming_ts, fallback_ts)
+pub fn sync_should_apply_scalar_setting(local_ts: u64, incoming_ts: u64) -> bool {
+    lan::should_apply_scalar_setting(local_ts, incoming_ts)
 }
 
 #[uniffi::export]
@@ -329,10 +343,17 @@ pub fn sync_local_tombstones_mutate_json(
         "book_reset" => state.record_book_reset(&arg1, ts_ms),
         "stats_reset" => state.record_stats_reset(ts_ms),
         "saved_item_deleted" => state.record_saved_item_deleted(&arg1, &arg2, ts_ms),
+        "saved_item_deleted_item" => {
+            let item: SavedItem = serde_json::from_str(&arg2).map_err(json_err)?;
+            state.record_saved_item_deleted_item(&arg1, &item, ts_ms);
+        }
         "read_unmarked" => state.record_read_unmarked(&arg1, ts_ms),
         "voice_added_manual" => state.record_voice_added_manual(&arg1, ts_ms),
         "voice_synced_import" => state.record_voice_synced_import(&arg1, ts_ms),
         "voice_deleted" => state.record_voice_deleted(&arg1, ts_ms),
+        "session_deleted" => state.record_session_deleted(&arg1, ts_ms),
+        "audio_deleted" => state.record_audio_deleted(&arg1, &arg2, ts_ms),
+        "book_rekeyed" => state.record_book_rekeyed(&arg1, &arg2, ts_ms),
         other => return Err(str_err(&format!("Unknown tombstone action: {other}"))),
     }
     let changed = state != before;
@@ -412,6 +433,100 @@ pub fn sync_merge_lastingtales_json(
 ) -> Result<SyncMergeJson, ReaderError> {
     let mut local: LastingTalesSync = serde_json::from_str(&local_json).map_err(json_err)?;
     let incoming: LastingTalesSync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
+pub fn sync_merge_reading_plan_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: ReadingPlanSync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: ReadingPlanSync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
+pub fn sync_merge_analysis_overrides_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: AnalysisOverridesSync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: AnalysisOverridesSync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
+pub fn sync_merge_hidden_recent_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: HiddenRecentSync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: HiddenRecentSync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
+pub fn sync_merge_goal_history_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: GoalHistorySync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: GoalHistorySync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
+pub fn sync_merge_custom_themes_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: CustomThemesSync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: CustomThemesSync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
+pub fn sync_merge_catalogues_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncCatalogueMergeJson, ReaderError> {
+    let mut local: CatalogueRegistrySync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: CatalogueRegistrySync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let (changed, rekeys) = local.merge_with_rekeys(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncCatalogueMergeJson {
+        json,
+        changed,
+        rekeys: rekeys
+            .into_iter()
+            .map(|(old_book_id, new_book_id)| SyncRekeyPair {
+                old_book_id,
+                new_book_id,
+            })
+            .collect(),
+    })
+}
+
+#[uniffi::export]
+pub fn sync_merge_saved_words_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: SavedWordsSync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: SavedWordsSync = serde_json::from_str(&incoming_json).map_err(json_err)?;
     let changed = local.merge(&incoming);
     let json = serde_json::to_string(&local).map_err(json_err)?;
     Ok(SyncMergeJson { json, changed })
@@ -511,6 +626,35 @@ pub fn dropbox_api_arg_header(raw_json: String) -> String {
 pub fn dropbox_validate_device_state_json(raw_json: String) -> Result<(), ReaderError> {
     let state: DeviceCloudState = serde_json::from_str(&raw_json).map_err(json_err)?;
     dropbox::validate_device_state(&state).map_err(str_err)
+}
+
+#[uniffi::export]
+pub fn dropbox_sanitize_and_validate_device_state_json(
+    raw_json: String,
+) -> Result<String, ReaderError> {
+    let mut state: DeviceCloudState = serde_json::from_str(&raw_json).map_err(json_err)?;
+    dropbox::sanitize_device_state(&mut state);
+    dropbox::validate_device_state(&state).map_err(str_err)?;
+    serde_json::to_string(&state).map_err(json_err)
+}
+
+#[uniffi::export]
+pub fn dropbox_obsolete_audio_pack_paths(
+    book_id: String,
+    old_packs_json: String,
+    new_packs_json: String,
+    other_device_packs_json: String,
+) -> Result<Vec<String>, ReaderError> {
+    let old_packs: Vec<CloudAudioPack> = serde_json::from_str(&old_packs_json).map_err(json_err)?;
+    let new_packs: Vec<CloudAudioPack> = serde_json::from_str(&new_packs_json).map_err(json_err)?;
+    let other_packs: Vec<CloudAudioPack> =
+        serde_json::from_str(&other_device_packs_json).map_err(json_err)?;
+    Ok(dropbox::obsolete_audio_pack_paths(
+        &book_id,
+        &old_packs,
+        &new_packs,
+        &other_packs,
+    ))
 }
 
 #[uniffi::export]

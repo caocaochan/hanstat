@@ -58,6 +58,8 @@ internal class DropboxSyncModel(
         private set
     var statusMessage by mutableStateOf<String?>(null)
         private set
+    var warningMessage by mutableStateOf<String?>(null)
+        private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
     var pendingConflicts by mutableStateOf<List<DropboxPositionConflict>>(emptyList())
@@ -225,22 +227,28 @@ internal class DropboxSyncModel(
             pendingConflicts = emptyList()
             remoteBooks = emptyList()
             cloudFileIds = emptySet()
+            warningMessage = null
             errorMessage = null
             statusMessage = "Signed out of Dropbox. Local books stay untouched."
         }
     }
 
-    fun resolveConflict(bookId: String, useCloud: Boolean) {
-        val conflict = pendingConflicts.firstOrNull { it.bookId == bookId } ?: return
-        pendingConflicts = pendingConflicts.filterNot { it.bookId == bookId }
+    fun resolveConflict(bookId: String, useCloud: Boolean, deviceName: String? = null) {
+        val conflict = pendingConflicts.firstOrNull {
+            it.bookId == bookId && (deviceName == null || it.deviceName == deviceName)
+        } ?: return
+        pendingConflicts = pendingConflicts.filterNot {
+            it.bookId == bookId && (deviceName == null || it.deviceName == deviceName)
+        }
         scope.launch {
             if (useCloud) {
-                val expected = library.places[bookId]
+                val expected = library.currentPlace(bookId)
                 val ok = withContext(Dispatchers.IO) {
                     runCatching { library.receivePlace(conflict.cloudOffer, expected) }.getOrDefault(false)
                 }
                 if (ok) {
                     statusMessage = "Applied cloud position for ${conflict.bookTitle}."
+                    syncNow(manual = false, appDark = lastAppDark)
                 }
             } else {
                 conflict.cloudOffer.place?.revision?.let { rev ->
@@ -276,6 +284,7 @@ internal class DropboxSyncModel(
                 remoteBooks = outcome.remoteBooks
                 pendingConflicts = outcome.conflicts
                 statusMessage = outcome.summary
+                warningMessage = outcome.warnings.takeIf { it.isNotEmpty() }?.joinToString("\n")
                 errorMessage = null
                 lastAutoSyncMs = System.currentTimeMillis()
             } catch (cancelled: CancellationException) {
@@ -447,16 +456,52 @@ internal class DropboxSyncModel(
         val deviceId = identityStore.deviceId()
         val deviceName = identityStore.deviceName()
         val ownPath = DropboxSyncClient.deviceStatePath(deviceId)
+        val ownExtraPath = DropboxSyncClient.deviceExtraStatePath(deviceId)
 
         val devicePaths = DropboxSyncClient.listFolderPaths(access, DropboxDevicesFolder)
+        val extraPathsByLower = devicePaths
+            .filter { it.endsWith("_extra.json", ignoreCase = true) }
+            .associateBy { it.lowercase() }
+        val ownHadExtra = ownExtraPath.lowercase() in extraPathsByLower
         val remotes = mutableListOf<DeviceCloudState>()
+        val warnings = mutableListOf<String>()
         var ownPreviousState: DeviceCloudState? = null
         for (path in devicePaths) {
-            if (!path.endsWith(".json", ignoreCase = true)) continue
-            val parsed = runCatching {
+            if (!path.endsWith(".json", ignoreCase = true) || path.endsWith("_extra.json", ignoreCase = true)) continue
+            var parsed = try {
                 val bytes = DropboxSyncClient.downloadBytes(access, path, DropboxMaxStateBytes)
                 DeviceCloudState.fromJson(JSONObject(String(bytes, Charsets.UTF_8)))
-            }.getOrNull() ?: continue
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (expired: DropboxAuthExpiredException) {
+                throw expired
+            } catch (e: Exception) {
+                val label = path.substringAfterLast('/')
+                warnings.add("Skipped $label: ${e.message ?: "invalid sync snapshot"}")
+                continue
+            }
+            val extraDisp = extraPathsByLower[DropboxSyncClient.deviceExtraStatePath(parsed.deviceId).lowercase()]
+            if (extraDisp != null) {
+                runCatching {
+                    val extraBytes = DropboxSyncClient.downloadBytes(access, extraDisp, DropboxMaxStateBytes)
+                    val extraObj = JSONObject(String(extraBytes, Charsets.UTF_8))
+                    val curSet = parsed.settings
+                    val extraSw = if (curSet.savedWordsJson == null) extraObj.optJSONObject("saved_words") else null
+                    val extraVocab = if (curSet.vocabulary == null) {
+                        extraObj.optJSONObject("vocabulary")?.let { v ->
+                            JSONObject().put("vocabulary", v).readPortableSettings().vocabulary
+                        }
+                    } else null
+                    if (extraSw != null || extraVocab != null) {
+                        parsed = parsed.copy(
+                            settings = curSet.copy(
+                                savedWordsJson = curSet.savedWordsJson ?: extraSw,
+                                vocabulary = curSet.vocabulary ?: extraVocab,
+                            ),
+                        )
+                    }
+                }
+            }
             if (path.equals(ownPath, ignoreCase = true) || parsed.deviceId == deviceId) {
                 ownPreviousState = parsed
             } else {
@@ -488,7 +533,7 @@ internal class DropboxSyncModel(
         var sessionsMerged = 0
         var savedMerged = 0
         var settingsApplied = false
-        val conflictsByBook = linkedMapOf<String, DropboxPositionConflict>()
+        val conflictsByBook = linkedMapOf<Pair<String, String>, DropboxPositionConflict>()
         val discoveredBooks = linkedMapOf<String, RemoteCloudBook>()
         val mergedAudioPacks = linkedMapOf<String, LinkedHashMap<String, CloudAudioPack>>()
         val newlyUploadedBookIds = linkedSetOf<String>()
@@ -595,9 +640,10 @@ internal class DropboxSyncModel(
 
         // 1. Auto-download missing cloud books BEFORE merging reading state & audio so they arrive in one pass.
         var localBooks = withContext(Dispatchers.Main) { library.books.associateBy { it.id } }
+        val pendingDeletes = withContext(Dispatchers.Main) { library.pendingDeleteBookIds() }
         if (prefs.bookFiles) {
             for ((bookId, entry) in discoveredBooks) {
-                if (bookId in localBooks) continue
+                if (bookId in localBooks || bookId in pendingDeletes) continue
                 if (mergedTombstones.isAutoDownloadSuppressed(bookId, entry.offer.addedAt)) continue
                 val remotePath = cloudBookPaths[bookId] ?: DropboxSyncClient.cloudBookPath(bookId, entry.format)
                 val tmpFile = File(appContext.cacheDir, "dropbox_sync_${bookId}_${System.nanoTime()}.tmp")
@@ -636,24 +682,24 @@ internal class DropboxSyncModel(
 
                 val resetTs = mergedTombstones.synced.bookResets[bookId] ?: 0L
                 if (prefs.places && book.place != null && (resetTs == 0L || book.place.updatedAt > resetTs)) {
-                    val localPlace = withContext(Dispatchers.Main) { library.places[bookId]?.portable }
+                    val localPlace = withContext(Dispatchers.Main) { library.currentPlace(bookId)?.portable }
                     when (comparePlaces(localPlace, book.place)) {
                         LanPlaceChange.Apply -> {
-                            val expected = withContext(Dispatchers.Main) { library.places[bookId] }
+                            val expected = withContext(Dispatchers.Main) { library.currentPlace(bookId) }
                             if (runCatching { library.receivePlace(book.toOffer(), expected) }.getOrDefault(false)) {
                                 placesUpdated++
-                                conflictsByBook.remove(bookId)
+                                conflictsByBook.remove(bookId to remote.deviceId)
                             }
                         }
                         LanPlaceChange.Same -> {
                             withContext(Dispatchers.Main) {
                                 library.acknowledgeRevision(bookId, book.place.revision)
                             }
-                            conflictsByBook.remove(bookId)
+                            conflictsByBook.remove(bookId to remote.deviceId)
                         }
                         LanPlaceChange.Conflict -> {
                             if (localPlace != null) {
-                                conflictsByBook[bookId] = DropboxPositionConflict(
+                                conflictsByBook[bookId to remote.deviceId] = DropboxPositionConflict(
                                     deviceName = remote.deviceName,
                                     bookId = bookId,
                                     bookTitle = localBooks.getValue(bookId).title,
@@ -663,7 +709,7 @@ internal class DropboxSyncModel(
                                     cloudOffer = book.toOffer(),
                                 )
                             } else {
-                                val expected = withContext(Dispatchers.Main) { library.places[bookId] }
+                                val expected = withContext(Dispatchers.Main) { library.currentPlace(bookId) }
                                 if (runCatching { library.receivePlace(book.toOffer(), expected) }.getOrDefault(false)) {
                                     placesUpdated++
                                 }
@@ -674,7 +720,7 @@ internal class DropboxSyncModel(
                 }
 
                 if (prefs.shelf && book.options != null) {
-                    runCatching { library.applyOptions(bookId, book.options) }
+                    runCatching { library.applyOptions(bookId, book.options, book.optionsUpdatedAt) }
                 }
 
                 if (prefs.shelf && book.shelf != null) {
@@ -692,42 +738,67 @@ internal class DropboxSyncModel(
                 sessionsMerged += runCatching { library.mergeSyncSessions(remote.sessions) }.getOrDefault(0)
             }
 
+            // NEVER inflate scalar timestamps with remote.updatedAt (fallbackTs bug removed)!
             val desired = prefs.settingsChoice()
             val ts = remote.settings.updatedAt
-            val fallbackTs = remote.updatedAt * 1000L
             val choice = LanSettingsChoice(
                 direction = desired.direction && remote.settings.direction != null &&
-                    library.shouldApplyScalarSetting("direction", ts["direction"] ?: 0L, fallbackTs),
+                    library.shouldApplyScalarSetting("direction", ts["direction"] ?: 0L),
                 typography = desired.typography && remote.settings.typography != null &&
-                    library.shouldApplyScalarSetting("typography", ts["typography"] ?: 0L, fallbackTs),
+                    library.shouldApplyScalarSetting("typography", ts["typography"] ?: 0L),
                 theme = desired.theme && remote.settings.theme != null &&
-                    library.shouldApplyScalarSetting("theme", ts["theme"] ?: 0L, fallbackTs),
+                    library.shouldApplyScalarSetting("theme", ts["theme"] ?: 0L),
                 dictOrder = desired.dictOrder && remote.settings.dictionaries != null &&
-                    library.shouldApplyScalarSetting("dict_order", ts["dict_order"] ?: 0L, fallbackTs),
+                    library.shouldApplyScalarSetting("dict_order", ts["dict_order"] ?: 0L),
                 dictEnabled = desired.dictEnabled && remote.settings.dictionaries != null &&
-                    library.shouldApplyScalarSetting("dict_enabled", ts["dict_enabled"] ?: 0L, fallbackTs),
+                    library.shouldApplyScalarSetting("dict_enabled", ts["dict_enabled"] ?: 0L),
                 vocabulary = desired.vocabulary && remote.settings.vocabulary != null,
                 tracker = desired.tracker && remote.settings.tracker != null &&
-                    library.shouldApplyScalarSetting("tracker", ts["tracker"] ?: 0L, fallbackTs),
+                    library.shouldApplyScalarSetting("tracker", ts["tracker"] ?: 0L),
                 customColumns = desired.customColumns && remote.settings.customColumns != null,
                 skipHapax = desired.skipHapax && remote.settings.skipHapax != null &&
-                    library.shouldApplyScalarSetting("skip_hapax", ts["skip_hapax"] ?: 0L, fallbackTs),
+                    library.shouldApplyScalarSetting("skip_hapax", ts["skip_hapax"] ?: 0L),
                 lastingtales = desired.lastingtales && remote.settings.lastingtales != null,
+                studiedLanguages = desired.studiedLanguages && remote.settings.studiedLanguages != null &&
+                    library.shouldApplyScalarSetting("studied_languages", ts["studied_languages"] ?: 0L),
+                readingPlan = desired.readingPlan && remote.settings.readingPlanJson != null,
+                analysisOverrides = desired.analysisOverrides && remote.settings.analysisOverridesJson != null,
+                hiddenRecent = desired.hiddenRecent && remote.settings.hiddenRecentJson != null,
+                goalHistory = desired.goalHistory && remote.settings.goalHistoryJson != null,
+                customThemes = desired.customThemes && remote.settings.customThemesJson != null,
+                catalogues = desired.catalogues && remote.settings.cataloguesJson != null,
+                ankiSettings = desired.ankiSettings && remote.settings.ankiConfigJson != null,
+                popupSettings = desired.popupSettings && remote.settings.popupSettingsJson != null,
+                readerPrefs = desired.readerPrefs && remote.settings.readerPrefsJson != null,
+                readingSpeeds = desired.readingSpeeds && remote.settings.readingSpeedsJson != null,
+                savedWords = desired.savedWords && remote.settings.savedWordsJson != null,
+                mascotSound = desired.mascotSound && remote.settings.mascotSoundJson != null,
+                columnLayout = desired.columnLayout && remote.settings.columnLayoutJson != null,
+                shortcuts = desired.shortcuts && remote.settings.shortcutsJson != null,
+                dictManifest = desired.dictManifest && remote.settings.dictManifestJson != null,
             )
             if (choice.any) {
-                val applied = runCatching { library.applyPortableSettings(remote.settings, choice, fallbackTs) }
-                    .getOrDefault(LanSettingsChoice())
+                val applied = runCatching {
+                    library.applyPortableSettings(
+                        remote.settings,
+                        choice,
+                        syncLayoutAcrossFormFactors = prefs.syncLayoutAcrossFormFactors,
+                    )
+                }.getOrDefault(LanSettingsChoice())
                 if (applied.any) settingsApplied = true
             }
         }
 
-        // 3. Auto-download missing audio packs for local books.
+        // 3. Auto-download missing audio packs for local books (skipping audio cleared by tombstone).
         if (prefs.audio) {
             for ((bookId, packMap) in mergedAudioPacks) {
                 if (bookId !in localBooks) continue
                 val localAudio = library.collectBookAudioFiles(bookId)
                 for (pack in packMap.values) {
-                    if (pack.files.isNotEmpty() && pack.files.all { it in localAudio }) continue
+                    val needPack = pack.files.isEmpty() || pack.files.any { rel ->
+                        rel !in localAudio && !mergedTombstones.synced.isAudioDeleted(bookId, rel, 0L)
+                    }
+                    if (!needPack) continue
                     val packPath = DropboxSyncClient.cloudAudioPackPath(bookId, pack.hash)
                     if (cloudAudioPaths.isNotEmpty() && packPath.lowercase() !in cloudAudioPaths) continue
                     val tmpZip = File(appContext.cacheDir, "dropbox_audio_${bookId}_${pack.hash}_${System.nanoTime()}.zip")
@@ -748,10 +819,12 @@ internal class DropboxSyncModel(
         }
 
         // 4. Auto-upload missing local books and incremental audio packs.
-        val (freshBooks, freshPlaces) = withContext(Dispatchers.Main) {
-            library.books to library.places
+        val (freshBooks, freshPlaces, freshPendingDeletes) = withContext(Dispatchers.Main) {
+            val bList = library.books
+            val pMap = bList.mapNotNull { b -> library.currentPlace(b.id)?.let { b.id to it } }.toMap()
+            Triple(bList, pMap, library.pendingDeleteBookIds())
         }
-        val cappedBooks = freshBooks.take(MaxLanBooks)
+        val cappedBooks = freshBooks.filterNot { it.id in freshPendingDeletes }.take(MaxLanBooks)
         if (prefs.bookFiles) {
             for (book in cappedBooks) {
                 if (book.id in cloudFiles) continue
@@ -819,9 +892,23 @@ internal class DropboxSyncModel(
                         }
                     }
                     if (allOk && compacted.isNotEmpty()) {
+                        val oldPacks = existingPacks.values.toList()
+                        val newPacks = compacted.values.toList()
+                        val otherPacks = remotes.flatMap { it.books[book.id]?.audioPacks.orEmpty() }
                         existingPacks.clear()
                         existingPacks.putAll(compacted)
                         audioUploaded += missing.size
+                        // Delete obsolete pre-compaction audio pack ZIPs in Dropbox not referenced by other devices.
+                        val obsolete = DropboxSyncClient.obsoleteAudioPackPaths(
+                            book.id,
+                            oldPacks,
+                            newPacks,
+                            otherPacks,
+                        )
+                        for (oldPath in obsolete) {
+                            runCatching { DropboxSyncClient.deletePath(access, oldPath) }
+                                .onSuccess { cloudAudioPaths.remove(oldPath.lowercase()) }
+                        }
                     }
                 } else {
                     for ((pack, zipFile) in packs) {
@@ -848,6 +935,37 @@ internal class DropboxSyncModel(
             }
         }
 
+        // 4b. Opt-IN Dropbox binary asset sync (Decision D4: fonts, VN backgrounds, goal sound).
+        var assetsSynced = 0
+        if (prefs.customFonts) {
+            assetsSynced += syncDropboxAssetFolder(
+                access = access,
+                remoteFolder = DropboxAssetsFontsFolder,
+                localDir = File(appContext.filesDir, "fonts"),
+                allowedExts = setOf("ttf", "otf", "woff2", "ttc"),
+                maxFileBytes = DropboxMaxFontBytes,
+            )
+        }
+        if (prefs.vnBackgrounds) {
+            assetsSynced += syncDropboxAssetFolder(
+                access = access,
+                remoteFolder = DropboxAssetsVnBgFolder,
+                localDir = File(appContext.filesDir, "vn-backgrounds"),
+                allowedExts = setOf("jpg", "jpeg", "png", "webp"),
+                maxFileBytes = DropboxMaxVnBgBytes,
+            )
+        }
+        if (prefs.mascotSound) {
+            assetsSynced += syncDropboxGoalSound(access)
+        }
+        if (prefs.dictBundles) {
+            val (dlDicts, ulDicts) = syncDropboxDictBundles(access)
+            if (dlDicts > 0) {
+                runCatching { library.reloadDictionariesFromDisk() }
+            }
+            assetsSynced += dlDicts + ulDicts
+        }
+
         // 5. Export refreshed local state (after applying non-conflicting remote updates) and upload our own device file.
         val latestTombstones = library.tombstonesStore.load()
         val exportedBooks = linkedMapOf<String, CloudBookState>()
@@ -872,12 +990,16 @@ internal class DropboxSyncModel(
                 }.getOrDefault(saved)
             }
             val shelf = if (prefs.shelf) {
+                val serTs = library.getBookMetaTs("series", book.id)
                 LanShelfMeta(
                     title = book.title.take(250),
                     series = book.series.take(250),
                     seriesIndexTenths = book.seriesIndexTenths,
                     read = book.read,
                     script = library.scriptMark(book.id),
+                    titleAt = library.getBookMetaTs("title", book.id),
+                    seriesAt = serTs,
+                    seriesCleared = book.series.isBlank() && serTs > 0L,
                 )
             } else null
             val savedItems = if (prefs.savedItems) library.exportSavedItems(book) else emptyList()
@@ -894,6 +1016,7 @@ internal class DropboxSyncModel(
                 hasCloudFile = book.id in cloudFiles,
                 place = place,
                 options = book.options,
+                optionsUpdatedAt = library.getBookMetaTs("options", book.id),
                 shelf = shelf,
                 savedItems = savedItems,
                 audioPacks = audioPacks,
@@ -914,10 +1037,41 @@ internal class DropboxSyncModel(
             tombstones = latestTombstones.synced,
             voicesJson = ownPreviousState?.voicesJson,
         )
+        // Sanitize & validate before uploading so caps/invariants never corrupt our cloud snapshot.
+        var stateToUpload = localState
+        var uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
+        var uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
+        val extraObj = JSONObject()
+        if (uploadBytes.size > DropboxStateSidecarThresholdBytes) {
+            stateToUpload.settings.savedWordsJson?.let { sw ->
+                extraObj.put("saved_words", sw)
+                stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(savedWordsJson = null))
+                uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
+                uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
+            }
+            val vocabForSidecar = stateToUpload.settings.vocabulary
+            if (uploadBytes.size > DropboxStateSidecarThresholdBytes && vocabForSidecar != null) {
+                extraObj.put("vocabulary", vocabForSidecar.json())
+                stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(vocabulary = null))
+                uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
+                uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
+            }
+        }
+        if (extraObj.length() > 0) {
+            extraObj.put("version", DropboxStateVersion)
+            extraObj.put("device_id", deviceId)
+            extraObj.put("updated_at", stateToUpload.updatedAt)
+            val extraBytes = extraObj.toString().toByteArray(Charsets.UTF_8)
+            if (extraBytes.size.toLong() <= DropboxMaxStateBytes) {
+                DropboxSyncClient.uploadBytes(access, ownExtraPath, extraBytes)
+            }
+        } else if (ownHadExtra) {
+            runCatching { DropboxSyncClient.deletePath(access, ownExtraPath) }
+        }
         DropboxSyncClient.uploadBytes(
             access,
             ownPath,
-            localState.json().toString().toByteArray(Charsets.UTF_8),
+            uploadBytes,
         )
         if (exportedPlaceRevisions.isNotEmpty()) {
             withContext(Dispatchers.Main) {
@@ -936,6 +1090,7 @@ internal class DropboxSyncModel(
             if (placesUpdated > 0) add("$placesUpdated position(s)")
             if (sessionsMerged > 0) add("$sessionsMerged session(s)")
             if (savedMerged > 0) add("$savedMerged book(s) notes")
+            if (assetsSynced > 0) add("$assetsSynced asset(s)")
             if (settingsApplied) add("settings")
         }
         val summary = when {
@@ -949,7 +1104,134 @@ internal class DropboxSyncModel(
             remoteBooks = discoveredBooks.values.toList(),
             cloudFiles = cloudFiles,
             uploadedBookIds = newlyUploadedBookIds,
+            warnings = warnings,
         )
+    }
+
+    private fun isSafeAssetFilename(name: String): Boolean =
+        name.isNotEmpty() && name.length <= 180 && !name.startsWith('.') &&
+            '/' !in name && '\\' !in name && ".." !in name && name.none { it.isISOControl() }
+
+    private fun syncDropboxAssetFolder(
+        access: String,
+        remoteFolder: String,
+        localDir: File,
+        allowedExts: Set<String>,
+        maxFileBytes: Long,
+        maxFiles: Int = 64,
+    ): Int {
+        var count = 0
+        localDir.mkdirs()
+        val remoteEntries = runCatching {
+            DropboxSyncClient.listFolderEntriesWithSize(access, remoteFolder, recursive = false)
+        }.getOrDefault(emptyList())
+        val remoteByLower = linkedMapOf<String, Pair<String, Long>>()
+        for ((pDisp, sz) in remoteEntries) {
+            val fname = pDisp.substringAfterLast('/')
+            val ext = fname.substringAfterLast('.', "").lowercase()
+            if (isSafeAssetFilename(fname) && ext in allowedExts && sz in 1L..maxFileBytes) {
+                remoteByLower[fname.lowercase()] = pDisp to sz
+            }
+        }
+        val localByLower = linkedMapOf<String, Pair<File, Long>>()
+        localDir.listFiles()?.forEach { f ->
+            if (!f.isFile) return@forEach
+            val fname = f.name
+            val ext = fname.substringAfterLast('.', "").lowercase()
+            val sz = f.length()
+            if (isSafeAssetFilename(fname) && ext in allowedExts && sz in 1L..maxFileBytes) {
+                localByLower[fname.lowercase()] = f to sz
+            }
+        }
+        for ((key, pair) in remoteByLower.entries.take(maxFiles)) {
+            val (remotePath, remoteSz) = pair
+            if (localByLower[key]?.second == remoteSz) continue
+            val fname = remotePath.substringAfterLast('/')
+            val dest = File(localDir, fname)
+            val tmp = File(localDir, ".tmp-$fname")
+            val ok = runCatching {
+                DropboxSyncClient.downloadToFile(access, remotePath, tmp, maxFileBytes)
+                tmp.renameTo(dest)
+            }.getOrDefault(false)
+            if (ok) count++ else tmp.delete()
+        }
+        for ((key, pair) in localByLower.entries.take(maxFiles)) {
+            val (localFile, localSz) = pair
+            if (remoteByLower[key]?.second == localSz) continue
+            val remotePath = "$remoteFolder/${localFile.name}"
+            if (runCatching { DropboxSyncClient.uploadFile(access, remotePath, localFile) }.isSuccess) {
+                count++
+            }
+        }
+        return count
+    }
+
+    private fun syncDropboxGoalSound(access: String): Int {
+        val clipStore = GoalClipStore(appContext)
+        val localFile = clipStore.file
+        val remotePath = "$DropboxAssetsGoalSoundFolder/goal-sound.opus"
+        val remoteEntries = runCatching {
+            DropboxSyncClient.listFolderEntriesWithSize(access, DropboxAssetsGoalSoundFolder, recursive = false)
+        }.getOrDefault(emptyList())
+        val remote = remoteEntries.firstOrNull { it.first.endsWith("/goal-sound.opus", ignoreCase = true) }
+        val localSz = if (localFile.isFile) localFile.length() else null
+        return when {
+            localSz != null && remote == null && localSz in 1L..DropboxMaxGoalSoundBytes -> {
+                if (runCatching { DropboxSyncClient.uploadFile(access, remotePath, localFile) }.isSuccess) 1 else 0
+            }
+            localSz == null && remote != null && remote.second in 1L..DropboxMaxGoalSoundBytes -> {
+                val tmp = File(localFile.parentFile, ".tmp-goal-sound.opus")
+                val ok = runCatching {
+                    DropboxSyncClient.downloadToFile(access, remote.first, tmp, DropboxMaxGoalSoundBytes)
+                    tmp.renameTo(localFile)
+                }.getOrDefault(false)
+                if (ok) 1 else { tmp.delete(); 0 }
+            }
+            else -> 0
+        }
+    }
+
+    private fun syncDropboxDictBundles(access: String): Pair<Int, Int> {
+        var downloaded = 0
+        var uploaded = 0
+        val dictRoot = File(appContext.filesDir, "dictionaries")
+        val localBundles = DictBundleSyncHelper.collectLocalBundles(dictRoot)
+        val remoteEntries = runCatching {
+            DropboxSyncClient.listFolderEntriesWithSize(access, DropboxAssetsDictsFolder, recursive = false)
+        }.getOrDefault(emptyList())
+        val remoteBySlug = linkedMapOf<String, Pair<String, Long>>()
+        for ((path, sz) in remoteEntries) {
+            val fname = path.substringAfterLast('/')
+            if (DictBundleSyncHelper.isSafeFileName(fname) && fname.endsWith(".zip", ignoreCase = true) &&
+                sz in 1L..DropboxMaxDictBundleBytes
+            ) {
+                remoteBySlug[fname.lowercase()] = path to sz
+            }
+        }
+        val stageDir = File(appContext.cacheDir, "dropbox-dict-stage").apply { mkdirs() }
+        for ((slug, pair) in remoteBySlug.entries.take(24)) {
+            if (slug in localBundles) continue
+            val tmpZip = File(stageDir, "dl_$slug")
+            val installed = runCatching {
+                DropboxSyncClient.downloadToFile(access, pair.first, tmpZip, DropboxMaxDictBundleBytes)
+                DictBundleSyncHelper.installBundleZip(dictRoot, tmpZip, DropboxMaxDictBundleBytes)
+            }.getOrDefault(false)
+            tmpZip.delete()
+            if (installed) downloaded++
+        }
+        for ((slug, dir) in localBundles.entries.take(24)) {
+            if (slug in remoteBySlug) continue
+            val tmpZip = File(stageDir, "ul_$slug")
+            val zipLen = DictBundleSyncHelper.packBundleZip(dir, tmpZip, DropboxMaxDictBundleBytes)
+            if (zipLen != null) {
+                val remotePath = "$DropboxAssetsDictsFolder/$slug"
+                if (runCatching { DropboxSyncClient.uploadFile(access, remotePath, tmpZip) }.isSuccess) {
+                    uploaded++
+                }
+            }
+            tmpZip.delete()
+        }
+        return downloaded to uploaded
     }
 
     private data class SyncOutcome(
@@ -958,6 +1240,7 @@ internal class DropboxSyncModel(
         val remoteBooks: List<RemoteCloudBook>,
         val cloudFiles: Set<String>,
         val uploadedBookIds: Set<String>,
+        val warnings: List<String> = emptyList(),
     )
 
     companion object {

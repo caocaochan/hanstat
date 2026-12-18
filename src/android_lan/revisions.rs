@@ -3,9 +3,19 @@ use hanstat_reading_core::position::BookPosition;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use super::transport::hex;
 use crate::reading_stats::{self, LeftAt};
+
+static REVISIONS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    REVISIONS_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Deserialize, Serialize)]
 struct RecordedPlace {
@@ -23,9 +33,33 @@ pub struct Revisions {
 
 impl Revisions {
     pub fn load() -> Self {
+        let _g = lock();
         let path = hanstat::models::app_dir().join("android-sync-places.json");
         let records = hanstat::saver::load_json(&path).unwrap_or_default();
         Self { path, records }
+    }
+
+    /// Atomically reload, mutate, and persist revisions under a process-wide lock
+    /// so long-running Dropbox HTTP syncs never clobber concurrent reader edits.
+    pub fn update<R>(f: impl FnOnce(&mut Self) -> R) -> Result<R, String> {
+        let _g = lock();
+        let path = hanstat::models::app_dir().join("android-sync-places.json");
+        let records = hanstat::saver::load_json(&path).unwrap_or_default();
+        let mut revs = Self { path, records };
+        let res = f(&mut revs);
+        let data = serde_json::to_vec(&revs.records).map_err(|error| error.to_string())?;
+        hanstat::saver::write(&revs.path, data)?;
+        Ok(res)
+    }
+
+    /// Migrate revision history from `old_id` to `new_id` on book rekey.
+    pub fn rekey(&mut self, old_id: &str, new_id: &str) -> bool {
+        if let Some(rec) = self.records.remove(old_id) {
+            self.records.entry(new_id.to_owned()).or_insert(rec);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn get(&mut self, id: &str) -> Option<Place> {
@@ -117,6 +151,7 @@ impl Revisions {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        let _g = lock();
         let data = serde_json::to_vec(&self.records).map_err(|error| error.to_string())?;
         hanstat::saver::write(&self.path, data)
     }

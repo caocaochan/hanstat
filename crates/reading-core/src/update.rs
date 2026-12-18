@@ -11,7 +11,7 @@ pub const REPOS: [&str; 2] = ["caocaochan/hanstat", "caocaochan/yedu"];
 pub const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repositories/1458135302/releases/latest";
 pub const RELEASES_PAGE: &str = "https://github.com/caocaochan/hanstat/releases/latest";
-pub const WEBSITE: &str = "https://github.com/caocaochan/hanstat";
+pub const WEBSITE: &str = "https://caocaochan.github.io/yedu/";
 /// Allowed HTTPS hosts when following GitHub release asset redirects.
 pub const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "api.github.com",

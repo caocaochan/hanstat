@@ -1187,7 +1187,7 @@ impl YeduStore {
                         .collect()
                 })
                 .unwrap_or_default();
-            next.set_read(known::ReadBook {
+            let mut rb = known::ReadBook {
                 lang: None,
                 id: id.clone(),
                 korean: book.lang.is_ko(),
@@ -1201,7 +1201,9 @@ impl YeduStore {
                 started,
                 finished: Some(finished),
                 han: book.han_total,
-            });
+            };
+            rb.set_lang(book.lang);
+            next.set_read(rb);
         }
         next.save()?;
         if tombstones_dirty {
@@ -1243,10 +1245,53 @@ impl YeduStore {
         if old.is_empty() || new.is_empty() || old == new {
             return;
         }
+        let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+        let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
+            ts.record_book_rekeyed(old, new, now_ms);
+        });
         let _ = self.history.rekey(old, new);
         if self.columns.rekey(old, new) {
             self.columns_rev = self.columns_rev.wrapping_add(1);
             let _ = self.columns.save();
+        }
+        let _ = hanstat::android_lan_core::saved::rekey_book(old, new, spine_map);
+        let _ = hanstat::android_lan_core::revisions::Revisions::update(|revs| {
+            revs.rekey(old, new);
+        });
+        let _ = crate::saved_words::rekey_book(old, new);
+        let _ = crate::script_view::SavedState::rekey(old, new);
+        // Migrate settings overrides (book_inputs, book_series, timestamps) without touching history/row.rs.
+        let mut settings_changed = false;
+        if let Some(inp) = self.settings.book_inputs.remove(old) {
+            self.settings
+                .book_inputs
+                .entry(new.to_owned())
+                .or_insert(inp);
+            settings_changed = true;
+        }
+        if let Some(ser) = self.settings.book_series.remove(old) {
+            self.settings
+                .book_series
+                .entry(new.to_owned())
+                .or_insert(ser);
+            settings_changed = true;
+        }
+        if let Some(ts) = self.settings.book_inputs_updated.remove(old) {
+            self.settings
+                .book_inputs_updated
+                .entry(new.to_owned())
+                .or_insert(ts);
+            settings_changed = true;
+        }
+        if let Some(ts) = self.settings.book_titles_updated.remove(old) {
+            self.settings
+                .book_titles_updated
+                .entry(new.to_owned())
+                .or_insert(ts);
+            settings_changed = true;
+        }
+        if settings_changed {
+            let _ = self.settings.save();
         }
         hanstat::books::delete(&hanstat::books::dir_in(&History::path()), old);
         rs::rekey(old, new, |s| {

@@ -415,6 +415,10 @@ internal class YomitanDictionaryStore(
         return lines
     }
 
+    fun reload() {
+        close()
+    }
+
     override fun close() {
         clearCache()
         synchronized(lock) {
@@ -476,4 +480,193 @@ internal class YomitanDictionaryStore(
         gender = gender,
         extraSpansUtf16 = extraSpansUtf16.map { it.toInt() },
     )
+}
+
+/**
+ * Streams pre-compiled `hanstat_dict` v1 dictionary directories (`meta.json`,
+ * `gloss.bin`, …) to and from `.zip` archives for opt-in LAN and Dropbox sync,
+ * without ever loading raw Yomitan JSONs into memory.
+ */
+internal object DictBundleSyncHelper {
+    private const val FORMAT_VERSION = 1
+
+    fun isSafeFileName(name: String): Boolean =
+        name.isNotEmpty() && name.length <= 180 && !name.startsWith('.') &&
+            '/' !in name && '\\' !in name && ".." !in name &&
+            name.none(Char::isISOControl)
+
+    fun dictBundleSlug(title: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(title.trim().toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(20)
+        for (i in 0 until 8) {
+            sb.append(String.format(java.util.Locale.US, "%02x", digest[i].toInt() and 0xFF))
+        }
+        sb.append(".zip")
+        return sb.toString()
+    }
+
+    fun collectLocalBundles(dictRoot: File): Map<String, File> {
+        val out = linkedMapOf<String, File>()
+        val manifestFile = File(dictRoot, "dictionaries.json")
+        val ids = mutableListOf<String>()
+        if (manifestFile.isFile) {
+            runCatching {
+                val arr = org.json.JSONObject(manifestFile.readText(Charsets.UTF_8)).optJSONArray("dicts")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optJSONObject(i)?.optString("id")?.trim().orEmpty()
+                        if (id.isNotEmpty() && isSafeFileName(id)) ids.add(id)
+                    }
+                }
+            }
+        }
+        for (id in ids) {
+            val dir = File(dictRoot, id)
+            val metaFile = File(dir, "meta.json")
+            if (!metaFile.isFile) continue
+            val title = runCatching {
+                val obj = org.json.JSONObject(metaFile.readText(Charsets.UTF_8))
+                if (obj.optInt("version", 0) == FORMAT_VERSION) obj.optString("title", "").trim() else ""
+            }.getOrDefault("")
+            if (title.isNotEmpty()) {
+                out.putIfAbsent(dictBundleSlug(title), dir)
+            }
+        }
+        return out
+    }
+
+    fun packBundleZip(dir: File, destZip: File, maxBytes: Long): Long? {
+        destZip.parentFile?.mkdirs()
+        val tmp = File(destZip.parentFile, ".tmp-${destZip.name}")
+        return try {
+            var total = 0L
+            java.util.zip.ZipOutputStream(tmp.outputStream().buffered(64 * 1024)).use { zos ->
+                zos.setLevel(java.util.zip.Deflater.NO_COMPRESSION)
+                val files = dir.listFiles()?.filter { it.isFile && isSafeFileName(it.name) }
+                    ?.sortedBy { it.name }.orEmpty()
+                val buf = ByteArray(64 * 1024)
+                for (f in files) {
+                    total += f.length()
+                    if (total > maxBytes) {
+                        tmp.delete()
+                        return null
+                    }
+                    zos.putNextEntry(java.util.zip.ZipEntry(f.name))
+                    f.inputStream().use { input ->
+                        while (true) {
+                            val r = input.read(buf)
+                            if (r < 0) break
+                            zos.write(buf, 0, r)
+                        }
+                    }
+                    zos.closeEntry()
+                }
+            }
+            val zipLen = tmp.length()
+            if (zipLen !in 1L..maxBytes) {
+                tmp.delete()
+                return null
+            }
+            if (!tmp.renameTo(destZip)) {
+                tmp.copyTo(destZip, overwrite = true)
+                tmp.delete()
+            }
+            destZip.length()
+        } catch (_: Exception) {
+            tmp.delete()
+            null
+        }
+    }
+
+    fun installBundleZip(dictRoot: File, zipFile: File, maxBytes: Long): Boolean {
+        val localTitles = collectLocalBundles(dictRoot).values.mapNotNull { dir ->
+            runCatching {
+                org.json.JSONObject(File(dir, "meta.json").readText(Charsets.UTF_8))
+                    .optString("title", "").trim().lowercase()
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }.toHashSet()
+
+        return java.util.zip.ZipFile(zipFile).use { zf ->
+            val metaEntry = zf.getEntry("meta.json") ?: return false
+            if (metaEntry.size > 4L * 1024 * 1024) return false
+            val metaText = zf.getInputStream(metaEntry).use { it.readBytes().toString(Charsets.UTF_8) }
+            val metaObj = runCatching { org.json.JSONObject(metaText) }.getOrNull() ?: return false
+            val version = metaObj.optInt("version", 0)
+            val title = metaObj.optString("title", "").trim()
+            if (version != FORMAT_VERSION || title.isEmpty() || title.lowercase() in localTitles) {
+                return false
+            }
+            dictRoot.mkdirs()
+            val id = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+            val tmpDir = File(dictRoot, ".tmp-$id")
+            tmpDir.deleteRecursively()
+            tmpDir.mkdirs()
+            val finalDir = File(dictRoot, id)
+            try {
+                var unpacked = 0L
+                val buf = ByteArray(64 * 1024)
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory || !isSafeFileName(entry.name)) continue
+                    val outFile = File(tmpDir, entry.name)
+                    zf.getInputStream(entry).use { input ->
+                        outFile.outputStream().buffered(64 * 1024).use { out ->
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r < 0) break
+                                unpacked += r
+                                if (unpacked > maxBytes) {
+                                    throw java.io.IOException("Dictionary bundle exceeds transfer size limit")
+                                }
+                                out.write(buf, 0, r)
+                            }
+                        }
+                    }
+                }
+                if (!File(tmpDir, "meta.json").isFile || !tmpDir.renameTo(finalDir)) {
+                    tmpDir.deleteRecursively()
+                    return false
+                }
+                appendToManifest(dictRoot, id)
+                true
+            } catch (_: Exception) {
+                tmpDir.deleteRecursively()
+                false
+            }
+        }
+    }
+
+    private fun appendToManifest(dictRoot: File, id: String) {
+        val manifestFile = File(dictRoot, "dictionaries.json")
+        val rootObj = if (manifestFile.isFile) {
+            runCatching { org.json.JSONObject(manifestFile.readText(Charsets.UTF_8)) }
+                .getOrElse { org.json.JSONObject() }
+        } else {
+            org.json.JSONObject()
+        }
+        val dicts = rootObj.optJSONArray("dicts") ?: org.json.JSONArray().also { rootObj.put("dicts", it) }
+        var exists = false
+        for (i in 0 until dicts.length()) {
+            if (dicts.optJSONObject(i)?.optString("id") == id) {
+                exists = true
+                break
+            }
+        }
+        if (!exists) {
+            dicts.put(
+                org.json.JSONObject()
+                    .put("id", id)
+                    .put("enabled", true)
+                    .put("collapsed", false),
+            )
+        }
+        val tmp = File(dictRoot, "dictionaries.tmp")
+        tmp.writeText(rootObj.toString(2), Charsets.UTF_8)
+        if (!tmp.renameTo(manifestFile)) {
+            tmp.copyTo(manifestFile, overwrite = true)
+            tmp.delete()
+        }
+    }
 }

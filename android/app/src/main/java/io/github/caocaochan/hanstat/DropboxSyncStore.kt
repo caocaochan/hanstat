@@ -58,10 +58,13 @@ internal class DropboxSyncStore(
                 }
             }
             var prefs = LanPeerSyncPrefs.fromJson(root.optJSONObject("prefs"))
-            if (version < 2) {
-                prefs = prefs.copy(bookFiles = true, audio = true, lastingtales = true)
+            val needsMigration = version < DropboxConfigVersion
+            if (needsMigration) {
+                // Decision D2: strictly preserve all existing toggles untouched, and auto-enable
+                // only brand-new v3 Default-ON categories.
+                prefs = prefs.migrateToV3(version)
             }
-            DropboxSyncConfig(
+            val loaded = DropboxSyncConfig(
                 connected = connected,
                 accountLabel = root.optString("account_label", "").trim(),
                 refreshToken = token,
@@ -70,13 +73,17 @@ internal class DropboxSyncStore(
                 prefs = prefs,
                 uploadedBookIds = uploaded,
             )
+            if (needsMigration) {
+                runCatching { save(loaded) }
+            }
+            loaded
         }.getOrDefault(DropboxSyncConfig())
     }
 
     fun save(config: DropboxSyncConfig) = synchronized(lock) {
         val encodedToken = if (config.refreshToken.isNotEmpty()) encodeToken(config.refreshToken) else ""
         val payload = JSONObject()
-            .put("version", 2)
+            .put("version", DropboxConfigVersion)
             .put("connected", config.connected && config.refreshToken.isNotEmpty())
             .put("account_label", config.accountLabel)
             .put("refresh_token", encodedToken)
@@ -166,6 +173,7 @@ internal class DropboxSyncStore(
     }
 
     companion object {
+        const val DropboxConfigVersion = 3
         private const val KeyAlias = "yedu-dropbox-refresh-token"
     }
 }

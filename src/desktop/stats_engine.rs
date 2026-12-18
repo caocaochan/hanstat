@@ -599,6 +599,29 @@ pub fn compute_library_stats_and_plan(
 
     if !plan_books_input.is_empty() {
         let mut lib = PlanLibrary::build_with(fold, skip_hapax, plan_books_input);
+        if !settings.book_series.is_empty() {
+            let mut custom_series = lib.series_with(|id| {
+                settings.book_series.get(id).and_then(|ov| {
+                    let name = ov.series.as_deref()?.trim();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(hanstat_reading_core::series::Meta {
+                        name: name.to_owned(),
+                        index: ov.series_index_tenths.map_or(1.0, |t| f64::from(t) / 10.0),
+                    })
+                })
+            });
+            for (b, slot) in lib.books.iter().zip(custom_series.iter_mut()) {
+                if let Some(ov) = settings.book_series.get(&b.id)
+                    && ov.series.is_none()
+                    && ov.updated_at > 0
+                {
+                    *slot = None;
+                }
+            }
+            lib.set_series(custom_series);
+        }
         if settings.writing_style {
             lib.set_offsets(|id| style_offsets.get(id).copied().unwrap_or(0.0));
         }
@@ -841,18 +864,12 @@ pub fn analyze_book_full(
 
     let (tr, si) = analyze::detect_variant(&book);
     let variant = hanstat::script::classify(tr, si);
-    let resolved_kind = seg_kind.for_book(&book, variant);
-    if let Some(m) = segment::model_for(resolved_kind)
-        && !m.is_cached()
-    {
-        m.ensure(&|_, _| {})?;
-    }
+    // Models are never downloaded automatically; missing LTP/Kiwi/Sudachi fall
+    // back cleanly inside `analyze_book_with_variant_ext`, and LLM review runs
+    // only when its models are already cached.
     let options = AnalysisOptions {
-        llm_review: zh && settings.llm_segmentation,
+        llm_review: zh && settings.llm_segmentation && hanstat::seg_llm::models_ready(),
     };
-    if options.llm_review && hanstat::seg_llm::supported() && !hanstat::seg_llm::models_ready() {
-        let _ = hanstat::seg_llm::ensure_models(&|_, _| {});
-    }
 
     let cancel = AtomicBool::new(false);
     let prep = Arc::new(analyze::analyze_book_with_variant_ext(

@@ -125,6 +125,12 @@ pub struct Field {
     /// Unix milliseconds when this column was created (0 = legacy).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub created_at: u64,
+    /// Stable cross-device UUID so renames update in place without duplication.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uid: String,
+    /// Unix milliseconds when this column was last renamed (0 = never renamed).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub renamed_at: u64,
 }
 
 impl Field {

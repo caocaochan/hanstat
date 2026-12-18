@@ -4,6 +4,7 @@ use crate::extract::{EncodingChoice, LanguageChoice};
 use crate::lang::Lang;
 use crate::position::BookPosition;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -17,22 +18,32 @@ pub const MAX_BOOKS: usize = 500;
 pub const MAX_SAVED_ITEMS_PER_BOOK: usize = 2_000;
 pub const MAX_SYNC_SESSIONS: usize = 5_000;
 pub const MAX_DICTIONARIES: usize = 200;
-pub const MAX_VOCAB_WORDS: usize = 25_000;
-pub const MAX_VOCAB_LISTS: usize = 50;
+pub const MAX_VOCAB_WORDS: usize = 250_000;
+pub const MAX_VOCAB_LISTS: usize = 200;
 pub const MAX_READ_BOOKS: usize = 5_000;
 /// All read books' words together.
 pub const MAX_READ_WORDS: usize = 500_000;
 pub const MAX_LOOKUPS: usize = 100_000;
 pub const MAX_CUSTOM_COLUMNS: usize = 64;
 pub const MAX_CUSTOM_COLUMN_BOOKS: usize = 5_000;
-pub const MAX_PLACE_HISTORY: usize = 32;
+pub const MAX_CUSTOM_COLUMN_VALUE_BYTES: usize = 4_096;
+pub const MAX_PLACE_HISTORY: usize = 128;
 pub const MAX_AUDIO_FILES_PER_BOOK: usize = 10_000;
 pub const MAX_AUDIO_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_LASTINGTALES_LINKS: usize = 5_000;
-pub const MAX_TOMBSTONES: usize = 5_000;
+pub const MAX_TOMBSTONES: usize = 10_000;
+pub const MAX_SAVED_WORDS: usize = 100_000;
+pub const MAX_CUSTOM_THEMES: usize = 64;
+pub const MAX_CATALOGUE_ENTRIES: usize = 5_000;
+pub const MAX_ANALYSIS_OVERRIDES: usize = 5_000;
+pub const MAX_UPDATED_AT_KEYS: usize = 128;
 
 fn is_zero(v: &u64) -> bool {
     *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Canonical payload signed with HMAC-SHA256(pairing_secret) for persistent LAN auth.
@@ -177,11 +188,22 @@ pub struct ShelfMeta {
     pub series: Option<String>,
     #[serde(default)]
     pub series_index_tenths: Option<u32>,
+    /// Legacy/informative read flag. `Some(false)` MUST NEVER unset a local read mark —
+    /// only `SyncTombstones.unmarked_read` propagates read unmarking across devices.
     #[serde(default)]
     pub read: Option<bool>,
     /// The reader's 简/繁 switch for this book. Older peers ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<ScriptMark>,
+    /// Unix milliseconds when `title` was manually renamed (0 = legacy/auto).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub title_at: u64,
+    /// Unix milliseconds when `series` / `series_index_tenths` was changed or cleared (0 = legacy).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub series_at: u64,
+    /// True when `series` was explicitly cleared at `series_at`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub series_cleared: bool,
 }
 
 /// Whether a book is shown in the other Chinese script, and when that last
@@ -274,6 +296,21 @@ impl DictionaryConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VocabWordStatus {
+    #[default]
+    Known,
+    Unknown,
+    Removed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct VocabWordMark {
+    pub status: VocabWordStatus,
+    pub at: u64,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct VocabularyListSync {
     pub name: String,
@@ -285,6 +322,18 @@ pub struct VocabularyListSync {
     pub lang: Option<Lang>,
     #[serde(default)]
     pub words: Vec<String>,
+    /// Stable list identifier so renames update in-place without duplication.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Unix milliseconds when this list's name/metadata was last modified (0 = legacy).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+    /// word -> Unix ms when added to this list.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub word_added: BTreeMap<String, u64>,
+    /// word -> Unix ms when removed from this list.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub word_removed: BTreeMap<String, u64>,
 }
 
 /// Per-language vocabulary bucket for non-Chinese/non-Korean languages (`"ja"`, `"en"`, `"de"`, `"fr"`).
@@ -355,6 +404,26 @@ pub struct VocabularyConfig {
     /// and the latest last lookup, so a repeated sync changes nothing.
     #[serde(default)]
     pub lookups: Vec<LookupSync>,
+    /// Per-level LWW timestamps: key e.g. `"hsk2025:3"`, `"tocfl:2"`, `"ko:1"`, `"ja:5"`.
+    /// Positive = enabled at `ts` ms; negative = unchecked at `-ts` ms.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub level_states: BTreeMap<String, i64>,
+    /// Per-language word LWW states (`lang_tag -> word -> { status, at }`), enabling
+    /// `Unknown -> Known` transitions and removals to propagate cleanly.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub word_states: BTreeMap<String, BTreeMap<String, VocabWordMark>>,
+    /// Per-language name LWW states (`lang_tag -> name -> signed_ms`; >0 added, <0 removed).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub name_states: BTreeMap<String, BTreeMap<String, i64>>,
+    /// Per-language taken-back LWW states (`lang_tag -> word -> signed_ms`; >0 taken back, <0 restored).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub taken_back_states: BTreeMap<String, BTreeMap<String, i64>>,
+    /// Deleted vocabulary lists keyed by stable `id` or legacy `"<lang_tag>|<name>"` -> Unix ms.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_lists: BTreeMap<String, u64>,
+    /// Forgotten popup lookups keyed by [`lookup_key`] -> Unix ms when forgotten.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lookup_removed: BTreeMap<String, u64>,
 }
 
 /// One book marked read.
@@ -569,10 +638,18 @@ impl VocabularyConfig {
             || !self.taken_back_zh.is_empty()
             || !self.taken_back_ko.is_empty()
             || !self.lookups.is_empty()
+            || !self.level_states.is_empty()
+            || !self.word_states.is_empty()
+            || !self.name_states.is_empty()
+            || !self.taken_back_states.is_empty()
+            || !self.deleted_lists.is_empty()
+            || !self.lookup_removed.is_empty()
     }
 
     /// Merge `incoming` vocabulary sets, imported word lists, read books,
-    /// taken-back words, and lookups into `self`. Returns `true` if anything changed.
+    /// taken-back words, lookups, and LWW removal tombstones into `self`.
+    /// Falls back cleanly to additive union for legacy peers that omit timestamps.
+    /// Returns `true` if anything changed.
     pub fn merge(&mut self, incoming: &Self) -> bool {
         fn union_u8(dst: &mut Vec<u8>, src: &[u8]) -> bool {
             let mut changed = false;
@@ -599,84 +676,414 @@ impl VocabularyConfig {
             }
             changed
         }
+        fn merge_signed_map(dst: &mut BTreeMap<String, i64>, src: &BTreeMap<String, i64>) -> bool {
+            let mut changed = false;
+            for (k, &v) in src {
+                if k.trim().is_empty() || v == 0 {
+                    continue;
+                }
+                let entry = dst.entry(k.clone()).or_insert(0);
+                if v.unsigned_abs() > entry.unsigned_abs() {
+                    *entry = v;
+                    changed = true;
+                }
+            }
+            changed
+        }
+        fn apply_level_states(
+            dst: &mut Vec<u8>,
+            prefix: &str,
+            states: &BTreeMap<String, i64>,
+        ) -> bool {
+            let mut changed = false;
+            let pfx = format!("{prefix}:");
+            for (k, &ts) in states {
+                let Some(rest) = k.strip_prefix(&pfx) else {
+                    continue;
+                };
+                let Ok(lvl) = rest.parse::<u8>() else {
+                    continue;
+                };
+                if ts > 0 {
+                    if !dst.contains(&lvl) {
+                        dst.push(lvl);
+                        dst.sort_unstable();
+                        changed = true;
+                    }
+                } else if ts < 0 {
+                    let before = dst.len();
+                    dst.retain(|&x| x != lvl);
+                    if dst.len() != before {
+                        changed = true;
+                    }
+                }
+            }
+            changed
+        }
+        fn apply_word_states(
+            marked: &mut Vec<String>,
+            unknown: &mut Vec<String>,
+            states: Option<&BTreeMap<String, VocabWordMark>>,
+        ) -> bool {
+            let mut changed = false;
+            let mut marked_set: BTreeSet<String> = marked.iter().cloned().collect();
+            let mut unknown_set: BTreeSet<String> = unknown.iter().cloned().collect();
+            if let Some(map) = states {
+                for (word, mark) in map {
+                    let w = word.trim();
+                    if w.is_empty() || mark.at == 0 {
+                        continue;
+                    }
+                    match mark.status {
+                        VocabWordStatus::Known => {
+                            if marked_set.insert(w.to_owned()) {
+                                marked.push(w.to_owned());
+                                changed = true;
+                            }
+                            if unknown_set.remove(w) {
+                                unknown.retain(|x| x != w);
+                                changed = true;
+                            }
+                        }
+                        VocabWordStatus::Unknown => {
+                            if unknown_set.insert(w.to_owned()) {
+                                unknown.push(w.to_owned());
+                                changed = true;
+                            }
+                            if marked_set.remove(w) {
+                                marked.retain(|x| x != w);
+                                changed = true;
+                            }
+                        }
+                        VocabWordStatus::Removed => {
+                            if marked_set.remove(w) {
+                                marked.retain(|x| x != w);
+                                changed = true;
+                            }
+                            if unknown_set.remove(w) {
+                                unknown.retain(|x| x != w);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            // Legacy words without an explicit word_state keep the historical
+            // invariant that unknown beats marked.
+            let before = marked.len();
+            marked.retain(|w| {
+                let has_known_state = states
+                    .and_then(|m| m.get(w))
+                    .is_some_and(|mark| mark.at > 0 && mark.status == VocabWordStatus::Known);
+                has_known_state || !unknown_set.contains(w)
+            });
+            if marked.len() != before {
+                changed = true;
+            }
+            changed
+        }
+        fn apply_signed_str_states(
+            dst: &mut Vec<String>,
+            states: Option<&BTreeMap<String, i64>>,
+        ) -> bool {
+            let Some(map) = states else {
+                return false;
+            };
+            let mut changed = false;
+            let mut set: BTreeSet<String> = dst.iter().cloned().collect();
+            for (word, &ts) in map {
+                let w = word.trim();
+                if w.is_empty() || ts == 0 {
+                    continue;
+                }
+                if ts > 0 {
+                    if set.insert(w.to_owned()) {
+                        dst.push(w.to_owned());
+                        changed = true;
+                    }
+                } else if set.remove(w) {
+                    dst.retain(|x| x != w);
+                    changed = true;
+                }
+            }
+            changed
+        }
 
         let mut changed = false;
+
+        // 1. Merge LWW state maps first so they govern reconciliation below.
+        changed |= merge_signed_map(&mut self.level_states, &incoming.level_states);
+        for (lang_tag, inc_map) in &incoming.word_states {
+            let target = self.word_states.entry(lang_tag.clone()).or_default();
+            for (word, &mark) in inc_map {
+                let w = word.trim();
+                if w.is_empty() || mark.at == 0 {
+                    continue;
+                }
+                match target.get_mut(w) {
+                    Some(cur) if mark.at > cur.at => {
+                        *cur = mark;
+                        changed = true;
+                    }
+                    None => {
+                        target.insert(w.to_owned(), mark);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (lang_tag, inc_map) in &incoming.name_states {
+            let target = self.name_states.entry(lang_tag.clone()).or_default();
+            changed |= merge_signed_map(target, inc_map);
+        }
+        for (lang_tag, inc_map) in &incoming.taken_back_states {
+            let target = self.taken_back_states.entry(lang_tag.clone()).or_default();
+            changed |= merge_signed_map(target, inc_map);
+        }
+        for (k, &ts) in &incoming.deleted_lists {
+            if k.trim().is_empty() || ts == 0 {
+                continue;
+            }
+            let entry = self.deleted_lists.entry(k.clone()).or_insert(0);
+            if ts > *entry {
+                *entry = ts;
+                changed = true;
+            }
+        }
+        for (k, &ts) in &incoming.lookup_removed {
+            if k.is_empty() || ts == 0 {
+                continue;
+            }
+            let entry = self.lookup_removed.entry(k.clone()).or_insert(0);
+            if ts > *entry {
+                *entry = ts;
+                changed = true;
+            }
+        }
+
+        // 2. Union legacy level vectors, then apply LWW level_states.
         changed |= union_u8(&mut self.hsk2025, &incoming.hsk2025);
         changed |= union_u8(&mut self.hsk2021, &incoming.hsk2021);
         changed |= union_u8(&mut self.hsk2, &incoming.hsk2);
         changed |= union_u8(&mut self.tocfl, &incoming.tocfl);
         changed |= union_u8(&mut self.korean_levels, &incoming.korean_levels);
+        changed |= apply_level_states(&mut self.hsk2025, "hsk2025", &self.level_states);
+        changed |= apply_level_states(&mut self.hsk2021, "hsk2021", &self.level_states);
+        changed |= apply_level_states(&mut self.hsk2, "hsk2", &self.level_states);
+        changed |= apply_level_states(&mut self.tocfl, "tocfl", &self.level_states);
+        changed |= apply_level_states(&mut self.korean_levels, "ko", &self.level_states);
 
+        // 3. Union legacy word/name/taken_back vectors, then reconcile with LWW states.
         changed |= union_str(&mut self.unknown_zh, &incoming.unknown_zh);
         changed |= union_str(&mut self.marked_zh, &incoming.marked_zh);
-        let before_zh = self.marked_zh.len();
-        self.marked_zh.retain(|w| !self.unknown_zh.contains(w));
-        if self.marked_zh.len() != before_zh {
-            changed = true;
-        }
+        changed |= apply_word_states(
+            &mut self.marked_zh,
+            &mut self.unknown_zh,
+            self.word_states.get("zh"),
+        );
         changed |= union_str(&mut self.names_zh, &incoming.names_zh);
+        changed |= apply_signed_str_states(&mut self.names_zh, self.name_states.get("zh"));
 
         changed |= union_str(&mut self.unknown_ko, &incoming.unknown_ko);
         changed |= union_str(&mut self.marked_ko, &incoming.marked_ko);
-        let before_ko = self.marked_ko.len();
-        self.marked_ko.retain(|w| !self.unknown_ko.contains(w));
-        if self.marked_ko.len() != before_ko {
-            changed = true;
-        }
+        changed |= apply_word_states(
+            &mut self.marked_ko,
+            &mut self.unknown_ko,
+            self.word_states.get("ko"),
+        );
         changed |= union_str(&mut self.names_ko, &incoming.names_ko);
+        changed |= apply_signed_str_states(&mut self.names_ko, self.name_states.get("ko"));
 
         changed |= union_str(&mut self.taken_back_zh, &incoming.taken_back_zh);
+        changed |=
+            apply_signed_str_states(&mut self.taken_back_zh, self.taken_back_states.get("zh"));
         changed |= union_str(&mut self.taken_back_ko, &incoming.taken_back_ko);
+        changed |=
+            apply_signed_str_states(&mut self.taken_back_ko, self.taken_back_states.get("ko"));
 
-        for (tag, inc_bucket) in &incoming.langs {
-            let Some(canonical) = Lang::from_code(tag).filter(|l| !l.is_zh() && !l.is_ko()) else {
-                continue;
-            };
-            if inc_bucket.is_empty() {
+        // Non-zh/ko languages: iterate over both incoming.langs and any language present in LWW maps.
+        let mut extra_tags: BTreeSet<String> = BTreeSet::new();
+        for tag in incoming.langs.keys().chain(self.langs.keys()) {
+            if let Some(l) = Lang::from_code(tag).filter(|l| !l.is_zh() && !l.is_ko()) {
+                extra_tags.insert(l.tag().to_owned());
+            }
+        }
+        for tag in self
+            .word_states
+            .keys()
+            .chain(self.name_states.keys())
+            .chain(self.taken_back_states.keys())
+        {
+            if let Some(l) = Lang::from_code(tag).filter(|l| !l.is_zh() && !l.is_ko()) {
+                extra_tags.insert(l.tag().to_owned());
+            }
+        }
+        for tag in extra_tags {
+            let inc_bucket = incoming.langs.get(&tag);
+            let has_states = self.word_states.contains_key(&tag)
+                || self.name_states.contains_key(&tag)
+                || self.taken_back_states.contains_key(&tag)
+                || self
+                    .level_states
+                    .keys()
+                    .any(|k| k.starts_with(&format!("{tag}:")));
+            if inc_bucket.is_none_or(VocabLangSync::is_empty)
+                && !self.langs.contains_key(&tag)
+                && !has_states
+            {
                 continue;
             }
-            let entry = self.langs.entry(canonical.tag().to_owned()).or_default();
-            changed |= union_u8(&mut entry.levels, &inc_bucket.levels);
-            changed |= union_str(&mut entry.unknown, &inc_bucket.unknown);
-            changed |= union_str(&mut entry.marked, &inc_bucket.marked);
-            let before = entry.marked.len();
-            entry.marked.retain(|w| !entry.unknown.contains(w));
-            if entry.marked.len() != before {
-                changed = true;
+            let entry = self.langs.entry(tag.clone()).or_default();
+            if let Some(inc) = inc_bucket {
+                changed |= union_u8(&mut entry.levels, &inc.levels);
+                changed |= union_str(&mut entry.unknown, &inc.unknown);
+                changed |= union_str(&mut entry.marked, &inc.marked);
+                changed |= union_str(&mut entry.names, &inc.names);
+                changed |= union_str(&mut entry.taken_back, &inc.taken_back);
             }
-            changed |= union_str(&mut entry.names, &inc_bucket.names);
-            changed |= union_str(&mut entry.taken_back, &inc_bucket.taken_back);
+            changed |= apply_level_states(&mut entry.levels, &tag, &self.level_states);
+            changed |= apply_word_states(
+                &mut entry.marked,
+                &mut entry.unknown,
+                self.word_states.get(&tag),
+            );
+            changed |= apply_signed_str_states(&mut entry.names, self.name_states.get(&tag));
+            changed |=
+                apply_signed_str_states(&mut entry.taken_back, self.taken_back_states.get(&tag));
+        }
+        self.langs.retain(|_, b| !b.is_empty());
+
+        // 4. Merge vocabulary lists (matching by stable `id` first so renames don't duplicate,
+        //    applying `deleted_lists` and per-list `word_removed`).
+        let is_list_deleted = |list: &VocabularyListSync, del: &BTreeMap<String, u64>| -> bool {
+            let legacy_key = format!("{}|{}", list.lang().tag(), list.name.trim());
+            let by_id = !list.id.is_empty()
+                && del
+                    .get(&list.id)
+                    .copied()
+                    .is_some_and(|ts| ts > 0 && ts >= list.updated_at);
+            let by_name = del
+                .get(&legacy_key)
+                .copied()
+                .is_some_and(|ts| ts > 0 && ts >= list.updated_at);
+            by_id || by_name
+        };
+
+        let before_lists = self.lists.len();
+        self.lists
+            .retain(|l| !is_list_deleted(l, &self.deleted_lists));
+        if self.lists.len() != before_lists {
+            changed = true;
         }
 
         for list in &incoming.lists {
+            if is_list_deleted(list, &self.deleted_lists) {
+                continue;
+            }
             let inc_lang = list.lang();
-            if let Some(existing) = self
-                .lists
-                .iter_mut()
-                .find(|l| l.name == list.name && l.lang() == inc_lang)
-            {
+            let existing = if !list.id.is_empty() {
+                self.lists
+                    .iter_mut()
+                    .find(|l| !l.id.is_empty() && l.id == list.id)
+            } else {
+                None
+            };
+            let existing = match existing {
+                Some(e) => Some(e),
+                None => self
+                    .lists
+                    .iter_mut()
+                    .find(|l| l.name == list.name && l.lang() == inc_lang),
+            };
+            if let Some(existing) = existing {
                 if existing.lang.is_none() && list.lang.is_some() {
                     existing.set_lang(inc_lang);
                     changed = true;
                 }
+                if existing.id.is_empty() && !list.id.is_empty() {
+                    existing.id = list.id.clone();
+                    changed = true;
+                }
+                if list.updated_at > existing.updated_at {
+                    if existing.name != list.name {
+                        existing.name = list.name.clone();
+                    }
+                    existing.updated_at = list.updated_at;
+                    changed = true;
+                }
+                for (w, &ts) in &list.word_added {
+                    let e = existing.word_added.entry(w.clone()).or_insert(0);
+                    if ts > *e {
+                        *e = ts;
+                        changed = true;
+                    }
+                }
+                for (w, &ts) in &list.word_removed {
+                    let e = existing.word_removed.entry(w.clone()).or_insert(0);
+                    if ts > *e {
+                        *e = ts;
+                        changed = true;
+                    }
+                }
                 changed |= union_str(&mut existing.words, &list.words);
+                let before_w = existing.words.len();
+                existing.words.retain(|w| {
+                    let rem = existing.word_removed.get(w).copied().unwrap_or(0);
+                    let add = existing.word_added.get(w).copied().unwrap_or(0);
+                    !(rem > 0 && rem >= add)
+                });
+                if existing.words.len() != before_w {
+                    changed = true;
+                }
             } else {
                 let mut words = Vec::new();
                 union_str(&mut words, &list.words);
+                words.retain(|w| {
+                    let rem = list.word_removed.get(w).copied().unwrap_or(0);
+                    let add = list.word_added.get(w).copied().unwrap_or(0);
+                    !(rem > 0 && rem >= add)
+                });
                 self.lists.push(VocabularyListSync {
                     lang: list.lang.or(Some(inc_lang)),
                     name: list.name.clone(),
                     korean: inc_lang.is_ko(),
                     words,
+                    id: list.id.clone(),
+                    updated_at: list.updated_at,
+                    word_added: list.word_added.clone(),
+                    word_removed: list.word_removed.clone(),
                 });
                 changed = true;
             }
         }
 
+        // 5. Merge read books and lookups (respecting lookup_removed tombstones).
         if ReadBookSync::merge(&mut self.read_books, &incoming.read_books) {
             changed = true;
         }
-        if merge_lookups(&mut self.lookups, &incoming.lookups) > 0 {
+        let lookup_is_removed = |l: &LookupSync, removed: &BTreeMap<String, u64>| -> bool {
+            let k = l.key();
+            removed
+                .get(&k)
+                .copied()
+                .is_some_and(|rem_ms| rem_ms > 0 && rem_ms >= l.last.saturating_mul(1000))
+        };
+        if !self.lookup_removed.is_empty() {
+            let before = self.lookups.len();
+            self.lookups
+                .retain(|l| !lookup_is_removed(l, &self.lookup_removed));
+            if self.lookups.len() != before {
+                changed = true;
+            }
+        }
+        let surviving_incoming: Vec<LookupSync> = incoming
+            .lookups
+            .iter()
+            .filter(|l| !lookup_is_removed(l, &self.lookup_removed))
+            .cloned()
+            .collect();
+        if merge_lookups(&mut self.lookups, &surviving_incoming) > 0 {
             changed = true;
         }
         changed
@@ -684,7 +1091,7 @@ impl VocabularyConfig {
 }
 
 /// Canonical keys tracked for LWW scalar settings sync across desktop and Android.
-pub const SYNC_SETTING_KEYS: [&str; 8] = [
+pub const SYNC_SETTING_KEYS: [&str; 22] = [
     "direction",
     "typography",
     "theme",
@@ -693,16 +1100,32 @@ pub const SYNC_SETTING_KEYS: [&str; 8] = [
     "tracker",
     "skip_hapax",
     "lastingtales",
+    "studied_languages",
+    "layout:desktop",
+    "layout:mobile",
+    "layout:ereader",
+    "reading_plan",
+    "anki_config",
+    "popup_settings",
+    "reader_prefs",
+    "reading_speeds",
+    "mascot_sound",
+    "column_layout",
+    "shortcuts",
+    "dict_manifest",
+    "sync_layout_across_form_factors",
 ];
 
 /// Pure LWW predicate for scalar settings sync.
-pub fn should_apply_scalar_setting(local_ts: u64, incoming_ts: u64, fallback_ts: u64) -> bool {
-    let eff = if incoming_ts > 0 {
-        incoming_ts
+/// An untouched/legacy remote setting (`incoming_ts == 0`) NEVER overwrites an
+/// explicitly configured local setting (`local_ts > 0`), and only applies when
+/// the local setting has never been touched (`local_ts == 0`).
+pub fn should_apply_scalar_setting(local_ts: u64, incoming_ts: u64) -> bool {
+    if local_ts == 0 {
+        true
     } else {
-        fallback_ts
-    };
-    if local_ts == 0 { true } else { eff > local_ts }
+        incoming_ts > local_ts
+    }
 }
 
 /// Per-category Unix millisecond timestamps for LWW scalar settings sync.
@@ -732,8 +1155,8 @@ impl SettingsSyncTimestamps {
         }
     }
 
-    pub fn should_apply(&self, key: &str, incoming_ts: u64, fallback_ts: u64) -> bool {
-        should_apply_scalar_setting(self.get(key), incoming_ts, fallback_ts)
+    pub fn should_apply(&self, key: &str, incoming_ts: u64) -> bool {
+        should_apply_scalar_setting(self.get(key), incoming_ts)
     }
 }
 
@@ -764,9 +1187,76 @@ pub struct SavedItem {
     pub updated_at: u64,
 }
 
+/// Stable <=64-char content fingerprint for a saved item so deleting a
+/// content-matched item with a different ID on one device still deletes it on peers.
+pub fn saved_item_fingerprint(item: &SavedItem) -> String {
+    let passage = item.passage.as_deref().unwrap_or("").trim();
+    let digest = Sha256::digest(passage.as_bytes());
+    let hex16 = &crate::pake::hex_encode(&digest)[..16];
+    format!("fp:{}:{}:{}:{hex16}", item.spine, item.start, item.end)
+}
+
+/// Offset-independent passage fingerprint for Desktop/Android saved passages
+/// where a legacy Desktop passage may have `start == 0 && end == 0`.
+pub fn saved_item_passage_fingerprint(item: &SavedItem) -> Option<String> {
+    let passage = item.passage.as_deref()?.trim();
+    if passage.is_empty() {
+        return None;
+    }
+    let digest = Sha256::digest(passage.as_bytes());
+    let hex16 = &crate::pake::hex_encode(&digest)[..16];
+    Some(format!("fpp:{}:{hex16}", item.spine))
+}
+
+fn saved_item_matches_deleted(item: &SavedItem, del_map: &BTreeMap<String, u64>) -> bool {
+    let check = |key: &str| {
+        del_map
+            .get(key)
+            .copied()
+            .is_some_and(|del_ts| del_ts > 0 && del_ts >= item.updated_at)
+    };
+    if check(&item.id) || check(&saved_item_fingerprint(item)) {
+        return true;
+    }
+    if let Some(fpp) = saved_item_passage_fingerprint(item)
+        && check(&fpp)
+    {
+        return true;
+    }
+    false
+}
+
+fn saved_items_same_content(a: &SavedItem, b: &SavedItem) -> bool {
+    if a.id == b.id {
+        return true;
+    }
+    if a.spine != b.spine {
+        return false;
+    }
+    let pa = a
+        .passage
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let pb = b
+        .passage
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if a.start == b.start && a.end == b.end && pa == pb {
+        return true;
+    }
+    // Legacy Desktop passages had `start == 0 && end == 0`; deduplicate against
+    // real-offset passages with the exact same chapter and trimmed passage text.
+    if pa.is_some() && pa == pb && ((a.start == 0 && a.end == 0) || (b.start == 0 && b.end == 0)) {
+        return true;
+    }
+    false
+}
+
 /// Merge `incoming` saved items into `existing` idempotently (matching by `id`
-/// or identical `(spine, start, end, passage)`), applying LWW deletion
-/// tombstones and note-edit timestamps. Returns whether `existing` changed.
+/// or identical content/passage), applying LWW deletion tombstones (by `id` or
+/// content fingerprint) and note-edit timestamps. Returns whether `existing` changed.
 pub fn merge_saved_items(
     existing: &mut Vec<SavedItem>,
     incoming: &[SavedItem],
@@ -777,32 +1267,33 @@ pub fn merge_saved_items(
         && !del_map.is_empty()
     {
         let before = existing.len();
-        existing.retain(|cur| {
-            !del_map
-                .get(&cur.id)
-                .copied()
-                .is_some_and(|del_ts| del_ts > 0 && del_ts >= cur.updated_at)
-        });
+        existing.retain(|cur| !saved_item_matches_deleted(cur, del_map));
         if existing.len() != before {
             changed = true;
         }
     }
     for item in incoming {
         if let Some(del_map) = deleted
-            && del_map
-                .get(&item.id)
-                .copied()
-                .is_some_and(|del_ts| del_ts > 0 && del_ts >= item.updated_at)
+            && saved_item_matches_deleted(item, del_map)
         {
             continue;
         }
-        if let Some(prev) = existing.iter_mut().find(|cur| {
-            cur.id == item.id
-                || (cur.spine == item.spine
-                    && cur.start == item.start
-                    && cur.end == item.end
-                    && cur.passage == item.passage)
-        }) {
+        if let Some(prev) = existing
+            .iter_mut()
+            .find(|cur| saved_items_same_content(cur, item))
+        {
+            // Prefer real non-zero offsets if one side had legacy Desktop (0, 0).
+            if prev.start == 0 && prev.end == 0 && (item.start > 0 || item.end > 0) {
+                prev.start = item.start;
+                prev.end = item.end;
+                changed = true;
+            }
+            // Deterministically canonicalize divergent IDs for content-matched items
+            // so future deletes converge on the same ID across devices.
+            if prev.id != item.id && !item.id.is_empty() && item.id < prev.id {
+                prev.id = item.id.clone();
+                changed = true;
+            }
             if item.updated_at > prev.updated_at {
                 if prev.note != item.note || prev.updated_at != item.updated_at {
                     prev.note = item.note.clone();
@@ -878,6 +1369,12 @@ pub struct CustomColumnDefSync {
     /// Unix milliseconds when this column was created (0 = legacy).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub created_at: u64,
+    /// Stable cross-device UUID so renames update in-place instead of duplicating.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uid: String,
+    /// Unix milliseconds when `name` was last renamed (0 = never renamed).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub renamed_at: u64,
 }
 
 /// Canonical cross-device identifier for a custom column (`"<kind>|<lowercase_name>"`).
@@ -974,7 +1471,21 @@ impl CustomColumnsSync {
     pub fn merge(&mut self, incoming: &Self) -> bool {
         let mut changed = false;
 
-        // 1. Merge deleted-column tombstones (LWW max) and prune superseded local columns.
+        let col_is_deleted = |col: &CustomColumnDefSync, del: &BTreeMap<String, u64>| -> bool {
+            let eff_ts = col.created_at.max(col.renamed_at);
+            if !col.uid.is_empty()
+                && del
+                    .get(&col.uid)
+                    .copied()
+                    .is_some_and(|del_ts| del_ts > col.created_at)
+            {
+                return true;
+            }
+            let key = canonical_column_key(&col.kind, &col.name);
+            del.get(&key).copied().is_some_and(|del_ts| del_ts > eff_ts)
+        };
+
+        // 1. Merge deleted-column tombstones (LWW max).
         for (key, &del_ts) in &incoming.deleted_columns {
             if key.trim().is_empty() || del_ts == 0 {
                 continue;
@@ -985,32 +1496,9 @@ impl CustomColumnsSync {
                 changed = true;
             }
         }
-        let removed_ids: BTreeSet<String> = self
-            .columns
-            .iter()
-            .filter(|col| {
-                let key = canonical_column_key(&col.kind, &col.name);
-                self.deleted_columns
-                    .get(&key)
-                    .copied()
-                    .is_some_and(|del_ts| del_ts > col.created_at)
-            })
-            .map(|col| col.id.clone())
-            .collect();
-        if !removed_ids.is_empty() {
-            self.columns.retain(|c| !removed_ids.contains(&c.id));
-            for row in self.values.values_mut() {
-                row.retain(|cid, _| !removed_ids.contains(cid));
-            }
-            for row in self.updated.values_mut() {
-                row.retain(|cid, _| !removed_ids.contains(cid));
-            }
-            self.values.retain(|_, row| !row.is_empty());
-            self.updated.retain(|_, row| !row.is_empty());
-            changed = true;
-        }
 
-        // 2. Map or create incoming columns (skipping columns superseded by a tombstone).
+        // 2. Map, rename, or create incoming columns BEFORE pruning by old name,
+        //    so a UID-matched rename updates `existing.name` and survives old-name tombstones.
         let mut id_map: BTreeMap<String, String> = BTreeMap::new();
         for inc in incoming.columns.iter().take(MAX_CUSTOM_COLUMNS) {
             let clean_name = inc.name.trim();
@@ -1019,21 +1507,49 @@ impl CustomColumnsSync {
             }
             let norm_kind = norm_column_kind(&inc.kind);
             let key = canonical_column_key(norm_kind, clean_name);
-            if self
-                .deleted_columns
-                .get(&key)
-                .copied()
-                .is_some_and(|del_ts| del_ts > inc.created_at)
-            {
+            let inc_norm = CustomColumnDefSync {
+                id: inc.id.clone(),
+                name: clean_name.to_owned(),
+                kind: norm_kind.to_owned(),
+                created_at: inc.created_at,
+                uid: inc.uid.clone(),
+                renamed_at: inc.renamed_at,
+            };
+            if col_is_deleted(&inc_norm, &self.deleted_columns) {
                 continue;
             }
-            if let Some(existing) = self
-                .columns
-                .iter_mut()
-                .find(|c| c.id == inc.id || canonical_column_key(&c.kind, &c.name) == key)
-            {
+            let matched = if !inc.uid.is_empty() {
+                self.columns.iter_mut().find(|c| {
+                    !c.uid.is_empty() && c.uid == inc.uid && norm_column_kind(&c.kind) == norm_kind
+                })
+            } else {
+                None
+            };
+            let matched = match matched {
+                Some(c) => Some(c),
+                None => self
+                    .columns
+                    .iter_mut()
+                    .find(|c| canonical_column_key(&c.kind, &c.name) == key),
+            };
+            if let Some(existing) = matched {
                 if inc.created_at > existing.created_at {
                     existing.created_at = inc.created_at;
+                    changed = true;
+                }
+                let adopt_uid = !inc.uid.is_empty()
+                    && (existing.uid.is_empty()
+                        || (inc.uid < existing.uid
+                            && canonical_column_key(&existing.kind, &existing.name) == key));
+                if adopt_uid {
+                    existing.uid = inc.uid.clone();
+                    changed = true;
+                }
+                if inc.renamed_at > existing.renamed_at {
+                    if existing.name != clean_name {
+                        existing.name = clean_name.to_owned();
+                    }
+                    existing.renamed_at = inc.renamed_at;
                     changed = true;
                 }
                 id_map.insert(inc.id.clone(), existing.id.clone());
@@ -1056,10 +1572,33 @@ impl CustomColumnsSync {
                     name: clean_name.to_owned(),
                     kind: norm_kind.to_owned(),
                     created_at: inc.created_at,
+                    uid: inc.uid.clone(),
+                    renamed_at: inc.renamed_at,
                 });
                 id_map.insert(inc.id.clone(), new_id);
                 changed = true;
             }
+        }
+
+        // 2b. Prune local columns superseded by tombstones (after UID renames have been applied).
+        let removed_ids: BTreeSet<String> = self
+            .columns
+            .iter()
+            .filter(|col| col_is_deleted(col, &self.deleted_columns))
+            .map(|col| col.id.clone())
+            .collect();
+        if !removed_ids.is_empty() {
+            self.columns.retain(|c| !removed_ids.contains(&c.id));
+            for row in self.values.values_mut() {
+                row.retain(|cid, _| !removed_ids.contains(cid));
+            }
+            for row in self.updated.values_mut() {
+                row.retain(|cid, _| !removed_ids.contains(cid));
+            }
+            self.values.retain(|_, row| !row.is_empty());
+            self.updated.retain(|_, row| !row.is_empty());
+            id_map.retain(|_, local_id| !removed_ids.contains(local_id));
+            changed = true;
         }
 
         // 3. Merge cell values and explicit clear timestamps.
@@ -1151,6 +1690,15 @@ impl CustomColumnsSync {
     }
 }
 
+/// Records that a book's SHA-256 changed (rebuilt/replaced/catalogue-merged)
+/// so synced peers migrate stats, places, bookmarks, columns, and links from
+/// `old_id` to `new_id` instead of duplicating the book or double-counting sessions.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RekeyTombstone {
+    pub new_id: String,
+    pub at: u64,
+}
+
 /// Cross-device deletion and reset tombstones (LWW Unix millisecond timestamps).
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
@@ -1164,7 +1712,7 @@ pub struct SyncTombstones {
     /// Unix ms when "Reset all reading stats" was last invoked (0 = never).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub stats_reset_at: u64,
-    /// Book SHA-256 id -> (saved item id -> Unix ms when deleted).
+    /// Book SHA-256 id -> (saved item id or content fingerprint -> Unix ms when deleted).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deleted_saved_items: BTreeMap<String, BTreeMap<String, u64>>,
     /// Custom designed voice 32-hex id -> Unix ms when deleted across synced devices.
@@ -1176,6 +1724,15 @@ pub struct SyncTombstones {
     /// for a book no longer in any Library. A later mark wins again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unmarked_read: BTreeMap<String, u64>,
+    /// Individual reading session id -> Unix ms when discarded by the user.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_sessions: BTreeMap<String, u64>,
+    /// Book SHA-256 id -> (canonical audio rel_path or `"*"` for all -> Unix ms when cleared).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_audio: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Old book SHA-256 id -> canonical replacement book SHA-256 id + Unix ms.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rekeyed_books: BTreeMap<String, RekeyTombstone>,
 }
 
 pub fn is_voice_id(text: &str) -> bool {
@@ -1193,6 +1750,9 @@ impl SyncTombstones {
             && self.deleted_saved_items.is_empty()
             && self.deleted_voices.is_empty()
             && self.unmarked_read.is_empty()
+            && self.deleted_sessions.is_empty()
+            && self.deleted_audio.is_empty()
+            && self.rekeyed_books.is_empty()
     }
 
     /// Merge another device's tombstones using LWW maximum timestamps.
@@ -1266,7 +1826,160 @@ impl SyncTombstones {
                 changed = true;
             }
         }
+        for (session_id, &ts) in &other.deleted_sessions {
+            if session_id.trim().is_empty()
+                || session_id.len() > 64
+                || session_id.chars().any(char::is_control)
+                || ts == 0
+            {
+                continue;
+            }
+            let entry = self.deleted_sessions.entry(session_id.clone()).or_insert(0);
+            if ts > *entry {
+                *entry = ts;
+                changed = true;
+            }
+        }
+        for (book_id, files) in &other.deleted_audio {
+            if !is_book_id(book_id) {
+                continue;
+            }
+            let target = self.deleted_audio.entry(book_id.clone()).or_default();
+            for (rel, &ts) in files {
+                if (rel != "*" && !is_valid_audio_rel_path(rel)) || ts == 0 {
+                    continue;
+                }
+                let entry = target.entry(rel.clone()).or_insert(0);
+                if ts > *entry {
+                    *entry = ts;
+                    changed = true;
+                }
+            }
+            if target.is_empty() {
+                self.deleted_audio.remove(book_id);
+            }
+        }
+        for (old_id, rekey) in &other.rekeyed_books {
+            if !is_book_id(old_id)
+                || !is_book_id(&rekey.new_id)
+                || old_id == &rekey.new_id
+                || rekey.at == 0
+            {
+                continue;
+            }
+            match self.rekeyed_books.get_mut(old_id) {
+                Some(cur) if rekey.at > cur.at => {
+                    *cur = rekey.clone();
+                    changed = true;
+                }
+                None => {
+                    self.rekeyed_books.insert(old_id.clone(), rekey.clone());
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
         changed
+    }
+
+    /// Prune oldest tombstone entries if any map approaches [`MAX_TOMBSTONES`]
+    /// so validation can never fail from unbounded tombstone growth.
+    pub fn prune_to_limit(&mut self) {
+        fn trim_u64_map(map: &mut BTreeMap<String, u64>, limit: usize) {
+            if map.len() <= limit {
+                return;
+            }
+            let mut entries: Vec<(u64, String)> =
+                map.iter().map(|(k, &v)| (v, k.clone())).collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let drop_n = map.len() - limit;
+            for (_, k) in entries.into_iter().take(drop_n) {
+                map.remove(&k);
+            }
+        }
+        fn trim_nested_map(
+            map: &mut BTreeMap<String, BTreeMap<String, u64>>,
+            outer_limit: usize,
+            inner_limit: usize,
+        ) {
+            for inner in map.values_mut() {
+                trim_u64_map(inner, inner_limit);
+            }
+            map.retain(|_, inner| !inner.is_empty());
+            if map.len() <= outer_limit {
+                return;
+            }
+            let mut entries: Vec<(u64, String)> = map
+                .iter()
+                .map(|(k, inner)| (inner.values().copied().max().unwrap_or(0), k.clone()))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let drop_n = map.len() - outer_limit;
+            for (_, k) in entries.into_iter().take(drop_n) {
+                map.remove(&k);
+            }
+        }
+        trim_u64_map(&mut self.deleted_books, MAX_TOMBSTONES);
+        trim_u64_map(&mut self.book_resets, MAX_TOMBSTONES);
+        trim_u64_map(&mut self.deleted_voices, MAX_TOMBSTONES);
+        trim_u64_map(&mut self.unmarked_read, MAX_TOMBSTONES);
+        trim_u64_map(&mut self.deleted_sessions, MAX_TOMBSTONES);
+        trim_nested_map(
+            &mut self.deleted_saved_items,
+            MAX_TOMBSTONES,
+            MAX_SAVED_ITEMS_PER_BOOK,
+        );
+        trim_nested_map(
+            &mut self.deleted_audio,
+            MAX_TOMBSTONES,
+            MAX_AUDIO_FILES_PER_BOOK,
+        );
+        if self.rekeyed_books.len() > MAX_TOMBSTONES {
+            let mut entries: Vec<(u64, String)> = self
+                .rekeyed_books
+                .iter()
+                .map(|(k, v)| (v.at, k.clone()))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let drop_n = self.rekeyed_books.len() - MAX_TOMBSTONES;
+            for (_, k) in entries.into_iter().take(drop_n) {
+                self.rekeyed_books.remove(&k);
+            }
+        }
+    }
+
+    /// Follow any `rekeyed_books` chain (with cycle protection) to find the
+    /// canonical target book ID for `book_id`, if it was rekeyed.
+    pub fn resolve_rekey_target<'a>(&'a self, book_id: &'a str) -> Option<&'a str> {
+        let mut cur = book_id;
+        let mut hops = 0usize;
+        while let Some(rk) = self.rekeyed_books.get(cur) {
+            if rk.new_id == cur || hops >= 16 {
+                break;
+            }
+            cur = rk.new_id.as_str();
+            hops += 1;
+        }
+        (cur != book_id).then_some(cur)
+    }
+
+    /// Whether a single reading session was explicitly discarded.
+    pub fn is_session_deleted(&self, session_id: &str) -> bool {
+        self.deleted_sessions
+            .get(session_id)
+            .copied()
+            .is_some_and(|ts| ts > 0)
+    }
+
+    /// Whether an audio file for `book_id` was explicitly deleted/cleared at or after `mtime_ms`.
+    pub fn is_audio_deleted(&self, book_id: &str, rel_path: &str, mtime_ms: u64) -> bool {
+        let Some(files) = self.deleted_audio.get(book_id) else {
+            return false;
+        };
+        let wild = files.get("*").copied().unwrap_or(0);
+        let exact = files.get(rel_path).copied().unwrap_or(0);
+        let del_ts = wild.max(exact);
+        del_ts > 0 && del_ts > mtime_ms
     }
 
     /// Whether a read mark of `book_id` made at `read_secs` (Unix seconds) was
@@ -1462,7 +2175,7 @@ impl LocalSyncTombstones {
         self.synced.stats_reset_at = self.synced.stats_reset_at.max(now_ms);
     }
 
-    /// Record deletion of a bookmark/highlight/saved passage.
+    /// Record deletion of a bookmark/highlight/saved passage by id and optional content fingerprint.
     pub fn record_saved_item_deleted(&mut self, book_id: &str, item_id: &str, now_ms: u64) {
         if !is_book_id(book_id) || item_id.trim().is_empty() || item_id.len() > 64 || now_ms == 0 {
             return;
@@ -1474,6 +2187,75 @@ impl LocalSyncTombstones {
             .or_default();
         let entry = map.entry(item_id.to_owned()).or_insert(0);
         *entry = (*entry).max(now_ms);
+    }
+
+    /// Record deletion of a saved item along with its content fingerprint(s) so
+    /// content-matched items with divergent IDs on peers are also deleted.
+    pub fn record_saved_item_deleted_item(&mut self, book_id: &str, item: &SavedItem, now_ms: u64) {
+        self.record_saved_item_deleted(book_id, &item.id, now_ms);
+        self.record_saved_item_deleted(book_id, &saved_item_fingerprint(item), now_ms);
+        if let Some(fpp) = saved_item_passage_fingerprint(item) {
+            self.record_saved_item_deleted(book_id, &fpp, now_ms);
+        }
+    }
+
+    /// Record deletion of a single reading session across synced devices.
+    pub fn record_session_deleted(&mut self, session_id: &str, now_ms: u64) {
+        if session_id.trim().is_empty()
+            || session_id.len() > 64
+            || session_id.chars().any(char::is_control)
+            || now_ms == 0
+        {
+            return;
+        }
+        let entry = self
+            .synced
+            .deleted_sessions
+            .entry(session_id.to_owned())
+            .or_insert(0);
+        *entry = (*entry).max(now_ms);
+    }
+
+    /// Record deletion/clearing of a book's audio file (`rel_path` or `"*"` for all).
+    pub fn record_audio_deleted(&mut self, book_id: &str, rel_path: &str, now_ms: u64) {
+        if !is_book_id(book_id)
+            || (rel_path != "*" && !is_valid_audio_rel_path(rel_path))
+            || now_ms == 0
+        {
+            return;
+        }
+        let map = self
+            .synced
+            .deleted_audio
+            .entry(book_id.to_owned())
+            .or_default();
+        let entry = map.entry(rel_path.to_owned()).or_insert(0);
+        *entry = (*entry).max(now_ms);
+    }
+
+    /// Record that `old_id` was replaced/rekeyed into `new_id` (and mark `old_id` deleted).
+    pub fn record_book_rekeyed(&mut self, old_id: &str, new_id: &str, now_ms: u64) {
+        if !is_book_id(old_id) || !is_book_id(new_id) || old_id == new_id || now_ms == 0 {
+            return;
+        }
+        self.record_book_deleted_all(old_id, now_ms);
+        self.record_book_added_manual(new_id, now_ms);
+        match self.synced.rekeyed_books.get_mut(old_id) {
+            Some(cur) if now_ms > cur.at => {
+                cur.new_id = new_id.to_owned();
+                cur.at = now_ms;
+            }
+            None => {
+                self.synced.rekeyed_books.insert(
+                    old_id.to_owned(),
+                    RekeyTombstone {
+                        new_id: new_id.to_owned(),
+                        at: now_ms,
+                    },
+                );
+            }
+            _ => {}
+        }
     }
 
     /// Record a book's read mark taken away, so a synced device that still has the
@@ -1513,6 +2295,9 @@ pub fn validate_tombstones(t: &SyncTombstones) -> Result<(), &'static str> {
         || t.deleted_saved_items.len() > MAX_TOMBSTONES
         || t.deleted_voices.len() > MAX_TOMBSTONES
         || t.unmarked_read.len() > MAX_TOMBSTONES
+        || t.deleted_sessions.len() > MAX_TOMBSTONES
+        || t.deleted_audio.len() > MAX_TOMBSTONES
+        || t.rekeyed_books.len() > MAX_TOMBSTONES
     {
         return Err("Too many sync tombstones in this transfer.");
     }
@@ -1520,8 +2305,17 @@ pub fn validate_tombstones(t: &SyncTombstones) -> Result<(), &'static str> {
         || t.book_resets.keys().any(|id| !is_book_id(id))
         || t.deleted_voices.keys().any(|id| !is_voice_id(id))
         || t.unmarked_read.keys().any(|id| !is_book_id(id))
+        || t.rekeyed_books.iter().any(|(old_id, rk)| {
+            !is_book_id(old_id) || !is_book_id(&rk.new_id) || old_id == &rk.new_id
+        })
     {
         return Err("The peer sent an invalid book tombstone.");
+    }
+    if t.deleted_sessions
+        .keys()
+        .any(|id| id.trim().is_empty() || id.len() > 64 || id.chars().any(char::is_control))
+    {
+        return Err("The peer sent an invalid session tombstone.");
     }
     for (book_id, items) in &t.deleted_saved_items {
         if !is_book_id(book_id)
@@ -1531,6 +2325,16 @@ pub fn validate_tombstones(t: &SyncTombstones) -> Result<(), &'static str> {
                 .any(|k| k.trim().is_empty() || k.len() > 64 || k.chars().any(char::is_control))
         {
             return Err("The peer sent an invalid saved-item tombstone.");
+        }
+    }
+    for (book_id, files) in &t.deleted_audio {
+        if !is_book_id(book_id)
+            || files.len() > MAX_AUDIO_FILES_PER_BOOK
+            || files
+                .keys()
+                .any(|rel| rel != "*" && !is_valid_audio_rel_path(rel))
+        {
+            return Err("The peer sent an invalid audio tombstone.");
         }
     }
     Ok(())
@@ -1655,11 +2459,7 @@ impl LastingTalesSync {
                 }
             }
         }
-        if incoming.settings_updated_at > self.settings_updated_at
-            || (self.post_mode.is_none() && incoming.post_mode.is_some())
-            || (self.fetch_journeys_on_start.is_none()
-                && incoming.fetch_journeys_on_start.is_some())
-        {
+        if incoming.settings_updated_at > self.settings_updated_at {
             if incoming.post_mode.is_some() && incoming.post_mode != self.post_mode {
                 self.post_mode = incoming.post_mode.clone();
                 changed = true;
@@ -1670,12 +2470,781 @@ impl LastingTalesSync {
                 self.fetch_journeys_on_start = incoming.fetch_journeys_on_start;
                 changed = true;
             }
-            if incoming.settings_updated_at > self.settings_updated_at {
-                self.settings_updated_at = incoming.settings_updated_at;
+            self.settings_updated_at = incoming.settings_updated_at;
+        } else {
+            // Older or untimestamped snapshot: fill missing fields individually
+            // without ever overwriting an already-set newer field.
+            if self.post_mode.is_none() && incoming.post_mode.is_some() {
+                self.post_mode = incoming.post_mode.clone();
+                changed = true;
+            }
+            if self.fetch_journeys_on_start.is_none() && incoming.fetch_journeys_on_start.is_some()
+            {
+                self.fetch_journeys_on_start = incoming.fetch_journeys_on_start;
+                changed = true;
             }
         }
         changed
     }
+}
+
+/// Form-factor-scoped reader layout settings (`font_size`, `margins`, `spread`,
+/// line/paragraph spacing, continuous scroll) so desktop, mobile, and e-reader
+/// devices don't clobber each other's screen-appropriate typography.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct FormFactorLayoutSettings {
+    pub font_size: u16,
+    pub margins_hundredths: u16,
+    pub spread: bool,
+    #[serde(default)]
+    pub line_spacing_hundredths: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraph_spacing_hundredths: Option<u16>,
+    #[serde(default)]
+    pub continuous_scroll: bool,
+}
+
+/// Timestamped boolean mark for per-book toggles (excluded from Reading Path, hidden from Recent).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BookBoolMark {
+    pub value: bool,
+    pub at: u64,
+}
+
+/// Timestamped manual order rank for Reading Path.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ManualOrderMark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
+    pub at: u64,
+}
+
+/// Synced Reading Path plan settings, exclusions, and manual book ordering.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ReadingPlanSync {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub objective: String,
+    pub fixed_books: u32,
+    pub target_pct_tenths: u16,
+    pub learn_words: u32,
+    pub incidental: bool,
+    pub lookahead: u32,
+    pub read_percent: u8,
+    pub read_min_count: u32,
+    pub keep_series: bool,
+    pub duchinese_out: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub settings_updated_at: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub excluded: BTreeMap<String, BookBoolMark>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub manual_order: BTreeMap<String, ManualOrderMark>,
+}
+
+impl ReadingPlanSync {
+    pub fn any(&self) -> bool {
+        self.settings_updated_at > 0
+            || !self.mode.is_empty()
+            || !self.excluded.is_empty()
+            || !self.manual_order.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        let should_take = incoming.settings_updated_at > self.settings_updated_at
+            || (self.settings_updated_at == 0 && !incoming.mode.is_empty() && self.mode.is_empty());
+        if should_take
+            && (self.mode != incoming.mode
+                || self.objective != incoming.objective
+                || self.fixed_books != incoming.fixed_books
+                || self.target_pct_tenths != incoming.target_pct_tenths
+                || self.learn_words != incoming.learn_words
+                || self.incidental != incoming.incidental
+                || self.lookahead != incoming.lookahead
+                || self.read_percent != incoming.read_percent
+                || self.read_min_count != incoming.read_min_count
+                || self.keep_series != incoming.keep_series
+                || self.duchinese_out != incoming.duchinese_out
+                || self.settings_updated_at != incoming.settings_updated_at)
+        {
+            self.mode = incoming.mode.clone();
+            self.objective = incoming.objective.clone();
+            self.fixed_books = incoming.fixed_books;
+            self.target_pct_tenths = incoming.target_pct_tenths;
+            self.learn_words = incoming.learn_words;
+            self.incidental = incoming.incidental;
+            self.lookahead = incoming.lookahead;
+            self.read_percent = incoming.read_percent;
+            self.read_min_count = incoming.read_min_count;
+            self.keep_series = incoming.keep_series;
+            self.duchinese_out = incoming.duchinese_out;
+            self.settings_updated_at = incoming.settings_updated_at;
+            changed = true;
+        }
+        for (book_id, &mark) in &incoming.excluded {
+            if !is_book_id(book_id) || mark.at == 0 {
+                continue;
+            }
+            match self.excluded.get_mut(book_id) {
+                Some(cur) if mark.at > cur.at => {
+                    *cur = mark;
+                    changed = true;
+                }
+                None => {
+                    self.excluded.insert(book_id.clone(), mark);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        for (book_id, &mark) in &incoming.manual_order {
+            if !is_book_id(book_id) || mark.at == 0 {
+                continue;
+            }
+            match self.manual_order.get_mut(book_id) {
+                Some(cur) if mark.at > cur.at => {
+                    *cur = mark;
+                    changed = true;
+                }
+                None => {
+                    self.manual_order.insert(book_id.clone(), mark);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+}
+
+/// Per-book analysis overrides (excluded chapters/sections, segmenter, language, encoding).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct BookAnalysisOverrideSync {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub segmenter: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub encoding: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_sections: Vec<u32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct AnalysisOverridesSync {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub books: BTreeMap<String, BookAnalysisOverrideSync>,
+}
+
+impl AnalysisOverridesSync {
+    pub fn any(&self) -> bool {
+        !self.books.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        for (book_id, ov) in &incoming.books {
+            if !is_book_id(book_id) {
+                continue;
+            }
+            match self.books.get_mut(book_id) {
+                Some(cur) if ov.updated_at > cur.updated_at => {
+                    *cur = ov.clone();
+                    changed = true;
+                }
+                None => {
+                    self.books.insert(book_id.clone(), ov.clone());
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+}
+
+/// Per-book hidden-from-recently-read state (LWW).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct HiddenRecentSync {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub books: BTreeMap<String, BookBoolMark>,
+}
+
+impl HiddenRecentSync {
+    pub fn any(&self) -> bool {
+        !self.books.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        for (book_id, &mark) in &incoming.books {
+            if !is_book_id(book_id) || mark.at == 0 {
+                continue;
+            }
+            match self.books.get_mut(book_id) {
+                Some(cur) if mark.at > cur.at => {
+                    *cur = mark;
+                    changed = true;
+                }
+                None => {
+                    self.books.insert(book_id.clone(), mark);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct GoalHistoryEntrySync {
+    pub from_day: i32,
+    pub minutes: u32,
+    pub chars: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct BookFinishedMark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: u64,
+}
+
+/// Dated daily-goal history and per-book finished timestamps.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct GoalHistorySync {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<GoalHistoryEntrySync>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_finished: BTreeMap<String, BookFinishedMark>,
+}
+
+impl GoalHistorySync {
+    pub fn any(&self) -> bool {
+        !self.goals.is_empty() || !self.book_finished.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        for inc in &incoming.goals {
+            if let Some(cur) = self.goals.iter_mut().find(|g| g.from_day == inc.from_day) {
+                if inc.updated_at > cur.updated_at
+                    || (inc.updated_at == 0
+                        && cur.updated_at == 0
+                        && (inc.minutes > cur.minutes || inc.chars > cur.chars))
+                {
+                    *cur = *inc;
+                    changed = true;
+                }
+            } else {
+                self.goals.push(*inc);
+                changed = true;
+            }
+        }
+        if changed {
+            self.goals.sort_by_key(|g| g.from_day);
+        }
+        for (book_id, &mark) in &incoming.book_finished {
+            if !is_book_id(book_id) {
+                continue;
+            }
+            match self.book_finished.get_mut(book_id) {
+                Some(cur) if mark.at > cur.at => {
+                    *cur = mark;
+                    changed = true;
+                }
+                Some(cur)
+                    if mark.at == 0
+                        && cur.at == 0
+                        && cur.finished_secs.is_none()
+                        && mark.finished_secs.is_some() =>
+                {
+                    *cur = mark;
+                    changed = true;
+                }
+                None => {
+                    self.book_finished.insert(book_id.clone(), mark);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+}
+
+/// One user-created custom reader theme.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct CustomThemeSync {
+    pub id: String,
+    pub name: String,
+    pub dark: bool,
+    pub page: String,
+    pub desk: String,
+    pub bar: String,
+    pub ink: String,
+    pub text: String,
+    pub subtle: String,
+    pub muted: String,
+    pub accent: String,
+    pub yellow: String,
+    pub cyan: String,
+    pub red: String,
+    pub orange: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct CustomThemesSync {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<CustomThemeSync>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted: BTreeMap<String, u64>,
+}
+
+impl CustomThemesSync {
+    pub fn any(&self) -> bool {
+        !self.themes.is_empty() || !self.deleted.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        for (id, &ts) in &incoming.deleted {
+            if id.trim().is_empty() || ts == 0 {
+                continue;
+            }
+            let e = self.deleted.entry(id.clone()).or_insert(0);
+            if ts > *e {
+                *e = ts;
+                changed = true;
+            }
+        }
+        let before = self.themes.len();
+        self.themes.retain(|t| {
+            !self
+                .deleted
+                .get(&t.id)
+                .copied()
+                .is_some_and(|del| del > 0 && del >= t.updated_at)
+        });
+        if self.themes.len() != before {
+            changed = true;
+        }
+        for inc in incoming.themes.iter().take(MAX_CUSTOM_THEMES) {
+            if inc.id.trim().is_empty() {
+                continue;
+            }
+            if self
+                .deleted
+                .get(&inc.id)
+                .copied()
+                .is_some_and(|del| del > 0 && del >= inc.updated_at)
+            {
+                continue;
+            }
+            if let Some(cur) = self.themes.iter_mut().find(|t| t.id == inc.id) {
+                if inc.updated_at > cur.updated_at && *cur != *inc {
+                    *cur = inc.clone();
+                    changed = true;
+                }
+            } else if self.themes.len() < MAX_CUSTOM_THEMES {
+                self.themes.push(inc.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Canonical catalogue edition entry (DuChinese / JJWXC / Slow Chinese / Duru)
+/// used to deterministically auto-merge independently downloaded editions.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct CatalogueEntrySync {
+    pub book_id: String,
+    pub chapter_count: u32,
+    pub has_audio: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub options_json: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct DuChinesePrefsSync {
+    pub include_audio: bool,
+    pub include_english: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct CatalogueRegistrySync {
+    /// Canonical key (e.g. `"duchinese:1234"`, `"jjwxc:567890"`, `"slowchinese:42"`, `"duru:99"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub entries: BTreeMap<String, CatalogueEntrySync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duchinese_prefs: Option<DuChinesePrefsSync>,
+}
+
+/// Deterministic winner selection for two editions of the same catalogue work:
+/// returns `true` if `incoming` beats `local` (more chapters, tie-break newer
+/// `updated_at`, tie-break lexicographically larger `book_id`).
+pub fn catalogue_entry_beats(local: &CatalogueEntrySync, incoming: &CatalogueEntrySync) -> bool {
+    (
+        incoming.chapter_count,
+        incoming.updated_at,
+        incoming.book_id.as_str(),
+    ) > (
+        local.chapter_count,
+        local.updated_at,
+        local.book_id.as_str(),
+    )
+}
+
+impl CatalogueRegistrySync {
+    pub fn any(&self) -> bool {
+        !self.entries.is_empty() || self.duchinese_prefs.is_some()
+    }
+
+    /// Merge `incoming` catalogue entries and return `(changed, rekey_pairs)` where each
+    /// `(loser_book_id, winner_book_id)` indicates two independently downloaded editions
+    /// of the same catalogue work that should be auto-merged via `rekeyed_books`.
+    pub fn merge_with_rekeys(&mut self, incoming: &Self) -> (bool, Vec<(String, String)>) {
+        let mut changed = false;
+        let mut rekeys = Vec::new();
+        for (key, inc) in &incoming.entries {
+            if key.trim().is_empty() || !is_book_id(&inc.book_id) {
+                continue;
+            }
+            match self.entries.get_mut(key) {
+                None => {
+                    if self.entries.len() < MAX_CATALOGUE_ENTRIES {
+                        self.entries.insert(key.clone(), inc.clone());
+                        changed = true;
+                    }
+                }
+                Some(cur) => {
+                    if cur.book_id == inc.book_id {
+                        if inc.updated_at > cur.updated_at || inc.chapter_count > cur.chapter_count
+                        {
+                            cur.chapter_count = cur.chapter_count.max(inc.chapter_count);
+                            cur.has_audio |= inc.has_audio;
+                            cur.updated_at = cur.updated_at.max(inc.updated_at);
+                            if !inc.options_json.is_empty() && inc.updated_at >= cur.updated_at {
+                                cur.options_json = inc.options_json.clone();
+                            }
+                            changed = true;
+                        }
+                    } else if catalogue_entry_beats(cur, inc) {
+                        rekeys.push((cur.book_id.clone(), inc.book_id.clone()));
+                        *cur = inc.clone();
+                        changed = true;
+                    } else {
+                        rekeys.push((inc.book_id.clone(), cur.book_id.clone()));
+                    }
+                }
+            }
+        }
+        if let Some(inc_p) = incoming.duchinese_prefs {
+            match self.duchinese_prefs {
+                None => {
+                    self.duchinese_prefs = Some(inc_p);
+                    changed = true;
+                }
+                Some(cur_p) if inc_p.updated_at > cur_p.updated_at => {
+                    self.duchinese_prefs = Some(inc_p);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        (changed, rekeys)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct AnkiNoteTypeScanSync {
+    pub note_type: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lang: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct AnkiCardProfileSync {
+    pub deck_name: String,
+    pub model_name: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub duplicate_scope: String,
+}
+
+/// Synced Anki scan config and card export templates (strictly excluding local
+/// AnkiConnect URL and API key).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct AnkiSyncConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scan_decks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scan_note_types: Vec<AnkiNoteTypeScanSync>,
+    pub include_suspended: bool,
+    pub match_across_scripts: bool,
+    pub mature_by_stability: bool,
+    pub mature_stability_days: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, AnkiCardProfileSync>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+/// Synced dictionary popup display settings.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PopupSyncSettings {
+    pub show_counts: bool,
+    pub show_lookups: bool,
+    pub show_levels: bool,
+    pub show_dict_names: bool,
+    pub show_freq: bool,
+    pub show_pitch: bool,
+    pub show_kanji: bool,
+    pub harmonic_freq: bool,
+    pub tone_colors: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tone_rgb: Vec<String>,
+    pub pitch_colors: bool,
+    pub gender_colors: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gender_palette: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub popup_theme_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub freq_sort_dict: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_dicts: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+/// Synced reader learning & display preferences.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ReaderLearningSync {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ja_furigana: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub word_highlights: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bottom_bar: String,
+    pub official_forms: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub translation_target: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub layout_ja: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vn_settings_json: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lang_fonts: BTreeMap<String, String>,
+    pub latin_hyphenation: bool,
+    pub latin_optical_margins: bool,
+    pub squeeze_punct: bool,
+    pub latin_gap: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ko_breaks: String,
+    pub ko_indent: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+/// Synced manual reading speeds & vocabulary matching/read-mark rules.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ReadingSpeedsSync {
+    /// BCP-47 lang tag -> manual reading speed (CPM/WPM; 0 = auto).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub speeds: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub writing_style: String,
+    pub style_weight_hundredths: u16,
+    pub match_script_variants: bool,
+    pub read_mark_percent: u8,
+    pub read_mark_min_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+/// One entry in the Saved Words notebook (`saved-words.sqlite3`).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct SavedWordSync {
+    pub word: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub book_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fields_json: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct SavedWordsSync {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<SavedWordSync>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted: BTreeMap<String, u64>,
+}
+
+impl SavedWordsSync {
+    pub fn any(&self) -> bool {
+        !self.items.is_empty() || !self.deleted.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        for (word, &ts) in &incoming.deleted {
+            let w = word.trim();
+            if w.is_empty() || ts == 0 {
+                continue;
+            }
+            let e = self.deleted.entry(w.to_owned()).or_insert(0);
+            if ts > *e {
+                *e = ts;
+                changed = true;
+            }
+        }
+        let is_deleted = |item: &SavedWordSync, del: &BTreeMap<String, u64>| -> bool {
+            del.get(item.word.trim())
+                .copied()
+                .is_some_and(|d| d > 0 && d >= item.updated_at)
+        };
+        let before = self.items.len();
+        self.items.retain(|it| !is_deleted(it, &self.deleted));
+        if self.items.len() != before {
+            changed = true;
+        }
+        let mut index: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, it) in self.items.iter().enumerate() {
+            index.entry(it.word.trim().to_owned()).or_insert(i);
+        }
+        for inc in incoming.items.iter().take(MAX_SAVED_WORDS) {
+            let w = inc.word.trim();
+            if w.is_empty() || is_deleted(inc, &self.deleted) {
+                continue;
+            }
+            if let Some(&pos) = index.get(w) {
+                let cur = &mut self.items[pos];
+                if inc.updated_at > cur.updated_at
+                    || (inc.updated_at == 0
+                        && cur.updated_at == 0
+                        && cur.fields_json.len() < inc.fields_json.len())
+                {
+                    *cur = inc.clone();
+                    changed = true;
+                }
+            } else if self.items.len() < MAX_SAVED_WORDS {
+                let pos = self.items.len();
+                self.items.push(inc.clone());
+                index.insert(w.to_owned(), pos);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Opt-in mascot & goal celebration sound settings.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct MascotSyncSettings {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub design: String,
+    pub shuffle: bool,
+    pub in_reader: bool,
+    pub night_start_hour: u8,
+    pub night_end_hour: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goal_sound_name: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+/// Opt-in library column visibility & order.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ColumnLayoutSync {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+/// Opt-in keyboard shortcuts.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ShortcutsSync {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reader_shortcuts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct DictManifestEntrySync {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub revision: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub update_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lang: String,
+}
+
+/// Opt-in Yomitan dictionary manifest (for cross-device comparison / LAN bundle sync).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct DictManifestSync {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<DictManifestEntrySync>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1698,8 +3267,50 @@ pub struct PortableSettings {
     pub skip_hapax: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lastingtales: Option<LastingTalesSync>,
-    /// Per-category Unix millisecond timestamps for LWW merging of scalar settings
-    /// (`direction`, `typography`, `theme`, `dict_order`, `dict_enabled`, `tracker`, `skip_hapax`).
+    /// Ordered BCP-47 primary subtags of languages the user is actively studying
+    /// (e.g. `["zh", "ja"]`). Empty `Some(vec![])` with `updated_at["studied_languages"] > 0`
+    /// explicitly represents unfiltered / all languages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studied_languages: Option<Vec<String>>,
+    /// Form factor of the authoring device (`"desktop"`, `"mobile"`, or `"ereader"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_factor: Option<String>,
+    /// Form-factor-scoped reader layout settings (`font_size`, `margins`, `spread`, spacing).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout_by_form: BTreeMap<String, FormFactorLayoutSettings>,
+    // --- New Default-ON categories ---
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_plan: Option<ReadingPlanSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis_overrides: Option<AnalysisOverridesSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_recent: Option<HiddenRecentSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_history: Option<GoalHistorySync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_themes: Option<CustomThemesSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogues: Option<CatalogueRegistrySync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anki_config: Option<AnkiSyncConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup_settings: Option<PopupSyncSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_prefs: Option<ReaderLearningSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_speeds: Option<ReadingSpeedsSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_words: Option<SavedWordsSync>,
+    // --- New Opt-IN categories ---
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mascot_sound: Option<MascotSyncSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_layout: Option<ColumnLayoutSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<ShortcutsSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dict_manifest: Option<DictManifestSync>,
+    /// Per-category Unix millisecond timestamps for LWW merging of scalar settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub updated_at: BTreeMap<String, u64>,
 }
@@ -1718,6 +3329,35 @@ impl PortableSettings {
                 .lastingtales
                 .as_ref()
                 .is_some_and(LastingTalesSync::any)
+            || self.studied_languages.is_some()
+            || !self.layout_by_form.is_empty()
+            || self.reading_plan.as_ref().is_some_and(ReadingPlanSync::any)
+            || self
+                .analysis_overrides
+                .as_ref()
+                .is_some_and(AnalysisOverridesSync::any)
+            || self
+                .hidden_recent
+                .as_ref()
+                .is_some_and(HiddenRecentSync::any)
+            || self.goal_history.as_ref().is_some_and(GoalHistorySync::any)
+            || self
+                .custom_themes
+                .as_ref()
+                .is_some_and(CustomThemesSync::any)
+            || self
+                .catalogues
+                .as_ref()
+                .is_some_and(CatalogueRegistrySync::any)
+            || self.anki_config.is_some()
+            || self.popup_settings.is_some()
+            || self.reader_prefs.is_some()
+            || self.reading_speeds.is_some()
+            || self.saved_words.as_ref().is_some_and(SavedWordsSync::any)
+            || self.mascot_sound.is_some()
+            || self.column_layout.is_some()
+            || self.shortcuts.is_some()
+            || self.dict_manifest.is_some()
     }
 }
 
@@ -1743,6 +3383,38 @@ pub struct SettingsChoice {
     pub skip_hapax: bool,
     #[serde(default)]
     pub lastingtales: bool,
+    #[serde(default)]
+    pub studied_languages: bool,
+    #[serde(default)]
+    pub reading_plan: bool,
+    #[serde(default)]
+    pub analysis_overrides: bool,
+    #[serde(default)]
+    pub hidden_recent: bool,
+    #[serde(default)]
+    pub goal_history: bool,
+    #[serde(default)]
+    pub custom_themes: bool,
+    #[serde(default)]
+    pub catalogues: bool,
+    #[serde(default)]
+    pub anki_settings: bool,
+    #[serde(default)]
+    pub popup_settings: bool,
+    #[serde(default)]
+    pub reader_prefs: bool,
+    #[serde(default)]
+    pub reading_speeds: bool,
+    #[serde(default)]
+    pub saved_words: bool,
+    #[serde(default)]
+    pub mascot_sound: bool,
+    #[serde(default)]
+    pub column_layout: bool,
+    #[serde(default)]
+    pub shortcuts: bool,
+    #[serde(default)]
+    pub dict_manifest: bool,
 }
 
 impl SettingsChoice {
@@ -1757,6 +3429,22 @@ impl SettingsChoice {
             || self.custom_columns
             || self.skip_hapax
             || self.lastingtales
+            || self.studied_languages
+            || self.reading_plan
+            || self.analysis_overrides
+            || self.hidden_recent
+            || self.goal_history
+            || self.custom_themes
+            || self.catalogues
+            || self.anki_settings
+            || self.popup_settings
+            || self.reader_prefs
+            || self.reading_speeds
+            || self.saved_words
+            || self.mascot_sound
+            || self.column_layout
+            || self.shortcuts
+            || self.dict_manifest
     }
 
     pub fn count(self) -> usize {
@@ -1769,6 +3457,22 @@ impl SettingsChoice {
             + usize::from(self.custom_columns)
             + usize::from(self.skip_hapax)
             + usize::from(self.lastingtales)
+            + usize::from(self.studied_languages)
+            + usize::from(self.reading_plan)
+            + usize::from(self.analysis_overrides)
+            + usize::from(self.hidden_recent)
+            + usize::from(self.goal_history)
+            + usize::from(self.custom_themes)
+            + usize::from(self.catalogues)
+            + usize::from(self.anki_settings)
+            + usize::from(self.popup_settings)
+            + usize::from(self.reader_prefs)
+            + usize::from(self.reading_speeds)
+            + usize::from(self.saved_words)
+            + usize::from(self.mascot_sound)
+            + usize::from(self.column_layout)
+            + usize::from(self.shortcuts)
+            + usize::from(self.dict_manifest)
     }
 
     pub fn within(self, allowed: Self) -> bool {
@@ -1782,6 +3486,22 @@ impl SettingsChoice {
             && (!self.custom_columns || allowed.custom_columns)
             && (!self.skip_hapax || allowed.skip_hapax)
             && (!self.lastingtales || allowed.lastingtales)
+            && (!self.studied_languages || allowed.studied_languages)
+            && (!self.reading_plan || allowed.reading_plan)
+            && (!self.analysis_overrides || allowed.analysis_overrides)
+            && (!self.hidden_recent || allowed.hidden_recent)
+            && (!self.goal_history || allowed.goal_history)
+            && (!self.custom_themes || allowed.custom_themes)
+            && (!self.catalogues || allowed.catalogues)
+            && (!self.anki_settings || allowed.anki_settings)
+            && (!self.popup_settings || allowed.popup_settings)
+            && (!self.reader_prefs || allowed.reader_prefs)
+            && (!self.reading_speeds || allowed.reading_speeds)
+            && (!self.saved_words || allowed.saved_words)
+            && (!self.mascot_sound || allowed.mascot_sound)
+            && (!self.column_layout || allowed.column_layout)
+            && (!self.shortcuts || allowed.shortcuts)
+            && (!self.dict_manifest || allowed.dict_manifest)
     }
 }
 
@@ -1790,8 +3510,8 @@ fn default_true() -> bool {
 }
 
 /// Categories synced automatically with a persistently paired peer or Dropbox.
-/// Every category defaults to `true` so devices stay completely in sync unless
-/// the user explicitly disables a category.
+/// Lightweight study, library, and reader categories default to `true`; heavy
+/// binary assets and device-specific layout/shortcut categories default to `false`.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct PeerSyncPrefs {
@@ -1827,6 +3547,46 @@ pub struct PeerSyncPrefs {
     pub skip_hapax: bool,
     #[serde(default = "default_true")]
     pub lastingtales: bool,
+    #[serde(default = "default_true")]
+    pub studied_languages: bool,
+    // --- New Default-ON categories (v3) ---
+    #[serde(default = "default_true")]
+    pub reading_plan: bool,
+    #[serde(default = "default_true")]
+    pub analysis_overrides: bool,
+    #[serde(default = "default_true")]
+    pub hidden_recent: bool,
+    #[serde(default = "default_true")]
+    pub goal_history: bool,
+    #[serde(default = "default_true")]
+    pub custom_themes: bool,
+    #[serde(default = "default_true")]
+    pub catalogues: bool,
+    #[serde(default = "default_true")]
+    pub anki_settings: bool,
+    #[serde(default = "default_true")]
+    pub popup_settings: bool,
+    #[serde(default = "default_true")]
+    pub reader_prefs: bool,
+    #[serde(default = "default_true")]
+    pub reading_speeds: bool,
+    #[serde(default = "default_true")]
+    pub saved_words: bool,
+    // --- New Opt-IN categories (default false) ---
+    #[serde(default)]
+    pub sync_layout_across_form_factors: bool,
+    #[serde(default)]
+    pub custom_fonts: bool,
+    #[serde(default)]
+    pub vn_backgrounds: bool,
+    #[serde(default)]
+    pub dict_bundles: bool,
+    #[serde(default)]
+    pub mascot_sound: bool,
+    #[serde(default)]
+    pub column_layout: bool,
+    #[serde(default)]
+    pub shortcuts: bool,
 }
 
 impl Default for PeerSyncPrefs {
@@ -1848,6 +3608,25 @@ impl Default for PeerSyncPrefs {
             custom_columns: true,
             skip_hapax: true,
             lastingtales: true,
+            studied_languages: true,
+            reading_plan: true,
+            analysis_overrides: true,
+            hidden_recent: true,
+            goal_history: true,
+            custom_themes: true,
+            catalogues: true,
+            anki_settings: true,
+            popup_settings: true,
+            reader_prefs: true,
+            reading_speeds: true,
+            saved_words: true,
+            sync_layout_across_form_factors: false,
+            custom_fonts: false,
+            vn_backgrounds: false,
+            dict_bundles: false,
+            mascot_sound: false,
+            column_layout: false,
+            shortcuts: false,
         }
     }
 }
@@ -1865,7 +3644,42 @@ impl PeerSyncPrefs {
             custom_columns: self.custom_columns,
             skip_hapax: self.skip_hapax,
             lastingtales: self.lastingtales,
+            studied_languages: self.studied_languages,
+            reading_plan: self.reading_plan,
+            analysis_overrides: self.analysis_overrides,
+            hidden_recent: self.hidden_recent,
+            goal_history: self.goal_history,
+            custom_themes: self.custom_themes,
+            catalogues: self.catalogues,
+            anki_settings: self.anki_settings,
+            popup_settings: self.popup_settings,
+            reader_prefs: self.reader_prefs,
+            reading_speeds: self.reading_speeds,
+            saved_words: self.saved_words,
+            mascot_sound: self.mascot_sound,
+            column_layout: self.column_layout,
+            shortcuts: self.shortcuts,
+            dict_manifest: self.dict_bundles,
         }
+    }
+
+    /// Upgrade a pre-v3 `PeerSyncPrefs` to v3: strictly preserves all existing
+    /// toggles untouched and enables only the newly added Default-ON categories.
+    pub fn migrate_to_v3(&mut self, from_version: u32) {
+        if from_version >= 3 {
+            return;
+        }
+        self.reading_plan = true;
+        self.analysis_overrides = true;
+        self.hidden_recent = true;
+        self.goal_history = true;
+        self.custom_themes = true;
+        self.catalogues = true;
+        self.anki_settings = true;
+        self.popup_settings = true;
+        self.reader_prefs = true;
+        self.reading_speeds = true;
+        self.saved_words = true;
     }
 }
 
@@ -1936,6 +3750,9 @@ pub struct BookOptions {
     pub language: LanguageChoice,
     /// Chinese script used for reader typography on peers that offer a choice.
     pub traditional: Option<bool>,
+    /// Unix milliseconds when options were explicitly set or reset to Auto (0 = legacy).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
 }
 
 pub fn is_book_id(text: &str) -> bool {
@@ -2086,9 +3903,9 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
                 || map.len() > MAX_CUSTOM_COLUMNS
                 || map.iter().any(|(k, v)| {
                     k.len() > 64
-                        || v.len() > 512
+                        || v.len() > MAX_CUSTOM_COLUMN_VALUE_BYTES
                         || k.chars().any(char::is_control)
-                        || v.chars().any(char::is_control)
+                        || v.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
                 })
         });
         let bad_updated = cols.updated.iter().any(|(book_id, map)| {
@@ -2135,7 +3952,44 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
             return Err("The peer sent invalid LastingTales data.");
         }
     }
-    if settings.updated_at.len() > 32
+    if let Some(ff) = &settings.form_factor
+        && !matches!(ff.as_str(), "desktop" | "mobile" | "ereader")
+    {
+        return Err("The peer sent an invalid device form factor.");
+    }
+    if settings.layout_by_form.len() > 8
+        || settings.layout_by_form.iter().any(|(k, l)| {
+            !matches!(k.as_str(), "desktop" | "mobile" | "ereader")
+                || (l.font_size != 0 && !(12..=48).contains(&l.font_size))
+                || (l.margins_hundredths != 0 && !(30..=300).contains(&l.margins_hundredths))
+                || (l.line_spacing_hundredths != 0
+                    && !(100..=300).contains(&l.line_spacing_hundredths))
+                || l.paragraph_spacing_hundredths.is_some_and(|p| p > 300)
+        })
+    {
+        return Err("The peer sent invalid form-factor layout settings.");
+    }
+    if let Some(themes) = &settings.custom_themes
+        && (themes.themes.len() > MAX_CUSTOM_THEMES || themes.deleted.len() > MAX_CUSTOM_THEMES * 4)
+    {
+        return Err("Too many custom themes in this transfer.");
+    }
+    if let Some(sw) = &settings.saved_words
+        && (sw.items.len() > MAX_SAVED_WORDS || sw.deleted.len() > MAX_SAVED_WORDS)
+    {
+        return Err("Too many saved words in this transfer.");
+    }
+    if let Some(cats) = &settings.catalogues
+        && cats.entries.len() > MAX_CATALOGUE_ENTRIES
+    {
+        return Err("Too many catalogue entries in this transfer.");
+    }
+    if let Some(ov) = &settings.analysis_overrides
+        && ov.books.len() > MAX_ANALYSIS_OVERRIDES
+    {
+        return Err("Too many book analysis overrides in this transfer.");
+    }
+    if settings.updated_at.len() > MAX_UPDATED_AT_KEYS
         || settings
             .updated_at
             .keys()
@@ -2144,6 +3998,187 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
         return Err("The peer sent invalid setting timestamps.");
     }
     Ok(())
+}
+
+/// Sanitize a `PortableSettings` snapshot before upload/send so oversized strings,
+/// control characters, or excessive counts can never cause remote validation rejection.
+pub fn sanitize_settings(settings: &mut PortableSettings) {
+    fn strip_ctrl(s: &str, allow_newlines: bool) -> String {
+        s.chars()
+            .filter(|&c| !c.is_control() || (allow_newlines && (c == '\n' || c == '\t')))
+            .collect()
+    }
+    if let Some(typo) = &mut settings.typography {
+        typo.font_size = typo.font_size.clamp(12, 48);
+        typo.line_spacing_hundredths = typo.line_spacing_hundredths.clamp(100, 300);
+        typo.paragraph_spacing_hundredths = typo.paragraph_spacing_hundredths.map(|p| p.min(300));
+        typo.margins_hundredths = typo.margins_hundredths.clamp(30, 300);
+    }
+    for layout in settings.layout_by_form.values_mut() {
+        if layout.font_size != 0 {
+            layout.font_size = layout.font_size.clamp(12, 48);
+        }
+        if layout.margins_hundredths != 0 {
+            layout.margins_hundredths = layout.margins_hundredths.clamp(30, 300);
+        }
+        if layout.line_spacing_hundredths != 0 {
+            layout.line_spacing_hundredths = layout.line_spacing_hundredths.clamp(100, 300);
+        }
+        layout.paragraph_spacing_hundredths =
+            layout.paragraph_spacing_hundredths.map(|p| p.min(300));
+    }
+    settings
+        .layout_by_form
+        .retain(|k, _| matches!(k.as_str(), "desktop" | "mobile" | "ereader"));
+    if let Some(theme) = &mut settings.theme {
+        theme.id = truncate_utf8_bytes(&strip_ctrl(&theme.id, false), 128).to_owned();
+        if !is_hex_color(&theme.paper) || !is_hex_color(&theme.ink) {
+            settings.theme = None;
+        }
+    }
+    if let Some(dicts) = &mut settings.dictionaries {
+        let clean_vec = |v: &mut Vec<String>| {
+            for t in v.iter_mut() {
+                *t = truncate_utf8_bytes(&strip_ctrl(t.trim(), false), 256).to_owned();
+            }
+            v.retain(|t| !t.is_empty());
+            v.truncate(MAX_DICTIONARIES);
+        };
+        clean_vec(&mut dicts.ordered_titles);
+        clean_vec(&mut dicts.enabled_titles);
+    }
+    if let Some(vocab) = &mut settings.vocabulary {
+        let clean_words = |v: &mut Vec<String>| {
+            for w in v.iter_mut() {
+                *w = truncate_utf8_bytes(&strip_ctrl(w.trim(), false), 128).to_owned();
+            }
+            v.retain(|w| !w.is_empty());
+        };
+        clean_words(&mut vocab.marked_zh);
+        clean_words(&mut vocab.unknown_zh);
+        clean_words(&mut vocab.names_zh);
+        clean_words(&mut vocab.marked_ko);
+        clean_words(&mut vocab.unknown_ko);
+        clean_words(&mut vocab.names_ko);
+        clean_words(&mut vocab.taken_back_zh);
+        clean_words(&mut vocab.taken_back_ko);
+        for b in vocab.langs.values_mut() {
+            clean_words(&mut b.marked);
+            clean_words(&mut b.unknown);
+            clean_words(&mut b.names);
+            clean_words(&mut b.taken_back);
+        }
+        vocab.lists.truncate(MAX_VOCAB_LISTS);
+        for l in &mut vocab.lists {
+            l.name = truncate_utf8_bytes(&strip_ctrl(l.name.trim(), false), 256).to_owned();
+            clean_words(&mut l.words);
+        }
+        vocab.lists.retain(|l| !l.name.is_empty());
+        vocab.read_books.retain(|b| is_book_id(&b.id));
+        vocab.read_books.truncate(MAX_READ_BOOKS);
+        for b in &mut vocab.read_books {
+            b.percent = b.percent.min(100);
+            b.title = truncate_utf8_bytes(&strip_ctrl(&b.title, false), 1024).to_owned();
+            clean_words(&mut b.words);
+        }
+        for l in &mut vocab.lookups {
+            l.word = truncate_utf8_bytes(&strip_ctrl(l.word.trim(), false), 128).to_owned();
+            l.book = truncate_utf8_bytes(&strip_ctrl(&l.book, false), 128).to_owned();
+        }
+        vocab.lookups.retain(|l| !l.word.is_empty() && l.count > 0);
+        vocab.lookups.truncate(MAX_LOOKUPS);
+    }
+    if let Some(tracker) = &mut settings.tracker {
+        tracker.daily_goal_minutes = tracker.daily_goal_minutes.min(600);
+        tracker.daily_goal_chars = tracker.daily_goal_chars.min(200_000);
+        tracker.idle_minutes = tracker.idle_minutes.min(60);
+        tracker.day_start_hour = tracker.day_start_hour.min(23);
+    }
+    if let Some(cols) = &mut settings.custom_columns {
+        cols.columns.truncate(MAX_CUSTOM_COLUMNS);
+        for c in &mut cols.columns {
+            c.id = truncate_utf8_bytes(&strip_ctrl(c.id.trim(), false), 64).to_owned();
+            c.name = truncate_utf8_bytes(&strip_ctrl(c.name.trim(), false), 128).to_owned();
+            c.kind = norm_column_kind(&c.kind).to_owned();
+        }
+        cols.columns
+            .retain(|c| !c.id.is_empty() && !c.name.is_empty());
+        cols.values.retain(|bid, _| is_book_id(bid));
+        for row in cols.values.values_mut() {
+            let mut next = BTreeMap::new();
+            for (k, v) in row.iter() {
+                let ck = truncate_utf8_bytes(&strip_ctrl(k.trim(), false), 64).to_owned();
+                let cv = truncate_utf8_bytes(&strip_ctrl(v, true), MAX_CUSTOM_COLUMN_VALUE_BYTES)
+                    .to_owned();
+                if !ck.is_empty() && next.len() < MAX_CUSTOM_COLUMNS {
+                    next.insert(ck, cv);
+                }
+            }
+            *row = next;
+        }
+        while cols.values.len() > MAX_CUSTOM_COLUMN_BOOKS {
+            if let Some(k) = cols.values.keys().next().cloned() {
+                cols.values.remove(&k);
+            }
+        }
+        cols.updated.retain(|bid, _| is_book_id(bid));
+        while cols.updated.len() > MAX_CUSTOM_COLUMN_BOOKS {
+            if let Some(k) = cols.updated.keys().next().cloned() {
+                cols.updated.remove(&k);
+            }
+        }
+        cols.deleted_columns.retain(|k, _| {
+            !k.trim().is_empty() && k.len() <= 160 && !k.chars().any(char::is_control)
+        });
+        while cols.deleted_columns.len() > MAX_CUSTOM_COLUMNS * 4 {
+            if let Some(k) = cols
+                .deleted_columns
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            {
+                cols.deleted_columns.remove(&k);
+            }
+        }
+    }
+    if let Some(lt) = &mut settings.lastingtales {
+        lt.links.retain(|bid, _| is_book_id(bid));
+        lt.removed.retain(|bid, _| is_book_id(bid));
+        for link in lt.links.values_mut() {
+            link.media_id = truncate_utf8_bytes(&strip_ctrl(&link.media_id, false), 128).to_owned();
+            link.title = truncate_utf8_bytes(&strip_ctrl(&link.title, false), 1024).to_owned();
+            if !matches!(link.media_type.as_str(), "" | "book" | "web_novel") {
+                link.media_type = "book".to_owned();
+            }
+            link.journey_id = link
+                .journey_id
+                .as_ref()
+                .map(|j| truncate_utf8_bytes(&strip_ctrl(j, false), 128).to_owned());
+            link.pending_suggestion_id = link
+                .pending_suggestion_id
+                .as_ref()
+                .map(|s| truncate_utf8_bytes(&strip_ctrl(s, false), 128).to_owned());
+        }
+    }
+    if let Some(themes) = &mut settings.custom_themes {
+        themes.themes.truncate(MAX_CUSTOM_THEMES);
+    }
+    if let Some(sw) = &mut settings.saved_words {
+        sw.items.truncate(MAX_SAVED_WORDS);
+    }
+    settings
+        .updated_at
+        .retain(|k, _| !k.is_empty() && k.len() <= 64 && !k.chars().any(char::is_control));
+    while settings.updated_at.len() > MAX_UPDATED_AT_KEYS {
+        if let Some(k) = settings
+            .updated_at
+            .iter()
+            .min_by_key(|(_, ts)| **ts)
+            .map(|(k, _)| k.clone())
+        {
+            settings.updated_at.remove(&k);
+        }
+    }
 }
 
 pub fn select_settings(
@@ -2159,6 +4194,22 @@ pub fn select_settings(
         || (pick.custom_columns && offered.custom_columns.is_none())
         || (pick.skip_hapax && offered.skip_hapax.is_none())
         || (pick.lastingtales && offered.lastingtales.is_none())
+        || (pick.studied_languages && offered.studied_languages.is_none())
+        || (pick.reading_plan && offered.reading_plan.is_none())
+        || (pick.analysis_overrides && offered.analysis_overrides.is_none())
+        || (pick.hidden_recent && offered.hidden_recent.is_none())
+        || (pick.goal_history && offered.goal_history.is_none())
+        || (pick.custom_themes && offered.custom_themes.is_none())
+        || (pick.catalogues && offered.catalogues.is_none())
+        || (pick.anki_settings && offered.anki_config.is_none())
+        || (pick.popup_settings && offered.popup_settings.is_none())
+        || (pick.reader_prefs && offered.reader_prefs.is_none())
+        || (pick.reading_speeds && offered.reading_speeds.is_none())
+        || (pick.saved_words && offered.saved_words.is_none())
+        || (pick.mascot_sound && offered.mascot_sound.is_none())
+        || (pick.column_layout && offered.column_layout.is_none())
+        || (pick.shortcuts && offered.shortcuts.is_none())
+        || (pick.dict_manifest && offered.dict_manifest.is_none())
     {
         return Err("The peer requested settings outside the offer.");
     }
@@ -2678,6 +4729,75 @@ fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+pub const MAX_LAN_ASSETS: usize = 128;
+pub const MAX_LAN_ASSET_BYTES: u64 = 120 * 1024 * 1024;
+
+/// Optional binary asset offered over LAN (custom font, VN background, goal sound, `.voice`, or dict bundle).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct AssetOffer {
+    /// `"font"`, `"vn_bg"`, `"goal_sound"`, `"voice"`, or `"dict_bundle"`.
+    pub kind: String,
+    /// Single-segment safe filename (e.g. `"LXGWWenKai.ttf"`, `"local-abc.jpg"`, `"goal-sound.opus"`).
+    pub name: String,
+    pub bytes: u64,
+}
+
+impl AssetOffer {
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.kind, self.name)
+    }
+}
+
+pub fn is_valid_asset_offer(offer: &AssetOffer) -> bool {
+    let kind_ok = matches!(
+        offer.kind.as_str(),
+        "font" | "vn_bg" | "goal_sound" | "voice" | "dict_bundle"
+    );
+    let name_ok = !offer.name.is_empty()
+        && offer.name.len() <= 180
+        && !offer.name.starts_with('.')
+        && !offer.name.contains('/')
+        && !offer.name.contains('\\')
+        && !offer.name.contains("..")
+        && !offer.name.chars().any(char::is_control);
+    kind_ok && name_ok && offer.bytes > 0 && offer.bytes <= MAX_LAN_ASSET_BYTES
+}
+
+pub fn validate_assets(assets: &[AssetOffer]) -> Result<(), &'static str> {
+    if assets.len() > MAX_LAN_ASSETS {
+        return Err("Too many binary assets in LAN sync offer.");
+    }
+    let mut seen = BTreeSet::new();
+    for a in assets {
+        if !is_valid_asset_offer(a) || !seen.insert(a.key()) {
+            return Err("Invalid or duplicate binary asset in LAN sync offer.");
+        }
+    }
+    Ok(())
+}
+
+pub fn select_assets<'a>(
+    offered: &'a [AssetOffer],
+    keys: &[String],
+) -> Result<Vec<&'a AssetOffer>, &'static str> {
+    if keys.len() > MAX_LAN_ASSETS {
+        return Err("Too many binary assets requested.");
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
+        if !seen.insert(k.as_str()) {
+            return Err("Duplicate binary asset requested.");
+        }
+        let Some(found) = offered.iter().find(|o| o.key() == *k) else {
+            return Err("Requested binary asset is not in the offer.");
+        };
+        out.push(found);
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Manifest {
@@ -2690,9 +4810,12 @@ pub struct Manifest {
     pub revoked: bool,
     #[serde(default, skip_serializing_if = "SyncTombstones::is_empty")]
     pub tombstones: SyncTombstones,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<AssetOffer>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Proposal {
     /// Phone's proposed downloads, picked from the desktop's manifest.
     pub download: Vec<Choice>,
@@ -2708,6 +4831,10 @@ pub struct Proposal {
     pub upload_sessions: Vec<SyncSession>,
     #[serde(default, skip_serializing_if = "SyncTombstones::is_empty")]
     pub tombstones: SyncTombstones,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub download_assets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_assets: Vec<AssetOffer>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -2722,6 +4849,10 @@ pub struct TransferPlan {
     pub download_sessions: bool,
     #[serde(default)]
     pub upload_sessions: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub download_assets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_assets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -2740,6 +4871,8 @@ pub struct Receipt {
     pub sessions: u32,
     #[serde(default)]
     pub audio_files: u32,
+    #[serde(default)]
+    pub assets: u32,
     pub errors: Vec<String>,
 }
 
@@ -2793,6 +4926,7 @@ pub fn validate_receipt(
         || !unique_subset(&receipt.saved_items, &saved_items)
         || (receipt.sessions as usize) > agreed_sessions
         || (receipt.audio_files as usize) > agreed_audio_files
+        || (receipt.assets as usize) > MAX_LAN_ASSETS
         || !receipt.settings.within(agreed_settings)
         || receipt.errors.len() > MAX_BOOKS
     {
@@ -2949,6 +5083,7 @@ mod tests {
                 series_index_tenths: Some(25),
                 read: Some(true),
                 script: None,
+                ..Default::default()
             }),
             saved_items: None,
             audio_files: Vec::new(),
@@ -3155,6 +5290,7 @@ mod tests {
                     name: "Rating".into(),
                     kind: "rating".into(),
                     created_at: 1_700_000_000_000,
+                    ..Default::default()
                 }],
                 values,
                 updated: BTreeMap::from([(
@@ -3190,6 +5326,39 @@ mod tests {
     }
 
     #[test]
+    fn studied_languages_round_trip_and_select() {
+        let settings = PortableSettings {
+            studied_languages: Some(vec!["zh".into(), "ja".into()]),
+            updated_at: BTreeMap::from([("studied_languages".into(), 1_700_000_000_000)]),
+            ..Default::default()
+        };
+        assert!(settings.any());
+        assert!(
+            select_settings(
+                &settings,
+                SettingsChoice {
+                    studied_languages: true,
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            select_settings(
+                &PortableSettings::default(),
+                SettingsChoice {
+                    studied_languages: true,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: PortableSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
     fn vocabulary_settings_validate_and_select() {
         let mut settings = PortableSettings {
             vocabulary: Some(VocabularyConfig {
@@ -3200,6 +5369,7 @@ mod tests {
                     name: "Travel".into(),
                     korean: false,
                     words: vec!["灯笼".into()],
+                    ..Default::default()
                 }],
                 ..Default::default()
             }),
@@ -3367,6 +5537,7 @@ mod tests {
                 name: "Rating".into(),
                 kind: "rating".into(),
                 created_at: 100,
+                ..Default::default()
             }],
             values: BTreeMap::from([(book.clone(), BTreeMap::from([("c1".into(), "4".into())]))]),
             updated: BTreeMap::from([(book.clone(), BTreeMap::from([("c1".into(), 1000)]))]),
@@ -3378,6 +5549,7 @@ mod tests {
                 name: "rating".into(),
                 kind: "rating".into(),
                 created_at: 150,
+                ..Default::default()
             }],
             values: BTreeMap::from([(
                 book.clone(),
@@ -3537,5 +5709,314 @@ mod tests {
         assert_eq!(merged.lang, Some(Lang::De));
         assert!(!merged.korean);
         assert_eq!(merged.count, 3);
+    }
+
+    #[test]
+    fn scalar_lww_untouched_remote_never_overwrites_local() {
+        assert!(should_apply_scalar_setting(0, 0));
+        assert!(should_apply_scalar_setting(0, 1000));
+        assert!(!should_apply_scalar_setting(5000, 0));
+        assert!(!should_apply_scalar_setting(5000, 4999));
+        assert!(!should_apply_scalar_setting(5000, 5000));
+        assert!(should_apply_scalar_setting(5000, 5001));
+    }
+
+    #[test]
+    fn vocabulary_removals_and_unknown_to_known_propagate_with_tombstones() {
+        let mut device_a = VocabularyConfig {
+            hsk2025: vec![1, 2],
+            marked_zh: vec!["渡口".into()],
+            unknown_zh: vec![],
+            level_states: BTreeMap::from([("hsk2025:3".into(), -2000)]),
+            word_states: BTreeMap::from([(
+                "zh".into(),
+                BTreeMap::from([(
+                    "渡口".into(),
+                    VocabWordMark {
+                        status: VocabWordStatus::Known,
+                        at: 3000,
+                    },
+                )]),
+            )]),
+            lookup_removed: BTreeMap::from([(lookup_key("星河", Lang::Zh), 500_000)]),
+            ..Default::default()
+        };
+        // Device B is an older/unsynced peer still holding HSK 3, 渡口 in unknown_zh, and forgotten lookup 星河.
+        let device_b = VocabularyConfig {
+            hsk2025: vec![1, 2, 3],
+            unknown_zh: vec!["渡口".into()],
+            lookups: vec![LookupSync {
+                word: "星河".into(),
+                count: 4,
+                first: 100,
+                last: 400, // 400s = 400_000ms <= 500_000ms tombstone
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        device_a.merge(&device_b);
+        assert_eq!(device_a.hsk2025, vec![1, 2]); // HSK 3 stays unchecked
+        assert_eq!(device_a.marked_zh, vec!["渡口"]); // Unknown -> Known wins!
+        assert!(device_a.unknown_zh.is_empty());
+        assert!(device_a.lookups.is_empty()); // Forgotten lookup does not resurrect!
+
+        // Merging A back into B propagates every removal & Unknown->Known transition to B.
+        let mut b_copy = device_b.clone();
+        assert!(b_copy.merge(&device_a));
+        assert_eq!(b_copy.hsk2025, vec![1, 2]);
+        assert_eq!(b_copy.marked_zh, vec!["渡口"]);
+        assert!(b_copy.unknown_zh.is_empty());
+        assert!(b_copy.lookups.is_empty());
+    }
+
+    #[test]
+    fn custom_column_rename_deduplicates_and_unicode_case_matches() {
+        let book = id('a');
+        let mut a = CustomColumnsSync {
+            columns: vec![CustomColumnDefSync {
+                id: "1".into(),
+                name: "Übersetzung".into(),
+                kind: "text".into(),
+                created_at: 100,
+                uid: "uid-1".into(),
+                renamed_at: 0,
+            }],
+            values: BTreeMap::from([(book.clone(), BTreeMap::from([("1".into(), "Good".into())]))]),
+            updated: BTreeMap::from([(book.clone(), BTreeMap::from([("1".into(), 1000)]))]),
+            deleted_columns: BTreeMap::new(),
+        };
+        // Peer renamed "Übersetzung" -> "Translation" and emitted legacy old-name tombstone.
+        let b = CustomColumnsSync {
+            columns: vec![CustomColumnDefSync {
+                id: "col-1".into(),
+                name: "Translation".into(),
+                kind: "text".into(),
+                created_at: 100,
+                uid: "uid-1".into(),
+                renamed_at: 2000,
+            }],
+            values: BTreeMap::from([(
+                book.clone(),
+                BTreeMap::from([("col-1".into(), "Great".into())]),
+            )]),
+            updated: BTreeMap::from([(book.clone(), BTreeMap::from([("col-1".into(), 2500)]))]),
+            deleted_columns: BTreeMap::from([(canonical_column_key("text", "Übersetzung"), 2000)]),
+        };
+        assert!(a.merge(&b));
+        assert_eq!(a.columns.len(), 1);
+        assert_eq!(a.columns[0].name, "Translation");
+        assert_eq!(a.values[&book]["1"], "Great");
+    }
+
+    #[test]
+    fn saved_items_content_match_delete_propagates_and_desktop_zero_offset_dedups() {
+        let android_item = SavedItem {
+            id: "uuid-android".into(),
+            spine: 2,
+            start: 120,
+            end: 135,
+            passage: Some("明月松间照".into()),
+            note: "poem".into(),
+            updated_at: 1000,
+        };
+        let desktop_item = SavedItem {
+            id: "uuid-desktop".into(),
+            spine: 2,
+            start: 0,
+            end: 0,
+            passage: Some("明月松间照".into()),
+            note: String::new(),
+            updated_at: 900,
+        };
+        let mut local = vec![desktop_item.clone()];
+        assert!(merge_saved_items(
+            &mut local,
+            std::slice::from_ref(&android_item),
+            None
+        ));
+        // Deduplicated into one item with real offsets and canonicalized smaller ID.
+        assert_eq!(local.len(), 1);
+        assert_eq!((local[0].start, local[0].end), (120, 135));
+        assert_eq!(local[0].id, "uuid-android");
+
+        // Deleting via desktop item fingerprint still removes the Android-ID item.
+        let mut tombstones = LocalSyncTombstones::default();
+        tombstones.record_saved_item_deleted_item(&id('a'), &desktop_item, 5000);
+        let del = tombstones.synced.deleted_saved_items.get(&id('a'));
+        assert!(merge_saved_items(&mut local, &[android_item], del));
+        assert!(local.is_empty());
+    }
+
+    #[test]
+    fn lastingtales_older_snapshot_never_overwrites_newer_post_mode() {
+        let mut local = LastingTalesSync {
+            post_mode: Some("on_chapter_finish".into()),
+            fetch_journeys_on_start: None,
+            settings_updated_at: 5000,
+            ..Default::default()
+        };
+        let older = LastingTalesSync {
+            post_mode: Some("manual".into()),
+            fetch_journeys_on_start: Some(true),
+            settings_updated_at: 1000,
+            ..Default::default()
+        };
+        assert!(local.merge(&older));
+        // Older snapshot fills missing fetch_journeys_on_start, but NEVER overwrites newer post_mode!
+        assert_eq!(local.post_mode.as_deref(), Some("on_chapter_finish"));
+        assert_eq!(local.fetch_journeys_on_start, Some(true));
+        assert_eq!(local.settings_updated_at, 5000);
+    }
+
+    #[test]
+    fn catalogue_duplicate_editions_auto_merge_into_higher_chapter_count_with_rekey() {
+        let mut a = CatalogueRegistrySync::default();
+        a.entries.insert(
+            "jjwxc:12345".into(),
+            CatalogueEntrySync {
+                book_id: id('1'),
+                chapter_count: 50,
+                has_audio: false,
+                updated_at: 2000,
+                options_json: String::new(),
+            },
+        );
+        let mut b = CatalogueRegistrySync::default();
+        b.entries.insert(
+            "jjwxc:12345".into(),
+            CatalogueEntrySync {
+                book_id: id('2'),
+                chapter_count: 85,
+                has_audio: false,
+                updated_at: 1500,
+                options_json: String::new(),
+            },
+        );
+        let (changed, rekeys) = a.merge_with_rekeys(&b);
+        assert!(changed);
+        assert_eq!(a.entries["jjwxc:12345"].book_id, id('2'));
+        assert_eq!(rekeys, vec![(id('1'), id('2'))]);
+    }
+
+    #[test]
+    fn form_factor_layout_scoping_and_new_sync_categories_round_trip() {
+        let mut prefs = PeerSyncPrefs {
+            vocabulary: false,
+            book_files: false,
+            reading_plan: false,
+            saved_words: false,
+            ..Default::default()
+        };
+        prefs.migrate_to_v3(1);
+        // Existing OFF toggles strictly preserved (Decision D2); new v3 defaults enabled.
+        assert!(!prefs.vocabulary);
+        assert!(!prefs.book_files);
+        assert!(prefs.reading_plan);
+        assert!(prefs.saved_words);
+        assert!(!prefs.sync_layout_across_form_factors);
+        assert!(!prefs.custom_fonts);
+        assert!(!prefs.vn_backgrounds);
+        assert!(!prefs.dict_bundles);
+        assert!(!prefs.mascot_sound);
+        assert!(!prefs.column_layout);
+        assert!(!prefs.shortcuts);
+
+        let mut settings = PortableSettings {
+            form_factor: Some("mobile".into()),
+            layout_by_form: BTreeMap::from([(
+                "mobile".into(),
+                FormFactorLayoutSettings {
+                    font_size: 20,
+                    margins_hundredths: 60,
+                    spread: false,
+                    line_spacing_hundredths: 160,
+                    paragraph_spacing_hundredths: Some(60),
+                    continuous_scroll: true,
+                },
+            )]),
+            saved_words: Some(SavedWordsSync {
+                items: vec![SavedWordSync {
+                    word: "渡口".into(),
+                    book_id: id('a'),
+                    fields_json: r#"{"reading":"dùkǒu"}"#.into(),
+                    updated_at: 1000,
+                }],
+                deleted: BTreeMap::new(),
+            }),
+            ..Default::default()
+        };
+        sanitize_settings(&mut settings);
+        assert!(validate_settings(&settings).is_ok());
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: PortableSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn backward_compat_old_v1_device_state_deserializes_cleanly() {
+        let legacy_json = r#"{
+            "direction": {"vertical": false, "spread": true},
+            "typography": {"sans_default": false, "font_size": 20, "line_spacing_hundredths": 170, "margins_hundredths": 100},
+            "vocabulary": {"hsk2025": [1, 2], "marked_zh": ["你好"]}
+        }"#;
+        let parsed: PortableSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(validate_settings(&parsed).is_ok());
+        assert!(parsed.layout_by_form.is_empty());
+        assert!(parsed.reading_plan.is_none());
+        assert!(parsed.saved_words.is_none());
+    }
+
+    #[test]
+    fn lan_asset_offers_validate_and_remain_backward_compatible() {
+        let valid = vec![
+            AssetOffer {
+                kind: "font".into(),
+                name: "LXGWWenKai.ttf".into(),
+                bytes: 4096,
+            },
+            AssetOffer {
+                kind: "vn_bg".into(),
+                name: "local-1234abcd.jpg".into(),
+                bytes: 8192,
+            },
+            AssetOffer {
+                kind: "goal_sound".into(),
+                name: "goal-sound.opus".into(),
+                bytes: 2048,
+            },
+        ];
+        assert!(validate_assets(&valid).is_ok());
+        let picked = select_assets(&valid, &["font/LXGWWenKai.ttf".into()]).unwrap();
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].bytes, 4096);
+
+        // Path traversal and unknown kinds are rejected.
+        let bad_traversal = vec![AssetOffer {
+            kind: "font".into(),
+            name: "../evil.ttf".into(),
+            bytes: 100,
+        }];
+        assert!(validate_assets(&bad_traversal).is_err());
+        let bad_kind = vec![AssetOffer {
+            kind: "exe".into(),
+            name: "a.bin".into(),
+            bytes: 100,
+        }];
+        assert!(validate_assets(&bad_kind).is_err());
+
+        // Legacy Manifest/Proposal/TransferPlan/Receipt JSON without `assets` fields deserialize cleanly.
+        let legacy_manifest: Manifest = serde_json::from_str(r#"{"offers":[]}"#).unwrap();
+        assert!(legacy_manifest.assets.is_empty());
+        let legacy_proposal: Proposal =
+            serde_json::from_str(r#"{"download":[],"upload":[]}"#).unwrap();
+        assert!(legacy_proposal.download_assets.is_empty());
+        assert!(legacy_proposal.upload_assets.is_empty());
+        let legacy_plan: TransferPlan =
+            serde_json::from_str(r#"{"download":[],"upload":[]}"#).unwrap();
+        assert!(legacy_plan.download_assets.is_empty());
+        assert!(legacy_plan.upload_assets.is_empty());
+        let legacy_receipt: Receipt =
+            serde_json::from_str(r#"{"stored":[],"places":[],"errors":[]}"#).unwrap();
+        assert_eq!(legacy_receipt.assets, 0);
     }
 }

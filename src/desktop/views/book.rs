@@ -8,9 +8,9 @@ use crate::charts::{
     BarItem, CoverageCurveProps, bar_chart_interactive, coverage_curve, stacked_bar,
 };
 use crate::components::{
-    ButtonVariant, book_cover, button, card, difficulty_pill, divider_h, icon_button, kicker,
-    pill_badge, placeholder_message, popover_surface, progress_bar, rich_tip, segmented_item,
-    segmented_track, sub_tab, tip,
+    ButtonVariant, book_cover, button, card, difficulty_pill, divider_h, icon_button,
+    inline_banner, kicker, pill_badge, placeholder_message, popover_surface, progress_bar,
+    rich_tip, segmented_item, segmented_track, sub_tab, tip,
 };
 use crate::icons::{Icon, icon};
 use crate::stats_engine::FullBookAnalysis;
@@ -254,7 +254,34 @@ pub fn render_book(
                     this.book_more_open = false;
                     this.edit_reading_dates(&mark_id, cx);
                 })),
-            );
+            )
+            .child({
+                let series_id = open.id.clone();
+                let cur_ser = app
+                    .store
+                    .settings
+                    .book_series
+                    .get(&series_id)
+                    .and_then(|s| s.series.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| format!("Edit series ({s})…"))
+                    .unwrap_or_else(|| "Edit series…".to_owned());
+                button(
+                    "book-edit-series",
+                    cur_ser,
+                    Some(Icon::Books),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.book_more_open = false;
+                    this.edit_book_series(&series_id, cx);
+                }))
+            });
 
         #[cfg(feature = "lastingtales")]
         {
@@ -676,6 +703,56 @@ pub fn render_book(
             )
     };
 
+    // Inline KDE HIG banner when this book's language has an optional analysis model
+    // (LTP, Kiwi, Sudachi) that hasn't been downloaded yet.
+    let missing_model_banner = hanstat::models::analysis_model_for(open.lang)
+        .filter(|m| !m.is_cached())
+        .map(|model| {
+            let mb = model.total_bytes() as f64 / 1_000_000.0;
+            let downloading = app.model_downloading.as_deref() == Some(model.title);
+            let fallback_desc = match open.lang {
+                hanstat_reading_core::lang::Lang::Zh => format!(
+                    "Using built-in Jieba segmentation. Download {} ({mb:.0} MB) for higher-accuracy Chinese word segmentation.",
+                    model.title
+                ),
+                hanstat_reading_core::lang::Lang::Ko => format!(
+                    "Using built-in lightweight Hangul analysis. Download {} ({mb:.0} MB) for Korean lemma & grammar analysis.",
+                    model.title
+                ),
+                hanstat_reading_core::lang::Lang::Ja => format!(
+                    "Using built-in lightweight Japanese analysis. Download {} ({mb:.0} MB) for Sudachi word lemmas and generated furigana.",
+                    model.title
+                ),
+                _ => String::new(),
+            };
+            let btn_label = if downloading {
+                "Downloading…".to_owned()
+            } else {
+                format!("Download ({mb:.0} MB)")
+            };
+            let act = button(
+                "book-download-model-btn",
+                btn_label,
+                Some(Icon::Download),
+                ButtonVariant::Primary,
+                downloading || app.model_downloading.is_some(),
+                &th,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.download_model_bg(model, cx);
+            }))
+            .into_any_element();
+            inline_banner(
+                Icon::Info,
+                th.blue,
+                th.blue_ink,
+                format!("{} not downloaded", model.title),
+                fallback_desc,
+                Some(act),
+                &th,
+            )
+        });
+
     div()
         .id("book-view-scroll")
         .relative()
@@ -706,6 +783,7 @@ pub fn render_book(
                 .flex_col()
                 .gap(px(20.0))
                 .child(header)
+                .when_some(missing_model_banner, |d, b| d.child(b))
                 .child(tabs)
                 .child(body),
         )

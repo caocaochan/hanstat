@@ -244,6 +244,35 @@ impl Goal {
     }
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+/// Sync metadata persisted alongside `reading-stats.sqlite` in the `meta` table
+/// (`sync_meta` key) for LWW propagation of forgotten lookups, hidden-recent
+/// marks, dated goals, and book finished timestamps.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatsSyncMeta {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lookup_removed: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_recent_marks: BTreeMap<String, hanstat_reading_core::lan::BookBoolMark>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub goal_updated_at: BTreeMap<i32, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub finished_updated_at: BTreeMap<String, u64>,
+}
+
+impl StatsSyncMeta {
+    pub fn is_empty(&self) -> bool {
+        self.lookup_removed.is_empty()
+            && self.hidden_recent_marks.is_empty()
+            && self.goal_updated_at.is_empty()
+            && self.finished_updated_at.is_empty()
+    }
+}
+
 /// Where the reader left a book: a chapter (spine index) and the text
 /// offset in it, and when (Unix time).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -257,14 +286,37 @@ pub struct LeftAt {
     /// Book-position fraction (`0.0..=1.0`) at this reading place, where known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<f32>,
+    /// Sub-second Unix millisecond save timestamp (0 = fall back to `saved * 1000`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub saved_ms: u64,
 }
 
 impl LeftAt {
+    /// Effective Unix millisecond timestamp for LWW / reset watermark comparisons.
+    pub fn saved_ms_eff(self) -> u64 {
+        if self.saved_ms > 0 {
+            self.saved_ms
+        } else {
+            self.saved.saturating_mul(1000)
+        }
+    }
+
     /// Whether two saved places refer to the exact same location and save timestamp,
     /// ignoring cached display `progress`.
     pub fn same_location(self, other: Self) -> bool {
-        (self.spine, self.offset, self.saved, self.source)
-            == (other.spine, other.offset, other.saved, other.source)
+        (
+            self.spine,
+            self.offset,
+            self.saved,
+            self.source,
+            self.saved_ms,
+        ) == (
+            other.spine,
+            other.offset,
+            other.saved,
+            other.source,
+            other.saved_ms,
+        )
     }
 }
 
@@ -300,6 +352,9 @@ pub struct ReadingStats {
     /// Only in the database (not in the old JSON file).
     #[serde(skip)]
     pub lookups: BTreeMap<String, LookedUp>,
+    /// LWW sync metadata for forgotten lookups, hidden-recent, goals, and finished dates.
+    #[serde(skip)]
+    pub sync_meta: StatsSyncMeta,
 }
 
 impl ReadingStats {
@@ -715,22 +770,207 @@ pub fn reset_book(id: &str) {
 /// tombstone watermark is never older than the local data being deleted.
 pub fn max_book_timestamp_ms(id: &str) -> u64 {
     let s = store();
-    let mut max_secs = 0u64;
+    let mut max_ms = 0u64;
     if let Some(book) = s.stats.books.get(id) {
         if let Some(fr) = book.first_read {
-            max_secs = max_secs.max(fr);
+            max_ms = max_ms.max(fr.saturating_mul(1000));
         }
         if let Some(fin) = book.finished {
-            max_secs = max_secs.max(fin);
+            max_ms = max_ms.max(fin.saturating_mul(1000));
         }
         for sess in &book.sessions {
-            max_secs = max_secs.max(sess.end.max(sess.start));
+            max_ms = max_ms.max(sess.end.max(sess.start).saturating_mul(1000));
         }
     }
     if let Some(place) = s.stats.places.get(id) {
-        max_secs = max_secs.max(place.saved);
+        max_ms = max_ms.max(place.saved_ms_eff());
     }
-    max_secs.saturating_mul(1000)
+    max_ms
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn rebuild_book_days(book: &mut BookStats, day_start_hour: u32) {
+    let mut days: BTreeMap<i32, Day> = BTreeMap::new();
+    let mut first_read: Option<u64> = None;
+    for sess in &book.sessions {
+        let ts = if sess.start > 0 { sess.start } else { sess.end };
+        if ts > 0 {
+            first_read = Some(first_read.map_or(ts, |prev| prev.min(ts)));
+        }
+        let d = local_day(ts as f64, day_start_hour);
+        days.entry(d).or_default().add(&sess.totals);
+    }
+    book.days = days;
+    if !book.sessions.is_empty() {
+        book.first_read = first_read;
+    }
+}
+
+/// One-time idempotent deduplication of sessions that share the same `session.id`
+/// across multiple books (e.g. from a prior rekey before global ID indexing).
+/// Keeps the copy with larger totals (or later book ID) and subtracts ONLY the
+/// removed duplicate session's totals from its day in `book.days` so historical
+/// pre-session day entries are never wiped.
+pub fn deduplicate_sessions_globally(stats: &mut ReadingStats) -> BTreeSet<String> {
+    let day_start = stats.settings.day_start_hour;
+    let mut owner: BTreeMap<String, (String, f64, u64)> = BTreeMap::new();
+    for (bid, book) in &stats.books {
+        for sess in &book.sessions {
+            let Some(sid) = sess.id.as_deref().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let score_secs = sess.totals.read_secs + sess.totals.listen_secs;
+            let score_chars = sess.totals.read_chars + sess.totals.listen_chars;
+            match owner.get(sid) {
+                None => {
+                    owner.insert(sid.to_owned(), (bid.clone(), score_secs, score_chars));
+                }
+                Some((cur_bid, cur_secs, cur_chars)) => {
+                    if (score_chars, score_secs.to_bits(), bid.as_str())
+                        > (*cur_chars, cur_secs.to_bits(), cur_bid.as_str())
+                    {
+                        owner.insert(sid.to_owned(), (bid.clone(), score_secs, score_chars));
+                    }
+                }
+            }
+        }
+    }
+    let mut changed = BTreeSet::new();
+    let mut seen_per_book: HashSet<String> = HashSet::new();
+    for (bid, book) in &mut stats.books {
+        seen_per_book.clear();
+        let mut removed_sessions: Vec<Session> = Vec::new();
+        let mut kept: Vec<Session> = Vec::with_capacity(book.sessions.len());
+        for sess in book.sessions.drain(..) {
+            let keep = match sess.id.as_deref().filter(|s| !s.trim().is_empty()) {
+                None => true,
+                Some(sid) => {
+                    owner.get(sid).is_some_and(|(win_bid, _, _)| win_bid == bid)
+                        && seen_per_book.insert(sid.to_owned())
+                }
+            };
+            if keep {
+                kept.push(sess);
+            } else {
+                removed_sessions.push(sess);
+            }
+        }
+        book.sessions = kept;
+        if !removed_sessions.is_empty() {
+            for rem in &removed_sessions {
+                let d_key = local_day(rem.start.max(rem.end) as f64, day_start);
+                if let Some(day) = book.days.get_mut(&d_key) {
+                    day.read_secs = (day.read_secs - rem.totals.read_secs).max(0.0);
+                    day.read_chars = day.read_chars.saturating_sub(rem.totals.read_chars);
+                    day.listen_secs = (day.listen_secs - rem.totals.listen_secs).max(0.0);
+                    day.listen_chars = day.listen_chars.saturating_sub(rem.totals.listen_chars);
+                    day.audio_secs = (day.audio_secs - rem.totals.audio_secs).max(0.0);
+                    day.audio_chars = day.audio_chars.saturating_sub(rem.totals.audio_chars);
+                    if day.is_empty() {
+                        book.days.remove(&d_key);
+                    }
+                }
+            }
+            changed.insert(bid.clone());
+        }
+    }
+    changed
+}
+
+static SESSIONS_DEDUP_ONCE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Run [`deduplicate_sessions_globally`] once per process against the live
+/// reading-stats store and persist if any duplicate sessions were removed.
+pub fn deduplicate_sessions_once() -> bool {
+    if SESSIONS_DEDUP_ONCE.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return false;
+    }
+    let changed = {
+        let mut s = store();
+        let dirty = deduplicate_sessions_globally(&mut s.stats);
+        if dirty.is_empty() {
+            false
+        } else {
+            for bid in dirty {
+                s.removed.remove(&bid);
+                s.dirty.insert(bid);
+            }
+            s.revision += 1;
+            true
+        }
+    };
+    if changed {
+        let _ = save();
+    }
+    changed
+}
+
+/// Remove any individual reading sessions present in `deleted_sessions` across
+/// all books, rebuilding per-day totals cleanly. Returns whether anything changed.
+pub fn prune_deleted_sessions(deleted_sessions: &BTreeMap<String, u64>) -> bool {
+    if deleted_sessions.is_empty() {
+        return false;
+    }
+    let mut s = store();
+    let day_start = s.stats.settings.day_start_hour;
+    let mut changed = false;
+    let mut to_remove = Vec::new();
+    let mut dirty = Vec::new();
+    for (bid, book) in &mut s.stats.books {
+        let before = book.sessions.len();
+        book.sessions.retain(|sess| {
+            sess.id
+                .as_deref()
+                .is_none_or(|sid| !deleted_sessions.get(sid).copied().is_some_and(|ts| ts > 0))
+        });
+        if book.sessions.len() != before {
+            changed = true;
+            if book.sessions.is_empty() && book.finished.is_none() {
+                to_remove.push(bid.clone());
+            } else {
+                rebuild_book_days(book, day_start);
+                dirty.push(bid.clone());
+            }
+        }
+    }
+    for bid in to_remove {
+        s.stats.books.remove(&bid);
+        s.dirty.remove(&bid);
+        s.removed.insert(bid);
+    }
+    for bid in dirty {
+        s.removed.remove(&bid);
+        s.dirty.insert(bid);
+    }
+    if changed {
+        s.revision += 1;
+    }
+    changed
+}
+
+/// Discard one reading session by `session_id`, rebuilding `days` and recording a
+/// cross-device `deleted_sessions` tombstone.
+pub fn discard_session(book_id: &str, session_id: &str) -> bool {
+    if session_id.trim().is_empty() {
+        return false;
+    }
+    let mut deleted = BTreeMap::new();
+    deleted.insert(session_id.to_owned(), now_ms().max(1));
+    let changed = prune_deleted_sessions(&deleted);
+    if changed {
+        let _ = book_id;
+        let _ = crate::android_lan_core::tombstones::LocalSyncTombstones::update(|t| {
+            t.record_session_deleted(session_id, now_ms().max(1));
+        });
+    }
+    changed
 }
 
 /// Remove reading sessions for `book_id` that ended at or before `cutoff_ms` (Unix ms),
@@ -812,7 +1052,7 @@ pub fn clear_place_if_older(book_id: &str, cutoff_ms: u64) -> bool {
         .stats
         .places
         .get(book_id)
-        .is_some_and(|p| p.saved.saturating_mul(1000) <= cutoff_ms);
+        .is_some_and(|p| p.saved_ms_eff() <= cutoff_ms);
     if !is_older {
         return false;
     }
@@ -830,10 +1070,17 @@ pub fn clear_place_if_older(book_id: &str, cutoff_ms: u64) -> bool {
 /// place or reading stats. Opening it in the reader brings it back.
 pub fn hide_recent(id: &str) {
     let mut s = store();
-    if s.stats.hidden_recent.insert(id.to_owned()) {
-        s.meta_dirty = true;
-        s.revision += 1;
-    }
+    let ts = now_ms().max(1);
+    s.stats.sync_meta.hidden_recent_marks.insert(
+        id.to_owned(),
+        hanstat_reading_core::lan::BookBoolMark {
+            value: true,
+            at: ts,
+        },
+    );
+    s.stats.hidden_recent.insert(id.to_owned());
+    s.meta_dirty = true;
+    s.revision += 1;
 }
 
 /// Whether book `id` is hidden from Home's recently read list.
@@ -993,15 +1240,47 @@ pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
     out
 }
 
-/// Idempotently merge incoming sessions into `stats`, returning `(changed_books, applied_sessions)`.
+/// Idempotently merge incoming sessions into `stats` with global `session.id`
+/// deduplication across all books (preventing double-counting after `rekey`).
+/// Returns `(changed_books, applied_sessions)`.
 pub fn merge_sessions_into_counted(
     stats: &mut ReadingStats,
     incoming: &[hanstat_reading_core::lan::SyncSession],
 ) -> (BTreeSet<String>, usize) {
+    merge_sessions_into_counted_with_tombstones(
+        stats,
+        incoming,
+        &hanstat_reading_core::lan::SyncTombstones::default(),
+    )
+}
+
+pub fn merge_sessions_into_counted_with_tombstones(
+    stats: &mut ReadingStats,
+    incoming: &[hanstat_reading_core::lan::SyncSession],
+    tombstones: &hanstat_reading_core::lan::SyncTombstones,
+) -> (BTreeSet<String>, usize) {
+    let day_start = stats.settings.day_start_hour;
     let mut changed_books = BTreeSet::new();
     let mut applied_sessions = 0usize;
+
+    // Build global index: session_id -> owning book_id so a rekeyed book's sessions
+    // update or migrate cleanly instead of being duplicated across two books.
+    let mut global_index: HashMap<String, String> = HashMap::new();
+    for (bid, book) in &stats.books {
+        for sess in &book.sessions {
+            if let Some(sid) = sess.id.as_deref().filter(|id| !id.trim().is_empty()) {
+                global_index
+                    .entry(sid.to_owned())
+                    .or_insert_with(|| bid.clone());
+            }
+        }
+    }
+
     for s in incoming {
         if !hanstat_reading_core::lan::is_book_id(&s.book_id) || s.id.trim().is_empty() {
+            continue;
+        }
+        if !hanstat_reading_core::stats::session_survives_tombstones(s, tombstones) {
             continue;
         }
         let next_day = Day {
@@ -1015,7 +1294,63 @@ pub fn merge_sessions_into_counted(
         if next_day.is_empty() {
             continue;
         }
-        let book = stats.books.entry(s.book_id.clone()).or_default();
+        let target_book_id = tombstones
+            .resolve_rekey_target(&s.book_id)
+            .unwrap_or(&s.book_id)
+            .to_owned();
+
+        // If this session ID already exists under a DIFFERENT book ID:
+        // - If the old book was rekeyed into target_book_id, move the session to target_book_id.
+        // - Otherwise, merge totals into the existing owning book without inserting a duplicate!
+        let effective_book_id = if let Some(prev_bid) = global_index.get(&s.id).cloned() {
+            if prev_bid != target_book_id {
+                let prev_rekeyed = tombstones
+                    .resolve_rekey_target(&prev_bid)
+                    .is_some_and(|dest| dest == target_book_id);
+                if prev_rekeyed {
+                    if let Some(prev_book) = stats.books.get_mut(&prev_bid)
+                        && let Some(pos) = prev_book
+                            .sessions
+                            .iter()
+                            .position(|sess| sess.id.as_deref() == Some(s.id.as_str()))
+                    {
+                        let moved = prev_book.sessions.remove(pos);
+                        let moved_day = local_day(moved.start as f64, day_start);
+                        if let Some(d) = prev_book.days.get_mut(&moved_day) {
+                            d.read_secs = (d.read_secs - moved.totals.read_secs).max(0.0);
+                            d.read_chars = d.read_chars.saturating_sub(moved.totals.read_chars);
+                            d.listen_secs = (d.listen_secs - moved.totals.listen_secs).max(0.0);
+                            d.listen_chars =
+                                d.listen_chars.saturating_sub(moved.totals.listen_chars);
+                            d.audio_secs = (d.audio_secs - moved.totals.audio_secs).max(0.0);
+                            d.audio_chars = d.audio_chars.saturating_sub(moved.totals.audio_chars);
+                            if d.is_empty() {
+                                prev_book.days.remove(&moved_day);
+                            }
+                        }
+                        changed_books.insert(prev_bid.clone());
+                        let dest_book = stats.books.entry(target_book_id.clone()).or_default();
+                        dest_book
+                            .days
+                            .entry(moved_day)
+                            .or_default()
+                            .add(&moved.totals);
+                        dest_book.sessions.push(moved);
+                        changed_books.insert(target_book_id.clone());
+                        global_index.insert(s.id.clone(), target_book_id.clone());
+                    }
+                    target_book_id.clone()
+                } else {
+                    prev_bid
+                }
+            } else {
+                prev_bid
+            }
+        } else {
+            target_book_id.clone()
+        };
+
+        let book = stats.books.entry(effective_book_id.clone()).or_default();
         if book.title.is_empty() && !s.book_title.is_empty() {
             book.title = s.book_title.clone();
         }
@@ -1053,14 +1388,15 @@ pub fn merge_sessions_into_counted(
                 existing.totals.audio_secs = cur_totals.audio_secs;
                 existing.totals.audio_chars = cur_totals.audio_chars;
                 existing.end = existing.end.max(s.ended_secs);
-                let day_entry = book.days.entry(s.day_epoch).or_default();
-                day_entry.read_secs += delta.read_secs;
-                day_entry.read_chars += delta.read_chars;
-                day_entry.listen_secs += delta.listen_secs;
-                day_entry.listen_chars += delta.listen_chars;
-                day_entry.audio_secs += delta.audio_secs;
-                day_entry.audio_chars += delta.audio_chars;
-                changed_books.insert(s.book_id.clone());
+                book.days.entry(s.day_epoch).or_default().add(&Day {
+                    read_secs: delta.read_secs,
+                    read_chars: delta.read_chars,
+                    listen_secs: delta.listen_secs,
+                    listen_chars: delta.listen_chars,
+                    audio_secs: delta.audio_secs,
+                    audio_chars: delta.audio_chars,
+                });
+                changed_books.insert(effective_book_id.clone());
                 applied_sessions += 1;
             }
         } else {
@@ -1070,14 +1406,15 @@ pub fn merge_sessions_into_counted(
                         .map_or(s.started_secs, |prev| prev.min(s.started_secs)),
                 );
             }
+            book.days.entry(s.day_epoch).or_default().add(&next_day);
             book.sessions.push(Session {
                 id: Some(s.id.clone()),
                 start: s.started_secs,
                 end: s.ended_secs.max(s.started_secs),
                 totals: next_day,
             });
-            book.days.entry(s.day_epoch).or_default().add(&next_day);
-            changed_books.insert(s.book_id.clone());
+            global_index.insert(s.id.clone(), effective_book_id.clone());
+            changed_books.insert(effective_book_id.clone());
             applied_sessions += 1;
         }
     }
@@ -1109,11 +1446,15 @@ pub fn merge_sync_sessions_with_tombstones(
     incoming: &[hanstat_reading_core::lan::SyncSession],
     tombstones: &hanstat_reading_core::lan::SyncTombstones,
 ) -> Result<usize, String> {
-    if incoming.is_empty() {
-        return Ok(0);
-    }
     if let Some(error) = problem() {
         return Err(error);
+    }
+    let pruned = prune_deleted_sessions(&tombstones.deleted_sessions);
+    if incoming.is_empty() {
+        if pruned {
+            save()?;
+        }
+        return Ok(0);
     }
     let filtered: Vec<hanstat_reading_core::lan::SyncSession> = incoming
         .iter()
@@ -1121,11 +1462,15 @@ pub fn merge_sync_sessions_with_tombstones(
         .cloned()
         .collect();
     if filtered.is_empty() {
+        if pruned {
+            save()?;
+        }
         return Ok(0);
     }
     let (changed, applied) = {
         let mut s = store();
-        let (changed, applied) = merge_sessions_into_counted(&mut s.stats, &filtered);
+        let (changed, applied) =
+            merge_sessions_into_counted_with_tombstones(&mut s.stats, &filtered, tombstones);
         for id in &changed {
             s.removed.remove(id);
             s.dirty.insert(id.clone());
@@ -1135,7 +1480,7 @@ pub fn merge_sync_sessions_with_tombstones(
         }
         (changed, applied)
     };
-    if !changed.is_empty() {
+    if !changed.is_empty() || pruned {
         save()?;
     }
     Ok(applied)
@@ -1232,8 +1577,38 @@ pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
         return;
     }
     let mut s = store();
-    if let Some(b) = s.stats.books.remove(old) {
-        s.stats.books.insert(new.to_owned(), b);
+    let day_start = s.stats.settings.day_start_hour;
+    if let Some(old_book) = s.stats.books.remove(old) {
+        if let Some(existing_new) = s.stats.books.get_mut(new) {
+            if existing_new.title.is_empty() && !old_book.title.is_empty() {
+                existing_new.title = old_book.title;
+            }
+            if existing_new.lang.is_zh() && !old_book.lang.is_zh() {
+                existing_new.lang = old_book.lang;
+            }
+            existing_new.first_read = match (existing_new.first_read, old_book.first_read) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            existing_new.finished = match (existing_new.finished, old_book.finished) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            for sess in old_book.sessions {
+                if let Some(sid) = sess.id.as_deref()
+                    && existing_new
+                        .sessions
+                        .iter()
+                        .any(|cur| cur.id.as_deref() == Some(sid))
+                {
+                    continue;
+                }
+                existing_new.sessions.push(sess);
+            }
+            rebuild_book_days(existing_new, day_start);
+        } else {
+            s.stats.books.insert(new.to_owned(), old_book);
+        }
         s.dirty.remove(old);
         s.removed.insert(old.to_owned());
         s.removed.remove(new);
@@ -1243,14 +1618,29 @@ pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
         p.spine = spine(p.spine);
         p.source = None;
         p.progress = None;
-        s.stats.places.insert(new.to_owned(), p);
+        let keep_existing = s
+            .stats
+            .places
+            .get(new)
+            .is_some_and(|cur| cur.saved_ms_eff() >= p.saved_ms_eff());
+        if !keep_existing {
+            s.stats.places.insert(new.to_owned(), p);
+            s.places_removed.remove(new);
+            s.places_dirty.insert(new.to_owned());
+        }
         s.places_dirty.remove(old);
         s.places_removed.insert(old.to_owned());
-        s.places_removed.remove(new);
-        s.places_dirty.insert(new.to_owned());
     }
     if s.stats.hidden_recent.remove(old) {
         s.stats.hidden_recent.insert(new.to_owned());
+        s.meta_dirty = true;
+    }
+    if let Some(mark) = s.stats.sync_meta.hidden_recent_marks.remove(old) {
+        s.stats
+            .sync_meta
+            .hidden_recent_marks
+            .entry(new.to_owned())
+            .or_insert(mark);
         s.meta_dirty = true;
     }
     s.revision += 1;
@@ -1297,6 +1687,13 @@ pub fn set_left_at_progress(
         prev.is_some_and(|p| (p.spine, p.offset, p.source) == (spine_u32, offset_u64, source));
     let unhid = s.stats.hidden_recent.remove(id);
     if unhid {
+        s.stats.sync_meta.hidden_recent_marks.insert(
+            id.to_owned(),
+            hanstat_reading_core::lan::BookBoolMark {
+                value: false,
+                at: now_ms().max(1),
+            },
+        );
         s.meta_dirty = true;
     }
     let next_progress = if same_pos {
@@ -1304,10 +1701,14 @@ pub fn set_left_at_progress(
     } else {
         progress
     };
-    let saved = if same_pos && !unhid {
-        prev.map(|p| p.saved).unwrap_or_else(|| now() as u64)
+    let (saved, saved_ms) = if same_pos && !unhid {
+        (
+            prev.map(|p| p.saved).unwrap_or_else(|| now() as u64),
+            prev.map(|p| p.saved_ms_eff()).unwrap_or_else(now_ms),
+        )
     } else {
-        now() as u64
+        let ms = now_ms();
+        (ms / 1000, ms)
     };
     let at = LeftAt {
         spine: spine_u32,
@@ -1315,6 +1716,7 @@ pub fn set_left_at_progress(
         saved,
         source,
         progress: next_progress,
+        saved_ms,
     };
     if unhid || prev != Some(at) {
         s.stats.places.insert(id.to_owned(), at);
@@ -1493,15 +1895,235 @@ pub fn merge_lookups(incoming: &[(Lang, LookedUp)]) -> usize {
     changed
 }
 
-/// Forget a word's lookups.
+/// Forget a word's lookups and record a cross-device removal tombstone.
 pub fn forget_lookup(word: &str, lang: Lang) {
     let key = lookup_key(word, lang);
+    let ts = now_ms().max(1);
     let mut s = store();
+    s.stats.sync_meta.lookup_removed.insert(key.clone(), ts);
+    s.meta_dirty = true;
     if s.stats.lookups.remove(&key).is_some() {
         s.lookups_dirty.remove(&key);
         s.lookups_removed.insert(key);
+    }
+    s.revision += 1;
+}
+
+/// Snapshot of forgotten popup lookups (`lookup_key -> Unix ms`).
+pub fn lookup_removed_snapshot() -> BTreeMap<String, u64> {
+    store().stats.sync_meta.lookup_removed.clone()
+}
+
+/// Merge incoming forgotten-lookup tombstones and drop any local lookup
+/// whose `last * 1000 <= removed_at_ms`. Returns whether anything changed.
+pub fn merge_lookup_removed(incoming: &BTreeMap<String, u64>) -> bool {
+    if incoming.is_empty() {
+        return false;
+    }
+    let mut s = store();
+    let mut changed = false;
+    for (k, &ts) in incoming {
+        if k.is_empty() || ts == 0 {
+            continue;
+        }
+        let entry = s
+            .stats
+            .sync_meta
+            .lookup_removed
+            .entry(k.clone())
+            .or_insert(0);
+        if ts > *entry {
+            *entry = ts;
+            s.meta_dirty = true;
+            changed = true;
+        }
+    }
+    let to_drop: Vec<String> = s
+        .stats
+        .lookups
+        .iter()
+        .filter(|(k, l)| {
+            s.stats
+                .sync_meta
+                .lookup_removed
+                .get(*k)
+                .copied()
+                .is_some_and(|rem| rem > 0 && rem >= l.last.saturating_mul(1000))
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in to_drop {
+        s.stats.lookups.remove(&k);
+        s.lookups_dirty.remove(&k);
+        s.lookups_removed.insert(k);
+        changed = true;
+    }
+    if changed {
         s.revision += 1;
     }
+    changed
+}
+
+/// Export dated daily-goal history and per-book finished timestamps for sync.
+pub fn export_goal_history_sync() -> hanstat_reading_core::lan::GoalHistorySync {
+    let s = store();
+    let goals = s
+        .stats
+        .goals
+        .iter()
+        .map(|g| hanstat_reading_core::lan::GoalHistoryEntrySync {
+            from_day: g.from_day,
+            minutes: g.minutes,
+            chars: g.chars,
+            updated_at: s
+                .stats
+                .sync_meta
+                .goal_updated_at
+                .get(&g.from_day)
+                .copied()
+                .unwrap_or(0),
+        })
+        .collect();
+    let mut book_finished = BTreeMap::new();
+    for (bid, book) in &s.stats.books {
+        if !hanstat_reading_core::lan::is_book_id(bid) {
+            continue;
+        }
+        if let Some(fin) = book.finished {
+            let at = s
+                .stats
+                .sync_meta
+                .finished_updated_at
+                .get(bid)
+                .copied()
+                .unwrap_or_else(|| fin.saturating_mul(1000));
+            book_finished.insert(
+                bid.clone(),
+                hanstat_reading_core::lan::BookFinishedMark {
+                    finished_secs: Some(fin),
+                    at,
+                },
+            );
+        } else if let Some(&at) = s.stats.sync_meta.finished_updated_at.get(bid)
+            && at > 0
+        {
+            book_finished.insert(
+                bid.clone(),
+                hanstat_reading_core::lan::BookFinishedMark {
+                    finished_secs: None,
+                    at,
+                },
+            );
+        }
+    }
+    hanstat_reading_core::lan::GoalHistorySync {
+        goals,
+        book_finished,
+    }
+}
+
+/// Merge incoming dated goal history and book finished timestamps.
+pub fn merge_goal_history_sync(
+    incoming: &hanstat_reading_core::lan::GoalHistorySync,
+) -> Result<bool, String> {
+    if !incoming.any() {
+        return Ok(false);
+    }
+    let mut local = export_goal_history_sync();
+    if !local.merge(incoming) {
+        return Ok(false);
+    }
+    {
+        let mut s = store();
+        s.stats.goals = local
+            .goals
+            .iter()
+            .map(|g| Goal {
+                from_day: g.from_day,
+                minutes: g.minutes,
+                chars: g.chars,
+            })
+            .collect();
+        for g in &local.goals {
+            if g.updated_at > 0 {
+                s.stats
+                    .sync_meta
+                    .goal_updated_at
+                    .insert(g.from_day, g.updated_at);
+            }
+        }
+        for (bid, mark) in &local.book_finished {
+            if mark.at > 0 {
+                s.stats
+                    .sync_meta
+                    .finished_updated_at
+                    .insert(bid.clone(), mark.at);
+            }
+            if let Some(book) = s.stats.books.get_mut(bid) {
+                if book.finished != mark.finished_secs {
+                    book.finished = mark.finished_secs;
+                    s.dirty.insert(bid.clone());
+                }
+            } else if let Some(fin) = mark.finished_secs {
+                let b = BookStats {
+                    finished: Some(fin),
+                    ..Default::default()
+                };
+                s.stats.books.insert(bid.clone(), b);
+                s.dirty.insert(bid.clone());
+            }
+        }
+        s.meta_dirty = true;
+        s.revision += 1;
+    }
+    save()?;
+    Ok(true)
+}
+
+/// Export hidden-from-recently-read state for sync.
+pub fn export_hidden_recent_sync() -> hanstat_reading_core::lan::HiddenRecentSync {
+    let s = store();
+    let mut books = s.stats.sync_meta.hidden_recent_marks.clone();
+    for bid in &s.stats.hidden_recent {
+        if hanstat_reading_core::lan::is_book_id(bid) {
+            books
+                .entry(bid.clone())
+                .or_insert(hanstat_reading_core::lan::BookBoolMark { value: true, at: 1 });
+        }
+    }
+    books.retain(|bid, _| hanstat_reading_core::lan::is_book_id(bid));
+    hanstat_reading_core::lan::HiddenRecentSync { books }
+}
+
+/// Merge incoming hidden-from-recently-read state.
+pub fn merge_hidden_recent_sync(
+    incoming: &hanstat_reading_core::lan::HiddenRecentSync,
+) -> Result<bool, String> {
+    if !incoming.any() {
+        return Ok(false);
+    }
+    let mut local = export_hidden_recent_sync();
+    if !local.merge(incoming) {
+        return Ok(false);
+    }
+    {
+        let mut s = store();
+        for (bid, mark) in &local.books {
+            s.stats
+                .sync_meta
+                .hidden_recent_marks
+                .insert(bid.clone(), *mark);
+            if mark.value {
+                s.stats.hidden_recent.insert(bid.clone());
+            } else {
+                s.stats.hidden_recent.remove(bid);
+            }
+        }
+        s.meta_dirty = true;
+        s.revision += 1;
+    }
+    save()?;
+    Ok(true)
 }
 
 /// Changes with every change to the stats.
@@ -1543,6 +2165,11 @@ pub fn save() -> Result<(), String> {
                 s.stats.hidden_recent.clone(),
             )
         }),
+        sync_meta: if s.stats.sync_meta.is_empty() {
+            None
+        } else {
+            Some(s.stats.sync_meta.clone())
+        },
         places: std::mem::take(&mut s.places_dirty)
             .into_iter()
             .filter_map(|id| s.stats.places.get(&id).map(|p| (id, *p)))
@@ -1587,7 +2214,10 @@ pub fn reload_from_disk() {
 /// The database: one row per book, per book and day, per session and per
 /// goal change, and the settings as JSON (new fields need no migration).
 mod db {
-    use super::{BookStats, Day, Goal, LeftAt, LookedUp, ReadingStats, Session, TrackerSettings};
+    use super::{
+        BookStats, Day, Goal, LeftAt, LookedUp, ReadingStats, Session, StatsSyncMeta,
+        TrackerSettings,
+    };
     use rusqlite::{Connection, params};
     use std::collections::BTreeSet;
     use std::path::Path;
@@ -1599,6 +2229,7 @@ mod db {
         pub books: Vec<(String, BookStats)>,
         pub removed: Vec<String>,
         pub meta: Option<(TrackerSettings, Vec<Goal>, BTreeSet<String>)>,
+        pub sync_meta: Option<StatsSyncMeta>,
         pub places: Vec<(String, LeftAt)>,
         pub places_removed: Vec<String>,
         pub lookups: Vec<(String, LookedUp)>,
@@ -1693,6 +2324,14 @@ mod db {
             c.execute("ALTER TABLE places ADD COLUMN progress REAL", [])
                 .map_err(|e| e.to_string())?;
         }
+        let has_saved_ms = c
+            .prepare("SELECT 1 FROM pragma_table_info('places') WHERE name = 'saved_ms'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(|e| e.to_string())?;
+        if !has_saved_ms {
+            c.execute("ALTER TABLE places ADD COLUMN saved_ms INTEGER", [])
+                .map_err(|e| e.to_string())?;
+        }
         // Read aloud measured by sentence (speed only). Like `korean`, the
         // format stays 1: builds before them keep reading and writing the
         // columns they name, and a book they write again loses its audio
@@ -1759,6 +2398,19 @@ mod db {
             .map_err(e)?
         {
             s.hidden_recent = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        }
+        if let Some(json) = c
+            .query_row("SELECT value FROM meta WHERE key = 'sync_meta'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })
+            .map_err(e)?
+        {
+            s.sync_meta = serde_json::from_str(&json).unwrap_or_default();
         }
         let mut q = c
             .prepare("SELECT from_day, minutes, chars FROM goals ORDER BY from_day")
@@ -1852,7 +2504,7 @@ mod db {
             s.books.entry(book).or_default().sessions.push(sess);
         }
         let mut q = c
-            .prepare("SELECT book, spine, offset, saved, source, progress FROM places")
+            .prepare("SELECT book, spine, offset, saved, source, progress, saved_ms FROM places")
             .map_err(e)?;
         s.places = q
             .query_map([], |r| {
@@ -1868,6 +2520,7 @@ mod db {
                             .map(|v| v as f32)
                             .filter(|v| v.is_finite())
                             .map(|v| v.clamp(0.0, 1.0)),
+                        saved_ms: r.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u64,
                     },
                 ))
             })
@@ -1979,14 +2632,15 @@ mod db {
         }
         for (id, p) in &b.places {
             t.execute(
-                "INSERT OR REPLACE INTO places (book, spine, offset, saved, source, progress) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT OR REPLACE INTO places (book, spine, offset, saved, source, progress, saved_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     id,
                     p.spine,
                     p.offset as i64,
                     p.saved as i64,
                     p.source,
-                    p.progress.map(f64::from)
+                    p.progress.map(f64::from),
+                    if p.saved_ms > 0 { Some(p.saved_ms as i64) } else { None }
                 ],
             )?;
         }
@@ -2020,6 +2674,17 @@ mod db {
                 t.execute(
                     "INSERT OR REPLACE INTO goals (from_day, minutes, chars) VALUES (?1, ?2, ?3)",
                     params![g.from_day, g.minutes, g.chars as i64],
+                )?;
+            }
+        }
+        if let Some(sm) = &b.sync_meta {
+            if sm.is_empty() {
+                t.execute("DELETE FROM meta WHERE key = 'sync_meta'", [])?;
+            } else {
+                let json = serde_json::to_string(sm).unwrap_or_default();
+                t.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('sync_meta', ?1)",
+                    [json],
                 )?;
             }
         }
@@ -2801,6 +3466,7 @@ mod tests {
                 saved: 1_790_100_001,
                 source: Some(3521),
                 progress: Some(0.42),
+                saved_ms: 0,
             },
         );
         s.hidden_recent.insert("C:\\书\\b.epub".into());
@@ -2812,6 +3478,7 @@ mod tests {
             books: s.books.clone().into_iter().collect(),
             removed: vec![],
             meta: Some((s.settings.clone(), s.goals.clone(), s.hidden_recent.clone())),
+            sync_meta: None,
             places: s.places.clone().into_iter().collect(),
             places_removed: vec![],
             lookups: vec![],
@@ -2835,6 +3502,7 @@ mod tests {
             books: vec![("lib-1".into(), b.clone())],
             removed: vec![],
             meta: None,
+            sync_meta: None,
             places: vec![],
             places_removed: vec![],
             lookups: vec![],
@@ -2847,6 +3515,7 @@ mod tests {
             books: vec![],
             removed: vec!["lib-1".into()],
             meta: None,
+            sync_meta: None,
             places: vec![],
             places_removed: vec![],
             lookups: vec![],
@@ -2871,6 +3540,7 @@ mod tests {
                     saved: 1,
                     source: None,
                     progress: None,
+                    saved_ms: 0,
                 },
             );
         });
@@ -2896,6 +3566,7 @@ mod tests {
             books: vec![],
             removed: vec![],
             meta: None,
+            sync_meta: None,
             places: vec![("lib-9".into(), at)],
             places_removed: vec!["lib-1".into()],
             lookups: vec![],
@@ -2942,6 +3613,7 @@ mod tests {
             books: vec![],
             removed: st.removed.iter().cloned().collect(),
             meta: None,
+            sync_meta: None,
             places: vec![],
             places_removed: vec![],
             lookups: vec![],
@@ -3042,6 +3714,7 @@ mod tests {
                 books: vec![("lib-1".into(), s.books["lib-1"].clone())],
                 removed: vec![],
                 meta: None,
+                sync_meta: None,
                 places: vec![],
                 places_removed: vec![],
                 lookups: vec![],
@@ -3118,6 +3791,7 @@ mod tests {
                     saved: 200,
                     source: None,
                     progress: None,
+                    saved_ms: 0,
                 },
             );
             s.places.insert(
@@ -3128,6 +3802,7 @@ mod tests {
                     saved: 100,
                     source: None,
                     progress: None,
+                    saved_ms: 0,
                 },
             );
             s.hidden_recent.remove(a);
@@ -3463,7 +4138,7 @@ mod tests {
 
         // Place clearing obeys cutoff timestamp.
         set_left_at(&book_a, 3, 50, Some(100));
-        let saved_ms = left_at(&book_a).unwrap().saved * 1000;
+        let saved_ms = left_at(&book_a).unwrap().saved_ms_eff();
         assert!(!clear_place_if_older(&book_a, saved_ms - 1_000));
         assert!(left_at(&book_a).is_some());
         assert!(clear_place_if_older(&book_a, saved_ms));

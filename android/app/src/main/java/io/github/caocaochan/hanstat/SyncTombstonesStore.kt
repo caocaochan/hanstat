@@ -99,6 +99,30 @@ internal class SyncTombstonesStore(context: Context) {
         nowMs: Long = System.currentTimeMillis(),
     ): LocalSyncTombstones = mutate("saved_item_deleted", arg1 = bookId, arg2 = itemId, tsMs = nowMs)
 
+    /** Record both ID and content-fingerprint tombstones so content-matched items delete across divergent IDs. */
+    fun recordSavedItemDeletedItem(
+        bookId: String,
+        item: LanSavedItem,
+        nowMs: Long = System.currentTimeMillis(),
+    ): LocalSyncTombstones = mutate("saved_item_deleted_item", arg1 = bookId, arg2 = item.json().toString(), tsMs = nowMs)
+
+    fun recordSessionDeleted(
+        sessionId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): LocalSyncTombstones = mutate("session_deleted", arg1 = sessionId, tsMs = nowMs)
+
+    fun recordAudioDeleted(
+        bookId: String,
+        relPath: String = "*",
+        nowMs: Long = System.currentTimeMillis(),
+    ): LocalSyncTombstones = mutate("audio_deleted", arg1 = bookId, arg2 = relPath, tsMs = nowMs)
+
+    fun recordBookRekeyed(
+        oldId: String,
+        newId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): LocalSyncTombstones = mutate("book_rekeyed", arg1 = oldId, arg2 = newId, tsMs = nowMs)
+
     /** A book's read mark taken away, so a synced device that still has it can't bring it back. */
     fun recordReadUnmarked(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
         mutate("read_unmarked", arg1 = bookId, tsMs = nowMs)

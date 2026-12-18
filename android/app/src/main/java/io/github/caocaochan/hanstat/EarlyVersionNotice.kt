@@ -27,12 +27,26 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 
 private const val EARLY_VERSION_SEEN = "early_version_notice_seen"
+private const val FIRST_RUN_WIZARD_DONE = "first_run_wizard_done"
 
 internal fun earlyVersionNoticeSeen(preferences: SharedPreferences): Boolean =
     preferences.getBoolean(EARLY_VERSION_SEEN, false)
 
 internal fun markEarlyVersionNoticeSeen(preferences: SharedPreferences) =
     preferences.edit { putBoolean(EARLY_VERSION_SEEN, true) }
+
+/**
+ * True once the user has completed or skipped the first-run setup wizard, or if this
+ * installation already existed before the wizard was introduced (`early_version_notice_seen`).
+ */
+internal fun firstRunWizardCompleted(preferences: SharedPreferences): Boolean =
+    preferences.getBoolean(FIRST_RUN_WIZARD_DONE, false) || earlyVersionNoticeSeen(preferences)
+
+internal fun markFirstRunWizardCompleted(preferences: SharedPreferences) =
+    preferences.edit {
+        putBoolean(FIRST_RUN_WIZARD_DONE, true)
+        putBoolean(EARLY_VERSION_SEEN, true)
+    }
 
 /** Shown once, before anything else, on the first start after install. */
 @Composable

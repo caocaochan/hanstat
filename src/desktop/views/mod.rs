@@ -6,3 +6,4 @@ pub mod library;
 pub mod modals;
 pub mod reader;
 pub mod vocab_modal;
+pub mod wizard;

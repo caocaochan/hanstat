@@ -82,9 +82,21 @@ internal class ReaderSavedItems(
 
     fun remove(id: String, onSuccess: () -> Unit) {
         edit({ entries ->
+            val removed = entries.firstOrNull { it.id == id }
             val next = entries.filterNot { it.id == id }
-            if (next.size != entries.size && bookDigest.isNotEmpty()) {
-                tombstones?.recordSavedItemDeleted(bookDigest, id)
+            if (removed != null && bookDigest.isNotEmpty()) {
+                tombstones?.recordSavedItemDeletedItem(
+                    bookDigest,
+                    LanSavedItem(
+                        id = removed.id,
+                        spine = removed.position.chapter,
+                        start = removed.position.offset,
+                        end = removed.endOffset,
+                        passage = removed.passage,
+                        note = removed.note,
+                        updatedAt = removed.updatedAt,
+                    ),
+                )
             }
             next
         }, onSuccess)

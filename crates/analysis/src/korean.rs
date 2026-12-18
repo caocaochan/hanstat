@@ -352,6 +352,80 @@ pub fn analyze_korean(
     Ok(Some(stats))
 }
 
+/// Lightweight Korean fallback analysis when the Kiwi model has not been downloaded.
+/// Counts Hangul syllables, character classes, and splits contiguous Hangul runs as words
+/// (matching Android's offline fallback). `None` when cancelled.
+pub fn analyze_korean_fallback(
+    book: &hanstat_reading_core::extract::Book,
+    progress: &(dyn Fn(usize, usize) + Sync),
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Vec<SectionStats>>, String> {
+    let total = book.sections.iter().map(|s| s.paragraphs.len()).sum();
+    let mut done = 0;
+    let mut stats = Vec::with_capacity(book.sections.len());
+    for section in &book.sections {
+        let mut section_stats = SectionStats::default();
+        for paragraph in &section.paragraphs {
+            if cancel() {
+                return Ok(None);
+            }
+            count_paragraph_fallback(&mut section_stats, paragraph);
+            done += 1;
+            progress(done, total);
+        }
+        stats.push(section_stats);
+    }
+    Ok(Some(stats))
+}
+
+/// Count one Korean paragraph without Kiwi by extracting contiguous Hangul syllable runs.
+pub fn count_paragraph_fallback(stats: &mut SectionStats, text: &str) {
+    let nfc: String = text.nfc().collect();
+    for c in nfc.chars() {
+        if is_syllable(c) {
+            stats.class_counts[0] += 1;
+            *stats.han.entry(c).or_default() += 1;
+        } else if chars::is_han(c) {
+            stats.hanja += 1;
+            stats.class_counts[class_index(Class::Letter)] += 1;
+        } else {
+            stats.class_counts[class_index(chars::classify(c))] += 1;
+        }
+    }
+    stats.eojeol += nfc
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .count() as u64;
+
+    let mut had_word = false;
+    let mut iter = nfc.char_indices().peekable();
+    while let Some(&(start_b, ch)) = iter.peek() {
+        if !is_syllable(ch) {
+            iter.next();
+            continue;
+        }
+        let mut end_b = start_b;
+        while let Some(&(b, c)) = iter.peek() {
+            if !is_syllable(c) {
+                break;
+            }
+            end_b = b + c.len_utf8();
+            iter.next();
+        }
+        let word = &nfc[start_b..end_b];
+        *stats.words.entry(word.to_owned()).or_default() += 1;
+        had_word = true;
+    }
+    if had_word {
+        stats.paragraphs += 1;
+        let sent = nfc
+            .chars()
+            .filter(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'))
+            .count() as u64;
+        stats.sentences += sent.max(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +472,17 @@ mod tests {
                 ("과학적".into(), 30..39),
             ]
         );
+    }
+
+    #[test]
+    fn korean_fallback_counts_hangul_runs_without_kiwi() {
+        let mut stats = SectionStats::default();
+        count_paragraph_fallback(&mut stats, "밤이 깊었지만 한 페이지만 더.");
+        assert_eq!(stats.class_counts[0], 12);
+        assert_eq!(stats.words.get("밤이"), Some(&1));
+        assert_eq!(stats.words.get("깊었지만"), Some(&1));
+        assert_eq!(stats.words.get("페이지만"), Some(&1));
+        assert_eq!(stats.paragraphs, 1);
+        assert_eq!(stats.sentences, 1);
     }
 }

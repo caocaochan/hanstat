@@ -203,6 +203,8 @@ private fun RealBookAnalysisScreen(
     val ltpReady = ltpState == LtpModelState.Ready
     val kiwiState = offlineLibrary.kiwiState
     val kiwiReady = kiwiState == LtpModelState.Ready
+    val sudachiState = offlineLibrary.sudachiState
+    val sudachiReady = sudachiState == LtpModelState.Ready
     // Names and word lists change the cut; known marks don't.
     val segmentationDigest = remember(vocabVersion) { offlineLibrary.currentVocabMatcher()?.segmentationDigest() }
     val session by produceState<BookAnalysisSession?>(
@@ -214,6 +216,7 @@ private fun RealBookAnalysisScreen(
         offlineLibrary.preferJieba,
         ltpReady,
         kiwiReady,
+        sudachiReady,
         segmentationDigest,
         reanalyzeNonce,
     ) {
@@ -427,9 +430,10 @@ private fun RealBookAnalysisScreen(
             return@LazyColumn
         }
         val reportLang = BookLanguage.fromTag(current.lang)
-        val isKorean = reportLang == BookLanguage.Korean
-        val isChinese = reportLang.isChinese
-        val activeNames = vocabState.names(reportLang.dictCode).toSet()
+                val isKorean = reportLang == BookLanguage.Korean
+                val isJapanese = reportLang == BookLanguage.Japanese
+                val isChinese = reportLang.isChinese
+                val activeNames = vocabState.names(reportLang.dictCode).toSet()
 
         when (tab) {
             AnalysisTab.Overview -> {
@@ -442,6 +446,11 @@ private fun RealBookAnalysisScreen(
                 if (!BuildConfig.EREADER_BUILD && isKorean && !kiwiReady) {
                     item {
                         KiwiModelPanel(kiwiState, offlineLibrary.kiwiStore.sizeBytes, offlineLibrary.kiwiStore.unpackedBytes, offlineLibrary::downloadKiwiModel)
+                    }
+                }
+                if (!BuildConfig.EREADER_BUILD && isJapanese && !sudachiReady) {
+                    item {
+                        SudachiModelPanel(sudachiState, offlineLibrary.sudachiStore.zipSizeBytes, offlineLibrary.sudachiStore.unpackedSizeBytes, offlineLibrary::downloadSudachiModel)
                     }
                 }
                 val bestGuessRows = suggestions.orEmpty().filter { it.recommended && it.word !in activeNames }

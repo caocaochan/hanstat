@@ -130,6 +130,9 @@ pub(crate) fn book_sections_full_with_segmenter(
             {
                 return full;
             }
+            if let Ok(fallback) = japanese_fallback_sections(book) {
+                return fallback;
+            }
         }
         Lang::En | Lang::De | Lang::Fr | Lang::Es => {
             if let Ok(full) = european_sections(book, lang, matcher) {
@@ -147,30 +150,8 @@ pub(crate) fn book_sections_full_with_segmenter(
             {
                 return full;
             }
-            let (path, encoding, _) = &book.source;
-            if book.epub_ref().text_encoding.is_some()
-                && let Ok(parsed) =
-                    extract::load_for_language(path, *encoding, LanguageChoice::Korean)
-            {
-                return BookSections {
-                    sections: parsed
-                        .sections
-                        .into_par_iter()
-                        .enumerate()
-                        .map(|(i, section)| {
-                            analyze_section(
-                                i as u32,
-                                section.label,
-                                &section.paragraphs.join("\n"),
-                                Lang::Ko,
-                                matcher,
-                            )
-                        })
-                        .collect(),
-                    parsed: None,
-                    auto_names: Vec::new(),
-                    notes: parsed.notes,
-                };
+            if let Ok(fallback) = korean_fallback_sections(book) {
+                return fallback;
             }
         }
     }
@@ -232,6 +213,39 @@ fn japanese_sections(
         })?
         .ok_or_else(|| "Japanese analysis cancelled".to_owned())?;
     let notes = report_notes(&parsed, &stats, Lang::Ja, None);
+    let sections = sections_for_reader(book, &parsed, stats);
+    Ok(BookSections {
+        sections,
+        parsed: Some(parsed),
+        auto_names: Vec::new(),
+        notes,
+    })
+}
+
+/// Shared lightweight Japanese fallback when Sudachi isn't loaded (matches desktop 1:1).
+fn japanese_fallback_sections(book: &ReaderBook) -> Result<BookSections, String> {
+    let (path, encoding, _) = &book.source;
+    let parsed = extract::load_for_language(path, *encoding, LanguageChoice::Japanese)?;
+    let stats =
+        hanstat_analysis::japanese::analyze_japanese_fallback(&parsed, &|_, _| {}, &|| false)?
+            .ok_or_else(|| "Japanese fallback analysis cancelled".to_owned())?;
+    let notes = report_notes(&parsed, &stats, Lang::Ja, None);
+    let sections = sections_for_reader(book, &parsed, stats);
+    Ok(BookSections {
+        sections,
+        parsed: Some(parsed),
+        auto_names: Vec::new(),
+        notes,
+    })
+}
+
+/// Shared lightweight Korean fallback when Kiwi isn't loaded (matches desktop 1:1).
+fn korean_fallback_sections(book: &ReaderBook) -> Result<BookSections, String> {
+    let (path, encoding, _) = &book.source;
+    let parsed = extract::load_for_language(path, *encoding, LanguageChoice::Korean)?;
+    let stats = hanstat_analysis::korean::analyze_korean_fallback(&parsed, &|_, _| {}, &|| false)?
+        .ok_or_else(|| "Korean fallback analysis cancelled".to_owned())?;
+    let notes = report_notes(&parsed, &stats, Lang::Ko, None);
     let sections = sections_for_reader(book, &parsed, stats);
     Ok(BookSections {
         sections,

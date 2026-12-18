@@ -30,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -323,6 +325,8 @@ private fun PairedDesktopCard(
                     SyncOptionChip("Sessions", prefs.sessions) { onUpdatePrefs { it.copy(sessions = !it.sessions) } }
                     SyncOptionChip("Saved notes", prefs.savedItems) { onUpdatePrefs { it.copy(savedItems = !it.savedItems) } }
                     SyncOptionChip("Shelf metadata", prefs.shelf) { onUpdatePrefs { it.copy(shelf = !it.shelf) } }
+                    SyncOptionChip("Hidden recent", prefs.hiddenRecent) { onUpdatePrefs { it.copy(hiddenRecent = !it.hiddenRecent) } }
+                    SyncOptionChip("Catalogues", prefs.catalogues) { onUpdatePrefs { it.copy(catalogues = !it.catalogues) } }
                 }
 
                 Text("Study & settings", style = MaterialTheme.typography.labelMedium, color = p.muted)
@@ -331,21 +335,47 @@ private fun PairedDesktopCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     SyncOptionChip("Vocabulary", prefs.vocabulary) { onUpdatePrefs { it.copy(vocabulary = !it.vocabulary) } }
+                    SyncOptionChip("Saved words", prefs.savedWords) { onUpdatePrefs { it.copy(savedWords = !it.savedWords) } }
+                    SyncOptionChip("Reading plan", prefs.readingPlan) { onUpdatePrefs { it.copy(readingPlan = !it.readingPlan) } }
+                    SyncOptionChip("Analysis overrides", prefs.analysisOverrides) { onUpdatePrefs { it.copy(analysisOverrides = !it.analysisOverrides) } }
+                    SyncOptionChip("Languages", prefs.studiedLanguages) { onUpdatePrefs { it.copy(studiedLanguages = !it.studiedLanguages) } }
                     SyncOptionChip("Reader layout", prefs.direction || prefs.typography) {
                         onUpdatePrefs {
                             val next = !(it.direction || it.typography)
                             it.copy(direction = next, typography = next)
                         }
                     }
+                    SyncOptionChip("Reader prefs", prefs.readerPrefs) { onUpdatePrefs { it.copy(readerPrefs = !it.readerPrefs) } }
                     SyncOptionChip("Dictionary order", prefs.dictOrder) { onUpdatePrefs { it.copy(dictOrder = !it.dictOrder) } }
                     SyncOptionChip("Dict enabled", prefs.dictEnabled) { onUpdatePrefs { it.copy(dictEnabled = !it.dictEnabled) } }
+                    SyncOptionChip("Popup settings", prefs.popupSettings) { onUpdatePrefs { it.copy(popupSettings = !it.popupSettings) } }
+                    SyncOptionChip("Anki config", prefs.ankiSettings) { onUpdatePrefs { it.copy(ankiSettings = !it.ankiSettings) } }
                     SyncOptionChip("Goals & timer", prefs.tracker) { onUpdatePrefs { it.copy(tracker = !it.tracker) } }
+                    SyncOptionChip("Goal history", prefs.goalHistory) { onUpdatePrefs { it.copy(goalHistory = !it.goalHistory) } }
+                    SyncOptionChip("Reading speeds", prefs.readingSpeeds) { onUpdatePrefs { it.copy(readingSpeeds = !it.readingSpeeds) } }
                     SyncOptionChip("Custom columns", prefs.customColumns) { onUpdatePrefs { it.copy(customColumns = !it.customColumns) } }
                     SyncOptionChip("Skip hapax", prefs.skipHapax) { onUpdatePrefs { it.copy(skipHapax = !it.skipHapax) } }
                     SyncOptionChip("LastingTales", prefs.lastingtales) { onUpdatePrefs { it.copy(lastingtales = !it.lastingtales) } }
                     if (!BuildConfig.EREADER_BUILD) {
                         SyncOptionChip("Reader theme", prefs.theme) { onUpdatePrefs { it.copy(theme = !it.theme) } }
+                        SyncOptionChip("Custom themes", prefs.customThemes) { onUpdatePrefs { it.copy(customThemes = !it.customThemes) } }
                     }
+                }
+
+                Text("Optional (opt-in)", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    SyncOptionChip("Layout across devices", prefs.syncLayoutAcrossFormFactors) {
+                        onUpdatePrefs { it.copy(syncLayoutAcrossFormFactors = !it.syncLayoutAcrossFormFactors) }
+                    }
+                    SyncOptionChip("Mascot & sound", prefs.mascotSound) { onUpdatePrefs { it.copy(mascotSound = !it.mascotSound) } }
+                    SyncOptionChip("Column layout", prefs.columnLayout) { onUpdatePrefs { it.copy(columnLayout = !it.columnLayout) } }
+                    SyncOptionChip("Shortcuts", prefs.shortcuts) { onUpdatePrefs { it.copy(shortcuts = !it.shortcuts) } }
+                    SyncOptionChip("Custom fonts", prefs.customFonts) { onUpdatePrefs { it.copy(customFonts = !it.customFonts) } }
+                    SyncOptionChip("VN backgrounds", prefs.vnBackgrounds) { onUpdatePrefs { it.copy(vnBackgrounds = !it.vnBackgrounds) } }
+                    SyncOptionChip("Dict bundles", prefs.dictBundles) { onUpdatePrefs { it.copy(dictBundles = !it.dictBundles) } }
                 }
 
                 Text("Files & audio", style = MaterialTheme.typography.labelMedium, color = p.muted)
@@ -820,11 +850,13 @@ private fun ReviewTransfer(
         customColumns = syncColumns && remoteSettings.customColumns != null,
         skipHapax = syncVocab && remoteSettings.skipHapax != null,
         lastingtales = syncLastingTales && remoteSettings.lastingtales != null,
+        studiedLanguages = syncVocab && !remoteSettings.studiedLanguages.isNullOrEmpty(),
     )
     val outgoingSettings = LanSettingsChoice(
         vocabulary = syncVocab,
         customColumns = syncColumns,
         lastingtales = syncLastingTales,
+        studiedLanguages = syncVocab,
     )
     val dlSessions = syncSessions && review.sessions.isNotEmpty()
     val ulSessions = syncSessions && review.localSessionsCount > 0
@@ -910,16 +942,12 @@ private fun ReviewTransfer(
                             Text("“${it.take(80)}”", style = MaterialTheme.typography.bodySmall, color = p.muted)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = pickDesktop == false,
-                                onClick = { useDesktopOnConflict = useDesktopOnConflict + (offer.id to false) },
-                                label = { Text("Keep phone") },
-                            )
-                            FilterChip(
-                                selected = pickDesktop == true,
-                                onClick = { useDesktopOnConflict = useDesktopOnConflict + (offer.id to true) },
-                                label = { Text("Use desktop") },
-                            )
+                            SyncOptionChip("Keep phone", pickDesktop == false) {
+                                useDesktopOnConflict = useDesktopOnConflict + (offer.id to false)
+                            }
+                            SyncOptionChip("Use desktop", pickDesktop == true) {
+                                useDesktopOnConflict = useDesktopOnConflict + (offer.id to true)
+                            }
                         }
                     }
                 }
@@ -1108,6 +1136,7 @@ private fun ReviewTransfer(
                         customColumns = syncColumns,
                         skipHapax = syncVocab || remoteSettings.skipHapax == null,
                         lastingtales = syncLastingTales,
+                        studiedLanguages = syncVocab || remoteSettings.studiedLanguages == null,
                     )
                     onConfirm(
                         downloads, uploads, incomingSettings, outgoingSettings,
@@ -1228,11 +1257,47 @@ private fun StatusBadge(label: String, active: Boolean) {
 }
 
 @Composable
-private fun SyncOptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun SyncOptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val p = LocalYedu.current
+    val activeAccent = if (BuildConfig.EREADER_BUILD) p.text else p.mauve
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+        label = {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            )
+        },
+        leadingIcon = if (selected) {
+            {
+                Symbol(
+                    Glyph.Check,
+                    if (BuildConfig.EREADER_BUILD) p.onAccent else p.mauve,
+                    14,
+                )
+            }
+        } else null,
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = Color.Transparent,
+            labelColor = p.muted,
+            selectedContainerColor = if (BuildConfig.EREADER_BUILD) {
+                p.text
+            } else {
+                p.mauve.copy(alpha = if (p.dark) 0.18f else 0.14f)
+            },
+            selectedLabelColor = if (BuildConfig.EREADER_BUILD) p.onAccent else p.text,
+            selectedLeadingIconColor = if (BuildConfig.EREADER_BUILD) p.onAccent else p.mauve,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = p.border.copy(alpha = 0.7f),
+            borderWidth = 1.dp,
+            selectedBorderColor = activeAccent,
+            selectedBorderWidth = 1.5.dp,
+        ),
     )
 }
 

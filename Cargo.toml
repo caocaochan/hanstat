@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1218.0"
+version = "2026.1218.1"
 edition = "2024"
 description = "夜读 (Yedu) — ebook reader and vocabulary analyser for language learners"
 license = "MIT OR Apache-2.0"

@@ -145,9 +145,9 @@ internal class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val readerPreferences = getSharedPreferences("reader", MODE_PRIVATE)
         val insets = WindowCompat.getInsetsController(window, window.decorView)
-        val noticeSeen = earlyVersionNoticeSeen(readerPreferences)
+        val wizardDone = firstRunWizardCompleted(readerPreferences)
         setContent {
-            var showEarlyNotice by rememberSaveable { mutableStateOf(!noticeSeen) }
+            var showFirstRunWizard by rememberSaveable { mutableStateOf(!wizardDone) }
             var appearance by rememberSaveable { mutableStateOf(Appearance.System) }
             var uiScale by rememberSaveable {
                 mutableFloatStateOf(readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 1.50f))
@@ -183,16 +183,14 @@ internal class MainActivity : ComponentActivity() {
                         isAppearanceLightNavigationBars = !dark
                     }
                 }
-                // Shown once on fresh installs and on updates from versions before the notice existed
-                // (the key is new). The app and its startup update prompt wait until it is dismissed.
-                if (showEarlyNotice) {
-                    EarlyVersionScreen(onContinue = {
-                        markEarlyVersionNoticeSeen(readerPreferences)
-                        showEarlyNotice = false
-                    })
-                } else YeduApp(
+                YeduApp(
                     library = PreviewLibrary,
                     offlineLibrary = offlineLibrary,
+                    showFirstRunWizard = showFirstRunWizard,
+                    onFirstRunWizardFinished = {
+                        markFirstRunWizardCompleted(readerPreferences)
+                        showFirstRunWizard = false
+                    },
                     appearance = appearance,
                     onAppearance = {
                         appearance = it
@@ -280,6 +278,8 @@ private val SampleCardsSaver = listSaver<List<PreviewAnkiCard>, Any>(
 private fun YeduApp(
     library: LibraryReader,
     offlineLibrary: OfflineLibraryModel,
+    showFirstRunWizard: Boolean,
+    onFirstRunWizardFinished: () -> Unit,
     appearance: Appearance,
     onAppearance: (Appearance) -> Unit,
     uiScale: Float,
@@ -302,6 +302,21 @@ private fun YeduApp(
     val readerPerformance = remember { ReaderPerformance() }
     var tab by rememberSaveable { mutableStateOf(Destination.Home) }
     var detail by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
+    var activeWizardMode by remember {
+        mutableStateOf<SetupWizardMode?>(if (showFirstRunWizard) SetupWizardMode.FirstRun else null)
+    }
+    var returnToWizard by remember { mutableStateOf<SetupWizardMode?>(null) }
+    LaunchedEffect(showFirstRunWizard) {
+        if (!showFirstRunWizard && activeWizardMode == SetupWizardMode.FirstRun) {
+            activeWizardMode = null
+        }
+    }
+    val pendingNewLangs = offlineLibrary.pendingNewLanguageSetup
+    LaunchedEffect(pendingNewLangs, activeWizardMode) {
+        if (pendingNewLangs.isNotEmpty() && activeWizardMode == null && returnToWizard == null) {
+            activeWizardMode = SetupWizardMode.AddLanguages(pendingNewLangs)
+        }
+    }
     LaunchedEffect(offlineLibrary.dropbox.openScreenTick) {
         if (offlineLibrary.dropbox.openScreenTick > 0) detail = DetailScreen.Dropbox
     }
@@ -327,11 +342,13 @@ private fun YeduApp(
     var startupUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
     var updateToInstall by remember { mutableStateOf<AndroidRelease?>(null) }
     var whatsNewReleases by remember { mutableStateOf<List<ChangelogRelease>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        startupUpdate = startupUpdateCheck(appContext)
-        whatsNewReleases = withContext(Dispatchers.IO) { checkUpgradeWhatsNew(appContext) }
+    LaunchedEffect(showFirstRunWizard) {
+        if (!showFirstRunWizard) {
+            startupUpdate = startupUpdateCheck(appContext)
+            whatsNewReleases = withContext(Dispatchers.IO) { checkUpgradeWhatsNew(appContext) }
+        }
     }
-    if (whatsNewReleases.isNotEmpty() && startupUpdate == null) {
+    if (!showFirstRunWizard && whatsNewReleases.isNotEmpty() && startupUpdate == null) {
         WhatsNewDialog(
             releases = whatsNewReleases,
             onDismiss = {
@@ -340,7 +357,7 @@ private fun YeduApp(
             },
         )
     }
-    startupUpdate?.let { release ->
+    if (!showFirstRunWizard) startupUpdate?.let { release ->
         StartupUpdatePrompt(
             release,
             onUpdate = { startupUpdate = null; updateToInstall = release; detail = DetailScreen.Updates },
@@ -372,7 +389,7 @@ private fun YeduApp(
     var series by rememberSaveable { mutableStateOf<Map<String, String>>(hashMapOf()) }
     var statsPage by rememberSaveable { mutableStateOf(StatsPage.Activity) }
     val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
-        activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary)
+        activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.studiedLanguages)
     }
     val defaultActiveLang = remember(activeLangCodes) {
         BookLanguage.languageGroups.firstOrNull { it.dictCode in activeLangCodes } ?: BookLanguage.Simplified
@@ -454,18 +471,25 @@ private fun YeduApp(
     }
     val back: () -> Unit = {
         fullscreen = false
+        val wasSyncOrDropbox = detail == DetailScreen.Sync || detail == DetailScreen.Dropbox
         if (detail == DetailScreen.Sync) offlineLibrary.lan.reset()
         if (detail == DetailScreen.Updates) updateToInstall = null
-        detail = when {
-            detail == DetailScreen.Analysis -> DetailScreen.Book
-            detail == DetailScreen.Reader && returnToBook -> DetailScreen.Book
-            detail == DetailScreen.Book -> bookParent
-            detail == DetailScreen.ShelfTools && shelfFromSettings -> null
-            detail == DetailScreen.ShelfTools && shelfTool != LibraryTool.Tools -> {
-                shelfTool = LibraryTool.Tools
-                DetailScreen.ShelfTools
+        if (wasSyncOrDropbox && returnToWizard != null) {
+            detail = null
+            activeWizardMode = returnToWizard
+            returnToWizard = null
+        } else {
+            detail = when {
+                detail == DetailScreen.Analysis -> DetailScreen.Book
+                detail == DetailScreen.Reader && returnToBook -> DetailScreen.Book
+                detail == DetailScreen.Book -> bookParent
+                detail == DetailScreen.ShelfTools && shelfFromSettings -> null
+                detail == DetailScreen.ShelfTools && shelfTool != LibraryTool.Tools -> {
+                    shelfTool = LibraryTool.Tools
+                    DetailScreen.ShelfTools
+                }
+                else -> null
             }
-            else -> null
         }
     }
     var jjwxcOpen by rememberSaveable { mutableStateOf(false) }
@@ -572,6 +596,24 @@ private fun YeduApp(
                     onSetWordKnown = offlineLibrary::setWordKnown,
                     isName = offlineLibrary::isName,
                     onToggleName = offlineLibrary::toggleName,
+                    savedWordsVersion = offlineLibrary.savedWordsVersion,
+                    isWordSaved = offlineLibrary::isWordSaved,
+                    onToggleSaveWord = { group, lang ->
+                        val term = group.term.trim()
+                        if (offlineLibrary.isWordSaved(term)) {
+                            offlineLibrary.deleteSavedWord(term)
+                        } else {
+                            val fields = linkedMapOf(
+                                "headword" to term,
+                                "reading" to group.readings.firstOrNull().orEmpty(),
+                                "definition" to group.ankiMeaning(),
+                                "language" to lang.dictCode,
+                                "book" to selectedBook.title,
+                                "saved_at" to java.time.Instant.now().toString(),
+                            )
+                            offlineLibrary.saveWordToNotebook(selectedBook.id, term, fields)
+                        }
+                    },
                     todaySeconds = offlineLibrary.todayStats.secondsToday,
                     todaySummary = offlineLibrary.todayStats,
                     trackerSettings = offlineLibrary.trackerSettings,
@@ -977,7 +1019,58 @@ private fun YeduApp(
                     if (!inTwoPane) detail = DetailScreen.SettingsDetail
                 },
                 selectedGroup = if (inTwoPane) settingsGroup else null,
+                studiedLanguages = offlineLibrary.studiedLanguages,
+                onStudiedLanguages = offlineLibrary::updateStudiedLanguages,
+                onRunSetupWizard = {
+                    activeWizardMode = SetupWizardMode.Rerun
+                },
             )
+        }
+
+        val currentWizard = activeWizardMode
+        if (currentWizard != null && detail == null) {
+            SetupWizardScreen(
+                mode = currentWizard,
+                offlineLibrary = offlineLibrary,
+                appearance = appearance,
+                onAppearance = onAppearance,
+                readingGoalMinutes = readingGoal,
+                onReadingGoalMinutes = onReadingGoal,
+                onOpenDropbox = {
+                    returnToWizard = currentWizard
+                    activeWizardMode = null
+                    detail = DetailScreen.Dropbox
+                },
+                onOpenLanSync = {
+                    returnToWizard = currentWizard
+                    activeWizardMode = null
+                    detail = DetailScreen.Sync
+                },
+                onFinish = { commit, codes ->
+                    when (currentWizard) {
+                        SetupWizardMode.FirstRun -> {
+                            if (commit && codes.isNotEmpty()) {
+                                offlineLibrary.updateStudiedLanguages(codes)
+                            }
+                            onFirstRunWizardFinished()
+                        }
+                        SetupWizardMode.Rerun -> {
+                            if (commit && codes.isNotEmpty()) {
+                                offlineLibrary.updateStudiedLanguages(codes)
+                            }
+                        }
+                        is SetupWizardMode.AddLanguages -> {
+                            if (commit && codes.isNotEmpty()) {
+                                offlineLibrary.addStudiedLanguages(codes)
+                            }
+                            offlineLibrary.dismissPendingNewLanguageSetup(markPrompted = true)
+                        }
+                    }
+                    activeWizardMode = null
+                    returnToWizard = null
+                },
+            )
+            return@CompositionLocalProvider
         }
 
         val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()

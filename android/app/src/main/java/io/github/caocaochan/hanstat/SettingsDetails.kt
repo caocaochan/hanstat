@@ -225,6 +225,7 @@ internal fun SettingsDetail(
                     onSetAutoCheckUpdates = onSetDictAutoCheckUpdates,
                     onCheckUpdates = onCheckDictUpdates,
                     onApplyUpdate = onApplyDictUpdate,
+                    activeLangCodes = activeLangCodes,
                 )
                 PopupDictionarySettingsSection(
                     settings = popupSettings,
@@ -250,6 +251,10 @@ internal fun SettingsDetail(
                 kiwiSizeBytes = kiwiSizeBytes,
                 kiwiUnpackedBytes = kiwiUnpackedBytes,
                 onDownloadKiwi = onDownloadKiwi,
+                sudachiState = sudachiState,
+                sudachiSizeBytes = sudachiSizeBytes,
+                sudachiUnpackedBytes = sudachiUnpackedBytes,
+                onDownloadSudachi = onDownloadSudachi,
                 skipHapax = skipHapax,
                 onSkipHapax = onSkipHapax,
                 preferJieba = preferJieba,
@@ -781,6 +786,7 @@ private fun DictionarySettings(
     onSetAutoCheckUpdates: (Boolean) -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onApplyUpdate: (InstalledDictionary, DictionaryUpdateInfo) -> Unit = { _, _ -> },
+    activeLangCodes: Set<String> = emptySet(),
 ) {
     val p = LocalYedu.current
     var confirmRemoveDict by remember { mutableStateOf<InstalledDictionary?>(null) }
@@ -1085,7 +1091,25 @@ private fun DictionarySettings(
         OperationStatus(err, failed = true)
     }
     val starterShape = RoundedCornerShape(14.dp)
-    DefaultDictionaries.forEach { spec ->
+    val orderedStarters = remember(activeLangCodes) {
+        if (activeLangCodes.isEmpty()) {
+            DefaultDictionaries.map { it to true }
+        } else {
+            val primary = DefaultDictionaries.filter { SetupWizardLogic.dictCodeForLabel(it.languageLabel) in activeLangCodes }
+            val secondary = DefaultDictionaries.filter { SetupWizardLogic.dictCodeForLabel(it.languageLabel) !in activeLangCodes }
+            if (primary.isNotEmpty() && secondary.isNotEmpty()) {
+                primary.map { it to true } + secondary.map { it to false }
+            } else {
+                DefaultDictionaries.map { it to true }
+            }
+        }
+    }
+    var shownOtherDivider = false
+    orderedStarters.forEach { (spec, isPrimary) ->
+        if (!isPrimary && !shownOtherDivider) {
+            shownOtherDivider = true
+            Text("OTHER LANGUAGES", style = kickerStyle(), color = p.muted, modifier = Modifier.padding(top = 6.dp))
+        }
         val installed = isDefaultDictionaryInstalled(spec, dictionaries)
         val busyThis = installingDefaultDictId == spec.id
         val busyAny = installingDefaultDictId != null
@@ -1258,6 +1282,10 @@ private fun AnalysisSettings(
     kiwiSizeBytes: Long,
     kiwiUnpackedBytes: Long,
     onDownloadKiwi: () -> Unit,
+    sudachiState: LtpModelState = LtpModelState.Missing,
+    sudachiSizeBytes: Long = 0L,
+    sudachiUnpackedBytes: Long = 0L,
+    onDownloadSudachi: () -> Unit = {},
     skipHapax: Boolean = false,
     onSkipHapax: (Boolean) -> Unit = {},
     preferJieba: Boolean = false,
@@ -1301,6 +1329,40 @@ private fun AnalysisSettings(
         HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
         SectionHeading("Korean morphology")
         KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
+        HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
+        SectionHeading("Japanese morphology")
+        SudachiModelPanel(sudachiState, sudachiSizeBytes, sudachiUnpackedBytes, onDownloadSudachi)
+    }
+}
+
+/** The SudachiDict model's state and its download action (Settings and Book analysis). */
+@Composable
+internal fun SudachiModelPanel(state: LtpModelState, sizeBytes: Long, unpackedBytes: Long, onDownload: () -> Unit) {
+    val p = LocalYedu.current
+    val mb = (sizeBytes + 524_288) / 1_048_576
+    val unpackedMb = (unpackedBytes + 524_288) / 1_048_576
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (state) {
+            LtpModelState.Ready -> Text(
+                "SudachiDict core, as on the desktop: Japanese books get full lemma analysis and generated furigana.",
+                color = p.muted,
+            )
+            LtpModelState.Loading -> Text("Loading SudachiDict…", color = p.muted)
+            is LtpModelState.Downloading -> {
+                Text("Downloading SudachiDict…", color = p.muted)
+                LinearProgressIndicator(progress = { state.fraction }, modifier = Modifier.fillMaxWidth())
+            }
+            LtpModelState.Missing, is LtpModelState.Failed -> {
+                Text(
+                    "Japanese counts use built-in fallback analysis until SudachiDict ($mb MB download, $unpackedMb MB unpacked) is downloaded. With SudachiDict they match the desktop.",
+                    color = p.muted,
+                )
+                if (state is LtpModelState.Failed) OperationStatus(state.message, failed = true)
+                Button(onClick = onDownload) {
+                    Text(if (state is LtpModelState.Failed) "Retry download" else "Download SudachiDict ($mb MB)")
+                }
+            }
+        }
     }
 }
 

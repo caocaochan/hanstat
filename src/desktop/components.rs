@@ -1197,6 +1197,94 @@ pub fn bind_nested_uniform_list_scroll(
     })
 }
 
+/// Non-blocking KDE HIG (`Kirigami.InlineMessage`) banner with tinted surface,
+/// semantic accent border, leading icon, title/description, and optional action.
+pub fn inline_banner(
+    ic: Icon,
+    accent: Hsla,
+    ink: Hsla,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    action: Option<AnyElement>,
+    th: &YeduTheme,
+) -> Div {
+    let mut row = div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(px(10.0))
+        .bg(with_alpha(accent, if th.dark { 0.11 } else { 0.08 }))
+        .border_1()
+        .border_color(with_alpha(accent, if th.dark { 0.34 } else { 0.28 }))
+        .px(px(14.0))
+        .py(px(11.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .child(div().pt(px(2.0)).child(icon(ic, 16.0, true, ink)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(th.sz(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .child(title.into()),
+                        )
+                        .child(
+                            div()
+                                .text_size(th.sz(12.0))
+                                .text_color(th.subtext1)
+                                .child(body.into()),
+                        ),
+                ),
+        );
+    if let Some(act) = action {
+        row = row.child(act);
+    }
+    row
+}
+
+/// Tactile selectable card (used in the Setup Wizard for Yes/No choices,
+/// language cards, and downloadable items).
+pub fn choice_card(id: impl Into<ElementId>, selected: bool, th: &YeduTheme) -> Stateful<Div> {
+    let (bg, hover_bg, border) = if selected {
+        (
+            with_alpha(th.mauve, if th.dark { 0.14 } else { 0.09 }),
+            with_alpha(th.mauve, if th.dark { 0.19 } else { 0.13 }),
+            with_alpha(th.mauve, if th.dark { 0.65 } else { 0.55 }),
+        )
+    } else {
+        (th.card_bg, th.hover_fill, th.card_border)
+    };
+    div()
+        .id(id)
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(px(12.0))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .px(px(14.0))
+        .py(px(12.0))
+        .cursor(CursorStyle::PointingHand)
+        .hover(move |s| s.bg(hover_bg))
+}
+
 #[allow(dead_code)]
 fn _keep_border_style_import(_: BorderStyle) {}
 

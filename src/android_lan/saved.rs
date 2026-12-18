@@ -4,6 +4,16 @@
 use hanstat_reading_core::lan::{self, SavedItem};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+static SAVED_ITEMS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+pub fn lock() -> std::sync::MutexGuard<'static, ()> {
+    SAVED_ITEMS_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
 
 fn book_path(book_id: &str) -> PathBuf {
     hanstat::models::app_dir()
@@ -15,7 +25,58 @@ pub fn load_book(book_id: &str) -> Vec<SavedItem> {
     if !lan::is_book_id(book_id) {
         return Vec::new();
     }
+    let _g = lock();
     hanstat::saver::load_json::<Vec<SavedItem>>(&book_path(book_id)).unwrap_or_default()
+}
+
+/// Atomically write a book's saved items under the shared saved-items lock.
+pub fn write_book(book_id: &str, items: &[SavedItem]) -> Result<(), String> {
+    if !lan::is_book_id(book_id) {
+        return Err("Invalid book identifier for saved items.".into());
+    }
+    let _g = lock();
+    let path = book_path(book_id);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let data = serde_json::to_vec(items).map_err(|e| e.to_string())?;
+    hanstat::saver::write(&path, data)
+}
+
+/// Migrate saved items from `old_id` to `new_id` (remapping chapter spine indices)
+/// when a book is rebuilt/rekeyed in place.
+pub fn rekey_book(old_id: &str, new_id: &str, spine_map: &[u32]) -> Result<bool, String> {
+    if !lan::is_book_id(old_id) || !lan::is_book_id(new_id) || old_id == new_id {
+        return Ok(false);
+    }
+    let _g = lock();
+    let old_path = book_path(old_id);
+    if !old_path.is_file() {
+        return Ok(false);
+    }
+    let mut old_items = hanstat::saver::load_json::<Vec<SavedItem>>(&old_path).unwrap_or_default();
+    if old_items.is_empty() {
+        let _ = std::fs::remove_file(&old_path);
+        return Ok(false);
+    }
+    for item in &mut old_items {
+        item.spine = spine_map
+            .get(item.spine as usize)
+            .copied()
+            .unwrap_or(item.spine);
+    }
+    let new_path = book_path(new_id);
+    let mut target = hanstat::saver::load_json::<Vec<SavedItem>>(&new_path).unwrap_or_default();
+    let changed = merge_into(&mut target, &old_items);
+    if changed || !new_path.is_file() {
+        if let Some(parent) = new_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let data = serde_json::to_vec(&target).map_err(|e| e.to_string())?;
+        hanstat::saver::write(&new_path, data)?;
+    }
+    let _ = std::fs::remove_file(&old_path);
+    Ok(true)
 }
 
 /// Merge `incoming` items into `existing` idempotently (matching by `id` or
@@ -46,6 +107,7 @@ pub fn merge_book_with_tombstones(
     if !lan::is_book_id(book_id) {
         return Err("Invalid book identifier for saved items.".into());
     }
+    let _g = lock();
     let path = book_path(book_id);
     let mut existing = hanstat::saver::load_json::<Vec<SavedItem>>(&path).unwrap_or_default();
     if merge_into_with_tombstones(&mut existing, incoming, deleted) {

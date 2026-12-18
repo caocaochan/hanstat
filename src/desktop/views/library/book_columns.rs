@@ -122,9 +122,17 @@ pub(super) fn right_aligned(c: HistCol) -> bool {
     )
 }
 
-/// Build the series of the Library's books, from their titles: a book is in
-/// one when another book of the same tab is too.
+/// Build the series of the Library's books, honoring manual `book_series`
+/// overrides from `settings.json` (Decision D6) before falling back to title-based grouping.
+#[allow(dead_code)]
 pub(super) fn series_of(books: &[BookRow]) -> SeriesMap {
+    series_of_with_overrides(books, &std::collections::BTreeMap::new())
+}
+
+pub(super) fn series_of_with_overrides(
+    books: &[BookRow],
+    overrides: &std::collections::BTreeMap<String, hanstat::settings::BookSeriesOverride>,
+) -> SeriesMap {
     let named: Vec<(series::Volume, String)> = books
         .iter()
         .map(|b| series::named(&b.title, None))
@@ -141,6 +149,25 @@ pub(super) fn series_of(books: &[BookRow]) -> SeriesMap {
     for (i, g) in groups.into_iter().enumerate() {
         if let Some((gid, vol)) = g {
             map.insert(books[i].id.clone(), (names[&gid].clone(), vol));
+        }
+    }
+    for book in books {
+        if let Some(ov) = overrides.get(&book.id) {
+            match ov
+                .series
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(name) => {
+                    let vol = ov.series_index_tenths.filter(|&t| t > 0).unwrap_or(10);
+                    map.insert(book.id.clone(), (name.to_owned(), vec![vol]));
+                }
+                None if ov.updated_at > 0 => {
+                    map.remove(&book.id);
+                }
+                None => {}
+            }
         }
     }
     map

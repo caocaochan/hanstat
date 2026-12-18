@@ -7,6 +7,8 @@ import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -88,7 +91,7 @@ internal data class SettingsLiveBadges(
     val lastingTalesDetail: String = "Track reading progress, journeys & chapter counts",
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsPreview(
     appearance: Appearance,
@@ -102,6 +105,9 @@ internal fun SettingsPreview(
     onUpdates: () -> Unit,
     onDetail: (SettingsGroup) -> Unit,
     selectedGroup: SettingsGroup? = null,
+    studiedLanguages: List<String> = emptyList(),
+    onStudiedLanguages: (List<String>) -> Unit = {},
+    onRunSetupWizard: () -> Unit = {},
 ) {
     val p = LocalYedu.current
     val surface = LocalYeduSurface.current
@@ -110,6 +116,7 @@ internal fun SettingsPreview(
     var chineseFonts by remember { mutableStateOf<List<InstalledFont>?>(null) }
     var showFontSheet by remember { mutableStateOf(false) }
     var showIconSheet by remember { mutableStateOf(false) }
+    var showStudiedSheet by remember { mutableStateOf(false) }
     var currentIcon by remember(context, showIconSheet) { mutableStateOf(AppIcon.current(context)) }
     LaunchedEffect(FontDownloads.finished) {
         chineseFonts = withContext(Dispatchers.IO) {
@@ -345,6 +352,24 @@ internal fun SettingsPreview(
             PreferenceSectionHeader("System")
             PreferenceGroupCard {
                 PreferenceRow(
+                    title = "Studied languages",
+                    detail = if (studiedLanguages.isEmpty()) {
+                        "All 7 languages shown · synced across devices"
+                    } else {
+                        studiedLanguages.joinToString(", ") { BookLanguage.fromTag(it).groupLabel }
+                    },
+                    glyph = Glyph.Books,
+                    onClick = { showStudiedSheet = true },
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = "Run setup wizard…",
+                    detail = "Choose languages, models, starter dictionaries, fonts & Anki",
+                    glyph = Glyph.Home,
+                    onClick = onRunSetupWizard,
+                )
+                PreferenceDivider()
+                PreferenceRow(
                     title = SettingsGroup.EInk.title,
                     detail = SettingsGroup.EInk.detail,
                     glyph = Glyph.Settings,
@@ -384,6 +409,45 @@ internal fun SettingsPreview(
                     selected = selectedGroup == SettingsGroup.SystemInfo,
                     onClick = { onDetail(SettingsGroup.SystemInfo) },
                 )
+            }
+        }
+    }
+
+    if (showStudiedSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showStudiedSheet = false },
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+            containerColor = p.base,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Studied languages", style = MaterialTheme.typography.titleMedium, color = p.text)
+                Text(
+                    "Prioritized in language pickers across Library, Vocabulary, Dictionaries, and Fonts (synced across devices).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.muted,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BookLanguage.languageGroups.forEach { lang ->
+                        val on = lang.dictCode in studiedLanguages
+                        FilterChip(
+                            selected = on,
+                            onClick = {
+                                val next = if (on) studiedLanguages - lang.dictCode else studiedLanguages + lang.dictCode
+                                onStudiedLanguages(next)
+                            },
+                            label = { Text("${SetupWizardLogic.languageNativeName(lang)} · ${lang.groupLabel}") },
+                        )
+                    }
+                }
             }
         }
     }

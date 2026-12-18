@@ -46,6 +46,12 @@ pub const BIZ_UDMINCHO: Model = Model(core_models::BIZ_UDMINCHO.model);
 pub const ZEN_OLD_MINCHO: Model = Model(core_models::ZEN_OLD_MINCHO.model);
 pub const NOTO_SERIF_JP: Model = Model(core_models::NOTO_SERIF_JP.model);
 pub const ZEN_MARU_GOTHIC: Model = Model(core_models::ZEN_MARU_GOTHIC.model);
+pub const LITERATA: Model = Model(core_models::LITERATA.model);
+pub const EB_GARAMOND: Model = Model(core_models::EB_GARAMOND.model);
+pub const SOURCE_SERIF_4: Model = Model(core_models::SOURCE_SERIF_4.model);
+pub const LORA: Model = Model(core_models::LORA.model);
+pub const SOURCE_SANS_3: Model = Model(core_models::SOURCE_SANS_3.model);
+pub const ATKINSON_HYPERLEGIBLE_NEXT: Model = Model(core_models::ATKINSON_HYPERLEGIBLE_NEXT.model);
 
 macro_rules! kiwi_url {
     ($name:literal) => {
@@ -533,12 +539,35 @@ pub fn all() -> Vec<&'static Model> {
         &PRETENDARD,
         &GOWUN_DODUM,
         &NOTO_SANS_KR,
+        &LITERATA,
+        &EB_GARAMOND,
+        &SOURCE_SERIF_4,
+        &LORA,
+        &SOURCE_SANS_3,
+        &ATKINSON_HYPERLEGIBLE_NEXT,
         &QWEN_TTS,
         &QWEN_TTS_MODEL,
         &QWEN_TTS_CODEC,
         &QWEN_TTS_DESIGN,
     ]);
     models
+}
+
+/// The downloadable analysis model for `lang`, if one exists (`None` for European
+/// languages whose analysers are built in).
+pub fn analysis_model_for(lang: hanstat_reading_core::lang::Lang) -> Option<&'static Model> {
+    use hanstat_reading_core::lang::Lang;
+    match lang {
+        Lang::Zh => Some(&LTP),
+        Lang::Ko => KIWI.as_ref(),
+        Lang::Ja => Some(&SUDACHI),
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => None,
+    }
+}
+
+/// Look up any desktop model or downloadable font by its canonical `id`.
+pub fn by_id(id: &str) -> Option<&'static Model> {
+    all().into_iter().find(|m| m.id == id)
 }
 
 /// Fully downloaded models, with one entry per cache directory.
@@ -817,5 +846,24 @@ mod tests {
         assert!(!selected.exists());
         assert_eq!(std::fs::read(other.join("weights.bin")).unwrap(), b"keep");
         model.delete_at(&selected).unwrap();
+    }
+
+    #[test]
+    fn all_includes_every_curated_font_including_latin_and_analysis_models_match() {
+        use hanstat_reading_core::lang::Lang;
+        let catalog = all();
+        for spec in FONT_DOWNLOADS {
+            assert!(
+                catalog.iter().any(|m| m.id == spec.model.id),
+                "desktop models::all() missing font {}",
+                spec.model.id
+            );
+        }
+        assert!(analysis_model_for(Lang::Zh).is_some());
+        assert!(analysis_model_for(Lang::Ja).is_some());
+        assert!(analysis_model_for(Lang::En).is_none());
+        assert!(analysis_model_for(Lang::De).is_none());
+        assert!(analysis_model_for(Lang::Fr).is_none());
+        assert!(analysis_model_for(Lang::Es).is_none());
     }
 }

@@ -2,7 +2,9 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.syncMergeAnalysisOverridesJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCustomColumnsJson
+import io.github.caocaochan.hanstat.readerbridge.syncMergeReadingPlanJson
 import java.io.File
 import java.util.UUID
 import org.json.JSONArray
@@ -40,6 +42,8 @@ internal data class CustomColumnDef(
     val type: CustomColumnType,
     val showOnShelf: Boolean = true,
     val createdAt: Long = 0L,
+    val uid: String = "",
+    val renamedAt: Long = 0L,
 ) {
     fun canonicalKey(): String = canonicalColumnKey(
         if (type == CustomColumnType.YesNo) "bool" else type.wire,
@@ -243,6 +247,30 @@ internal class LibraryMetadataStore(context: Context) {
         prefs.edit { putBoolean("prefer_jieba", prefer) }
     }
 
+    fun loadStudiedLanguages(): List<String> {
+        val raw = prefs.getString("studied_languages", null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
+        return raw.split(',').map { it.trim().lowercase() }.filter { it in allowed }.distinct()
+    }
+
+    fun saveStudiedLanguages(codes: List<String>) {
+        val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
+        val clean = codes.map { it.trim().lowercase() }.filter { it in allowed }.distinct()
+        prefs.edit { putString("studied_languages", clean.joinToString(",")) }
+    }
+
+    fun loadPromptedLanguages(): Set<String> {
+        val raw = prefs.getString("language_setup_prompted", null).orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun savePromptedLanguages(codes: Set<String>) {
+        val clean = codes.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        prefs.edit { putString("language_setup_prompted", clean.sorted().joinToString(",")) }
+    }
+
     private val planFile = File(dir, "plan.json")
     private val overridesFile = File(dir, "analysis_overrides.json")
 
@@ -358,13 +386,15 @@ internal class LibraryMetadataStore(context: Context) {
         val key = canonicalColumnKey(if (type == CustomColumnType.YesNo) "bool" else type.wire, clean)
         val prevDel = cur.deletedColumns[key] ?: 0L
         val createdAt = maxOf(System.currentTimeMillis(), prevDel + 1L)
+        val newId = UUID.randomUUID().toString()
         val next = cur.copy(
             columns = cur.columns + CustomColumnDef(
-                id = UUID.randomUUID().toString(),
+                id = newId,
                 name = clean,
                 type = type,
                 showOnShelf = true,
                 createdAt = createdAt,
+                uid = "col-${newId.replace("-", "").take(16)}",
             ),
             deletedColumns = cur.deletedColumns - key,
         )
@@ -387,8 +417,22 @@ internal class LibraryMetadataStore(context: Context) {
         if (clean.isEmpty()) return cur
         if (io.github.caocaochan.hanstat.readerbridge.customColumnIsBuiltinName(clean)) return cur
         if (cur.columns.any { it.id != columnId && it.name.equals(clean, ignoreCase = true) }) return cur
+        val target = cur.columns.firstOrNull { it.id == columnId } ?: return cur
+        if (target.name == clean) return cur
+        val oldKey = target.canonicalKey()
+        val newKey = canonicalColumnKey(
+            if (target.type == CustomColumnType.YesNo) "bool" else target.type.wire,
+            clean,
+        )
+        val nowMs = maxOf(System.currentTimeMillis(), maxOf(target.createdAt, target.renamedAt) + 1L)
+        val stableUid = target.uid.ifBlank { "col-${target.id.replace("-", "").take(16)}" }
+        val nextDeleted = (cur.deletedColumns - newKey) +
+            if (oldKey != newKey) mapOf(oldKey to maxOf(cur.deletedColumns[oldKey] ?: 0L, nowMs)) else emptyMap()
         val next = cur.copy(
-            columns = cur.columns.map { if (it.id == columnId) it.copy(name = clean) else it },
+            columns = cur.columns.map {
+                if (it.id == columnId) it.copy(name = clean, uid = stableUid, renamedAt = nowMs) else it
+            },
+            deletedColumns = nextDeleted,
         )
         saveCustomColumns(next)
         next
@@ -415,8 +459,13 @@ internal class LibraryMetadataStore(context: Context) {
         val nextUpdated = cur.updated.mapValues { (_, row) -> row - columnId }.filterValues { it.isNotEmpty() }
         val nextDeleted = if (removed != null) {
             val key = removed.canonicalKey()
-            val delTs = maxOf(System.currentTimeMillis(), removed.createdAt + 1L)
-            cur.deletedColumns + (key to maxOf(cur.deletedColumns[key] ?: 0L, delTs))
+            val delTs = maxOf(System.currentTimeMillis(), maxOf(removed.createdAt, removed.renamedAt) + 1L)
+            val m = cur.deletedColumns.toMutableMap()
+            m[key] = maxOf(m[key] ?: 0L, delTs)
+            if (removed.uid.isNotBlank()) {
+                m[removed.uid] = maxOf(m[removed.uid] ?: 0L, delTs)
+            }
+            m
         } else cur.deletedColumns
         val next = cur.copy(
             columns = cur.columns.filterNot { it.id == columnId },
@@ -463,7 +512,7 @@ internal class LibraryMetadataStore(context: Context) {
             columns = restoredCols,
             values = nextValues,
             updated = nextUpdated,
-            deletedColumns = cur.deletedColumns - snapshot.column.canonicalKey(),
+            deletedColumns = cur.deletedColumns - snapshot.column.canonicalKey() - snapshot.column.uid,
         )
         saveCustomColumns(next)
         next
@@ -510,7 +559,7 @@ internal class LibraryMetadataStore(context: Context) {
         val state = loadCustomColumns()
         val defs = state.columns.take(MaxLanCustomColumns).map { col ->
             val kind = if (col.type == CustomColumnType.YesNo) "bool" else col.type.wire
-            LanCustomColumnDef(col.id, col.name, kind, col.createdAt)
+            LanCustomColumnDef(col.id, col.name, kind, col.createdAt, col.uid, col.renamedAt)
         }
         val validIds = defs.mapTo(hashSetOf()) { it.id }
         val values = LinkedHashMap<String, Map<String, String>>()
@@ -542,7 +591,7 @@ internal class LibraryMetadataStore(context: Context) {
         val localWire = LanCustomColumnsSync(
             columns = cur.columns.map { col ->
                 val kind = if (col.type == CustomColumnType.YesNo) "bool" else col.type.wire
-                LanCustomColumnDef(col.id, col.name, kind, col.createdAt)
+                LanCustomColumnDef(col.id, col.name, kind, col.createdAt, col.uid, col.renamedAt)
             },
             values = cur.values,
             updated = cur.updated,
@@ -565,6 +614,8 @@ internal class LibraryMetadataStore(context: Context) {
                 type = colType,
                 showOnShelf = showOnShelfById[def.id] ?: true,
                 createdAt = def.createdAt,
+                uid = def.uid,
+                renamedAt = def.renamedAt,
             )
         }
         val next = CustomColumnsState(
@@ -587,6 +638,8 @@ internal class LibraryMetadataStore(context: Context) {
                     put("type", col.type.wire)
                     put("showOnShelf", col.showOnShelf)
                     if (col.createdAt > 0L) put("createdAt", col.createdAt)
+                    if (col.uid.isNotBlank()) put("uid", col.uid)
+                    if (col.renamedAt > 0L) put("renamedAt", col.renamedAt)
                 })
             }
         })
@@ -629,6 +682,8 @@ internal class LibraryMetadataStore(context: Context) {
                                 type = CustomColumnType.fromWire(obj.optString("type", "text")),
                                 showOnShelf = obj.optBoolean("showOnShelf", true),
                                 createdAt = obj.optLong("createdAt", 0L).coerceAtLeast(0L),
+                                uid = obj.optString("uid", "").trim(),
+                                renamedAt = obj.optLong("renamedAt", 0L).coerceAtLeast(0L),
                             ),
                         )
                     }
@@ -685,6 +740,123 @@ internal class LibraryMetadataStore(context: Context) {
             }
         }
         return CustomColumnsState(columns, values, updated, deletedColumns)
+    }
+
+    fun exportReadingPlanSyncJson(settingsUpdatedAt: Long): JSONObject {
+        val p = loadReadingPathPlan()
+        val excluded = JSONObject()
+        p.excludedByLang.values.forEach { set ->
+            set.forEach { bid ->
+                if (bid.length == 64) excluded.put(bid, JSONObject().put("value", true).put("at", 1L))
+            }
+        }
+        val manualOrder = JSONObject()
+        p.manualOrderByLang.values.forEach { list ->
+            list.forEachIndexed { idx, bid ->
+                if (bid.length == 64) manualOrder.put(bid, JSONObject().put("rank", idx).put("at", 1L))
+            }
+        }
+        return JSONObject()
+            .put("mode", if (p.studyBeforeBook) "study" else "read")
+            .put("objective", if (p.optimizeTotal) "total" else "peak")
+            .put("fixed_books", if (p.useFixedWords) 1 else 0)
+            .put("target_pct_tenths", (p.targetPercent * 10f).toInt().coerceIn(0, 1000))
+            .put("learn_words", p.fixedWordsCount)
+            .put("incidental", p.incidentalLearning)
+            .put("lookahead", p.lookahead.toInt().coerceIn(0, 100))
+            .put("read_percent", p.retentionPercent)
+            .put("read_min_count", p.minMeetings)
+            .put("keep_series", p.keepSeries)
+            .put("duchinese_out", p.duchineseOut != "nothing")
+            .apply {
+                if (settingsUpdatedAt > 0L) put("settings_updated_at", settingsUpdatedAt)
+                if (excluded.length() > 0) put("excluded", excluded)
+                if (manualOrder.length() > 0) put("manual_order", manualOrder)
+            }
+    }
+
+    fun mergeReadingPlanSyncJson(incoming: JSONObject, localUpdatedAt: Long): Boolean = synchronized(lock) {
+        val localJson = exportReadingPlanSyncJson(localUpdatedAt)
+        val res = syncMergeReadingPlanJson(localJson.toString(), incoming.toString())
+        if (!res.changed) return false
+        val merged = JSONObject(res.json)
+        val cur = loadReadingPathPlan()
+        val mode = merged.optString("mode", "")
+        val obj = merged.optString("objective", "")
+        val excludedObj = merged.optJSONObject("excluded")
+        val nextExcluded = cur.excludedByLang.mapValues { it.value.toMutableSet() }.toMutableMap()
+        if (excludedObj != null) {
+            val keys = excludedObj.keys()
+            while (keys.hasNext()) {
+                val bid = keys.next()
+                val mark = excludedObj.optJSONObject(bid) ?: continue
+                val isExcl = mark.optBoolean("value", false)
+                if (isExcl) {
+                    nextExcluded.getOrPut("zh") { linkedSetOf() }.add(bid)
+                } else {
+                    nextExcluded.values.forEach { it.remove(bid) }
+                }
+            }
+        }
+        val next = cur.copy(
+            studyBeforeBook = if (mode.isNotEmpty()) mode == "study" else cur.studyBeforeBook,
+            optimizeTotal = if (obj.isNotEmpty()) (obj == "total" || obj == "average") else cur.optimizeTotal,
+            useFixedWords = merged.optInt("fixed_books", if (cur.useFixedWords) 1 else 0) != 0,
+            targetPercent = merged.optInt("target_pct_tenths", 0).takeIf { it > 0 }?.let { it / 10f } ?: cur.targetPercent,
+            fixedWordsCount = merged.optInt("learn_words", 0).takeIf { it > 0 } ?: cur.fixedWordsCount,
+            incidentalLearning = merged.optBoolean("incidental", cur.incidentalLearning),
+            retentionPercent = merged.optInt("read_percent", cur.retentionPercent).coerceIn(10, 100),
+            minMeetings = merged.optInt("read_min_count", cur.minMeetings).coerceIn(1, 50),
+            keepSeries = merged.optBoolean("keep_series", cur.keepSeries),
+            excludedByLang = nextExcluded.mapValues { it.value.toSet() },
+        )
+        saveReadingPathPlan(next)
+        true
+    }
+
+    fun exportAnalysisOverridesSyncJson(): JSONObject? {
+        val all = loadAllBookAnalysisOverrides()
+        if (all.isEmpty()) return null
+        val booksObj = JSONObject()
+        all.forEach { (bookId, ov) ->
+            if (bookId.length == 64 && !ov.isEmpty) {
+                booksObj.put(
+                    bookId,
+                    JSONObject().apply {
+                        ov.languageOverride?.let { put("language", it) }
+                        ov.segmenterOverride?.let { put("segmenter", it) }
+                        ov.encodingOverride?.let { put("encoding", it) }
+                        if (ov.excludedSections.isNotEmpty()) put("excluded_sections", JSONArray(ov.excludedSections))
+                        put("updated_at", 1L)
+                    },
+                )
+            }
+        }
+        if (booksObj.length() == 0) return null
+        return JSONObject().put("books", booksObj)
+    }
+
+    fun mergeAnalysisOverridesSyncJson(incoming: JSONObject): Map<String, BookAnalysisOverrides>? = synchronized(lock) {
+        val localJson = exportAnalysisOverridesSyncJson() ?: JSONObject()
+        val res = syncMergeAnalysisOverridesJson(localJson.toString(), incoming.toString())
+        if (!res.changed) return null
+        val merged = JSONObject(res.json)
+        val booksObj = merged.optJSONObject("books") ?: return null
+        val next = loadAllBookAnalysisOverrides().toMutableMap()
+        val keys = booksObj.keys()
+        while (keys.hasNext()) {
+            val bid = keys.next()
+            val o = booksObj.optJSONObject(bid) ?: continue
+            val lang = o.optString("language", "").trim().ifEmpty { null }
+            val seg = o.optString("segmenter", "").trim().ifEmpty { null }
+            val enc = o.optString("encoding", "").trim().ifEmpty { null }
+            val exclArr = o.optJSONArray("excluded_sections")
+            val excl = if (exclArr != null) List(exclArr.length()) { exclArr.optInt(it) }.distinct().sorted() else emptyList()
+            val item = BookAnalysisOverrides(lang, seg, excl, enc)
+            if (item.isEmpty) next.remove(bid) else next[bid] = item
+        }
+        persistBookAnalysisOverrides(next)
+        next
     }
 
     private fun serializeReadingPathPlan(p: ReadingPathPlanPrefs): JSONObject = JSONObject()

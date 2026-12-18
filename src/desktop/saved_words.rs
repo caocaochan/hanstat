@@ -19,11 +19,32 @@ fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
             id INTEGER PRIMARY KEY,
             book_id TEXT NOT NULL,
             word TEXT NOT NULL UNIQUE,
-            fields TEXT NOT NULL
+            fields TEXT NOT NULL,
+            updated_at INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX IF NOT EXISTS saved_words_book ON saved_words(book_id)",
+        CREATE INDEX IF NOT EXISTS saved_words_book ON saved_words(book_id);
+        CREATE TABLE IF NOT EXISTS deleted_saved_words (
+            word TEXT PRIMARY KEY,
+            deleted_at INTEGER NOT NULL
+        );",
     )?;
+    let has_updated = db
+        .prepare("SELECT 1 FROM pragma_table_info('saved_words') WHERE name = 'updated_at'")?
+        .exists([])?;
+    if !has_updated {
+        db.execute(
+            "ALTER TABLE saved_words ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     Ok(db)
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// The master list owns each spelling once. Only its keys need to stay in memory.
@@ -45,13 +66,148 @@ fn keys(db: &Connection) -> rusqlite::Result<HashSet<String>> {
 
 fn insert(db: &Connection, book_id: &str, word: &str, fields: &Fields) -> Result<bool, String> {
     let json = serde_json::to_string(fields).map_err(|e| e.to_string())?;
+    let ts = now_unix_ms().max(1) as i64;
+    let _ = db.execute(
+        "DELETE FROM deleted_saved_words WHERE word = ?1",
+        params![word],
+    );
     db.execute(
-        "INSERT INTO saved_words (book_id, word, fields) VALUES (?1, ?2, ?3)
+        "INSERT INTO saved_words (book_id, word, fields, updated_at) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(word) DO NOTHING",
-        params![book_id, word, json],
+        params![book_id, word, json, ts],
     )
     .map(|n| n == 1)
     .map_err(|e| e.to_string())
+}
+
+/// Delete a saved word and record a cross-device deletion tombstone.
+#[allow(dead_code)]
+pub fn delete_word(word: &str) -> Result<bool, String> {
+    let p = path();
+    if !p.try_exists().map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    let db = open(&p).map_err(|e| e.to_string())?;
+    let ts = now_unix_ms().max(1) as i64;
+    let removed = db
+        .execute("DELETE FROM saved_words WHERE word = ?1", params![word])
+        .map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT INTO deleted_saved_words (word, deleted_at) VALUES (?1, ?2)
+         ON CONFLICT(word) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)",
+        params![word, ts],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(removed > 0)
+}
+
+/// Migrate `book_id` for saved words when a book is rebuilt/rekeyed.
+pub fn rekey_book(old_id: &str, new_id: &str) -> Result<usize, String> {
+    let p = path();
+    if old_id.is_empty() || new_id.is_empty() || old_id == new_id || !p.is_file() {
+        return Ok(0);
+    }
+    let db = open(&p).map_err(|e| e.to_string())?;
+    let ts = now_unix_ms().max(1) as i64;
+    db.execute(
+        "UPDATE saved_words SET book_id = ?1, updated_at = MAX(updated_at, ?2) WHERE book_id = ?3",
+        params![new_id, ts, old_id],
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Export all saved words and deletion tombstones for cross-device sync.
+pub fn export_sync() -> Result<hanstat_reading_core::lan::SavedWordsSync, String> {
+    let p = path();
+    if !p.is_file() {
+        return Ok(hanstat_reading_core::lan::SavedWordsSync::default());
+    }
+    let db = open(&p).map_err(|e| e.to_string())?;
+    export_sync_from(&db)
+}
+
+fn export_sync_from(db: &Connection) -> Result<hanstat_reading_core::lan::SavedWordsSync, String> {
+    let mut items = Vec::new();
+    {
+        let mut stmt = db
+            .prepare("SELECT word, book_id, fields, updated_at FROM saved_words ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(hanstat_reading_core::lan::SavedWordSync {
+                    word: r.get(0)?,
+                    book_id: r.get(1)?,
+                    fields_json: r.get(2)?,
+                    updated_at: r.get::<_, i64>(3)?.max(0) as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            items.push(row.map_err(|e| e.to_string())?);
+        }
+    }
+    let mut deleted = BTreeMap::new();
+    {
+        let mut stmt = db
+            .prepare("SELECT word, deleted_at FROM deleted_saved_words")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (w, ts) = row.map_err(|e| e.to_string())?;
+            if ts > 0 {
+                deleted.insert(w, ts);
+            }
+        }
+    }
+    Ok(hanstat_reading_core::lan::SavedWordsSync { items, deleted })
+}
+
+/// Merge incoming saved words and deletion tombstones into `saved-words.sqlite3`.
+pub fn merge_sync(incoming: &hanstat_reading_core::lan::SavedWordsSync) -> Result<bool, String> {
+    if !incoming.any() {
+        return Ok(false);
+    }
+    let p = path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut db = open(&p).map_err(|e| e.to_string())?;
+    merge_sync_into(&mut db, incoming)
+}
+
+fn merge_sync_into(
+    db: &mut Connection,
+    incoming: &hanstat_reading_core::lan::SavedWordsSync,
+) -> Result<bool, String> {
+    let mut local = export_sync_from(db)?;
+    if !local.merge(incoming) {
+        return Ok(false);
+    }
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM saved_words", [])
+        .map_err(|e| e.to_string())?;
+    for it in &local.items {
+        tx.execute(
+            "INSERT OR REPLACE INTO saved_words (book_id, word, fields, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![it.book_id, it.word, it.fields_json, it.updated_at as i64],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.execute("DELETE FROM deleted_saved_words", [])
+        .map_err(|e| e.to_string())?;
+    for (w, &ts) in &local.deleted {
+        tx.execute(
+            "INSERT OR REPLACE INTO deleted_saved_words (word, deleted_at) VALUES (?1, ?2)",
+            params![w, ts as i64],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /// Anchor on the root lookup, even for nested dictionary popups. Searching
@@ -426,5 +582,51 @@ mod tests {
                 "茶,,,,tea,\r\n"
             )
         );
+    }
+
+    #[test]
+    fn saved_words_sync_merge_and_tombstone_delete() {
+        let db_a = open(std::path::Path::new(":memory:")).unwrap();
+        let mut db_b = open(std::path::Path::new(":memory:")).unwrap();
+        let book = "a".repeat(64);
+        insert(
+            &db_a,
+            &book,
+            "书",
+            &Fields::from([("sentence".into(), "看书。".into())]),
+        )
+        .unwrap();
+        insert(
+            &db_a,
+            &book,
+            "茶",
+            &Fields::from([("sentence".into(), "喝茶。".into())]),
+        )
+        .unwrap();
+
+        let snap1 = export_sync_from(&db_a).unwrap();
+        assert_eq!(snap1.items.len(), 2);
+        assert!(merge_sync_into(&mut db_b, &snap1).unwrap());
+        assert_eq!(export_sync_from(&db_b).unwrap().items.len(), 2);
+
+        // Delete "茶" on Device A with a timestamp newer than insert.
+        let future_ts = snap1.items.iter().map(|i| i.updated_at).max().unwrap_or(0) + 5_000;
+        db_a.execute("DELETE FROM saved_words WHERE word = ?1", params!["茶"])
+            .unwrap();
+        db_a.execute(
+            "INSERT OR REPLACE INTO deleted_saved_words (word, deleted_at) VALUES (?1, ?2)",
+            params!["茶", future_ts as i64],
+        )
+        .unwrap();
+
+        let snap2 = export_sync_from(&db_a).unwrap();
+        assert!(merge_sync_into(&mut db_b, &snap2).unwrap());
+        let after = export_sync_from(&db_b).unwrap();
+        assert_eq!(after.items.len(), 1);
+        assert_eq!(after.items[0].word, "书");
+
+        // Re-applying stale snap1 must not resurrect "茶".
+        assert!(!merge_sync_into(&mut db_b, &snap1).unwrap());
+        assert_eq!(export_sync_from(&db_b).unwrap().items.len(), 1);
     }
 }

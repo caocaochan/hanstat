@@ -24,18 +24,18 @@ internal const val MaxLanBooks = 500
 internal const val MaxLanSavedItemsPerBook = 2_000
 internal const val MaxLanSessions = 5_000
 internal const val MaxLanDictionaries = 200
-internal const val MaxLanVocabWords = 25_000
-internal const val MaxLanVocabLists = 50
+internal const val MaxLanVocabWords = 250_000
+internal const val MaxLanVocabLists = 200
 internal const val MaxLanReadBooks = 5_000
 internal const val MaxLanReadWords = 500_000
 internal const val MaxLanLookups = 100_000
 internal const val MaxLanCustomColumns = 64
 internal const val MaxLanCustomColumnBooks = 5_000
-internal const val MaxLanPlaceHistory = 32
+internal const val MaxLanPlaceHistory = 128
 internal const val MaxLanAudioFilesPerBook = 10_000
 internal const val MaxLanAudioFileBytes = 64L * 1024 * 1024
 internal const val MaxLanLastingTalesLinks = 5_000
-internal const val MaxLanTombstones = 5_000
+internal const val MaxLanTombstones = 10_000
 private val Digest = Regex("[0-9a-f]{64}")
 private val VoiceDigest = Regex("[0-9a-f]{32}")
 private val Hex16 = Regex("[0-9a-f]{16}")
@@ -107,13 +107,21 @@ internal data class LanShelfMeta(
     val read: Boolean? = null,
     /** The reader's 简/繁 switch and when it changed; the newest wins. */
     val script: ScriptMark? = null,
+    val titleAt: Long = 0L,
+    val seriesAt: Long = 0L,
+    val seriesCleared: Boolean = false,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("title", title ?: JSONObject.NULL)
         .put("series", series ?: JSONObject.NULL)
         .put("series_index_tenths", seriesIndexTenths ?: JSONObject.NULL)
         .put("read", read ?: JSONObject.NULL)
-        .also { o -> script?.let { o.put("script", JSONObject().put("shown", it.shown).put("at", it.at)) } }
+        .also { o ->
+            script?.let { o.put("script", JSONObject().put("shown", it.shown).put("at", it.at)) }
+            if (titleAt > 0L) o.put("title_at", titleAt)
+            if (seriesAt > 0L) o.put("series_at", seriesAt)
+            if (seriesCleared) o.put("series_cleared", true)
+        }
 }
 
 internal data class LanDirectionSettings(
@@ -164,17 +172,39 @@ internal data class LanDictionaryConfig(
         .put("enabled_titles", JSONArray(enabledTitles))
 }
 
+internal data class LanVocabWordMark(
+    /** One of: "known", "unknown", "removed". */
+    val status: String,
+    val at: Long,
+) {
+    fun json(): JSONObject = JSONObject().put("status", status).put("at", at)
+}
+
 internal data class LanVocabularyListSync(
     val name: String,
     val korean: Boolean = false,
     val words: List<String> = emptyList(),
     val lang: String? = null,
+    val id: String = "",
+    val updatedAt: Long = 0L,
+    val wordAdded: Map<String, Long> = emptyMap(),
+    val wordRemoved: Map<String, Long> = emptyMap(),
 ) {
     fun json(): JSONObject = JSONObject()
         .put("name", name)
         .put("korean", korean)
         .put("words", JSONArray(words))
-        .apply { if (lang != null) put("lang", lang) }
+        .apply {
+            if (lang != null) put("lang", lang)
+            if (id.isNotBlank()) put("id", id)
+            if (updatedAt > 0L) put("updated_at", updatedAt)
+            if (wordAdded.isNotEmpty()) {
+                put("word_added", JSONObject().apply { wordAdded.forEach { (w, t) -> if (t > 0L) put(w, t) } })
+            }
+            if (wordRemoved.isNotEmpty()) {
+                put("word_removed", JSONObject().apply { wordRemoved.forEach { (w, t) -> if (t > 0L) put(w, t) } })
+            }
+        }
 }
 
 internal data class LanVocabLangSync(
@@ -216,6 +246,18 @@ internal data class LanVocabularyConfig(
     val takenBackKo: List<String> = emptyList(),
     /** Popup lookup counts; merged per word (larger count, earliest first, latest last). */
     val lookups: List<LanLookup> = emptyList(),
+    /** LWW per-level toggle timestamps (signed: >0 enabled, <0 disabled). */
+    val levelStates: Map<String, Long> = emptyMap(),
+    /** LWW per-word status timestamps (langTag -> word -> mark). */
+    val wordStates: Map<String, Map<String, LanVocabWordMark>> = emptyMap(),
+    /** LWW per-name signed timestamps (langTag -> name -> signedMs). */
+    val nameStates: Map<String, Map<String, Long>> = emptyMap(),
+    /** LWW per-taken-back signed timestamps (langTag -> word -> signedMs). */
+    val takenBackStates: Map<String, Map<String, Long>> = emptyMap(),
+    /** Deleted word lists (listKey -> deletedAtMs). */
+    val deletedLists: Map<String, Long> = emptyMap(),
+    /** Forgotten lookup tombstones (lookupKey -> deletedAtMs). */
+    val lookupRemoved: Map<String, Long> = emptyMap(),
 ) {
     val any: Boolean
         get() = hsk2025.isNotEmpty() || hsk2021.isNotEmpty() || hsk2.isNotEmpty() ||
@@ -223,7 +265,9 @@ internal data class LanVocabularyConfig(
             unknownZh.isNotEmpty() || namesZh.isNotEmpty() || markedKo.isNotEmpty() ||
             unknownKo.isNotEmpty() || namesKo.isNotEmpty() || langs.values.any { !it.isEmpty } ||
             lists.isNotEmpty() || readBooks.isNotEmpty() || takenBackZh.isNotEmpty() ||
-            takenBackKo.isNotEmpty() || lookups.isNotEmpty()
+            takenBackKo.isNotEmpty() || lookups.isNotEmpty() || levelStates.isNotEmpty() ||
+            wordStates.isNotEmpty() || nameStates.isNotEmpty() || takenBackStates.isNotEmpty() ||
+            deletedLists.isNotEmpty() || lookupRemoved.isNotEmpty()
 
     fun json(): JSONObject = JSONObject()
         .put("hsk2025", JSONArray(hsk2025))
@@ -248,6 +292,44 @@ internal data class LanVocabularyConfig(
         .put("taken_back_zh", JSONArray(takenBackZh))
         .put("taken_back_ko", JSONArray(takenBackKo))
         .put("lookups", JSONArray(lookups.map(LanLookup::json)))
+        .apply {
+            if (levelStates.isNotEmpty()) {
+                put("level_states", JSONObject().apply { levelStates.forEach { (k, v) -> if (v != 0L) put(k, v) } })
+            }
+            if (wordStates.isNotEmpty()) {
+                put("word_states", JSONObject().apply {
+                    wordStates.forEach { (langTag, map) ->
+                        if (map.isNotEmpty()) {
+                            put(langTag, JSONObject().apply { map.forEach { (w, m) -> put(w, m.json()) } })
+                        }
+                    }
+                })
+            }
+            if (nameStates.isNotEmpty()) {
+                put("name_states", JSONObject().apply {
+                    nameStates.forEach { (langTag, map) ->
+                        if (map.isNotEmpty()) {
+                            put(langTag, JSONObject().apply { map.forEach { (w, t) -> if (t != 0L) put(w, t) } })
+                        }
+                    }
+                })
+            }
+            if (takenBackStates.isNotEmpty()) {
+                put("taken_back_states", JSONObject().apply {
+                    takenBackStates.forEach { (langTag, map) ->
+                        if (map.isNotEmpty()) {
+                            put(langTag, JSONObject().apply { map.forEach { (w, t) -> if (t != 0L) put(w, t) } })
+                        }
+                    }
+                })
+            }
+            if (deletedLists.isNotEmpty()) {
+                put("deleted_lists", JSONObject().apply { deletedLists.forEach { (k, t) -> if (t > 0L) put(k, t) } })
+            }
+            if (lookupRemoved.isNotEmpty()) {
+                put("lookup_removed", JSONObject().apply { lookupRemoved.forEach { (k, t) -> if (t > 0L) put(k, t) } })
+            }
+        }
 }
 
 /** Wire form of [ReadBookRecord] (desktop `lan::ReadBookSync`): `read` in Unix seconds, dates as epoch days. */
@@ -380,6 +462,8 @@ internal data class LanCustomColumnDef(
     /** One of: "text", "number", "bool", "rating", "date". */
     val kind: String,
     val createdAt: Long = 0L,
+    val uid: String = "",
+    val renamedAt: Long = 0L,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id)
@@ -387,6 +471,8 @@ internal data class LanCustomColumnDef(
         .put("kind", kind)
         .apply {
             if (createdAt > 0L) put("created_at", createdAt)
+            if (uid.isNotBlank()) put("uid", uid)
+            if (renamedAt > 0L) put("renamed_at", renamedAt)
         }
 }
 
@@ -429,6 +515,13 @@ internal data class LanCustomColumnsSync(
         }
 }
 
+internal data class LanRekeyTombstone(
+    val newId: String,
+    val at: Long,
+) {
+    fun json(): JSONObject = JSONObject().put("new_id", newId).put("at", at)
+}
+
 /** Cross-device deletion and reset tombstones (LWW Unix millisecond timestamps). */
 internal data class LanSyncTombstones(
     val deletedBooks: Map<String, Long> = emptyMap(),
@@ -442,10 +535,17 @@ internal data class LanSyncTombstones(
      * library; a later mark wins again.
      */
     val unmarkedRead: Map<String, Long> = emptyMap(),
+    /** Individual discarded reading session ID -> Unix ms. */
+    val deletedSessions: Map<String, Long> = emptyMap(),
+    /** Cleared/deleted book audio files: bookId -> (relPath or "*" -> Unix ms). */
+    val deletedAudio: Map<String, Map<String, Long>> = emptyMap(),
+    /** Book replacement/rekey map: oldBookId -> (newId, at). */
+    val rekeyedBooks: Map<String, LanRekeyTombstone> = emptyMap(),
 ) {
     val isEmpty: Boolean
         get() = deletedBooks.isEmpty() && bookResets.isEmpty() && statsResetAt == 0L &&
-            deletedSavedItems.isEmpty() && deletedVoices.isEmpty() && unmarkedRead.isEmpty()
+            deletedSavedItems.isEmpty() && deletedVoices.isEmpty() && unmarkedRead.isEmpty() &&
+            deletedSessions.isEmpty() && deletedAudio.isEmpty() && rekeyedBooks.isEmpty()
 
     fun mergedWith(other: LanSyncTombstones): LanSyncTombstones {
         if (other.isEmpty) return this
@@ -469,6 +569,26 @@ internal data class LanSyncTombstones(
     }
 
     fun sessionCutoffMs(bookId: String): Long = maxOf(statsResetAt, bookResets[bookId] ?: 0L)
+
+    fun isSessionDeleted(sessionId: String): Boolean = (deletedSessions[sessionId] ?: 0L) > 0L
+
+    fun isAudioDeleted(bookId: String, relPath: String, mtimeMs: Long): Boolean {
+        val files = deletedAudio[bookId] ?: return false
+        val delTs = maxOf(files["*"] ?: 0L, files[relPath] ?: 0L)
+        return delTs > 0L && delTs > mtimeMs
+    }
+
+    fun resolveRekeyTarget(bookId: String): String? {
+        var cur = bookId
+        var hops = 0
+        while (hops < 16) {
+            val next = rekeyedBooks[cur]?.newId ?: break
+            if (next == cur) break
+            cur = next
+            hops++
+        }
+        return cur.takeIf { it != bookId }
+    }
 
     fun isBookDeleted(bookId: String, addedAt: Long): Boolean {
         val delTs = deletedBooks[bookId] ?: return false
@@ -513,6 +633,27 @@ internal data class LanSyncTombstones(
         if (unmarkedRead.isNotEmpty()) {
             put("unmarked_read", JSONObject().apply {
                 unmarkedRead.forEach { (id, ts) -> if (ts > 0L) put(id, ts) }
+            })
+        }
+        if (deletedSessions.isNotEmpty()) {
+            put("deleted_sessions", JSONObject().apply {
+                deletedSessions.forEach { (id, ts) -> if (ts > 0L) put(id, ts) }
+            })
+        }
+        if (deletedAudio.isNotEmpty()) {
+            put("deleted_audio", JSONObject().apply {
+                deletedAudio.forEach { (bookId, map) ->
+                    if (map.isNotEmpty()) {
+                        put(bookId, JSONObject().apply {
+                            map.forEach { (rel, ts) -> if (ts > 0L) put(rel, ts) }
+                        })
+                    }
+                }
+            })
+        }
+        if (rekeyedBooks.isNotEmpty()) {
+            put("rekeyed_books", JSONObject().apply {
+                rekeyedBooks.forEach { (oldId, rk) -> if (rk.at > 0L) put(oldId, rk.json()) }
             })
         }
     }
@@ -580,6 +721,23 @@ internal data class LanAudioFileOffer(
 
 internal fun isValidAudioRelPath(path: String): Boolean = syncIsValidAudioRelPath(path)
 
+internal data class LanFormFactorLayoutSettings(
+    val fontSize: Int,
+    val marginsHundredths: Int,
+    val spread: Boolean,
+    val lineSpacingHundredths: Int = 155,
+    val paragraphSpacingHundredths: Int? = null,
+    val continuousScroll: Boolean = false,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("font_size", fontSize)
+        .put("margins_hundredths", marginsHundredths)
+        .put("spread", spread)
+        .put("line_spacing_hundredths", lineSpacingHundredths)
+        .put("paragraph_spacing_hundredths", paragraphSpacingHundredths ?: JSONObject.NULL)
+        .put("continuous_scroll", continuousScroll)
+}
+
 internal data class LanPeerSyncPrefs(
     val bookFiles: Boolean = true,
     val audio: Boolean = true,
@@ -597,7 +755,50 @@ internal data class LanPeerSyncPrefs(
     val customColumns: Boolean = true,
     val skipHapax: Boolean = true,
     val lastingtales: Boolean = true,
+    val studiedLanguages: Boolean = true,
+    // --- New v3 Default-ON categories ---
+    val readingPlan: Boolean = true,
+    val analysisOverrides: Boolean = true,
+    val hiddenRecent: Boolean = true,
+    val goalHistory: Boolean = true,
+    val customThemes: Boolean = true,
+    val catalogues: Boolean = true,
+    val ankiSettings: Boolean = true,
+    val popupSettings: Boolean = true,
+    val readerPrefs: Boolean = true,
+    val readingSpeeds: Boolean = true,
+    val savedWords: Boolean = true,
+    // --- New v3 Opt-IN categories (Decision D4: default false) ---
+    val syncLayoutAcrossFormFactors: Boolean = false,
+    val mascotSound: Boolean = false,
+    val columnLayout: Boolean = false,
+    val shortcuts: Boolean = false,
+    val customFonts: Boolean = false,
+    val vnBackgrounds: Boolean = false,
+    val dictBundles: Boolean = false,
 ) {
+    /**
+     * Decision D2 migration from config version < 3 to v3:
+     * strictly preserves ALL existing toggles untouched and auto-enables ONLY
+     * brand-new v3 Default-ON categories (keeping Opt-IN categories false).
+     */
+    fun migrateToV3(fromVersion: Int): LanPeerSyncPrefs {
+        if (fromVersion >= 3) return this
+        return copy(
+            readingPlan = true,
+            analysisOverrides = true,
+            hiddenRecent = true,
+            goalHistory = true,
+            customThemes = true,
+            catalogues = true,
+            ankiSettings = true,
+            popupSettings = true,
+            readerPrefs = true,
+            readingSpeeds = true,
+            savedWords = true,
+        )
+    }
+
     fun settingsChoice(): LanSettingsChoice = LanSettingsChoice(
         direction = direction,
         typography = typography,
@@ -609,6 +810,22 @@ internal data class LanPeerSyncPrefs(
         customColumns = customColumns,
         skipHapax = skipHapax,
         lastingtales = lastingtales,
+        studiedLanguages = studiedLanguages,
+        readingPlan = readingPlan,
+        analysisOverrides = analysisOverrides,
+        hiddenRecent = hiddenRecent,
+        goalHistory = goalHistory,
+        customThemes = customThemes,
+        catalogues = catalogues,
+        ankiSettings = ankiSettings,
+        popupSettings = popupSettings,
+        readerPrefs = readerPrefs,
+        readingSpeeds = readingSpeeds,
+        savedWords = savedWords,
+        mascotSound = mascotSound,
+        columnLayout = columnLayout,
+        shortcuts = shortcuts,
+        dictManifest = dictBundles,
     )
 
     fun json(): JSONObject = JSONObject()
@@ -628,6 +845,25 @@ internal data class LanPeerSyncPrefs(
         .put("custom_columns", customColumns)
         .put("skip_hapax", skipHapax)
         .put("lastingtales", lastingtales)
+        .put("studied_languages", studiedLanguages)
+        .put("reading_plan", readingPlan)
+        .put("analysis_overrides", analysisOverrides)
+        .put("hidden_recent", hiddenRecent)
+        .put("goal_history", goalHistory)
+        .put("custom_themes", customThemes)
+        .put("catalogues", catalogues)
+        .put("anki_settings", ankiSettings)
+        .put("popup_settings", popupSettings)
+        .put("reader_prefs", readerPrefs)
+        .put("reading_speeds", readingSpeeds)
+        .put("saved_words", savedWords)
+        .put("sync_layout_across_form_factors", syncLayoutAcrossFormFactors)
+        .put("mascot_sound", mascotSound)
+        .put("column_layout", columnLayout)
+        .put("shortcuts", shortcuts)
+        .put("custom_fonts", customFonts)
+        .put("vn_backgrounds", vnBackgrounds)
+        .put("dict_bundles", dictBundles)
 
     companion object {
         fun fromJson(obj: JSONObject?): LanPeerSyncPrefs {
@@ -649,6 +885,25 @@ internal data class LanPeerSyncPrefs(
                 customColumns = obj.optBoolean("custom_columns", true),
                 skipHapax = obj.optBoolean("skip_hapax", true),
                 lastingtales = obj.optBoolean("lastingtales", true),
+                studiedLanguages = obj.optBoolean("studied_languages", true),
+                readingPlan = obj.optBoolean("reading_plan", true),
+                analysisOverrides = obj.optBoolean("analysis_overrides", true),
+                hiddenRecent = obj.optBoolean("hidden_recent", true),
+                goalHistory = obj.optBoolean("goal_history", true),
+                customThemes = obj.optBoolean("custom_themes", true),
+                catalogues = obj.optBoolean("catalogues", true),
+                ankiSettings = obj.optBoolean("anki_settings", true),
+                popupSettings = obj.optBoolean("popup_settings", true),
+                readerPrefs = obj.optBoolean("reader_prefs", true),
+                readingSpeeds = obj.optBoolean("reading_speeds", true),
+                savedWords = obj.optBoolean("saved_words", true),
+                syncLayoutAcrossFormFactors = obj.optBoolean("sync_layout_across_form_factors", false),
+                mascotSound = obj.optBoolean("mascot_sound", false),
+                columnLayout = obj.optBoolean("column_layout", false),
+                shortcuts = obj.optBoolean("shortcuts", false),
+                customFonts = obj.optBoolean("custom_fonts", false),
+                vnBackgrounds = obj.optBoolean("vn_backgrounds", false),
+                dictBundles = obj.optBoolean("dict_bundles", false),
             )
         }
     }
@@ -672,12 +927,39 @@ internal data class LanPortableSettings(
     val customColumns: LanCustomColumnsSync? = null,
     val skipHapax: Boolean? = null,
     val lastingtales: LanLastingTalesSync? = null,
+    val studiedLanguages: List<String>? = null,
     val updatedAt: Map<String, Long> = emptyMap(),
+    /** Device form factor ("mobile" / "ereader" / "desktop") for Decision D1 scoping. */
+    val formFactor: String? = null,
+    /** Form-factor-scoped layout settings ("mobile", "ereader", "desktop"). */
+    val layoutByForm: Map<String, LanFormFactorLayoutSettings> = emptyMap(),
+    // --- New v3 categories (JSON wire objects handled via shared Rust UniFFI mergers) ---
+    val readingPlanJson: JSONObject? = null,
+    val analysisOverridesJson: JSONObject? = null,
+    val hiddenRecentJson: JSONObject? = null,
+    val goalHistoryJson: JSONObject? = null,
+    val customThemesJson: JSONObject? = null,
+    val cataloguesJson: JSONObject? = null,
+    val ankiConfigJson: JSONObject? = null,
+    val popupSettingsJson: JSONObject? = null,
+    val readerPrefsJson: JSONObject? = null,
+    val readingSpeedsJson: JSONObject? = null,
+    val savedWordsJson: JSONObject? = null,
+    val mascotSoundJson: JSONObject? = null,
+    val columnLayoutJson: JSONObject? = null,
+    val shortcutsJson: JSONObject? = null,
+    val dictManifestJson: JSONObject? = null,
 ) {
     val any
         get() = direction != null || typography != null || theme != null ||
             dictionaries != null || vocabulary != null || tracker != null ||
-            customColumns != null || skipHapax != null || (lastingtales?.any == true)
+            customColumns != null || skipHapax != null || (lastingtales?.any == true) ||
+            studiedLanguages != null || layoutByForm.isNotEmpty() ||
+            readingPlanJson != null || analysisOverridesJson != null || hiddenRecentJson != null ||
+            goalHistoryJson != null || customThemesJson != null || cataloguesJson != null ||
+            ankiConfigJson != null || popupSettingsJson != null || readerPrefsJson != null ||
+            readingSpeedsJson != null || savedWordsJson != null || mascotSoundJson != null ||
+            columnLayoutJson != null || shortcutsJson != null || dictManifestJson != null
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction?.json() ?: JSONObject.NULL)
@@ -689,14 +971,34 @@ internal data class LanPortableSettings(
         .put("custom_columns", customColumns?.json() ?: JSONObject.NULL)
         .put("skip_hapax", skipHapax ?: JSONObject.NULL)
         .apply {
-            if (lastingtales != null && lastingtales.any) {
-                put("lastingtales", lastingtales.json())
-            }
+            if (lastingtales != null && lastingtales.any) put("lastingtales", lastingtales.json())
+            if (studiedLanguages != null) put("studied_languages", JSONArray(studiedLanguages))
             if (updatedAt.isNotEmpty()) {
                 put("updated_at", JSONObject().apply {
                     updatedAt.forEach { (k, v) -> if (v > 0L) put(k, v) }
                 })
             }
+            if (!formFactor.isNullOrBlank()) put("form_factor", formFactor)
+            if (layoutByForm.isNotEmpty()) {
+                put("layout_by_form", JSONObject().apply {
+                    layoutByForm.forEach { (k, v) -> put(k, v.json()) }
+                })
+            }
+            readingPlanJson?.let { put("reading_plan", it) }
+            analysisOverridesJson?.let { put("analysis_overrides", it) }
+            hiddenRecentJson?.let { put("hidden_recent", it) }
+            goalHistoryJson?.let { put("goal_history", it) }
+            customThemesJson?.let { put("custom_themes", it) }
+            cataloguesJson?.let { put("catalogues", it) }
+            ankiConfigJson?.let { put("anki_config", it) }
+            popupSettingsJson?.let { put("popup_settings", it) }
+            readerPrefsJson?.let { put("reader_prefs", it) }
+            readingSpeedsJson?.let { put("reading_speeds", it) }
+            savedWordsJson?.let { put("saved_words", it) }
+            mascotSoundJson?.let { put("mascot_sound", it) }
+            columnLayoutJson?.let { put("column_layout", it) }
+            shortcutsJson?.let { put("shortcuts", it) }
+            dictManifestJson?.let { put("dict_manifest", it) }
         }
 }
 
@@ -711,22 +1013,55 @@ internal data class LanSettingsChoice(
     val customColumns: Boolean = false,
     val skipHapax: Boolean = false,
     val lastingtales: Boolean = false,
+    val studiedLanguages: Boolean = false,
+    val readingPlan: Boolean = false,
+    val analysisOverrides: Boolean = false,
+    val hiddenRecent: Boolean = false,
+    val goalHistory: Boolean = false,
+    val customThemes: Boolean = false,
+    val catalogues: Boolean = false,
+    val ankiSettings: Boolean = false,
+    val popupSettings: Boolean = false,
+    val readerPrefs: Boolean = false,
+    val readingSpeeds: Boolean = false,
+    val savedWords: Boolean = false,
+    val mascotSound: Boolean = false,
+    val columnLayout: Boolean = false,
+    val shortcuts: Boolean = false,
+    val dictManifest: Boolean = false,
 ) {
     val any
         get() = direction || typography || theme || dictOrder || dictEnabled ||
-            vocabulary || tracker || customColumns || skipHapax || lastingtales
+            vocabulary || tracker || customColumns || skipHapax || lastingtales || studiedLanguages ||
+            readingPlan || analysisOverrides || hiddenRecent || goalHistory || customThemes ||
+            catalogues || ankiSettings || popupSettings || readerPrefs || readingSpeeds ||
+            savedWords || mascotSound || columnLayout || shortcuts || dictManifest
     val count
         get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0) +
             (if (dictOrder || dictEnabled) 1 else 0) + (if (vocabulary) 1 else 0) +
             (if (tracker) 1 else 0) + (if (customColumns) 1 else 0) + (if (skipHapax) 1 else 0) +
-            (if (lastingtales) 1 else 0)
+            (if (lastingtales) 1 else 0) + (if (studiedLanguages) 1 else 0) +
+            (if (readingPlan) 1 else 0) + (if (analysisOverrides) 1 else 0) +
+            (if (hiddenRecent) 1 else 0) + (if (goalHistory) 1 else 0) + (if (customThemes) 1 else 0) +
+            (if (catalogues) 1 else 0) + (if (ankiSettings) 1 else 0) + (if (popupSettings) 1 else 0) +
+            (if (readerPrefs) 1 else 0) + (if (readingSpeeds) 1 else 0) + (if (savedWords) 1 else 0) +
+            (if (mascotSound) 1 else 0) + (if (columnLayout) 1 else 0) + (if (shortcuts) 1 else 0) +
+            (if (dictManifest) 1 else 0)
 
     fun within(allowed: LanSettingsChoice) =
         (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme) &&
             (!dictOrder || allowed.dictOrder) && (!dictEnabled || allowed.dictEnabled) &&
             (!vocabulary || allowed.vocabulary) && (!tracker || allowed.tracker) &&
             (!customColumns || allowed.customColumns) && (!skipHapax || allowed.skipHapax) &&
-            (!lastingtales || allowed.lastingtales)
+            (!lastingtales || allowed.lastingtales) && (!studiedLanguages || allowed.studiedLanguages) &&
+            (!readingPlan || allowed.readingPlan) && (!analysisOverrides || allowed.analysisOverrides) &&
+            (!hiddenRecent || allowed.hiddenRecent) && (!goalHistory || allowed.goalHistory) &&
+            (!customThemes || allowed.customThemes) && (!catalogues || allowed.catalogues) &&
+            (!ankiSettings || allowed.ankiSettings) && (!popupSettings || allowed.popupSettings) &&
+            (!readerPrefs || allowed.readerPrefs) && (!readingSpeeds || allowed.readingSpeeds) &&
+            (!savedWords || allowed.savedWords) && (!mascotSound || allowed.mascotSound) &&
+            (!columnLayout || allowed.columnLayout) && (!shortcuts || allowed.shortcuts) &&
+            (!dictManifest || allowed.dictManifest)
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction)
@@ -739,6 +1074,53 @@ internal data class LanSettingsChoice(
         .put("custom_columns", customColumns)
         .put("skip_hapax", skipHapax)
         .put("lastingtales", lastingtales)
+        .put("studied_languages", studiedLanguages)
+        .put("reading_plan", readingPlan)
+        .put("analysis_overrides", analysisOverrides)
+        .put("hidden_recent", hiddenRecent)
+        .put("goal_history", goalHistory)
+        .put("custom_themes", customThemes)
+        .put("catalogues", catalogues)
+        .put("anki_settings", ankiSettings)
+        .put("popup_settings", popupSettings)
+        .put("reader_prefs", readerPrefs)
+        .put("reading_speeds", readingSpeeds)
+        .put("saved_words", savedWords)
+        .put("mascot_sound", mascotSound)
+        .put("column_layout", columnLayout)
+        .put("shortcuts", shortcuts)
+        .put("dict_manifest", dictManifest)
+}
+
+internal const val MaxLanAssets = 128
+internal const val MaxLanAssetBytes = 120L * 1024 * 1024
+
+internal data class LanAssetOffer(
+    val kind: String,
+    val name: String,
+    val bytes: Long,
+) {
+    val key: String get() = "$kind/$name"
+    fun json(): JSONObject = JSONObject().put("kind", kind).put("name", name).put("bytes", bytes)
+}
+
+internal fun isValidLanAssetOffer(a: LanAssetOffer): Boolean =
+    a.kind in setOf("font", "vn_bg", "goal_sound", "voice", "dict_bundle") &&
+        a.name.isNotEmpty() && a.name.length <= 180 && !a.name.startsWith('.') &&
+        '/' !in a.name && '\\' !in a.name && ".." !in a.name &&
+        a.name.none(Char::isISOControl) && a.bytes in 1L..MaxLanAssetBytes
+
+internal fun JSONArray.readAssetOffers(): List<LanAssetOffer> = buildList {
+    val seen = hashSetOf<String>()
+    for (i in 0 until minOf(length(), MaxLanAssets)) {
+        val o = optJSONObject(i) ?: continue
+        val offer = LanAssetOffer(
+            kind = o.optString("kind").trim(),
+            name = o.optString("name").trim(),
+            bytes = o.optLong("bytes", 0L),
+        )
+        if (isValidLanAssetOffer(offer) && seen.add(offer.key)) add(offer)
+    }
 }
 
 internal data class LanManifest(
@@ -748,6 +1130,7 @@ internal data class LanManifest(
     val persistent: LanPairingGrant? = null,
     val revoked: Boolean = false,
     val tombstones: LanSyncTombstones = LanSyncTombstones(),
+    val assets: List<LanAssetOffer> = emptyList(),
 )
 
 internal data class LanOffer(
@@ -762,10 +1145,11 @@ internal data class LanOffer(
     val savedItems: List<LanSavedItem>? = null,
     val audioFiles: List<LanAudioFileOffer> = emptyList(),
     val addedAt: Long = 0L,
+    val optionsUpdatedAt: Long = 0L,
 ) {
     fun json() = JSONObject().put("id", id).put("title", title).put("filename", filename)
         .put("format", format.extension).put("bytes", bytes ?: JSONObject.NULL).put("place", place?.json() ?: JSONObject.NULL)
-        .put("options", options?.lanJson() ?: JSONObject.NULL)
+        .put("options", options?.lanJson(optionsUpdatedAt) ?: JSONObject.NULL)
         .put("shelf", shelf?.json() ?: JSONObject.NULL)
         .put("saved_items", savedItems?.let { JSONArray(it.map(LanSavedItem::json)) } ?: JSONObject.NULL)
         .apply {
@@ -799,6 +1183,8 @@ internal data class LanProposal(
     val downloadSessions: Boolean = false,
     val uploadSessions: List<LanSyncSession> = emptyList(),
     val tombstones: LanSyncTombstones = LanSyncTombstones(),
+    val downloadAssets: List<String> = emptyList(),
+    val uploadAssets: List<LanAssetOffer> = emptyList(),
 ) {
     fun json() = JSONObject().put("download", JSONArray(download.map(LanChoice::json)))
         .put("upload", JSONArray(upload.map(LanOffer::json)))
@@ -808,6 +1194,8 @@ internal data class LanProposal(
         .put("upload_sessions", JSONArray(uploadSessions.map(LanSyncSession::json)))
         .apply {
             if (!tombstones.isEmpty) put("tombstones", tombstones.json())
+            if (downloadAssets.isNotEmpty()) put("download_assets", JSONArray(downloadAssets))
+            if (uploadAssets.isNotEmpty()) put("upload_assets", JSONArray(uploadAssets.map(LanAssetOffer::json)))
         }
 }
 
@@ -818,6 +1206,8 @@ internal data class LanPlan(
     val uploadSettings: LanSettingsChoice = LanSettingsChoice(),
     val downloadSessions: Boolean = false,
     val uploadSessions: Boolean = false,
+    val downloadAssets: List<String> = emptyList(),
+    val uploadAssets: List<String> = emptyList(),
 )
 
 internal data class LanReceipt(
@@ -830,6 +1220,7 @@ internal data class LanReceipt(
     val savedItems: List<String> = emptyList(),
     val sessions: Int = 0,
     val audioFiles: Int = 0,
+    val assets: Int = 0,
 ) {
     fun json() = JSONObject().put("stored", JSONArray(stored)).put("places", JSONArray(places)).put("errors", JSONArray(errors))
         .put("options", JSONArray(options))
@@ -838,6 +1229,7 @@ internal data class LanReceipt(
         .put("settings", settings.json())
         .put("sessions", sessions)
         .put("audio_files", audioFiles)
+        .put("assets", assets)
 }
 
 internal fun JSONObject.manifest(): LanManifest {
@@ -859,6 +1251,7 @@ internal fun JSONObject.manifest(): LanManifest {
         persistent = persistent,
         revoked = revoked,
         tombstones = optJSONObject("tombstones")?.readSyncTombstones() ?: LanSyncTombstones(),
+        assets = optJSONArray("assets")?.readAssetOffers().orEmpty(),
     )
 }
 
@@ -930,7 +1323,58 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
             if (ts > 0L) unmarkedRead[id] = ts
         }
     }
-    return LanSyncTombstones(deletedBooks, bookResets, statsResetAt, deletedSaved, deletedVoices, unmarkedRead)
+    val deletedSessions = LinkedHashMap<String, Long>()
+    optJSONObject("deleted_sessions")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            if (deletedSessions.size >= MaxLanTombstones) throw IOException("Too many session deletion tombstones.")
+            val id = keys.next()
+            if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl)) {
+                throw IOException("Invalid session deletion tombstone.")
+            }
+            val ts = obj.optLong(id, 0L)
+            if (ts > 0L) deletedSessions[id] = ts
+        }
+    }
+    val deletedAudio = LinkedHashMap<String, Map<String, Long>>()
+    optJSONObject("deleted_audio")?.let { outer ->
+        val bookKeys = outer.keys()
+        while (bookKeys.hasNext()) {
+            if (deletedAudio.size >= MaxLanTombstones) throw IOException("Too many audio deletion tombstones.")
+            val bookId = bookKeys.next()
+            if (!Digest.matches(bookId)) throw IOException("Invalid audio deletion tombstone book ID.")
+            val innerObj = outer.optJSONObject(bookId) ?: continue
+            val inner = LinkedHashMap<String, Long>()
+            val relKeys = innerObj.keys()
+            while (relKeys.hasNext()) {
+                if (inner.size >= MaxLanAudioFilesPerBook) throw IOException("Too many audio deletion tombstones for one book.")
+                val rel = relKeys.next()
+                if (rel != "*" && !isValidAudioRelPath(rel)) throw IOException("Invalid audio deletion path.")
+                val ts = innerObj.optLong(rel, 0L)
+                if (ts > 0L) inner[rel] = ts
+            }
+            if (inner.isNotEmpty()) deletedAudio[bookId] = inner
+        }
+    }
+    val rekeyedBooks = LinkedHashMap<String, LanRekeyTombstone>()
+    optJSONObject("rekeyed_books")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            if (rekeyedBooks.size >= MaxLanTombstones) throw IOException("Too many book rekey tombstones.")
+            val oldId = keys.next()
+            val rkObj = obj.optJSONObject(oldId) ?: continue
+            val newId = rkObj.optString("new_id").trim()
+            val at = rkObj.optLong("at", 0L)
+            if (!Digest.matches(oldId) || !Digest.matches(newId) || oldId == newId) {
+                throw IOException("Invalid book rekey tombstone.")
+            }
+            if (at > 0L) rekeyedBooks[oldId] = LanRekeyTombstone(newId, at)
+        }
+    }
+    return LanSyncTombstones(
+        deletedBooks, bookResets, statsResetAt, deletedSaved, deletedVoices, unmarkedRead,
+        deletedSessions, deletedAudio, rekeyedBooks,
+    )
 }
 
 internal fun JSONObject.offers(): List<LanOffer> {
@@ -943,7 +1387,9 @@ internal fun JSONObject.offers(): List<LanOffer> {
         val format = ImportFormat.entries.firstOrNull { it.extension == row.getString("format") }
             ?: throw IOException("The desktop offered an unsupported book format.")
         val bytes = if (row.isNull("bytes")) null else row.getLong("bytes")
-        val options = row.optJSONObject("options")?.readOptions()
+        val optionsObj = row.optJSONObject("options")
+        val options = optionsObj?.readOptions()
+        val optionsUpdatedAt = optionsObj?.optLong("updated_at", 0L)?.coerceAtLeast(0L) ?: 0L
         val shelf = row.optJSONObject("shelf")?.readShelfMeta()
         val savedItems = row.optJSONArray("saved_items")?.readSavedItems()
         val place = row.optJSONObject("place")?.readLanPlace()
@@ -967,7 +1413,7 @@ internal fun JSONObject.offers(): List<LanOffer> {
             throw IOException("The desktop sent an invalid book offer.")
         }
         val addedAt = row.optLong("added_at", 0L).coerceAtLeast(0L)
-        LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles, addedAt)
+        LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles, addedAt, optionsUpdatedAt)
     }
 }
 
@@ -1015,6 +1461,22 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         customColumns = proposal.uploadSettings.customColumns != null,
         skipHapax = proposal.uploadSettings.skipHapax != null,
         lastingtales = proposal.uploadSettings.lastingtales != null,
+        studiedLanguages = proposal.uploadSettings.studiedLanguages != null,
+        readingPlan = proposal.uploadSettings.readingPlanJson != null,
+        analysisOverrides = proposal.uploadSettings.analysisOverridesJson != null,
+        hiddenRecent = proposal.uploadSettings.hiddenRecentJson != null,
+        goalHistory = proposal.uploadSettings.goalHistoryJson != null,
+        customThemes = proposal.uploadSettings.customThemesJson != null,
+        catalogues = proposal.uploadSettings.cataloguesJson != null,
+        ankiSettings = proposal.uploadSettings.ankiConfigJson != null,
+        popupSettings = proposal.uploadSettings.popupSettingsJson != null,
+        readerPrefs = proposal.uploadSettings.readerPrefsJson != null,
+        readingSpeeds = proposal.uploadSettings.readingSpeedsJson != null,
+        savedWords = proposal.uploadSettings.savedWordsJson != null,
+        mascotSound = proposal.uploadSettings.mascotSoundJson != null,
+        columnLayout = proposal.uploadSettings.columnLayoutJson != null,
+        shortcuts = proposal.uploadSettings.shortcutsJson != null,
+        dictManifest = proposal.uploadSettings.dictManifestJson != null,
     )
     val downloadSessions = optBoolean("download_sessions")
     val uploadSessions = optBoolean("upload_sessions")
@@ -1022,6 +1484,14 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         (downloadSessions && !proposal.downloadSessions) ||
         (uploadSessions && proposal.uploadSessions.isEmpty())) {
         throw IOException("Desktop confirmed settings or sessions outside the requests.")
+    }
+    val downloadAssets = optJSONArray("download_assets")?.values { getString(it) }.orEmpty()
+    val uploadAssets = optJSONArray("upload_assets")?.values { getString(it) }.orEmpty()
+    val allowedDlAssets = proposal.downloadAssets.toHashSet()
+    val allowedUlAssets = proposal.uploadAssets.mapTo(hashSetOf()) { it.key }
+    if (downloadAssets.size != downloadAssets.distinct().size || downloadAssets.any { it !in allowedDlAssets } ||
+        uploadAssets.size != uploadAssets.distinct().size || uploadAssets.any { it !in allowedUlAssets }) {
+        throw IOException("Desktop confirmed assets outside the requests.")
     }
     return LanPlan(
         choices("download", proposal.download),
@@ -1035,6 +1505,8 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         uploadSettings,
         downloadSessions,
         uploadSessions,
+        downloadAssets,
+        uploadAssets,
     )
 }
 
@@ -1057,18 +1529,20 @@ internal fun JSONObject.receipt(
     val settings = optJSONObject("settings")?.readSettingsChoice() ?: LanSettingsChoice()
     val sessions = optInt("sessions", 0)
     val audioFiles = optInt("audio_files", 0)
+    val assets = optInt("assets", 0)
     if (stored.size != stored.distinct().size || places.size != places.distinct().size ||
         stored.any { it !in files } || places.any { it !in positions } || changed.any { it !in options } ||
         changed.size != changed.distinct().size || shelf.any { it !in shelfPicks } ||
         shelf.size != shelf.distinct().size || savedItems.any { it !in savedPicks } ||
         savedItems.size != savedItems.distinct().size || sessions < 0 || sessions > agreedSessions ||
         audioFiles < 0 || audioFiles > agreedAudioCount ||
+        assets < 0 || assets > MaxLanAssets ||
         !settings.within(agreedSettings)) {
         throw IOException("Desktop reported data outside the confirmed transfer.")
     }
     return LanReceipt(
         stored, places, getJSONArray("errors").values { getString(it).take(1000) },
-        changed, shelf, settings, savedItems, sessions, audioFiles,
+        changed, shelf, settings, savedItems, sessions, audioFiles, assets,
     )
 }
 
@@ -1113,7 +1587,10 @@ internal fun JSONObject.readShelfMeta(): LanShelfMeta {
     val script = optJSONObject("script")?.let { s ->
         ScriptMark(s.optBoolean("shown"), s.optLong("at")).takeIf { it.at >= 0 }
     }
-    return LanShelfMeta(title, series, seriesIndex, read, script)
+    val titleAt = optLong("title_at", 0L).coerceAtLeast(0L)
+    val seriesAt = optLong("series_at", 0L).coerceAtLeast(0L)
+    val seriesCleared = optBoolean("series_cleared", false)
+    return LanShelfMeta(title, series, seriesIndex, read, script, titleAt, seriesAt, seriesCleared)
 }
 
 private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoice(
@@ -1127,6 +1604,22 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     customColumns = optBoolean("custom_columns"),
     skipHapax = optBoolean("skip_hapax"),
     lastingtales = optBoolean("lastingtales"),
+    studiedLanguages = optBoolean("studied_languages"),
+    readingPlan = optBoolean("reading_plan"),
+    analysisOverrides = optBoolean("analysis_overrides"),
+    hiddenRecent = optBoolean("hidden_recent"),
+    goalHistory = optBoolean("goal_history"),
+    customThemes = optBoolean("custom_themes"),
+    catalogues = optBoolean("catalogues"),
+    ankiSettings = optBoolean("anki_settings"),
+    popupSettings = optBoolean("popup_settings"),
+    readerPrefs = optBoolean("reader_prefs"),
+    readingSpeeds = optBoolean("reading_speeds"),
+    savedWords = optBoolean("saved_words"),
+    mascotSound = optBoolean("mascot_sound"),
+    columnLayout = optBoolean("column_layout"),
+    shortcuts = optBoolean("shortcuts"),
+    dictManifest = optBoolean("dict_manifest"),
 )
 
 internal fun JSONObject.readPortableSettings(): LanPortableSettings {
@@ -1194,7 +1687,23 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                 val wArr = obj.optJSONArray("words")
                 val wList = if (wArr != null) List(wArr.length()) { j -> wArr.getString(j) } else emptyList()
                 val lang = if (obj.isNull("lang") || !obj.has("lang")) null else obj.optString("lang").takeIf { it.isNotBlank() }
-                LanVocabularyListSync(name, obj.optBoolean("korean", false), wList, lang)
+                val listId = obj.optString("id", "").trim()
+                val updatedAt = obj.optLong("updated_at", 0L).coerceAtLeast(0L)
+                val wordAdded = LinkedHashMap<String, Long>()
+                obj.optJSONObject("word_added")?.let { m ->
+                    m.keys().forEach { k ->
+                        val t = m.optLong(k, 0L)
+                        if (t > 0L) wordAdded[k] = t
+                    }
+                }
+                val wordRemoved = LinkedHashMap<String, Long>()
+                obj.optJSONObject("word_removed")?.let { m ->
+                    m.keys().forEach { k ->
+                        val t = m.optLong(k, 0L)
+                        if (t > 0L) wordRemoved[k] = t
+                    }
+                }
+                LanVocabularyListSync(name, obj.optBoolean("korean", false), wList, lang, listId, updatedAt, wordAdded, wordRemoved)
             }
         } else emptyList()
         val langsMap = buildMap<String, LanVocabLangSync> {
@@ -1276,6 +1785,71 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                     )
                 }.filter { it.word.isNotBlank() && it.count > 0 }
             }.orEmpty(),
+            levelStates = buildMap {
+                v.optJSONObject("level_states")?.let { m ->
+                    m.keys().forEach { k ->
+                        val t = m.optLong(k, 0L)
+                        if (t != 0L) put(k, t)
+                    }
+                }
+            },
+            wordStates = buildMap {
+                v.optJSONObject("word_states")?.let { outer ->
+                    outer.keys().forEach { langTag ->
+                        val innerObj = outer.optJSONObject(langTag) ?: return@forEach
+                        val inner = LinkedHashMap<String, LanVocabWordMark>()
+                        innerObj.keys().forEach { w ->
+                            val mo = innerObj.optJSONObject(w) ?: return@forEach
+                            val st = mo.optString("status", "")
+                            val at = mo.optLong("at", 0L)
+                            if (st.isNotEmpty() && at > 0L) inner[w] = LanVocabWordMark(st, at)
+                        }
+                        if (inner.isNotEmpty()) put(langTag, inner)
+                    }
+                }
+            },
+            nameStates = buildMap {
+                v.optJSONObject("name_states")?.let { outer ->
+                    outer.keys().forEach { langTag ->
+                        val innerObj = outer.optJSONObject(langTag) ?: return@forEach
+                        val inner = LinkedHashMap<String, Long>()
+                        innerObj.keys().forEach { w ->
+                            val t = innerObj.optLong(w, 0L)
+                            if (t != 0L) inner[w] = t
+                        }
+                        if (inner.isNotEmpty()) put(langTag, inner)
+                    }
+                }
+            },
+            takenBackStates = buildMap {
+                v.optJSONObject("taken_back_states")?.let { outer ->
+                    outer.keys().forEach { langTag ->
+                        val innerObj = outer.optJSONObject(langTag) ?: return@forEach
+                        val inner = LinkedHashMap<String, Long>()
+                        innerObj.keys().forEach { w ->
+                            val t = innerObj.optLong(w, 0L)
+                            if (t != 0L) inner[w] = t
+                        }
+                        if (inner.isNotEmpty()) put(langTag, inner)
+                    }
+                }
+            },
+            deletedLists = buildMap {
+                v.optJSONObject("deleted_lists")?.let { m ->
+                    m.keys().forEach { k ->
+                        val t = m.optLong(k, 0L)
+                        if (t > 0L) put(k, t)
+                    }
+                }
+            },
+            lookupRemoved = buildMap {
+                v.optJSONObject("lookup_removed")?.let { m ->
+                    m.keys().forEach { k ->
+                        val t = m.optLong(k, 0L)
+                        if (t > 0L) put(k, t)
+                    }
+                }
+            },
         )
         if (cfg.readBooks.sumOf { it.words.size } > MaxLanReadWords) {
             throw IOException("Too many read-book words in sync payload.")
@@ -1304,20 +1878,72 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
     val customColumns = optJSONObject("custom_columns")?.readCustomColumnsSync(filterBookIds = true)?.takeIf { it.any }
     val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else getBoolean("skip_hapax")
     val lastingtales = optJSONObject("lastingtales")?.readLastingTalesSync()?.takeIf { it.any }
+    val studiedLanguages = optJSONArray("studied_languages")?.let { arr ->
+        val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
+        List(arr.length().coerceAtMost(16)) { i -> arr.optString(i).trim().lowercase() }
+            .filter { it in allowed }
+            .distinct()
+    }
     val updatedAtObj = optJSONObject("updated_at")
     val updatedAt = LinkedHashMap<String, Long>()
     if (updatedAtObj != null) {
         val keys = updatedAtObj.keys()
         while (keys.hasNext()) {
-            if (updatedAt.size >= 32) break
+            if (updatedAt.size >= 128) break
             val k = keys.next()
             val v = updatedAtObj.optLong(k, 0L)
             if (k.isNotEmpty() && k.length <= 64 && v > 0L) updatedAt[k] = v
         }
     }
+    val formFactor = if (isNull("form_factor") || !has("form_factor")) null else optString("form_factor").trim().takeIf { it.isNotEmpty() }
+    val layoutByForm = LinkedHashMap<String, LanFormFactorLayoutSettings>()
+    optJSONObject("layout_by_form")?.let { lObj ->
+        lObj.keys().forEach { form ->
+            val lo = lObj.optJSONObject(form) ?: return@forEach
+            val fs = lo.optInt("font_size", 0)
+            val m = lo.optInt("margins_hundredths", 0)
+            if (fs in 12..48 && m in 30..300) {
+                val ps = if (lo.isNull("paragraph_spacing_hundredths") || !lo.has("paragraph_spacing_hundredths")) null else lo.optInt("paragraph_spacing_hundredths")
+                layoutByForm[form] = LanFormFactorLayoutSettings(
+                    fontSize = fs,
+                    marginsHundredths = m,
+                    spread = lo.optBoolean("spread", false),
+                    lineSpacingHundredths = lo.optInt("line_spacing_hundredths", 155).coerceIn(100, 300),
+                    paragraphSpacingHundredths = ps?.coerceIn(0, 300),
+                    continuousScroll = lo.optBoolean("continuous_scroll", false),
+                )
+            }
+        }
+    }
     return LanPortableSettings(
-        direction, typography, theme, dictionaries, vocabulary, tracker, customColumns,
-        skipHapax, lastingtales, updatedAt,
+        direction = direction,
+        typography = typography,
+        theme = theme,
+        dictionaries = dictionaries,
+        vocabulary = vocabulary,
+        tracker = tracker,
+        customColumns = customColumns,
+        skipHapax = skipHapax,
+        lastingtales = lastingtales,
+        studiedLanguages = studiedLanguages,
+        updatedAt = updatedAt,
+        formFactor = formFactor,
+        layoutByForm = layoutByForm,
+        readingPlanJson = optJSONObject("reading_plan"),
+        analysisOverridesJson = optJSONObject("analysis_overrides"),
+        hiddenRecentJson = optJSONObject("hidden_recent"),
+        goalHistoryJson = optJSONObject("goal_history"),
+        customThemesJson = optJSONObject("custom_themes"),
+        cataloguesJson = optJSONObject("catalogues"),
+        ankiConfigJson = optJSONObject("anki_config"),
+        popupSettingsJson = optJSONObject("popup_settings"),
+        readerPrefsJson = optJSONObject("reader_prefs"),
+        readingSpeedsJson = optJSONObject("reading_speeds"),
+        savedWordsJson = optJSONObject("saved_words"),
+        mascotSoundJson = optJSONObject("mascot_sound"),
+        columnLayoutJson = optJSONObject("column_layout"),
+        shortcutsJson = optJSONObject("shortcuts"),
+        dictManifestJson = optJSONObject("dict_manifest"),
     )
 }
 
@@ -1334,6 +1960,8 @@ internal fun JSONObject.readCustomColumnsSync(filterBookIds: Boolean = true): La
                 name = o.optString("name").trim().take(128),
                 kind = o.optString("kind", "text").trim().lowercase(),
                 createdAt = o.optLong("created_at", 0L).coerceAtLeast(0L),
+                uid = o.optString("uid", "").trim().take(64),
+                renamedAt = o.optLong("renamed_at", 0L).coerceAtLeast(0L),
             )
         }.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }
     } else emptyList()
@@ -1351,7 +1979,7 @@ internal fun JSONObject.readCustomColumnsSync(filterBookIds: Boolean = true): La
             while (colKeys.hasNext()) {
                 val colId = colKeys.next()
                 val v = rowObj.optString(colId).trim()
-                if (colId.length <= 64 && v.isNotEmpty() && v.length <= 1024) row[colId] = v
+                if (colId.length <= 64 && v.isNotEmpty() && v.encodeToByteArray().size <= 4096) row[colId] = v
             }
             if (row.isNotEmpty()) values[bookId] = row
         }
@@ -1517,7 +2145,7 @@ internal fun JSONArray.readSyncSessions(): List<LanSyncSession> {
     }
 }
 
-internal fun ImportOptions.lanJson(): JSONObject = JSONObject()
+internal fun ImportOptions.lanJson(updatedAt: Long = 0L): JSONObject = JSONObject()
     .put("encoding", encoding.wire)
     .put("language", language.native.name.lowercase())
     .put("traditional", when (language) {
@@ -1525,6 +2153,7 @@ internal fun ImportOptions.lanJson(): JSONObject = JSONObject()
         ImportLanguage.Traditional -> true
         else -> JSONObject.NULL
     })
+    .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
 
 internal fun JSONObject.readOptions(): ImportOptions {
     val encoding = ImportEncoding.entries.firstOrNull { it.wire == getString("encoding") }
