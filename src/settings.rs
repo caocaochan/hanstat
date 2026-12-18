@@ -358,6 +358,36 @@ impl MascotDesign {
             Self::Design48 => "Design 48",
         }
     }
+
+    /// 1-based design number (`1..=48`), matching `hanstat_reading_core::mascot`.
+    pub const fn number(self) -> u8 {
+        self as u8 + 1
+    }
+
+    /// Look up a design from its 1-based number (`1..=48`).
+    pub const fn from_number(n: u8) -> Option<Self> {
+        if n >= 1 && (n as usize) <= Self::ALL.len() {
+            Some(Self::ALL[(n - 1) as usize])
+        } else {
+            None
+        }
+    }
+
+    /// Language group this mascot belongs to.
+    pub const fn lang(self) -> hanstat_reading_core::lang::Lang {
+        hanstat_reading_core::mascot::design_lang(self.number())
+    }
+
+    /// Short display name for this mascot (e.g. `"Flute"`, `"Samurai"`).
+    pub fn name(self) -> &'static str {
+        hanstat_reading_core::mascot::design_name(self.number())
+    }
+
+    /// Slice of all designs belonging to `lang`.
+    pub fn for_lang(lang: hanstat_reading_core::lang::Lang) -> &'static [Self] {
+        let (first, last) = hanstat_reading_core::mascot::designs_for_lang(lang);
+        &Self::ALL[(first - 1) as usize..last as usize]
+    }
 }
 
 /// How DuChinese stories are imported and kept up to date.

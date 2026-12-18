@@ -96,9 +96,15 @@ import kotlin.math.abs
 
 internal const val MAX_NESTED_LOOKUP_DEPTH = 3
 
-/** Each lookup owns its scroll and fold state so Back returns to the tapped definition. */
-private class LookupFrame(val query: String) {
-    var groups by mutableStateOf<List<DictionaryLookupGroup>?>(null)
+/** Each lookup owns its scroll, fold, and resolved language state so Back returns to the tapped definition. */
+private class LookupFrame(
+    val query: String,
+    initialLanguage: BookLanguage,
+    val request: NestedLookupRequest? = null,
+    preloadedGroups: List<DictionaryLookupGroup>? = null,
+) {
+    var groups by mutableStateOf<List<DictionaryLookupGroup>?>(preloadedGroups)
+    var resolvedLanguage by mutableStateOf(initialLanguage)
     val listState = LazyListState()
     val openFolds = mutableStateMapOf<String, Boolean>()
     var foldVersion by mutableIntStateOf(0)
@@ -184,8 +190,8 @@ internal fun ReaderLookupSheet(
     onSampleMarkKnown: (PreviewWord, Boolean) -> Unit,
     onAnki: (String, String) -> Unit,
     onAnkiGroup: ((DictionaryLookupGroup, String, String) -> Unit)? = null,
-    onQuickAddAnki: (suspend (DictionaryLookupGroup, String, String) -> AnkiAddResult)? = null,
-    onQuickAddPlainAnki: (suspend (String) -> AnkiAddResult)? = null,
+    onQuickAddAnki: (suspend (DictionaryLookupGroup, String, String, BookLanguage) -> AnkiAddResult)? = null,
+    onQuickAddPlainAnki: (suspend (String, BookLanguage) -> AnkiAddResult)? = null,
     quickAddAnki: Boolean = false,
     allowAnkiDuplicates: Boolean = false,
     ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
@@ -203,20 +209,26 @@ internal fun ReaderLookupSheet(
     popupSettings: PopupSettings = PopupSettings(),
     dictionaries: List<InstalledDictionary> = emptyList(),
     appPalette: YeduPalette = LocalYedu.current,
-    /** Look up glossary text or an explicit Yomitan cross-reference. */
-    onNestedLookup: (suspend (String) -> List<DictionaryLookupGroup>)? = null,
+    /** Look up glossary text or an explicit Yomitan cross-reference with full line context and bilingual fallback. */
+    onNestedLookup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
 ) {
     val readerPalette = LocalYedu.current
     val palette = remember(popupSettings.popupThemeId, readerPalette, appPalette) {
         popupSettings.resolvePalette(readerPalette, appPalette)
     }
-    val root = remember(visible, selectedText) { LookupFrame(selectedText) }
+    val root = remember(visible, selectedText, language) { LookupFrame(selectedText, language) }
     val nestedStack = remember(root) { mutableStateListOf<LookupFrame>() }
     val frame = nestedStack.lastOrNull() ?: root
     val activeSelectedText = frame.query
+    val activeLanguage = if (frame === root) language else frame.resolvedLanguage
     val activeGroups = if (frame === root) groups else frame.groups
     val orderedGroups = remember(activeGroups, popupSettings.freqSortDictId, dictionaries) {
         activeGroups?.let { popupSettings.applyFreqSort(it, dictionaries) }
+    }
+    val hasLatinDicts = remember(dictionaries) {
+        dictionaries.any {
+            it.enabled && it.termCount > 0 && it.effectiveLanguage in setOf("English", "German", "French", "Spanish")
+        }
     }
     val frequencyTitles = remember(dictionaries) {
         dictionaries.filter { it.enabled && it.freqCount > 0 && !it.isPronunciationDict }.map { it.title }
@@ -270,18 +282,20 @@ internal fun ReaderLookupSheet(
             ).show()
         }
     }
-    fun runQuickAdd(term: String, action: suspend () -> AnkiAddResult) {
-        if (ankiAddingTerms[term] == true) return
-        ankiAddingTerms[term] = true
+    fun ankiTermKey(term: String, lang: BookLanguage = activeLanguage): String = "${lang.name}:$term"
+    fun runQuickAdd(term: String, lang: BookLanguage, action: suspend () -> AnkiAddResult) {
+        val key = ankiTermKey(term, lang)
+        if (ankiAddingTerms[key] == true) return
+        ankiAddingTerms[key] = true
         sheetScope.launch {
             try {
                 when (val res = action()) {
                     AnkiAddResult.Added -> {
-                        ankiDuplicates[term] = true
+                        ankiDuplicates[key] = true
                         notifyFeedback("Added \"$term\" to AnkiDroid")
                     }
                     AnkiAddResult.Duplicate -> {
-                        ankiDuplicates[term] = true
+                        ankiDuplicates[key] = true
                         notifyFeedback("\"$term\" is already in AnkiDroid")
                     }
                     is AnkiAddResult.Failed -> {
@@ -289,31 +303,64 @@ internal fun ReaderLookupSheet(
                     }
                 }
             } finally {
-                ankiAddingTerms.remove(term)
+                ankiAddingTerms.remove(key)
             }
         }
     }
+    var nestedTapSeq by remember(root) { mutableIntStateOf(0) }
     LaunchedEffect(frame) {
         if (frame !== root && frame.groups == null && onNestedLookup != null) {
-            frame.groups = runCatching { onNestedLookup(frame.query) }.getOrDefault(emptyList())
+            val req = frame.request ?: NestedLookupRequest(frame.query)
+            val result = runCatching { onNestedLookup(req, frame.resolvedLanguage) }
+                .getOrDefault(PopupLookupResult(emptyList(), frame.resolvedLanguage))
+            frame.resolvedLanguage = result.resolvedLanguage
+            frame.groups = result.groups
         }
     }
-    val openNested: ((String) -> Unit)? = if (onNestedLookup != null && nestedStack.size < MAX_NESTED_LOOKUP_DEPTH) {
-        { query ->
-            val trimmed = query.trim()
+    val openNested: ((NestedLookupRequest) -> Unit)? = if (onNestedLookup != null && nestedStack.size < MAX_NESTED_LOOKUP_DEPTH) {
+        { request ->
+            val trimmed = request.displayQuery.trim()
             if (trimmed.isNotEmpty() && nestedStack.size < MAX_NESTED_LOOKUP_DEPTH) {
-                nestedStack.add(LookupFrame(trimmed))
+                val baseLang = activeLanguage
+                if (request.isLatinTap && !request.isExplicitLink) {
+                    // For non-link Latin taps, resolve first and only push when a match is found
+                    // (matching Desktop so stray taps in bilingual glosses never open dead-end empty frames).
+                    val seq = ++nestedTapSeq
+                    val expectedDepth = nestedStack.size
+                    sheetScope.launch {
+                        val result = runCatching { onNestedLookup(request, baseLang) }
+                            .getOrDefault(PopupLookupResult(emptyList(), baseLang))
+                        if (seq == nestedTapSeq &&
+                            nestedStack.size == expectedDepth &&
+                            nestedStack.size < MAX_NESTED_LOOKUP_DEPTH &&
+                            result.groups.isNotEmpty()
+                        ) {
+                            nestedStack.add(
+                                LookupFrame(
+                                    query = trimmed,
+                                    initialLanguage = result.resolvedLanguage,
+                                    request = request,
+                                    preloadedGroups = result.groups,
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    nestedTapSeq++
+                    nestedStack.add(LookupFrame(query = trimmed, initialLanguage = baseLang, request = request))
+                }
             }
         }
     } else null
     if (visible && ankiReady && checkAnkiDuplicate != null && !orderedGroups.isNullOrEmpty()) {
-        LaunchedEffect(orderedGroups, language, ankiReady, vocabVersion, ankiDuplicateScope) {
+        LaunchedEffect(orderedGroups, activeLanguage, ankiReady, vocabVersion, ankiDuplicateScope) {
             val terms = orderedGroups.map { it.term }.distinct().take(6)
             val updates = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 buildMap {
                     for (term in terms) {
-                        if (term.isNotBlank() && ankiDuplicates[term] != true) {
-                            put(term, checkAnkiDuplicate(term, language))
+                        val key = ankiTermKey(term, activeLanguage)
+                        if (term.isNotBlank() && ankiDuplicates[key] != true) {
+                            put(key, checkAnkiDuplicate(term, activeLanguage))
                         }
                     }
                 }
@@ -494,9 +541,9 @@ internal fun ReaderLookupSheet(
                             val group = orderedGroups[index]
                         item(key = "term-$index", contentType = "term") {
                             val term = group.term
-                            val status = remember(term, language, vocabVersion) { knowledgeStatus(term, language) }
-                            val named = remember(term, language, vocabVersion) { isName(term, language) }
-                            val info = remember(term, language, wordInfoVersion) { wordInfo(term, language) }
+                            val status = remember(term, activeLanguage, vocabVersion) { knowledgeStatus(term, activeLanguage) }
+                            val named = remember(term, activeLanguage, vocabVersion) { isName(term, activeLanguage) }
+                            val info = remember(term, activeLanguage, wordInfoVersion) { wordInfo(term, activeLanguage) }
                             val openAnkiDialog: () -> Unit = {
                                 val typed = typedUnlisted[term]
                                 if (onAnkiGroup != null) {
@@ -505,19 +552,21 @@ internal fun ReaderLookupSheet(
                                     onAnki(term, if (group.unlisted) typed.ankiMeaning() else group.ankiMeaning())
                                 }
                             }
-                            val isDup = ankiDuplicates[term] == true
+                            val dupKey = ankiTermKey(term, activeLanguage)
+                            val isDup = ankiDuplicates[dupKey] == true
                             LookupTerm(
-                                group, language, status, named, info, popupSettings, frequencyTitles, openNested,
-                                onMarkKnown = { onMarkKnown(term, language, !status.listedOrStudied) },
-                                onToggleName = { onToggleName(term, language) },
+                                group, activeLanguage, status, named, info, popupSettings, frequencyTitles, openNested,
+                                allowLatinLookup = hasLatinDicts,
+                                onMarkKnown = { onMarkKnown(term, activeLanguage, !status.listedOrStudied) },
+                                onToggleName = { onToggleName(term, activeLanguage) },
                                 onAnki = {
                                     if (isDup && !allowAnkiDuplicates) {
                                         notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")
                                     } else {
                                         val typed = typedUnlisted[term]
                                         if (quickAddAnki && ankiReady && onQuickAddAnki != null) {
-                                            runQuickAdd(term) {
-                                                onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty())
+                                            runQuickAdd(term, activeLanguage) {
+                                                onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty(), activeLanguage)
                                             }
                                         } else {
                                             openAnkiDialog()
@@ -529,7 +578,7 @@ internal fun ReaderLookupSheet(
                                 ankiDuplicate = isDup,
                                 allowAnkiDuplicates = allowAnkiDuplicates,
                                 ankiDuplicateScope = ankiDuplicateScope,
-                                ankiAdding = ankiAddingTerms[term] == true,
+                                ankiAdding = ankiAddingTerms[dupKey] == true,
                             )
                         }
                         if (group.unlisted) {
@@ -595,16 +644,41 @@ internal fun ReaderLookupSheet(
                                         }
                                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                             if (loaded != null && lines.isEmpty() && sense.glosses.isNotEmpty()) {
-                                                LookupText(AnnotatedString(sense.glosses.joinToString("\n") { "• $it" }), openNested)
+                                                LookupText(
+                                                    AnnotatedString(sense.glosses.joinToString("\n") { "• $it" }),
+                                                    openNested,
+                                                    sourceDictId = sense.dictionaryId,
+                                                    allowLatinLookup = hasLatinDicts,
+                                                )
                                             }
                                             chunks.forEach { chunk ->
                                                 when (chunk) {
-                                                    is GlossChunk.PillRow -> GlossPillRow(chunk.depth, chunk.line, chunk.topSpace)
-                                                    is GlossChunk.Batch -> GlossBatchBlock(chunk.depth, chunk.kind, chunk.lines, onLinkTap = openNested)
+                                                    is GlossChunk.PillRow -> GlossPillRow(
+                                                        chunk.depth,
+                                                        chunk.line,
+                                                        chunk.topSpace,
+                                                        sourceDictId = sense.dictionaryId,
+                                                        allowLatinLookup = hasLatinDicts,
+                                                        onLinkTap = openNested,
+                                                    )
+                                                    is GlossChunk.Batch -> GlossBatchBlock(
+                                                        chunk.depth,
+                                                        chunk.kind,
+                                                        chunk.lines,
+                                                        sourceDictId = sense.dictionaryId,
+                                                        allowLatinLookup = hasLatinDicts,
+                                                        onLinkTap = openNested,
+                                                    )
                                                     is GlossChunk.Summary -> {
                                                         val id = "$foldKey/${chunk.line.summary}"
                                                         val open = openFolds[id] ?: chunk.line.open
-                                                        GlossLineRow(chunk.line, open, onLinkTap = openNested) {
+                                                        GlossLineRow(
+                                                            chunk.line,
+                                                            open,
+                                                            sourceDictId = sense.dictionaryId,
+                                                            allowLatinLookup = hasLatinDicts,
+                                                            onLinkTap = openNested,
+                                                        ) {
                                                             openFolds[id] = !open
                                                             frame.foldVersion++
                                                         }
@@ -616,7 +690,12 @@ internal fun ReaderLookupSheet(
                                 } else if (sense.lines.isEmpty()) {
                                     if (sense.glosses.isNotEmpty()) {
                                         item(key = "plain-$index-$senseIndex", contentType = "gloss") {
-                                            LookupText(AnnotatedString(sense.glosses.joinToString("\n") { "• $it" }), openNested)
+                                            LookupText(
+                                                AnnotatedString(sense.glosses.joinToString("\n") { "• $it" }),
+                                                openNested,
+                                                sourceDictId = sense.dictionaryId,
+                                                allowLatinLookup = hasLatinDicts,
+                                            )
                                         }
                                     }
                                 } else {
@@ -642,12 +721,32 @@ internal fun ReaderLookupSheet(
                                     }
                                     items(chunks.size, key = { cIdx -> "gloss-$foldKey-$cIdx" }, contentType = { "gloss" }) { cIdx ->
                                         when (val chunk = chunks[cIdx]) {
-                                            is GlossChunk.PillRow -> GlossPillRow(chunk.depth, chunk.line, chunk.topSpace)
-                                            is GlossChunk.Batch -> GlossBatchBlock(chunk.depth, chunk.kind, chunk.lines, onLinkTap = openNested)
+                                            is GlossChunk.PillRow -> GlossPillRow(
+                                                chunk.depth,
+                                                chunk.line,
+                                                chunk.topSpace,
+                                                sourceDictId = sense.dictionaryId,
+                                                allowLatinLookup = hasLatinDicts,
+                                                onLinkTap = openNested,
+                                            )
+                                            is GlossChunk.Batch -> GlossBatchBlock(
+                                                chunk.depth,
+                                                chunk.kind,
+                                                chunk.lines,
+                                                sourceDictId = sense.dictionaryId,
+                                                allowLatinLookup = hasLatinDicts,
+                                                onLinkTap = openNested,
+                                            )
                                             is GlossChunk.Summary -> {
                                                 val id = "$foldKey/${chunk.line.summary}"
                                                 val open = openFolds[id] ?: chunk.line.open
-                                                GlossLineRow(chunk.line, open, onLinkTap = openNested) {
+                                                GlossLineRow(
+                                                    chunk.line,
+                                                    open,
+                                                    sourceDictId = sense.dictionaryId,
+                                                    allowLatinLookup = hasLatinDicts,
+                                                    onLinkTap = openNested,
+                                                ) {
                                                     openFolds[id] = !open
                                                     frame.foldVersion++
                                                 }
@@ -722,25 +821,26 @@ internal fun ReaderLookupSheet(
                     else -> {
                         item(key = "empty-title", contentType = "term") {
                             val term = activeSelectedText.trim().take(16)
-                            val status = remember(term, language, vocabVersion) { knowledgeStatus(term, language) }
+                            val status = remember(term, activeLanguage, vocabVersion) { knowledgeStatus(term, activeLanguage) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     term, Modifier.weight(1f).measureLookupResult(performance, performanceId),
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 if (term.isNotEmpty()) {
-                                    val named = remember(term, language, vocabVersion) { isName(term, language) }
-                                    val isDup = ankiDuplicates[term] == true
+                                    val named = remember(term, activeLanguage, vocabVersion) { isName(term, activeLanguage) }
+                                    val dupKey = ankiTermKey(term, activeLanguage)
+                                    val isDup = ankiDuplicates[dupKey] == true
                                     LookupActions(
                                         status = status,
                                         named = named,
-                                        onMarkKnown = { onMarkKnown(term, language, !status.listedOrStudied) },
-                                        onToggleName = { onToggleName(term, language) },
+                                        onMarkKnown = { onMarkKnown(term, activeLanguage, !status.listedOrStudied) },
+                                        onToggleName = { onToggleName(term, activeLanguage) },
                                         onAnki = {
                                             if (isDup && !allowAnkiDuplicates) {
                                                 notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")
                                             } else if (quickAddAnki && ankiReady && onQuickAddPlainAnki != null) {
-                                                runQuickAdd(term) { onQuickAddPlainAnki(term) }
+                                                runQuickAdd(term, activeLanguage) { onQuickAddPlainAnki(term, activeLanguage) }
                                             } else {
                                                 onAnki(term, "")
                                             }
@@ -749,7 +849,7 @@ internal fun ReaderLookupSheet(
                                         ankiDuplicate = isDup,
                                         allowAnkiDuplicates = allowAnkiDuplicates,
                                         ankiDuplicateScope = ankiDuplicateScope,
-                                        ankiAdding = ankiAddingTerms[term] == true,
+                                        ankiAdding = ankiAddingTerms[dupKey] == true,
                                     )
                                 }
                             }
@@ -905,12 +1005,13 @@ private fun LookupTerm(
     info: String?,
     popupSettings: PopupSettings,
     frequencyTitles: List<String>,
-    onLookup: ((String) -> Unit)?,
+    onLookup: ((NestedLookupRequest) -> Unit)?,
     onMarkKnown: () -> Unit,
     onToggleName: () -> Unit,
     onAnki: () -> Unit,
     onAnkiLongPress: () -> Unit,
     modifier: Modifier = Modifier,
+    allowLatinLookup: Boolean = true,
     ankiDuplicate: Boolean = false,
     allowAnkiDuplicates: Boolean = false,
     ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
@@ -948,6 +1049,7 @@ private fun LookupTerm(
                         "m" -> "der"
                         "f" -> "die"
                         "n" -> "das"
+                        "mf" -> "der/die"
                         else -> null
                     }
                     language == BookLanguage.French -> when (group.gender) {
@@ -985,10 +1087,10 @@ private fun LookupTerm(
                     val coloredWord = remember(group.term, group.readings.first(), palette, popupSettings.customToneColors) {
                         toneColoredHeadword(group.term, group.readings.first(), palette, popupSettings)
                     }
-                    LookupText(coloredWord, onLookup, modifier, style = MaterialTheme.typography.titleMedium)
+                    LookupText(coloredWord, onLookup, modifier, allowLatinLookup = allowLatinLookup, style = MaterialTheme.typography.titleMedium)
                 } else {
                     val headwordColor = if (popupSettings.genderColorsWord && genderCol != null) genderCol else palette.text
-                    LookupText(AnnotatedString(group.term), onLookup, modifier, style = MaterialTheme.typography.titleMedium, color = headwordColor)
+                    LookupText(AnnotatedString(group.term), onLookup, modifier, allowLatinLookup = allowLatinLookup, style = MaterialTheme.typography.titleMedium, color = headwordColor)
                 }
                 val distinctReadings = group.readings.filterNot { it.equals(group.term, ignoreCase = true) }
                 if (distinctReadings.isNotEmpty()) {
@@ -1033,7 +1135,7 @@ private fun LookupTerm(
         }
         if (group.forms.isNotEmpty()) {
             // The Traditional / Simplified forms, in place of the dictionaries' 【…】 lines and pills.
-            LookupText(AnnotatedString(group.forms.joinToString(" · ")), onLookup, style = MaterialTheme.typography.titleSmall, color = palette.muted)
+            LookupText(AnnotatedString(group.forms.joinToString(" · ")), onLookup, allowLatinLookup = allowLatinLookup, style = MaterialTheme.typography.titleSmall, color = palette.muted)
         }
         if (group.trace.isNotEmpty()) {
             Text(group.trace.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)

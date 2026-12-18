@@ -79,10 +79,14 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import kotlinx.coroutines.delay
@@ -1038,6 +1042,82 @@ internal fun computeVnSpoilerBlobs(
     return blobs to (line + 1).coerceIn(1, maxLines)
 }
 
+internal fun computeVnSpoilerBlobsFromLayout(
+    text: String,
+    layoutResult: TextLayoutResult,
+    fontSizePx: Float,
+    darkTheme: Boolean,
+): List<VnSpoilerBlob> {
+    if (text.isEmpty() || fontSizePx <= 1f || layoutResult.lineCount <= 0) return emptyList()
+    val baseAlpha = if (darkTheme) 0.42f else 0.38f
+    val padX = fontSizePx * 0.45f
+    val padY = fontSizePx * 0.42f
+    val blobs = mutableListOf<VnSpoilerBlob>()
+
+    for (lineIdx in 0 until layoutResult.lineCount) {
+        val lineStart = layoutResult.getLineStart(lineIdx).coerceIn(0, text.length)
+        val lineEnd = layoutResult.getLineEnd(lineIdx, visibleEnd = true).coerceIn(lineStart, text.length)
+        if (lineEnd <= lineStart) continue
+        val baseline = layoutResult.getLineBaseline(lineIdx)
+
+        var i = lineStart
+        while (i < lineEnd) {
+            while (i < lineEnd) {
+                val cp = text.codePointAt(i)
+                if (cp != ' '.code && cp != '\u3000'.code && !Character.isWhitespace(cp)) break
+                i += Character.charCount(cp)
+            }
+            if (i >= lineEnd) break
+            val wordStart = i
+            while (i < lineEnd) {
+                val cp = text.codePointAt(i)
+                if (cp == ' '.code || cp == '\u3000'.code || Character.isWhitespace(cp)) break
+                i += Character.charCount(cp)
+            }
+            val wordEnd = i
+
+            var s = wordStart
+            while (s < wordEnd) {
+                var e = s + Character.charCount(text.codePointAt(s))
+                val x0 = layoutResult.getBoundingBox(s).left
+                while (e < wordEnd) {
+                    val prevRight = layoutResult.getBoundingBox(e - 1).right
+                    if (prevRight - x0 >= fontSizePx * 1.9f) break
+                    e += Character.charCount(text.codePointAt(e))
+                }
+                if (e < wordEnd && e + Character.charCount(text.codePointAt(e)) >= wordEnd) {
+                    e = wordEnd
+                }
+                val x1 = layoutResult.getBoundingBox(e - 1).right
+                if (x1 > x0) {
+                    var hasTall = false
+                    var hasDesc = false
+                    var k = s
+                    while (k < e) {
+                        val ch = text[k]
+                        if (!hasTall && (ch.isUpperCase() || ch in "bdfhklt")) hasTall = true
+                        if (!hasDesc && ch in "gjpqy") hasDesc = true
+                        if (hasTall && hasDesc) break
+                        k++
+                    }
+                    val y0 = baseline - fontSizePx * if (hasTall) 0.68f else 0.54f
+                    val y1 = baseline + fontSizePx * if (hasDesc) 0.14f else 0.02f
+                    val alpha = (baseAlpha * SpoilerBlur.wordWeight(text, s, e)).coerceIn(0.12f, 0.72f)
+                    blobs += VnSpoilerBlob(
+                        left = x0 - padX,
+                        top = y0 - padY,
+                        right = x1 + padX,
+                        bottom = y1 + padY,
+                        alpha = alpha,
+                    )
+                }
+                s = e
+            }
+        }
+    }
+    return blobs
+}
+
 @Composable
 internal fun VnSpoilerBlurPill(
     text: String,
@@ -1046,6 +1126,7 @@ internal fun VnSpoilerBlurPill(
     onToggle: () -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
+    val style = MaterialTheme.typography.bodySmall
     if (revealed) {
         Box(
             Modifier
@@ -1058,7 +1139,7 @@ internal fun VnSpoilerBlurPill(
             Text(
                 text,
                 color = palette.muted,
-                style = MaterialTheme.typography.bodySmall,
+                style = style,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -1071,9 +1152,8 @@ internal fun VnSpoilerBlurPill(
             colorFilter = BlendModeColorFilter(tintArgb, BlendMode.SRC_IN)
         }
     }
-    val estLines = remember(text) {
-        ((text.trim().length / 44) + 1).coerceIn(1, 3)
-    }
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     Box(
         Modifier
             .fillMaxWidth()
@@ -1082,27 +1162,35 @@ internal fun VnSpoilerBlurPill(
             .border(1.dp, palette.border.copy(alpha = 0.35f), shape)
             .semantics { contentDescription = "Hidden translation. Tap to reveal." }
             .clickable(onClick = onToggle)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Canvas(Modifier.fillMaxWidth().height((estLines * 20).dp)) {
-            val fontSizePx = 13.dp.toPx()
-            val lineHeightPx = 20.dp.toPx()
-            val (blobs, _) = computeVnSpoilerBlobs(
-                text = text,
-                maxWidthPx = size.width,
-                fontSizePx = fontSizePx,
-                lineHeightPx = lineHeightPx,
-                darkTheme = palette.dark,
-                maxLines = estLines,
-            )
-            val bitmap = SpoilerBlur.cloudBitmap
-            val tmpRect = RectF()
-            drawIntoCanvas { canvas ->
-                val native = canvas.nativeCanvas
-                for (blob in blobs) {
-                    paint.alpha = (blob.alpha * 255f).roundToInt().coerceIn(0, 255)
-                    tmpRect.set(blob.left, blob.top, blob.right, blob.bottom)
-                    native.drawBitmap(bitmap, null, tmpRect, paint)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val maxW = constraints.maxWidth.coerceAtLeast(1)
+            val layoutResult = remember(text, style, maxW) {
+                textMeasurer.measure(
+                    text = text,
+                    style = style,
+                    constraints = Constraints(maxWidth = maxW),
+                )
+            }
+            val heightDp = with(density) { layoutResult.size.height.toDp() }
+            val fontSizePx = with(density) {
+                val sp = style.fontSize
+                if (sp.value > 0f) sp.toPx() else 12.sp.toPx()
+            }
+            val blobs = remember(text, layoutResult, fontSizePx, palette.dark) {
+                computeVnSpoilerBlobsFromLayout(text, layoutResult, fontSizePx, palette.dark)
+            }
+            Canvas(Modifier.fillMaxWidth().height(heightDp)) {
+                val bitmap = SpoilerBlur.cloudBitmap
+                val tmpRect = RectF()
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    for (blob in blobs) {
+                        paint.alpha = (blob.alpha * 255f).roundToInt().coerceIn(0, 255)
+                        tmpRect.set(blob.left, blob.top, blob.right, blob.bottom)
+                        native.drawBitmap(bitmap, null, tmpRect, paint)
+                    }
                 }
             }
         }

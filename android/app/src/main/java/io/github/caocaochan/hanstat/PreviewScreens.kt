@@ -81,6 +81,9 @@ internal data class SettingsLiveBadges(
     val analysisBadge: String? = null,
     val dropboxBadge: String? = null,
     val dropboxError: Boolean = false,
+    val ankiBadge: String? = null,
+    val ankiBadgeWarning: Boolean = false,
+    val ankiDetail: String = SettingsGroup.Anki.detail,
     val lastingTalesConnected: Boolean = false,
     val lastingTalesDetail: String = "Track reading progress, journeys & chapter counts",
 )
@@ -275,18 +278,16 @@ internal fun SettingsPreview(
                     selected = selectedGroup == SettingsGroup.Goals,
                     onClick = { onDetail(SettingsGroup.Goals) },
                 )
-                if (!BuildConfig.EREADER_BUILD) {
-                    PreferenceDivider()
-                    PreferenceRow(
-                        title = SettingsGroup.Analysis.title,
-                        detail = SettingsGroup.Analysis.detail,
-                        glyph = Glyph.Stats,
-                        badge = badges.analysisBadge,
-                        badgeColor = p.green,
-                        selected = selectedGroup == SettingsGroup.Analysis,
-                        onClick = { onDetail(SettingsGroup.Analysis) },
-                    )
-                }
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.Analysis.title,
+                    detail = SettingsGroup.Analysis.detail,
+                    glyph = Glyph.Stats,
+                    badge = badges.analysisBadge,
+                    badgeColor = p.green,
+                    selected = selectedGroup == SettingsGroup.Analysis,
+                    onClick = { onDetail(SettingsGroup.Analysis) },
+                )
                 PreferenceDivider()
                 PreferenceRow(
                     title = SettingsGroup.HowAnalysisWorks.title,
@@ -316,6 +317,16 @@ internal fun SettingsPreview(
                     detail = "Books, settings, vocabulary and reading progress",
                     glyph = Glyph.Sync,
                     onClick = onSync,
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.Anki.title,
+                    detail = badges.ankiDetail,
+                    leadingCustomIcon = { AnkiIcon(if (surface.eink) 16.dp else 18.dp, p.accentText) },
+                    badge = badges.ankiBadge,
+                    badgeColor = if (badges.ankiBadgeWarning) p.peach else p.green,
+                    selected = selectedGroup == SettingsGroup.Anki,
+                    onClick = { onDetail(SettingsGroup.Anki) },
                 )
                 PreferenceDivider()
                 PreferenceRow(

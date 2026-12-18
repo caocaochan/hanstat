@@ -18,6 +18,7 @@ internal enum class StatsPage(val label: String) { Activity("Reading activity"),
 internal fun StatsScreen(
     page: StatsPage,
     onPage: (StatsPage) -> Unit,
+    selectedLang: BookLanguage,
     books: List<LibraryBook>,
     offlineLibrary: OfflineLibraryModel,
     readingGoal: Int,
@@ -47,6 +48,7 @@ internal fun StatsScreen(
                 readingGoal,
                 offlineLibrary.statsVersion,
                 offlineLibrary::loadDailyTotalsForLang,
+                language = selectedLang,
                 onOpenBookById = { id ->
                     books.firstOrNull { it.id == id }?.let { onOpenBook(it); true } ?: false
                 },
@@ -63,7 +65,13 @@ internal fun StatsScreen(
                 syncActive = offlineLibrary.isSyncActive,
                 onDeleteBookStats = offlineLibrary::deleteBookReadingStats,
             )
-            StatsPage.Collection -> CollectionPreview(books, offlineLibrary, onOpenBook, onActivity = null)
+            StatsPage.Collection -> CollectionPreview(
+                books = books,
+                offlineLibrary = offlineLibrary,
+                onOpenBook = onOpenBook,
+                onActivity = null,
+                selectedLang = selectedLang,
+            )
         }
     }
 }

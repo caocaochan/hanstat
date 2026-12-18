@@ -2,6 +2,15 @@
 
 ## [2026.12.18.00] - 2026-12-18
 
+### Added
+
+- **European in-popup nested lookups & bilingual gloss fallback across desktop and Android.**
+  - Shared context-aware `Engine::lookup_in_popup_context` infers dictionary `targetLanguage` (from `index.json` or title pairs such as `wty-de-en`, `Kaikki FR→EN`, `CC-CEDICT`, `Jitendex`, `KRDICT EN`), combines sentence-level language detection and diacritic cues, and falls back across installed dictionaries so words inside bilingual definitions, example sentences, and synonym/antonym pill chips resolve in the right language.
+  - Each nested popup (desktop) and nested `LookupFrame` (Android) tracks its resolved language for gender badges, CEFR/HSK/JLPT/NIKL levels, Known/Name toggles, and Anki card creation, and suppresses empty frames on stray non-link Latin taps when no matching Latin dictionary is installed.
+- **Language-grouped, named mascots across desktop and Android.** Added short display names for all 48 mascot designs and grouped the mascot picker by language (`zh`, `ja`, `ko`, `en`, `es`, `de`, `fr`) via shared `hanstat-reading-core` metadata.
+- **Android offline Device TTS engine selector.** Lists installed Android `TTS_SERVICE` engines in Read Aloud settings (defaulting to the system engine) and shows a compact `TTS · <Engine>` source indicator in the live Read Aloud sheet.
+- **Unified Android language picker & monochrome Anki icon.** Added shared active-language dropdown/chip controls across Android Stats, Vocabulary, Collection, and Settings, and added the monochrome Anki two-star icon across desktop and Android UI.
+
 ### Changed
 
 - **Prepared desktop and Android auto-updaters for `yedu-*` releases.** Windows, macOS, and Android updaters now prefer upcoming `yedu-*` download archives, `yedu.exe`, `Yedu.app`, and `yedu-android*.apk` packages while falling back seamlessly to `hanstat-*` releases, keeping existing shortcuts, bundles, and app data intact across the transition.
@@ -9,7 +18,8 @@
 
 ### Fixed
 
-- **Android dictionary removal dialog wording.** Updated the Yomitan dictionary removal confirmation prompt from "Hanstat" to "夜读", and wired the Android Updates screen's GitHub Releases link to the shared `reading-core` URL.
+- **Desktop European nested popups & Book Analysis standalone lookups.** Fixed `LookupKeyCloseTracker` dismissing the popup when tapping Shift over a word inside an open popup (or replacing a child popup), fixed Latin hover span deduplication across letters of a word, and fixed Book Analysis standalone word lookups (`lookup_book_word`) to pass the book's language and use context-aware Latin deinflection.
+- **Android Visual Novel spoiler blur sizing & dictionary removal wording.** Measured exact `TextLayoutResult` word bounds for `VnSpoilerBlurPill`, updated the Yomitan dictionary removal confirmation prompt from "Hanstat" to "夜读", and wired the Android Updates screen's GitHub Releases link to the shared `reading-core` URL.
 
 ## [2026.12.17.05] - 2026-12-17
 

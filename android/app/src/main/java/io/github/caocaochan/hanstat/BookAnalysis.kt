@@ -921,13 +921,15 @@ private fun RealBookAnalysisScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SectionHeading("Analysis options", "Done") { optionsOpen = false }
-                Text("Language", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    FilterChip(override == null, { override = null; persistOverrides(nextLang = null) }, { Text("Auto") })
-                    BookLanguage.entries.forEach { choice ->
-                        FilterChip(override == choice, { override = choice; persistOverrides(nextLang = choice) }, { Text(choice.label) })
-                    }
-                }
+                YeduKeyedDropdown(
+                    label = "Language",
+                    items = listOf(null to "Auto") + BookLanguage.entries.map { it to it.label },
+                    selectedKey = override,
+                    onSelect = {
+                        override = it
+                        persistOverrides(nextLang = it)
+                    },
+                )
                 val bookIsChinese = report?.let { BookLanguage.fromTag(it.lang).isChinese }
                     ?: (override ?: book.language).isChinese
                 if (bookIsChinese) {
@@ -1497,13 +1499,12 @@ private fun SampleBookAnalysisScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SectionHeading("Analysis options", "Done") { optionsOpen = false }
-                Text("Language", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    FilterChip(override == null, { override = null }, { Text("Auto") })
-                    BookLanguage.entries.forEach { choice ->
-                        FilterChip(override == choice, { override = choice }, { Text(choice.label) })
-                    }
-                }
+                YeduKeyedDropdown(
+                    label = "Language",
+                    items = listOf(null to "Auto") + BookLanguage.entries.map { it to it.label },
+                    selectedKey = override,
+                    onSelect = { override = it },
+                )
                 if (language.isChinese) {
                     AnalysisChoices("Segmenter", listOf("Auto", "LTP", "jieba"), segmenter) { segmenter = it }
                 }

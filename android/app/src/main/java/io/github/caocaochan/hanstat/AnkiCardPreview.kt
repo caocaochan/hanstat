@@ -92,7 +92,7 @@ internal fun AnkiDroidCardSheet(
             val langName = cardLanguage.groupLabel
             if (activeModel == null || activeDeck.isBlank()) {
                 Text(
-                    "Set up your $langName deck and note type in Vocabulary → Anki → New cards first.",
+                    "Set up your $langName deck and note type in Settings → Anki → New cards first.",
                     color = p.muted,
                 )
                 Button(onClick = onRefreshAnki) { Text("Reload collection") }

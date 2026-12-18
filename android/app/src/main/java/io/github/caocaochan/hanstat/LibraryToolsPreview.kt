@@ -339,15 +339,10 @@ internal fun CollectionPreview(
     offlineLibrary: OfflineLibraryModel,
     onOpenBook: (LibraryBook) -> Unit,
     onActivity: (() -> Unit)?,
+    selectedLang: BookLanguage = BookLanguage.Simplified,
 ) {
     val p = LocalYedu.current
-    val defaultLang = remember(offlineLibrary.books) {
-        BookLanguage.languageGroups.firstOrNull { g ->
-            offlineLibrary.books.any { it.language.dictCode == g.dictCode }
-        } ?: BookLanguage.Simplified
-    }
-    var group by rememberSaveable { mutableStateOf(defaultLang.groupLabel) }
-    val lang = BookLanguage.languageGroups.firstOrNull { it.groupLabel == group } ?: BookLanguage.Simplified
+    val lang = selectedLang
     val langCode = lang.dictCode
     val isKorean = lang == BookLanguage.Korean
     val importedInLang = remember(offlineLibrary.books, langCode) {
@@ -367,8 +362,8 @@ internal fun CollectionPreview(
         value = if (importedInLang.isEmpty()) null else offlineLibrary.computeCollection(lang)
     }
     val analyzing = offlineLibrary.analysisProgress
-    var showTopUnknown by rememberSaveable(group) { mutableStateOf(false) }
-    var showAllLengths by rememberSaveable(group) { mutableStateOf(false) }
+    var showTopUnknown by rememberSaveable(langCode) { mutableStateOf(false) }
+    var showAllLengths by rememberSaveable(langCode) { mutableStateOf(false) }
     val dayStartHour = offlineLibrary.trackerSettings.dayStartHour
     val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, langCode, dayStartHour) {
         offlineLibrary.vocabulary.readBooks
@@ -386,7 +381,6 @@ internal fun CollectionPreview(
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AnalysisChoices("Reading language", BookLanguage.languageGroups.map { it.groupLabel }, group) { group = it }
                 if (analyzing != null) {
                     Text(analyzing, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -444,7 +438,7 @@ internal fun CollectionPreview(
                     }
                 }
                 if (onActivity != null) ActionRow("Reading activity", glyph = Glyph.Today, onClick = onActivity)
-                CollectionImageExport(group, selected, report, offlineLibrary.shelfSummaries)
+                CollectionImageExport(lang.groupLabel, selected, report, offlineLibrary.shelfSummaries)
             }
         }
         val wide = report?.widespread
@@ -764,11 +758,19 @@ internal fun ReadingPathPreview(
 
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
+            val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
+                activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary)
+            }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AnalysisChoices("Reading language", BookLanguage.languageGroups.map { it.groupLabel }, group) {
-                    group = it
-                    expandedBook = null
-                }
+                YeduLanguageDropdown(
+                    label = "Reading language",
+                    selected = lang,
+                    onSelect = {
+                        group = it.groupLabel
+                        expandedBook = null
+                    },
+                    activeLangCodes = activeLangCodes,
+                )
                 AnalysisChoices(
                     "Plan",
                     listOf("Learn while reading", "Study before each book"),

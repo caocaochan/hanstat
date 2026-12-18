@@ -371,6 +371,16 @@ private fun YeduApp(
     var largeShelf by rememberSaveable { mutableStateOf(false) }
     var series by rememberSaveable { mutableStateOf<Map<String, String>>(hashMapOf()) }
     var statsPage by rememberSaveable { mutableStateOf(StatsPage.Activity) }
+    val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
+        activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary)
+    }
+    val defaultActiveLang = remember(activeLangCodes) {
+        BookLanguage.languageGroups.firstOrNull { it.dictCode in activeLangCodes } ?: BookLanguage.Simplified
+    }
+    var vocabLangName by rememberSaveable { mutableStateOf<String?>(null) }
+    var statsLangName by rememberSaveable { mutableStateOf<String?>(null) }
+    val vocabLang = BookLanguage.languageGroups.firstOrNull { it.name == vocabLangName } ?: defaultActiveLang
+    val statsLang = BookLanguage.languageGroups.firstOrNull { it.name == statsLangName } ?: defaultActiveLang
     var shelfFromSettings by rememberSaveable { mutableStateOf(false) }
     var settingsGroup by rememberSaveable { mutableStateOf(SettingsGroup.Reader) }
     val extraBooks by produceState(emptyList<LibraryBook>(), largeShelf) {
@@ -589,6 +599,7 @@ private fun YeduApp(
                     cachedLookup = { offlineLibrary.cachedLookup(it, selectedBook.language) },
                     lookupWord = { offlineLibrary.lookupWord(it, selectedBook.language) },
                     lookupLatinContext = { para, off -> offlineLibrary.lookupLatinContext(para, off, selectedBook.language) },
+                    lookupInPopup = { req, lang -> offlineLibrary.lookupInPopup(req, lang) },
                     loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
                     loadNativeChapterAudio = offlineLibrary::loadNativeChapterAudio,
                     loadBookAudioProfiles = { imp -> offlineLibrary.scanBookAudioSummary(imp)?.profiles.orEmpty() },
@@ -765,15 +776,22 @@ private fun YeduApp(
         val renderSettingsDetailPane: @Composable () -> Unit = {
             screenState.SaveableStateProvider("settings/${settingsGroup.name}") {
                 SettingsDetail(
-                    settingsGroup, tapToToggle, onTapToToggle,
-                    defaultVertical, onDefaultVertical,
-                    readingGoal, onReadingGoal,
+                    group = settingsGroup,
+                    offlineLibrary = offlineLibrary,
+                    activeLangCodes = activeLangCodes,
+                    tapToToggle = tapToToggle,
+                    onTapToToggle = onTapToToggle,
+                    defaultVertical = defaultVertical,
+                    onDefaultVertical = onDefaultVertical,
+                    goal = readingGoal,
+                    onGoal = onReadingGoal,
                     trackerSettings = offlineLibrary.trackerSettings,
                     onUpdateTrackerSettings = offlineLibrary::updateTrackerSettings,
                     loadLanguageTotals = offlineLibrary::loadLanguageTotals,
                     onResetAllStats = offlineLibrary::resetAllReadingStats,
                     syncActive = offlineLibrary.isSyncActive,
-                    shortcuts, onShortcuts,
+                    shortcuts = shortcuts,
+                    onShortcuts = onShortcuts,
                     dictionaries = offlineLibrary.dictionaries,
                     onImportDictionary = pickDictionary,
                     onToggleDictionary = offlineLibrary::setDictionaryEnabled,
@@ -896,11 +914,30 @@ private fun YeduApp(
                 enabledDictCount > 0 -> "$enabledDictCount active"
                 else -> null
             }
-            val analysisReady = offlineLibrary.ltpState is LtpModelState.Ready || offlineLibrary.kiwiState is LtpModelState.Ready
+            val analysisReady = !BuildConfig.EREADER_BUILD &&
+                (offlineLibrary.ltpState is LtpModelState.Ready || offlineLibrary.kiwiState is LtpModelState.Ready)
             val dropboxBadge = when {
                 offlineLibrary.dropbox.authExpired -> "Sign in"
                 offlineLibrary.dropbox.config.connected -> "Synced"
                 else -> null
+            }
+            val anki = offlineLibrary.anki
+            val ankiBadge = when (anki.connection) {
+                AnkiConnectionState.Ready -> if (anki.syncing) "Syncing…" else "Connected"
+                AnkiConnectionState.PermissionNeeded -> "Permission"
+                AnkiConnectionState.Unavailable -> null
+            }
+            val ankiDetail = when (anki.connection) {
+                AnkiConnectionState.Ready -> if (anki.snapshot.totalCount > 0) {
+                    "${formatCount(anki.snapshot.totalCount)} synced cards · decks & templates"
+                } else {
+                    SettingsGroup.Anki.detail
+                }
+                AnkiConnectionState.PermissionNeeded -> "Grant AnkiDroid access to sync statuses and add cards"
+                AnkiConnectionState.Unavailable -> SettingsGroup.Anki.detail
+            }
+            LaunchedEffect(Unit) {
+                offlineLibrary.refreshAnkiConnection()
             }
             SettingsPreview(
                 appearance = appearance,
@@ -917,6 +954,9 @@ private fun YeduApp(
                     analysisBadge = if (analysisReady) "Ready" else null,
                     dropboxBadge = dropboxBadge,
                     dropboxError = offlineLibrary.dropbox.authExpired,
+                    ankiBadge = ankiBadge,
+                    ankiBadgeWarning = anki.connection == AnkiConnectionState.PermissionNeeded,
+                    ankiDetail = ankiDetail,
                     lastingTalesConnected = offlineLibrary.lastingTales.connected,
                     lastingTalesDetail = when {
                         offlineLibrary.lastingTales.connected -> {
@@ -1050,6 +1090,20 @@ private fun YeduApp(
                                     shelfTool = LibraryTool.Tools
                                     detail = DetailScreen.ShelfTools
                                 }
+                            }
+                            if (effectiveDetail == null && tab == Destination.Vocabulary) {
+                                YeduLanguageChip(
+                                    selected = vocabLang,
+                                    onSelect = { vocabLangName = it.name },
+                                    activeLangCodes = activeLangCodes,
+                                )
+                            }
+                            if (effectiveDetail == null && tab == Destination.Stats) {
+                                YeduLanguageChip(
+                                    selected = statsLang,
+                                    onSelect = { statsLangName = it.name },
+                                    activeLangCodes = activeLangCodes,
+                                )
                             }
                         }
                         if (scrolled > 0.02f) {
@@ -1275,10 +1329,22 @@ private fun YeduApp(
                                     )
                                 }
                                 Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
-                                    VocabularyScreen(offlineLibrary)
+                                    VocabularyScreen(
+                                        offlineLibrary = offlineLibrary,
+                                        selectedLang = vocabLang,
+                                    )
                                 }
                                 Destination.Stats -> screenState.SaveableStateProvider("stats/${statsPage.name}") {
-                                    StatsScreen(statsPage, { statsPage = it }, visibleLibrary.books, offlineLibrary, readingGoal, openBook, openReader)
+                                    StatsScreen(
+                                        page = statsPage,
+                                        onPage = { statsPage = it },
+                                        selectedLang = statsLang,
+                                        books = visibleLibrary.books,
+                                        offlineLibrary = offlineLibrary,
+                                        readingGoal = readingGoal,
+                                        onOpenBook = openBook,
+                                        onOpenReader = openReader,
+                                    )
                                 }
                                 Destination.Settings -> {
                                     YeduListDetailLayout(

@@ -76,6 +76,8 @@ internal data class ReadAloudConfig(
     val voiceDe: String = "de-DE-KatjaNeural",
     val voiceFr: String = "fr-FR-DeniseNeural",
     val voiceEs: String = "es-ES-ElviraNeural",
+    /** Optional Android TTS engine package name for offline Device TTS (`""` = System default). */
+    val systemTtsEngine: String = "",
     /** Optional BCP 47 regional accent for Android Device TTS in Spanish (`""` = Auto, `"es-ES"`, `"es-MX"`, `"es-AR"`, `"es-CO"`, `"es-US"`). */
     val systemTtsLocaleEs: String = "",
     val azureRate: Int = 0,
@@ -245,6 +247,7 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             voiceDe = prefs.getString("voice_de", "de-DE-KatjaNeural").orEmpty().ifBlank { "de-DE-KatjaNeural" },
             voiceFr = prefs.getString("voice_fr", "fr-FR-DeniseNeural").orEmpty().ifBlank { "fr-FR-DeniseNeural" },
             voiceEs = prefs.getString("voice_es", "es-ES-ElviraNeural").orEmpty().ifBlank { "es-ES-ElviraNeural" },
+            systemTtsEngine = prefs.getString("system_tts_engine", "").orEmpty().trim(),
             systemTtsLocaleEs = prefs.getString("system_tts_locale_es", "").orEmpty().trim(),
             azureRate = baseRate,
             azureRateKo = koRate,
@@ -275,6 +278,7 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             putString("voice_de", config.voiceDe.trim())
             putString("voice_fr", config.voiceFr.trim())
             putString("voice_es", config.voiceEs.trim())
+            putString("system_tts_engine", config.systemTtsEngine.trim())
             putString("system_tts_locale_es", config.systemTtsLocaleEs.trim())
             putInt("azure_rate", config.azureRate.coerceIn(-50, 100))
             putInt("azure_rate_ko", config.azureRateKo.coerceIn(-50, 100))

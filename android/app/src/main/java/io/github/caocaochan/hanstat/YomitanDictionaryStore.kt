@@ -385,6 +385,28 @@ internal class YomitanDictionaryStore(
         return results
     }
 
+    /** Context-aware nested popup lookup supporting European languages and bilingual gloss fallback. */
+    fun lookupInPopup(
+        request: NestedLookupRequest,
+        primaryLanguage: BookLanguage,
+    ): PopupLookupResult {
+        if (request.text.isEmpty()) return PopupLookupResult(emptyList(), primaryLanguage)
+        val raw = openEngine().lookupInPopup(
+            text = request.text,
+            utf16Offset = request.utf16Offset.coerceAtLeast(0).toUInt(),
+            primaryLangCode = primaryLanguage.dictCode,
+            sourceDictId = request.sourceDictId,
+            isExplicitLink = request.isExplicitLink,
+            isExampleLine = request.isExampleLine,
+        )
+        val resolvedLang = if (raw.resolvedLang == "zh" && primaryLanguage.isChinese) {
+            primaryLanguage
+        } else {
+            BookLanguage.fromTag(raw.resolvedLang)
+        }
+        return PopupLookupResult(raw.groups.map { it.toModel() }, resolvedLang)
+    }
+
     /** The styled lines of a sense the lookup left for later (about 0.1–0.5 ms). */
     fun glossLines(ref: GlossRef): List<GlossLine> {
         synchronized(linesCache) { linesCache.get(ref)?.let { return it } }

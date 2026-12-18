@@ -114,6 +114,43 @@ pub struct MascotIdlePose {
     pub next_change_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MascotLangGroup {
+    pub tag: String,
+    pub name: String,
+    pub native_name: String,
+    pub first_design: u8,
+    pub last_design: u8,
+}
+
+#[uniffi::export]
+pub fn mascot_lang_groups() -> Vec<MascotLangGroup> {
+    hanstat_reading_core::lang::Lang::ALL
+        .into_iter()
+        .map(|lang| {
+            let spec = lang.spec();
+            let (first_design, last_design) = mascot::designs_for_lang(lang);
+            MascotLangGroup {
+                tag: spec.tag.to_owned(),
+                name: spec.name.to_owned(),
+                native_name: spec.native.to_owned(),
+                first_design,
+                last_design,
+            }
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn mascot_design_lang_tag(design: u8) -> String {
+    mascot::design_lang(design).tag().to_owned()
+}
+
+#[uniffi::export]
+pub fn mascot_design_name(design: u8) -> String {
+    mascot::design_name(design).to_owned()
+}
+
 #[uniffi::export]
 pub fn mascot_line_text(design: u8, index: u32) -> String {
     mascot::line_text(design, index as usize).to_owned()

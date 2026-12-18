@@ -3,6 +3,8 @@
 //! and shuffle slider math for desktop (`src/desktop/mascot.rs`) and Android
 //! (`Mascot.kt`).
 
+use crate::lang::Lang;
+
 pub const FRAME_W: u32 = 70;
 pub const FRAME_H: u32 = 78;
 pub const FRAMES: usize = 12;
@@ -309,6 +311,103 @@ pub const fn is_female(design: u8) -> bool {
     )
 }
 
+/// Canonical short display name for each 1-based mascot design (`1..=48`).
+pub const DESIGN_NAMES: [&str; DESIGNS as usize] = [
+    // Chinese (1..=11)
+    "Flute",
+    "Konghou",
+    "Sword",
+    "Fan",
+    "Spear",
+    "Guqin",
+    "Archer",
+    "WL Classic",
+    "WL Ascend",
+    "WL Demon",
+    "WL Purple",
+    // Japanese (12..=18)
+    "Samurai",
+    "Onmyoji",
+    "Kabuto",
+    "Miko",
+    "Sakura",
+    "Kitsune",
+    "Hinako",
+    // Korean (19..=24)
+    "Seonbi",
+    "Musa",
+    "Hwarang",
+    "Hwagwan",
+    "Dangui",
+    "Janggu",
+    // English (25..=30)
+    "Detective",
+    "Knight",
+    "Bard",
+    "Regency",
+    "Wonderland",
+    "Oxford",
+    // Spanish (31..=36)
+    "Caballero",
+    "Guitarrista",
+    "Navegante",
+    "Flamenca",
+    "Fallera",
+    "Mantilla",
+    // German (37..=42)
+    "Landsknecht",
+    "Komponist",
+    "Wanderer",
+    "Dirndl",
+    "Bollenhut",
+    "Märchen",
+    // French (43..=48)
+    "Mousquetaire",
+    "Peintre",
+    "Pâtissier",
+    "Versailles",
+    "Parisienne",
+    "Provençale",
+];
+
+/// Language group for a 1-based mascot design (`1..=48`).
+pub const fn design_lang(design: u8) -> Lang {
+    if is_japanese(design) {
+        Lang::Ja
+    } else if is_korean(design) {
+        Lang::Ko
+    } else if is_english(design) {
+        Lang::En
+    } else if is_spanish(design) {
+        Lang::Es
+    } else if is_german(design) {
+        Lang::De
+    } else if is_french(design) {
+        Lang::Fr
+    } else {
+        Lang::Zh
+    }
+}
+
+/// 1-based inclusive `(first, last)` design ID range belonging to `lang`.
+pub const fn designs_for_lang(lang: Lang) -> (u8, u8) {
+    match lang {
+        Lang::Zh => (1, 11),
+        Lang::Ja => (12, 18),
+        Lang::Ko => (19, 24),
+        Lang::En => (25, 30),
+        Lang::Es => (31, 36),
+        Lang::De => (37, 42),
+        Lang::Fr => (43, 48),
+    }
+}
+
+/// Short display name for a 1-based mascot design (`1..=48`).
+pub fn design_name(design: u8) -> &'static str {
+    let idx = design.saturating_sub(1) as usize;
+    DESIGN_NAMES.get(idx).copied().unwrap_or(DESIGN_NAMES[0])
+}
+
 pub fn line_text(design: u8, idx: usize) -> &'static str {
     if is_japanese(design) {
         if idx < DAY_LINES {
@@ -608,5 +707,25 @@ mod tests {
         }
         assert!(!is_french(42));
         assert!(!is_french(49));
+    }
+
+    #[test]
+    fn language_groups_partition_all_designs() {
+        let mut seen = [false; DESIGNS as usize];
+        for lang in Lang::ALL {
+            let (first, last) = designs_for_lang(lang);
+            assert!(first >= 1 && first <= last && last <= DESIGNS);
+            for d in first..=last {
+                assert_eq!(design_lang(d), lang, "design {d} lang mismatch");
+                assert!(!design_name(d).is_empty(), "design {d} missing name");
+                let slot = &mut seen[(d - 1) as usize];
+                assert!(!*slot, "design {d} appears in multiple language groups");
+                *slot = true;
+            }
+        }
+        assert!(
+            seen.into_iter().all(|s| s),
+            "every design must belong to a language group"
+        );
     }
 }

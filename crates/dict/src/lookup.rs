@@ -429,6 +429,9 @@ pub struct DictInfo {
     pub has_freq: bool,
     /// The language whose lookups it serves ([`Store::lang`]).
     pub lang: Lang,
+    /// Gloss/definition language inferred from `targetLanguage` or bilingual title pairs
+    /// (`wty-de-en` → `Some(Lang::En)`, `wty-de-de` → `Some(Lang::De)`).
+    pub target_lang: Option<Lang>,
     /// A pronunciation dictionary ([`super::format::Meta::pron`]).
     pub pron: bool,
     /// A pitch-accent dictionary ([`super::format::Meta::pitch`]).
@@ -499,6 +502,7 @@ impl Engine {
                         styles: s.meta.styles.clone(),
                         has_freq: s.meta.has_freq(),
                         lang: s.lang,
+                        target_lang: s.meta.target_lang(),
                         pron: s.meta.has_pron(),
                         pitch: s.meta.has_pitch(),
                         kanji: s.meta.kanji > 0,
@@ -710,6 +714,242 @@ impl Engine {
         self.stores
             .iter()
             .any(|s| s.lang == lang && s.meta.has_terms() && s.has_latin_term(word))
+    }
+
+    /// Whether at least one enabled term dictionary is loaded for `lang`.
+    pub fn has_term_dicts(&self, lang: Lang) -> bool {
+        self.stores
+            .iter()
+            .any(|s| s.lang == lang && s.meta.has_terms())
+    }
+
+    /// Whether at least one enabled Latin-script (`En`/`De`/`Fr`/`Es`) term dictionary is loaded.
+    pub fn has_latin_term_dicts(&self) -> bool {
+        self.stores
+            .iter()
+            .any(|s| s.lang.is_latin() && s.meta.has_terms())
+    }
+
+    /// Context-aware lookup for words hovered or tapped inside a dictionary popup
+    /// (shared by Desktop and Android). Detects the script/language of the gloss line
+    /// and owning dictionary (`target_lang`), falling back across other installed
+    /// dictionaries when bilingual glosses differ from the book's language.
+    /// Returns `(lookup, resolved_lang)` without permanently mutating `self.book_lang`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lookup_in_popup_context(
+        &mut self,
+        line_text: &str,
+        hover_byte: usize,
+        ctx: PopupLookupCtx<'_>,
+        pos_hint: impl Fn(Lang, &str, usize) -> Option<u16>,
+        ja_hint: impl Fn(&str) -> Option<JaHint>,
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> (Arc<Lookup>, Lang) {
+        let empty = |lang: Lang| {
+            (
+                Arc::new(Lookup {
+                    text: String::new(),
+                    groups: Vec::new(),
+                }),
+                lang,
+            )
+        };
+        if line_text.is_empty()
+            || hover_byte >= line_text.len()
+            || !line_text.is_char_boundary(hover_byte)
+        {
+            return empty(ctx.primary_lang);
+        }
+
+        let start_byte = if ctx.is_explicit_link {
+            let trimmed_off = line_text[hover_byte..]
+                .char_indices()
+                .find(|&(_, c)| !c.is_whitespace())
+                .map(|(i, _)| hover_byte + i);
+            let Some(b) = trimmed_off else {
+                return empty(ctx.primary_lang);
+            };
+            b
+        } else {
+            hover_byte
+        };
+
+        let Some(first) = line_text[start_byte..].chars().next() else {
+            return empty(ctx.primary_lang);
+        };
+        if first.is_whitespace() {
+            return empty(ctx.primary_lang);
+        }
+
+        let source_dict: Option<(Lang, Option<Lang>)> = ctx
+            .source_dict_idx
+            .and_then(|idx| self.dicts.get(idx))
+            .or_else(|| {
+                ctx.source_dict_id
+                    .and_then(|id| self.dicts.iter().find(|d| d.id == id))
+            })
+            .map(|d| (d.lang, d.target_lang));
+
+        let limit = max_groups.clamp(1, MAX_GROUPS);
+
+        // 1. Hangul -> Korean
+        if hangul::is_hangul(first) {
+            if !self.has_term_dicts(Lang::Ko) {
+                return empty(Lang::Ko);
+            }
+            let slice = &line_text[start_byte..];
+            let chars: Vec<char> = slice.chars().take(self.ko_longest.max(1)).collect();
+            let found = Arc::new(self.lookup_ko_limit(&chars, limit, skip_form_strip));
+            return (found, Lang::Ko);
+        }
+
+        // 2. Kana -> Japanese
+        if hanstat_reading_core::chars::is_kana(first) {
+            if !self.has_term_dicts(Lang::Ja) {
+                return empty(Lang::Ja);
+            }
+            let slice = &line_text[start_byte..];
+            let hint = ja_hint(slice);
+            let chars: Vec<char> = slice.chars().take(self.ja_longest.max(1)).collect();
+            let found =
+                Arc::new(self.lookup_ja_limit(&chars, limit, skip_form_strip, hint.as_ref()));
+            return (found, Lang::Ja);
+        }
+
+        // 3. Han -> Chinese / Japanese (prefer book/dict language or nearby kana, fallback to the other if installed)
+        if hanstat_reading_core::chars::is_han(first) {
+            let slice = &line_text[start_byte..];
+            let nearby_kana = slice
+                .chars()
+                .take(4)
+                .any(hanstat_reading_core::chars::is_kana);
+            let prefer_ja = nearby_kana
+                || ctx.primary_lang == Lang::Ja
+                || source_dict.is_some_and(|(src, tgt)| {
+                    (ctx.is_explicit_link && src == Lang::Ja)
+                        || (!ctx.is_explicit_link && tgt == Some(Lang::Ja))
+                })
+                || !self.has_term_dicts(Lang::Zh);
+            let order = if prefer_ja {
+                [Lang::Ja, Lang::Zh]
+            } else {
+                [Lang::Zh, Lang::Ja]
+            };
+            for cand in order {
+                if !self.has_term_dicts(cand) {
+                    continue;
+                }
+                let found = match cand {
+                    Lang::Ja => {
+                        let hint = ja_hint(slice);
+                        let chars: Vec<char> = slice.chars().take(self.ja_longest.max(1)).collect();
+                        Arc::new(self.lookup_ja_limit(
+                            &chars,
+                            limit,
+                            skip_form_strip,
+                            hint.as_ref(),
+                        ))
+                    }
+                    Lang::Zh => {
+                        let chars: Vec<char> = slice.chars().take(self.longest.max(1)).collect();
+                        Arc::new(self.lookup_uncached_min(&chars, 1, limit, skip_form_strip))
+                    }
+                    _ => continue,
+                };
+                if !found.groups.is_empty() {
+                    return (found, cand);
+                }
+            }
+            return empty(order[0]);
+        }
+
+        // 4. Latin letters -> ordered European candidate probing with bilingual gloss fallback
+        if first.is_alphabetic() {
+            const ALL_LATIN: [Lang; 4] = [Lang::En, Lang::De, Lang::Fr, Lang::Es];
+            let mut installed = Vec::with_capacity(4);
+            for l in ALL_LATIN {
+                if self.has_term_dicts(l) {
+                    installed.push(l);
+                }
+            }
+            if installed.is_empty() {
+                return empty(ctx.primary_lang);
+            }
+
+            let detected_line =
+                hanstat_reading_core::extract::latin_detect::detect_latin_lang(line_text);
+            let spans = hanstat_reading_core::eu_morph::tokenize_latin_spans(line_text);
+            let hovered_word = spans
+                .iter()
+                .find(|r| r.start <= start_byte && start_byte < r.end)
+                .or_else(|| spans.iter().find(|r| r.start >= start_byte))
+                .map(|r| &line_text[r.clone()]);
+            let distinctive_word = hovered_word.and_then(distinctive_latin_word_lang);
+
+            let mut candidates: Vec<Lang> = Vec::with_capacity(4);
+            let mut push_cand = |opt: Option<Lang>| {
+                if let Some(l) = opt
+                    && l.is_latin()
+                    && installed.contains(&l)
+                    && !candidates.contains(&l)
+                {
+                    candidates.push(l);
+                }
+            };
+
+            let source_lang = source_dict.map(|(s, _)| s);
+            let target_lang = source_dict.and_then(|(_, t)| t);
+
+            if ctx.is_explicit_link {
+                // Explicit Yomitan `?query=` links point to another headword in the same dictionary.
+                push_cand(source_lang);
+                push_cand(Some(ctx.primary_lang));
+                push_cand(distinctive_word);
+                push_cand(target_lang);
+                push_cand(detected_line);
+            } else if ctx.is_example_line {
+                // Example sentences in bilingual dicts are usually in the source language,
+                // unless sentence-level detection clearly identifies a translation line.
+                push_cand(detected_line);
+                push_cand(distinctive_word);
+                push_cand(source_lang);
+                push_cand(Some(ctx.primary_lang));
+                push_cand(target_lang);
+            } else {
+                // Normal definitions/notes: trust sentence detection & distinctive diacritics,
+                // then the dictionary's gloss language (`target_lang`), then the book's language.
+                push_cand(detected_line);
+                push_cand(distinctive_word);
+                push_cand(target_lang);
+                push_cand(Some(ctx.primary_lang));
+                push_cand(source_lang);
+            }
+            // Fallback across any remaining installed Latin dictionaries (English first).
+            push_cand(Some(Lang::En));
+            for l in &installed {
+                push_cand(Some(*l));
+            }
+
+            let default_lang = candidates.first().copied().unwrap_or(ctx.primary_lang);
+            for cand in candidates {
+                let hint = pos_hint(cand, line_text, start_byte);
+                let found = self.lookup_latin_in_context_hinted(
+                    cand,
+                    line_text,
+                    start_byte,
+                    hint,
+                    limit,
+                    skip_form_strip,
+                );
+                if !found.groups.is_empty() {
+                    return (found, cand);
+                }
+            }
+            return empty(default_lang);
+        }
+
+        empty(ctx.primary_lang)
     }
 
     /// Context-aware Latin lookup (Desktop & Android reader hover/tap):
@@ -2441,6 +2681,70 @@ pub fn is_deinflection_only_glossary(json: &str) -> bool {
     deinflection_only_targets(json).is_some()
 }
 
+/// Metadata describing where a nested popup lookup originated, used by
+/// [`Engine::lookup_in_popup_context`] to disambiguate bilingual glosses and
+/// explicit cross-reference links.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PopupLookupCtx<'a> {
+    /// Open book's language (or parent child-popup's resolved language).
+    pub primary_lang: Lang,
+    /// Index into [`Engine::dicts`] for the dictionary owning the hovered line (Desktop).
+    pub source_dict_idx: Option<usize>,
+    /// Dictionary ID owning the tapped line (Android).
+    pub source_dict_id: Option<&'a str>,
+    /// True when triggered by an explicit Yomitan `?query=` cross-reference link.
+    pub is_explicit_link: bool,
+    /// True when the line is an example sentence (`GlossLineKind::Example`).
+    pub is_example_line: bool,
+}
+
+/// Detect an unambiguous Latin language from single-word orthography when a gloss
+/// line is too short for function-word sentence detection.
+fn distinctive_latin_word_lang(word: &str) -> Option<Lang> {
+    if word.chars().any(|c| matches!(c, 'ß' | 'ẞ')) {
+        return Some(Lang::De);
+    }
+    if word.chars().any(|c| matches!(c, 'ñ' | 'Ñ' | '¿' | '¡')) {
+        return Some(Lang::Es);
+    }
+    if word.chars().any(|c| {
+        matches!(
+            c,
+            'ç' | 'Ç'
+                | 'œ'
+                | 'Œ'
+                | 'è'
+                | 'È'
+                | 'ê'
+                | 'Ê'
+                | 'à'
+                | 'À'
+                | 'ù'
+                | 'Ù'
+                | 'ô'
+                | 'Ô'
+                | 'î'
+                | 'Î'
+                | 'â'
+                | 'Â'
+                | 'û'
+                | 'Û'
+        )
+    }) {
+        return Some(Lang::Fr);
+    }
+    if word.chars().any(|c| matches!(c, 'ä' | 'Ä' | 'ö' | 'Ö')) {
+        return Some(Lang::De);
+    }
+    if word
+        .chars()
+        .any(|c| matches!(c, 'á' | 'Á' | 'í' | 'Í' | 'ó' | 'Ó' | 'ú' | 'Ú'))
+    {
+        return Some(Lang::Es);
+    }
+    None
+}
+
 fn deinflect_for_lang(lang: Lang, word: &str) -> Vec<hanstat_reading_core::eu_morph::Candidate> {
     match lang {
         Lang::En => hanstat_reading_core::en::deinflect(word),
@@ -3052,5 +3356,250 @@ mod latin_tests {
             true,
         );
         assert_eq!(l_verb.groups[0].headword, "venir");
+    }
+
+    fn make_yomitan_zip_with_target(
+        lang: &str,
+        target: Option<&str>,
+        title: &str,
+        rows: &[(&str, &str, &str, &str)],
+    ) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            let mut idx = serde_json::json!({
+                "title": title,
+                "revision": "1",
+                "format": 3,
+                "sourceLanguage": lang,
+            });
+            if let Some(t) = target {
+                idx["targetLanguage"] = serde_json::json!(t);
+            }
+            z.write_all(idx.to_string().as_bytes()).unwrap();
+
+            z.start_file("term_bank_1.json", opts).unwrap();
+            let arr: Vec<serde_json::Value> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, &(expr, def_tags, rules, gloss))| {
+                    serde_json::json!([expr, "", def_tags, rules, 0, [gloss], i as i64, ""])
+                })
+                .collect();
+            z.write_all(serde_json::to_string(&arr).unwrap().as_bytes())
+                .unwrap();
+            z.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn popup_context_handles_bilingual_glosses_cognates_links_and_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_root = dir.path().join("dicts");
+        std::fs::create_dir_all(&store_root).unwrap();
+        let prog = crate::import::Progress::default();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+
+        let install = |name: &str, zip_bytes: Vec<u8>| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, &zip_bytes).unwrap();
+            crate::manage::install(&store_root, &p, None, &prog, &cancel, |_| Ok(())).unwrap();
+        };
+
+        // German->English bilingual, German->German monolingual, English->English monolingual, Chinese->English
+        install(
+            "de-en.zip",
+            make_yomitan_zip_with_target(
+                "de",
+                Some("en"),
+                "wty-de-en",
+                &[
+                    ("Gift", "n n", "n", "poison, toxin"),
+                    ("anrufen", "v", "v", "to call on the phone"),
+                ],
+            ),
+        );
+        install(
+            "de-de.zip",
+            make_yomitan_zip_with_target(
+                "de",
+                Some("de"),
+                "wty-de-de",
+                &[
+                    ("Gift", "n n", "n", "schädlicher Stoff"),
+                    ("Stoff", "n m", "n", "Substanz, Material"),
+                ],
+            ),
+        );
+        install(
+            "en-en.zip",
+            make_yomitan_zip_with_target(
+                "en",
+                Some("en"),
+                "wty-en-en",
+                &[
+                    ("gift", "n", "n", "a present given willingly"),
+                    ("poison", "n", "n", "a substance that causes injury"),
+                    ("ferry", "n", "n", "a boat transporting passengers"),
+                ],
+            ),
+        );
+        install(
+            "zh-en.zip",
+            make_yomitan_zip_with_target(
+                "zh",
+                None,
+                "CC-CEDICT [2026-12-11]",
+                &[("渡口", "n", "", "ferry crossing")],
+            ),
+        );
+
+        let (mut eng, errs) = Engine::load(&store_root, None);
+        assert!(errs.is_empty(), "load errors: {errs:?}");
+        let de_en_idx = eng
+            .dicts
+            .iter()
+            .position(|d| d.title == "wty-de-en")
+            .unwrap();
+        let de_de_idx = eng
+            .dicts
+            .iter()
+            .position(|d| d.title == "wty-de-de")
+            .unwrap();
+        let zh_en_idx = eng
+            .dicts
+            .iter()
+            .position(|d| d.title.starts_with("CC-CEDICT"))
+            .unwrap();
+        assert_eq!(eng.dicts[de_en_idx].target_lang, Some(Lang::En));
+        assert_eq!(eng.dicts[de_de_idx].target_lang, Some(Lang::De));
+        assert_eq!(eng.dicts[zh_en_idx].target_lang, Some(Lang::En));
+
+        // 1. Cognate "gift" inside wty-de-en gloss resolves as English (present), NOT German (poison).
+        let (res, lang) = eng.lookup_in_popup_context(
+            "a gift or poison",
+            2,
+            PopupLookupCtx {
+                primary_lang: Lang::De,
+                source_dict_idx: Some(de_en_idx),
+                ..Default::default()
+            },
+            |_, _, _| None,
+            |_| None,
+            5,
+            true,
+        );
+        assert_eq!(lang, Lang::En);
+        assert_eq!(res.groups[0].headword, "gift");
+
+        // 2. German word "Stoff" inside wty-de-de gloss resolves as German.
+        let (res, lang) = eng.lookup_in_popup_context(
+            "schädlicher Stoff",
+            "schädlicher ".len(),
+            PopupLookupCtx {
+                primary_lang: Lang::De,
+                source_dict_idx: Some(de_de_idx),
+                ..Default::default()
+            },
+            |_, _, _| None,
+            |_| None,
+            5,
+            true,
+        );
+        assert_eq!(lang, Lang::De);
+        assert_eq!(res.groups[0].headword, "Stoff");
+
+        // 3. Explicit ?query= link inside wty-de-en resolves in German (the dictionary's source lang).
+        let (res, lang) = eng.lookup_in_popup_context(
+            "Gift",
+            0,
+            PopupLookupCtx {
+                primary_lang: Lang::De,
+                source_dict_idx: Some(de_en_idx),
+                is_explicit_link: true,
+                ..Default::default()
+            },
+            |_, _, _| None,
+            |_| None,
+            5,
+            true,
+        );
+        assert_eq!(lang, Lang::De);
+        assert_eq!(res.groups[0].headword, "Gift");
+
+        // 4. German example sentence inside wty-de-en resolves in German (separable verb!).
+        let ex = "Er ruft seine Mutter an.";
+        let (res, lang) = eng.lookup_in_popup_context(
+            ex,
+            ex.find("ruft").unwrap(),
+            PopupLookupCtx {
+                primary_lang: Lang::De,
+                source_dict_idx: Some(de_en_idx),
+                is_example_line: true,
+                ..Default::default()
+            },
+            |_, _, _| None,
+            |_| None,
+            5,
+            true,
+        );
+        assert_eq!(lang, Lang::De);
+        assert_eq!(res.groups[0].headword, "anrufen");
+        assert_eq!(res.groups[0].extra_spans.len(), 2);
+
+        // 5. English word inside CC-CEDICT gloss resolves as English when an English dict is installed.
+        let (res, lang) = eng.lookup_in_popup_context(
+            "ferry crossing",
+            0,
+            PopupLookupCtx {
+                primary_lang: Lang::Zh,
+                source_dict_idx: Some(zh_en_idx),
+                ..Default::default()
+            },
+            |_, _, _| None,
+            |_| None,
+            5,
+            true,
+        );
+        assert_eq!(lang, Lang::En);
+        assert_eq!(res.groups[0].headword, "ferry");
+
+        // 6. Bilingual fallback even without source_dict metadata (French book -> English gloss).
+        let (res, lang) = eng.lookup_in_popup_context(
+            "poison",
+            0,
+            PopupLookupCtx {
+                primary_lang: Lang::Fr,
+                ..Default::default()
+            },
+            |_, _, _| None,
+            |_| None,
+            5,
+            true,
+        );
+        assert_eq!(lang, Lang::En);
+        assert_eq!(res.groups[0].headword, "poison");
+    }
+
+    #[test]
+    fn popup_context_returns_empty_for_latin_when_no_latin_dicts_installed() {
+        let (_dir, mut eng) = engine_with(Lang::Zh, "zh", &[("渡口", "n", "", "ferry")]);
+        let (res, lang) = eng.lookup_in_popup_context(
+            "ferry crossing",
+            0,
+            PopupLookupCtx {
+                primary_lang: Lang::Zh,
+                ..Default::default()
+            },
+            |_, _, _| None,
+            |_| None,
+            5,
+            true,
+        );
+        assert!(res.groups.is_empty());
+        assert_eq!(lang, Lang::Zh);
     }
 }

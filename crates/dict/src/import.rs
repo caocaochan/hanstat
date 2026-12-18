@@ -62,6 +62,8 @@ pub struct Index {
     pub frequency_mode: Option<String>,
     /// `sourceLanguage` ("ko" for Korean).
     pub source_language: Option<String>,
+    /// `targetLanguage` ("en" for English glosses).
+    pub target_language: Option<String>,
 }
 
 /// An http(s) URL, as Yomitan requires of `indexUrl` and `downloadUrl`.
@@ -118,6 +120,7 @@ impl Index {
             description: s("description"),
             frequency_mode: s("frequencyMode"),
             source_language: s("sourceLanguage"),
+            target_language: s("targetLanguage"),
         })
     }
 }
@@ -941,6 +944,7 @@ fn build(
         styles,
         update: index.update.clone(),
         source_language: index.source_language.clone(),
+        target_language: index.target_language.clone(),
         ..Default::default()
     };
     let lang = pre_lang;

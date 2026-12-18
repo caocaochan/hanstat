@@ -661,7 +661,9 @@ fn render_settings_modal(
                     let is_lt = page == SettingsPage::LastingTales;
                     #[cfg(not(feature = "lastingtales"))]
                     let is_lt = false;
-                    if is_lt {
+                    if page == SettingsPage::Anki {
+                        crate::icons::anki_icon(14.5, fg)
+                    } else if is_lt {
                         #[cfg(feature = "lastingtales")]
                         {
                             crate::lastingtales::lt_icon(14.5, fg)
@@ -754,60 +756,32 @@ fn render_settings_appearance(
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let designs = [
-        (MascotDesign::Design1, "Flute"),
-        (MascotDesign::Design2, "Konghou"),
-        (MascotDesign::Design3, "Sword"),
-        (MascotDesign::Design4, "Fan"),
-        (MascotDesign::Design5, "Spear"),
-        (MascotDesign::Design6, "Guqin"),
-        (MascotDesign::Design7, "Archer"),
-        (MascotDesign::Design8, "WL Classic"),
-        (MascotDesign::Design9, "WL Ascend"),
-        (MascotDesign::Design10, "WL Demon"),
-        (MascotDesign::Design11, "WL Purple"),
-        (MascotDesign::Design12, "Samurai"),
-        (MascotDesign::Design13, "Onmyoji"),
-        (MascotDesign::Design14, "Kabuto"),
-        (MascotDesign::Design15, "Miko"),
-        (MascotDesign::Design16, "Sakura"),
-        (MascotDesign::Design17, "Kitsune"),
-        (MascotDesign::Design18, "Hinako"),
-        (MascotDesign::Design19, "Seonbi"),
-        (MascotDesign::Design20, "Musa"),
-        (MascotDesign::Design21, "Hwarang"),
-        (MascotDesign::Design22, "Hwagwan"),
-        (MascotDesign::Design23, "Dangui"),
-        (MascotDesign::Design24, "Janggu"),
-        (MascotDesign::Design25, "Detective"),
-        (MascotDesign::Design26, "Knight"),
-        (MascotDesign::Design27, "Bard"),
-        (MascotDesign::Design28, "Regency"),
-        (MascotDesign::Design29, "Wonderland"),
-        (MascotDesign::Design30, "Oxford"),
-        (MascotDesign::Design31, "Caballero"),
-        (MascotDesign::Design32, "Guitarrista"),
-        (MascotDesign::Design33, "Navegante"),
-        (MascotDesign::Design34, "Flamenca"),
-        (MascotDesign::Design35, "Fallera"),
-        (MascotDesign::Design36, "Mantilla"),
-        (MascotDesign::Design37, "Landsknecht"),
-        (MascotDesign::Design38, "Komponist"),
-        (MascotDesign::Design39, "Wanderer"),
-        (MascotDesign::Design40, "Dirndl"),
-        (MascotDesign::Design41, "Bollenhut"),
-        (MascotDesign::Design42, "Märchen"),
-        (MascotDesign::Design43, "Mousquetaire"),
-        (MascotDesign::Design44, "Peintre"),
-        (MascotDesign::Design45, "Pâtissier"),
-        (MascotDesign::Design46, "Versailles"),
-        (MascotDesign::Design47, "Parisienne"),
-        (MascotDesign::Design48, "Provençale"),
-    ];
+    let selected_design = app.store.settings.mascot_design;
+    let active_mascot_lang = app
+        .mascot_picker_lang
+        .unwrap_or_else(|| selected_design.lang());
     let night_preview = mascot::is_night_now(&app.store.settings);
+
+    let mut mascot_lang_track = segmented_track(th).flex_wrap();
+    for lang in Lang::ALL {
+        let spec = lang.spec();
+        mascot_lang_track = mascot_lang_track.child(
+            segmented_item(
+                ("mascot-lang", lang.index()),
+                spec.native,
+                active_mascot_lang == lang,
+                th,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.mascot_picker_lang = Some(lang);
+                cx.notify();
+            })),
+        );
+    }
+
     let mut mascot_chips = div().flex().flex_wrap().gap(px(10.0));
-    for (i, &(d, lbl)) in designs.iter().enumerate() {
-        let active = app.store.settings.mascot_design == d;
+    for &d in MascotDesign::for_lang(active_mascot_lang) {
+        let active = selected_design == d;
         let preview = mascot::preview_image(d, night_preview);
         let bg = if active {
             with_alpha(th.mauve, if th.dark { 0.20 } else { 0.14 })
@@ -818,7 +792,7 @@ fn render_settings_appearance(
         let hover_bg = th.hover_fill;
         mascot_chips = mascot_chips.child(
             div()
-                .id(("mascot-design", i))
+                .id(("mascot-design", d.number() as usize))
                 .w(th.sz(104.0))
                 .py(px(10.0))
                 .px(px(8.0))
@@ -834,6 +808,7 @@ fn render_settings_appearance(
                 .gap(px(6.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.settings.mascot_design = d;
+                    this.mascot_picker_lang = Some(d.lang());
                     let _ = this.store.settings.save();
                     cx.notify();
                 }))
@@ -854,7 +829,7 @@ fn render_settings_appearance(
                             FontWeight::MEDIUM
                         })
                         .text_color(if active { th.mauve_ink } else { th.subtext1 })
-                        .child(lbl),
+                        .child(d.name()),
                 ),
         );
     }
@@ -1390,7 +1365,7 @@ fn render_settings_appearance(
                     "Auto-shuffle mascot design",
                     format!(
                         "Rotate through all {} mascot designs automatically on launch or periodically",
-                        designs.len()
+                        MascotDesign::ALL.len()
                     ),
                     div()
                         .flex()
@@ -1584,9 +1559,27 @@ fn render_settings_appearance(
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .child(kicker("MASCOT DESIGN", th.muted))
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(kicker("MASCOT DESIGN", th.muted))
+                                    .child(
+                                        div()
+                                            .text_size(th.sz(11.5))
+                                            .text_color(th.subtext1)
+                                            .child(format!(
+                                                "{} · {}",
+                                                selected_design.name(),
+                                                selected_design.lang().spec().native,
+                                            )),
+                                    ),
+                            )
                             .child(pill_badge(
                                 if night_preview { "Night preview" } else { "Day preview" },
                                 if night_preview { th.blue } else { th.yellow },
@@ -1594,6 +1587,7 @@ fn render_settings_appearance(
                                 th.dark,
                             )),
                     )
+                    .child(div().flex().child(mascot_lang_track))
                     .child(mascot_chips),
             )
             .child({

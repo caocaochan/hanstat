@@ -84,7 +84,7 @@ pub enum LookupKeyAction {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LookupKeyCloseTracker {
     prev_held: bool,
-    watch: Option<(u64, u64, usize, bool)>,
+    watch: Option<(u64, u64, u64, usize, bool)>,
 }
 
 impl LookupKeyCloseTracker {
@@ -95,7 +95,7 @@ impl LookupKeyCloseTracker {
 
     pub fn on_other_input(&mut self) {
         if let Some(w) = &mut self.watch {
-            w.3 = true;
+            w.4 = true;
         }
     }
 
@@ -104,23 +104,23 @@ impl LookupKeyCloseTracker {
         held: bool,
         dismiss_enabled: bool,
         popup_open: bool,
-        rev: (u64, u64, usize),
+        rev: (u64, u64, u64, usize),
     ) -> LookupKeyAction {
         let was_held = self.prev_held;
         self.prev_held = held;
         if held && !was_held {
             if dismiss_enabled && popup_open {
-                self.watch = Some((rev.0, rev.1, rev.2, false));
+                self.watch = Some((rev.0, rev.1, rev.2, rev.3, false));
             } else {
                 self.watch = None;
             }
             LookupKeyAction::TriggerLookup
         } else if !held && was_held {
-            if let Some((r0, r1, r2, other_input)) = self.watch.take()
+            if let Some((r0, r1, r2, r3, other_input)) = self.watch.take()
                 && dismiss_enabled
                 && popup_open
                 && !other_input
-                && (r0, r1, r2) == rev
+                && (r0, r1, r2, r3) == rev
             {
                 return LookupKeyAction::DismissPopup;
             }
@@ -620,6 +620,8 @@ pub struct ActiveLookup {
     pub anchor_origin: Point<Pixels>,
     /// True when the looked-up word lives in vertical-rl text (popup opens left/right instead of below/above).
     pub vertical: bool,
+    /// Language of the entries shown in this popup (root = book language; child = resolved gloss language).
+    pub lang: Lang,
     pub groups: Vec<PopupGroup>,
     pub meta: Vec<PopupGroupMeta>,
 }
@@ -656,10 +658,12 @@ pub struct LoadedDictEngine {
     pub anki_markers: Vec<(String, String)>,
     pub freq_dicts: Vec<(String, String)>,
     pub installed_titles: Vec<String>,
+    pub has_latin_term_dicts: bool,
 }
 
 type LookupHit = (Vec<Range<usize>>, Vec<PopupGroup>);
 type CachedLookup = Option<(Vec<Range<usize>>, std::sync::Arc<Vec<PopupGroup>>)>;
+pub type PopupContextHit = Option<(Vec<Range<usize>>, std::sync::Arc<Vec<PopupGroup>>, Lang)>;
 
 const LOOKUP_CACHE_CAP: usize = 512;
 
@@ -677,6 +681,7 @@ pub struct DictPopupEngine {
     pub config: PopupConfig,
     pub modifier: LookupModifier,
     pub dict_count: usize,
+    pub has_latin_term_dicts: bool,
 }
 
 fn build_meta_and_markers(
@@ -780,6 +785,7 @@ pub fn load_dict_engine_blocking(freq_sort: Option<&str>) -> LoadedDictEngine {
         .map(|d| d.title.clone())
         .collect();
     let dict_count = engine.dicts.len();
+    let has_latin_term_dicts = engine.has_latin_term_dicts();
     let freq_dicts: Vec<(String, String)> = engine
         .dicts
         .iter()
@@ -804,6 +810,7 @@ pub fn load_dict_engine_blocking(freq_sort: Option<&str>) -> LoadedDictEngine {
         anki_markers,
         freq_dicts,
         installed_titles,
+        has_latin_term_dicts,
     }
 }
 
@@ -837,12 +844,14 @@ impl DictPopupEngine {
             config,
             modifier,
             dict_count: 0,
+            has_latin_term_dicts: false,
         }
     }
 
     pub fn install_loaded(&mut self, loaded: LoadedDictEngine) {
         self.sheets = std::sync::Arc::clone(&loaded.inner.sheets);
         self.dict_count = loaded.inner.dict_count;
+        self.has_latin_term_dicts = loaded.has_latin_term_dicts;
         self.meta_rows = loaded.meta_rows;
         self.anki_markers = loaded.anki_markers;
         self.freq_dicts_cache = loaded.freq_dicts;
@@ -866,6 +875,7 @@ impl DictPopupEngine {
         }
         self.sheets = empty_sheets;
         self.dict_count = 0;
+        self.has_latin_term_dicts = false;
         self.lookup_cache.clear();
     }
 
@@ -1055,8 +1065,8 @@ impl DictPopupEngine {
         self.install_loaded(loaded);
     }
 
-    /// Standalone word lookup (for nested definition lookups and Book Analysis).
-    pub fn lookup_word_standalone(&mut self, word: &str) -> Vec<PopupGroup> {
+    /// Standalone word lookup (for Book Analysis).
+    pub fn lookup_word_standalone(&mut self, word: &str, lang: Option<Lang>) -> Vec<PopupGroup> {
         let trimmed = word.trim();
         if trimmed.is_empty() {
             return Vec::new();
@@ -1064,20 +1074,42 @@ impl DictPopupEngine {
         let Ok(mut guard) = self.inner.lock() else {
             return Vec::new();
         };
-        let res = guard.engine.lookup_limit(trimmed, 5, true);
+        if let Some(l) = lang {
+            guard.engine.set_book_lang(l);
+        }
+        let res = match lang {
+            Some(l) if l.is_latin() => {
+                let pos_hint = hanstat_analysis::european::pos_hint_at_byte(l, trimmed, 0);
+                guard
+                    .engine
+                    .lookup_latin_in_context_hinted(l, trimmed, 0, pos_hint, 5, true)
+            }
+            _ => guard.engine.lookup_limit(trimmed, 5, true),
+        };
         res.groups
             .iter()
             .take(5)
             .enumerate()
-            .map(|(gi, g)| {
-                build_popup_group(
+            .filter_map(|(gi, g)| {
+                let mut pg = build_popup_group(
                     &guard.engine,
                     &guard.sheets,
                     &guard.collapsed_titles,
                     g,
-                    trimmed,
+                    if res.text.is_empty() {
+                        trimmed
+                    } else {
+                        &res.text
+                    },
                     gi < 3,
-                )
+                );
+                if !g.is_unlisted() && pg.entries.is_empty() {
+                    return None;
+                }
+                if lang.is_some_and(Lang::is_latin) && !g.headword.is_empty() {
+                    pg.book_word = g.headword.clone();
+                }
+                Some(pg)
             })
             .collect()
     }
@@ -1284,6 +1316,133 @@ pub fn lookup_latin_context_coalesced(
         return Some(None);
     }
     Some(Some((abs_ranges, std::sync::Arc::new(groups))))
+}
+
+/// Context-aware nested popup lookup (Desktop child popups), sharing `Engine::lookup_in_popup_context`
+/// with Android so bilingual glosses (`DE→EN`, `FR→EN`, `ES→EN`, `CC-CEDICT`, `Jitendex`, etc.)
+/// automatically resolve in the gloss language or fall back to other installed dictionaries.
+#[allow(clippy::too_many_arguments)]
+pub fn lookup_popup_context_coalesced(
+    inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
+    line_text: &str,
+    hover_byte: usize,
+    primary_lang: Lang,
+    source_dict_idx: Option<usize>,
+    is_explicit_link: bool,
+    is_example_line: bool,
+    latest_seq: &std::sync::atomic::AtomicU64,
+    my_seq: u64,
+) -> Option<PopupContextHit> {
+    use std::sync::atomic::Ordering;
+    if latest_seq.load(Ordering::Acquire) != my_seq {
+        return None;
+    }
+    let ch = line_text.get(hover_byte..)?.chars().next()?;
+    if !is_explicit_link && (ch.is_whitespace() || is_non_word_punct(ch)) {
+        return Some(None);
+    }
+    let Ok(mut guard) = inner.lock() else {
+        return Some(None);
+    };
+    if latest_seq.load(Ordering::Acquire) != my_seq {
+        return None;
+    }
+    let ctx = hanstat::dict::lookup::PopupLookupCtx {
+        primary_lang,
+        source_dict_idx,
+        source_dict_id: None,
+        is_explicit_link,
+        is_example_line,
+    };
+    let (res, resolved_lang) = guard.engine.lookup_in_popup_context(
+        line_text,
+        hover_byte,
+        ctx,
+        hanstat_analysis::european::pos_hint_at_byte,
+        |slice| hanstat::japanese::hint_at(slice, 0),
+        5,
+        true,
+    );
+    if res.groups.is_empty() {
+        return Some(None);
+    }
+
+    let primary = &res.groups[0];
+    let abs_ranges: Vec<Range<usize>> = if resolved_lang.is_latin() {
+        if !primary.extra_spans.is_empty() {
+            primary.extra_spans.clone()
+        } else {
+            let spans = hanstat_reading_core::eu_morph::tokenize_latin_spans(line_text);
+            if let Some(tok) = spans
+                .into_iter()
+                .find(|r| r.start <= hover_byte && hover_byte < r.end)
+            {
+                let slice_from_tok = &line_text[tok.start..];
+                let end_rel = slice_from_tok
+                    .char_indices()
+                    .nth(primary.matched)
+                    .map(|(i, _)| i)
+                    .unwrap_or(slice_from_tok.len());
+                std::iter::once(tok.start..(tok.start + end_rel)).collect()
+            } else {
+                std::iter::once(hover_byte..line_text.len()).collect()
+            }
+        }
+    } else {
+        let slice = line_text.get(hover_byte..).unwrap_or("");
+        let char_spans = primary.spans();
+        let rel = char_spans_to_byte_ranges(slice, 0, &char_spans);
+        if rel.is_empty() {
+            std::iter::once(hover_byte..line_text.len()).collect()
+        } else {
+            rel.into_iter()
+                .map(|r| (r.start + hover_byte)..(r.end + hover_byte))
+                .collect()
+        }
+    };
+
+    let slice_for_group = if resolved_lang.is_latin() {
+        res.text.as_str()
+    } else {
+        line_text.get(hover_byte..).unwrap_or(res.text.as_str())
+    };
+    let mut groups: Vec<PopupGroup> = res
+        .groups
+        .iter()
+        .take(5)
+        .enumerate()
+        .filter_map(|(gi, g)| {
+            let mut pg = build_popup_group(
+                &guard.engine,
+                &guard.sheets,
+                &guard.collapsed_titles,
+                g,
+                slice_for_group,
+                gi < 2,
+            );
+            if !g.is_unlisted() && pg.entries.is_empty() {
+                return None;
+            }
+            if resolved_lang.is_latin() && !g.headword.is_empty() {
+                pg.book_word = g.headword.clone();
+            }
+            Some(pg)
+        })
+        .collect();
+    if resolved_lang == Lang::Ja
+        && let Some(g0) = groups.first_mut()
+    {
+        let k = kanji_entries(&guard.engine, &guard.collapsed_titles, &g0.headword);
+        g0.entries.extend(k);
+    }
+    if groups.is_empty() {
+        return Some(None);
+    }
+    Some(Some((
+        abs_ranges,
+        std::sync::Arc::new(groups),
+        resolved_lang,
+    )))
 }
 
 /// Run an uncached dictionary lookup against the shared engine (safe on background threads!).
@@ -2774,52 +2933,74 @@ mod lookup_key_close_tests {
         let mut t = LookupKeyCloseTracker::default();
         // Press Shift while closed -> triggers lookup.
         assert_eq!(
-            t.on_modifier_state(true, true, false, (0, 0, 0)),
+            t.on_modifier_state(true, true, false, (0, 0, 0, 0)),
             LookupKeyAction::TriggerLookup
         );
         // Release Shift after popup opened -> keeps popup open.
         assert_eq!(
-            t.on_modifier_state(false, true, true, (1, 1, 0)),
+            t.on_modifier_state(false, true, true, (1, 1, 0, 0)),
             LookupKeyAction::None
         );
         // Press & release Shift again without changing word -> dismisses popup.
         assert_eq!(
-            t.on_modifier_state(true, true, true, (1, 1, 0)),
+            t.on_modifier_state(true, true, true, (1, 1, 0, 0)),
             LookupKeyAction::TriggerLookup
         );
         assert_eq!(
-            t.on_modifier_state(false, true, true, (1, 1, 0)),
+            t.on_modifier_state(false, true, true, (1, 1, 0, 0)),
             LookupKeyAction::DismissPopup
         );
 
         // Press Shift over a new word (rev changes before release) -> keeps popup open.
         assert_eq!(
-            t.on_modifier_state(true, true, true, (2, 2, 0)),
+            t.on_modifier_state(true, true, true, (2, 2, 0, 0)),
             LookupKeyAction::TriggerLookup
         );
         assert_eq!(
-            t.on_modifier_state(false, true, true, (3, 3, 0)),
+            t.on_modifier_state(false, true, true, (3, 3, 0, 0)),
+            LookupKeyAction::None
+        );
+
+        // Tap Shift over a word inside an open popup (child seq increments synchronously even
+        // while async Latin lookup is still running) -> keeps popup open on release!
+        assert_eq!(
+            t.on_modifier_state(true, true, true, (3, 3, 0, 0)),
+            LookupKeyAction::TriggerLookup
+        );
+        assert_eq!(
+            t.on_modifier_state(false, true, true, (3, 3, 1, 0)),
+            LookupKeyAction::None
+        );
+
+        // Tap Shift over a second word while a child popup is already open (len stays 1,
+        // child seq increments 1 -> 2) -> keeps popup open on release!
+        assert_eq!(
+            t.on_modifier_state(true, true, true, (3, 3, 1, 1)),
+            LookupKeyAction::TriggerLookup
+        );
+        assert_eq!(
+            t.on_modifier_state(false, true, true, (3, 3, 2, 1)),
             LookupKeyAction::None
         );
 
         // Press Shift + another key -> keeps popup open.
         assert_eq!(
-            t.on_modifier_state(true, true, true, (3, 3, 0)),
+            t.on_modifier_state(true, true, true, (3, 3, 2, 1)),
             LookupKeyAction::TriggerLookup
         );
         t.on_other_input();
         assert_eq!(
-            t.on_modifier_state(false, true, true, (3, 3, 0)),
+            t.on_modifier_state(false, true, true, (3, 3, 2, 1)),
             LookupKeyAction::None
         );
 
         // Disabled setting -> tapping Shift again never dismisses.
         assert_eq!(
-            t.on_modifier_state(true, false, true, (3, 3, 0)),
+            t.on_modifier_state(true, false, true, (3, 3, 2, 1)),
             LookupKeyAction::TriggerLookup
         );
         assert_eq!(
-            t.on_modifier_state(false, false, true, (3, 3, 0)),
+            t.on_modifier_state(false, false, true, (3, 3, 2, 1)),
             LookupKeyAction::None
         );
     }
@@ -3576,5 +3757,57 @@ mod lookup_key_close_tests {
             &mut mixed,
         );
         assert_eq!(mixed, vec!["Muttertier des Hausrinds"]);
+    }
+
+    #[test]
+    fn lookup_word_standalone_resolves_european_languages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inner = test_engine(
+            tmp.path(),
+            &[
+                (
+                    "de_terms",
+                    &[
+                        (
+                            "index.json",
+                            r#"{"title":"wty-de-en","revision":"1","format":3,"sourceLanguage":"de","targetLanguage":"en"}"#,
+                        ),
+                        (
+                            "term_bank_1.json",
+                            r#"[["Haus","","n neut","",0,["house"],1,""],
+                                ["Häuser","","pl","",0,[["Haus",["plural"]]],2,""]]"#,
+                        ),
+                    ],
+                ),
+                (
+                    "en_terms",
+                    &[
+                        (
+                            "index.json",
+                            r#"{"title":"wty-en-en","revision":"1","format":3,"sourceLanguage":"en","targetLanguage":"en"}"#,
+                        ),
+                        (
+                            "term_bank_1.json",
+                            r#"[["house","","n","",0,["a building for human habitation"],1,""]]"#,
+                        ),
+                    ],
+                ),
+            ],
+        );
+        let mut engine = DictPopupEngine::new_deferred();
+        engine.inner = std::sync::Arc::new(std::sync::Mutex::new(inner));
+        engine.has_latin_term_dicts = true;
+
+        let de_groups = engine.lookup_word_standalone("Häuser", Some(Lang::De));
+        assert_eq!(de_groups.len(), 1);
+        assert_eq!(de_groups[0].headword, "Haus");
+        assert_eq!(
+            de_groups[0].gender,
+            Some(hanstat::dict::lookup::GrammaticalGender::Neuter)
+        );
+
+        let en_groups = engine.lookup_word_standalone("houses", Some(Lang::En));
+        assert_eq!(en_groups.len(), 1);
+        assert_eq!(en_groups[0].headword, "house");
     }
 }

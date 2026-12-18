@@ -54,6 +54,23 @@ import io.github.caocaochan.hanstat.readerbridge.GlossPill
 import io.github.caocaochan.hanstat.readerbridge.GlossSpan
 import io.github.caocaochan.hanstat.readerbridge.GlossTone
 
+/** One nested lookup tap inside the dictionary popup, carrying line context and owning dictionary metadata. */
+internal data class NestedLookupRequest(
+    val text: String,
+    val utf16Offset: Int = 0,
+    val displayQuery: String = text,
+    val sourceDictId: String? = null,
+    val isExplicitLink: Boolean = false,
+    val isExampleLine: Boolean = false,
+    val isLatinTap: Boolean = false,
+)
+
+/** Result of an in-popup lookup together with the language that matched. */
+internal data class PopupLookupResult(
+    val groups: List<DictionaryLookupGroup>,
+    val resolvedLanguage: BookLanguage,
+)
+
 /**
  * The lines of one glossary that show while [isOpen] says their folds are open. A fold with no
  * summary line (none to tap) counts as open.
@@ -166,6 +183,9 @@ internal fun GlossPillRow(
     depth: Int,
     line: GlossLine,
     topSpace: Boolean,
+    sourceDictId: String? = null,
+    allowLatinLookup: Boolean = true,
+    onLinkTap: ((NestedLookupRequest) -> Unit)? = null,
 ) {
     val palette = LocalYedu.current
     val indent = (if (depth > 1) (depth - 1) * 14 else 0).dp
@@ -199,12 +219,33 @@ internal fun GlossPillRow(
                     first.pill == GlossPill.OWN -> first.color?.let { Color(it.toInt()) } ?: palette.text
                     else -> pillInk(first.pill, palette)
                 }
+                val isLookupablePill = onLinkTap != null && (
+                    first.pill == GlossPill.OWN ||
+                        first.pill == GlossPill.VARIANT ||
+                        first.pill == GlossPill.SIMPLIFIED ||
+                        first.pill == GlossPill.TRADITIONAL
+                    )
                 Box(
                     modifier = Modifier
                         .clip(shape)
                         .let { m ->
                             if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
                             else m.background(bg, shape)
+                        }
+                        .let { m ->
+                            if (isLookupablePill) {
+                                m.clickable {
+                                    glossTapRequest(
+                                        text = label,
+                                        offset = 0,
+                                        sourceDictId = sourceDictId,
+                                        isExampleLine = false,
+                                        allowLatin = allowLatinLookup,
+                                    )?.let { onLinkTap.invoke(it) }
+                                }
+                            } else {
+                                m
+                            }
                         }
                         .padding(horizontal = 6.dp, vertical = 1.5.dp),
                 ) {
@@ -229,7 +270,9 @@ internal fun GlossBatchBlock(
     depth: Int,
     kind: GlossLineKind,
     lines: List<GlossLine>,
-    onLinkTap: ((String) -> Unit)? = null,
+    sourceDictId: String? = null,
+    allowLatinLookup: Boolean = true,
+    onLinkTap: ((NestedLookupRequest) -> Unit)? = null,
 ) {
     val palette = LocalYedu.current
     val isCallout = kind == GlossLineKind.EXAMPLE || kind == GlossLineKind.NOTE
@@ -275,6 +318,9 @@ internal fun GlossBatchBlock(
         links = built.links,
         onLinkTap = onLinkTap,
         modifier = modifier,
+        sourceDictId = sourceDictId,
+        isExampleLine = kind == GlossLineKind.EXAMPLE,
+        allowLatinLookup = allowLatinLookup,
         style = textStyle,
         color = baseColor,
     )
@@ -322,7 +368,9 @@ private fun glossBatchText(lines: List<GlossLine>, depth: Int, p: YeduPalette): 
 internal fun GlossLineRow(
     line: GlossLine,
     open: Boolean,
-    onLinkTap: ((String) -> Unit)? = null,
+    sourceDictId: String? = null,
+    allowLatinLookup: Boolean = true,
+    onLinkTap: ((NestedLookupRequest) -> Unit)? = null,
     onToggle: () -> Unit,
 ) {
     val palette = LocalYedu.current
@@ -347,7 +395,16 @@ internal fun GlossLineRow(
             )
         }
         val built = remember(line, open, palette) { glossText(line, open, palette) }
-        PillText(built.text, built.pills, built.links, onLinkTap, onToggle = onToggle)
+        PillText(
+            text = built.text,
+            pills = built.pills,
+            links = built.links,
+            onLinkTap = onLinkTap,
+            onToggle = onToggle,
+            sourceDictId = sourceDictId,
+            isExampleLine = line.kind == GlossLineKind.EXAMPLE,
+            allowLatinLookup = allowLatinLookup,
+        )
     }
 }
 
@@ -511,14 +568,63 @@ private fun isGlossHangul(cp: Int): Boolean =
 private fun isJapaneseKanaOrIter(cp: Int): Boolean =
     cp in 0x3040..0x30FF || cp == 0x3005 || cp == 0x30FC
 
-/** Pass a prefix to the same longest-match lookup used for taps in the book. */
-internal fun glossLookupQuery(text: String, offset: Int, links: List<GlossLinkRange> = emptyList()): String? {
+private fun isGlossLatin(cp: Int): Boolean =
+    Character.isLetter(cp) && !isGlossHan(cp) && !isGlossHangul(cp) && !isJapaneseKanaOrIter(cp)
+
+private fun isGlossLatinJoiner(cp: Int): Boolean =
+    cp == '\''.code || cp == 0x2019 || cp == 0x02BC || cp == '-'.code || cp == 0x2010
+
+private fun isInternalLatinJoiner(text: String, offset: Int, cp: Int): Boolean {
+    if (!isGlossLatinJoiner(cp)) return false
+    val cpLen = Character.charCount(cp)
+    return offset > 0 &&
+        offset + cpLen < text.length &&
+        isGlossLatin(text.codePointBefore(offset)) &&
+        isGlossLatin(text.codePointAt(offset + cpLen))
+}
+
+/** Pass a prefix (CJK/Korean) or enclosing word (Latin) to the popup dictionary lookup. */
+internal fun glossLookupQuery(
+    text: String,
+    offset: Int,
+    links: List<GlossLinkRange> = emptyList(),
+    allowLatin: Boolean = true,
+): String? {
     if (offset !in text.indices) return null
     links.firstOrNull { offset in it.start until it.end }?.let { return it.query }
     val cp = text.codePointAt(offset)
     val hangul = isGlossHangul(cp)
     val kana = isJapaneseKanaOrIter(cp)
-    if (!hangul && !kana && !isGlossHan(cp)) return null
+    val han = isGlossHan(cp)
+    if (isGlossLatin(cp) || isInternalLatinJoiner(text, offset, cp)) {
+        if (!allowLatin) return null
+        var start = offset
+        while (start > 0) {
+            val prev = text.codePointBefore(start)
+            val prevLen = Character.charCount(prev)
+            if (isGlossLatin(prev)) {
+                start -= prevLen
+            } else if (isGlossLatinJoiner(prev) && start - prevLen > 0 && isGlossLatin(text.codePointBefore(start - prevLen))) {
+                start -= prevLen
+            } else {
+                break
+            }
+        }
+        var end = offset + Character.charCount(cp)
+        while (end < text.length && end - start < 64) {
+            val next = text.codePointAt(end)
+            val nextLen = Character.charCount(next)
+            if (isGlossLatin(next)) {
+                end += nextLen
+            } else if (isGlossLatinJoiner(next) && end + nextLen < text.length && isGlossLatin(text.codePointAt(end + nextLen))) {
+                end += nextLen
+            } else {
+                break
+            }
+        }
+        return text.substring(start, end)
+    }
+    if (!hangul && !kana && !han) return null
     var start = offset
     if (hangul) {
         while (start > 0 && isGlossHangul(text.codePointBefore(start))) {
@@ -534,15 +640,79 @@ internal fun glossLookupQuery(text: String, offset: Int, links: List<GlossLinkRa
     return text.substring(start, end)
 }
 
+/** Build a context-aware nested lookup request for a tap at UTF-16 [offset] inside [text]. */
+internal fun glossTapRequest(
+    text: String,
+    offset: Int,
+    links: List<GlossLinkRange> = emptyList(),
+    sourceDictId: String? = null,
+    isExampleLine: Boolean = false,
+    allowLatin: Boolean = true,
+): NestedLookupRequest? {
+    if (offset !in text.indices) return null
+    links.firstOrNull { offset in it.start until it.end }?.let { link ->
+        return NestedLookupRequest(
+            text = link.query,
+            utf16Offset = 0,
+            displayQuery = link.query,
+            sourceDictId = sourceDictId,
+            isExplicitLink = true,
+            isExampleLine = false,
+            isLatinTap = false,
+        )
+    }
+    val cp = text.codePointAt(offset)
+    val internalJoiner = isInternalLatinJoiner(text, offset, cp)
+    if (isGlossLatin(cp) || internalJoiner) {
+        if (!allowLatin) return null
+        val effectiveOffset = if (internalJoiner) offset + Character.charCount(cp) else offset
+        val word = glossLookupQuery(text, effectiveOffset, emptyList(), allowLatin = true) ?: return null
+        val lineStart = text.lastIndexOf('\n', effectiveOffset).let { if (it < 0) 0 else it + 1 }
+        val lineEnd = text.indexOf('\n', effectiveOffset).let { if (it < 0) text.length else it }
+        val line = text.substring(lineStart, lineEnd)
+        return NestedLookupRequest(
+            text = line,
+            utf16Offset = (effectiveOffset - lineStart).coerceAtLeast(0),
+            displayQuery = word,
+            sourceDictId = sourceDictId,
+            isExplicitLink = false,
+            isExampleLine = isExampleLine,
+            isLatinTap = true,
+        )
+    }
+    val query = glossLookupQuery(text, offset, emptyList(), allowLatin = false) ?: return null
+    return NestedLookupRequest(
+        text = query,
+        utf16Offset = 0,
+        displayQuery = query,
+        sourceDictId = sourceDictId,
+        isExplicitLink = false,
+        isExampleLine = isExampleLine,
+        isLatinTap = false,
+    )
+}
+
 @Composable
 internal fun LookupText(
     text: AnnotatedString,
-    onLookup: ((String) -> Unit)?,
+    onLookup: ((NestedLookupRequest) -> Unit)?,
     modifier: Modifier = Modifier,
+    sourceDictId: String? = null,
+    allowLatinLookup: Boolean = true,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     color: Color = Color.Unspecified,
 ) {
-    PillText(text, emptyList(), emptyList(), onLookup, modifier, style = style, color = color)
+    PillText(
+        text = text,
+        pills = emptyList(),
+        links = emptyList(),
+        onLinkTap = onLookup,
+        modifier = modifier,
+        sourceDictId = sourceDictId,
+        allowLatinLookup = allowLatinLookup,
+        style = style,
+        color = color,
+    )
 }
 
 /** Styled glossary text. Explicit dictionary links take precedence over word lookup. */
@@ -551,9 +721,12 @@ private fun PillText(
     text: AnnotatedString,
     pills: List<Pill>,
     links: List<GlossLinkRange>,
-    onLinkTap: ((String) -> Unit)?,
+    onLinkTap: ((NestedLookupRequest) -> Unit)?,
     modifier: Modifier = Modifier,
     onToggle: (() -> Unit)? = null,
+    sourceDictId: String? = null,
+    isExampleLine: Boolean = false,
+    allowLatinLookup: Boolean = true,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     color: Color = Color.Unspecified,
 ) {
@@ -587,14 +760,35 @@ private fun PillText(
     }
     // Keep summary labels tappable to expand examples, including summaries containing links.
     if (onLinkTap != null && (onToggle == null || links.isNotEmpty())) {
-        finalModifier = finalModifier.pointerInput(text, links, onLinkTap, onToggle) {
+        finalModifier = finalModifier.pointerInput(text, links, onLinkTap, onToggle, sourceDictId, isExampleLine, allowLatinLookup) {
             detectTapGestures { pos ->
                 val idx = layoutHolder.result?.glyphAt(pos)
                 if (onToggle != null) {
                     val link = idx?.let { i -> links.firstOrNull { i in it.start until it.end } }
-                    if (link != null) onLinkTap(link.query) else onToggle()
+                    if (link != null) {
+                        onLinkTap(
+                            NestedLookupRequest(
+                                text = link.query,
+                                utf16Offset = 0,
+                                displayQuery = link.query,
+                                sourceDictId = sourceDictId,
+                                isExplicitLink = true,
+                                isExampleLine = false,
+                                isLatinTap = false,
+                            ),
+                        )
+                    } else {
+                        onToggle()
+                    }
                 } else if (idx != null) {
-                    glossLookupQuery(text.text, idx, links)?.let(onLinkTap)
+                    glossTapRequest(
+                        text = text.text,
+                        offset = idx,
+                        links = links,
+                        sourceDictId = sourceDictId,
+                        isExampleLine = isExampleLine,
+                        allowLatin = allowLatinLookup,
+                    )?.let(onLinkTap)
                 }
             }
         }

@@ -246,6 +246,17 @@ struct PopupGlossTarget {
     /// Cross-reference links in `text`: over one, the link's word is
     /// looked up instead of the text from the pointer on.
     links: Vec<(Range<usize>, String)>,
+    dict_idx: Option<usize>,
+    is_example: bool,
+}
+
+struct PopupGlossHit {
+    level: usize,
+    text: String,
+    byte_idx: usize,
+    dict_idx: Option<usize>,
+    is_explicit_link: bool,
+    is_example: bool,
 }
 
 /// Painted Reader text & popup-gloss hit targets for modifier-only (`Shift`/`Alt`/`Ctrl`) lookup.
@@ -333,6 +344,7 @@ impl ReaderModifierLookupTargets {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register_popup_gloss(
         &self,
         bounds: Bounds<Pixels>,
@@ -340,6 +352,8 @@ impl ReaderModifierLookupTargets {
         text: String,
         text_layout: TextLayout,
         links: Vec<(Range<usize>, String)>,
+        dict_idx: Option<usize>,
+        is_example: bool,
     ) {
         let mut list = self.popup_gloss.borrow_mut();
         if list.len() >= 256 {
@@ -351,18 +365,20 @@ impl ReaderModifierLookupTargets {
             text,
             text_layout,
             links,
+            dict_idx,
+            is_example,
         });
     }
 
     /// Hit-test visible painted popup gloss lines (optionally restricted to one popup `level`).
-    /// Returns `(level, line_text, char_boundary_byte_index)` if `pos` lands inside a character,
-    /// or `(level, link_word, 0)` over a cross-reference link.
+    /// Returns the line text, char-boundary byte offset, and owning dictionary metadata if `pos`
+    /// lands inside a character, or the cross-reference link query over a `?query=` link.
     fn hit_popup_gloss(
         &self,
         level_filter: Option<usize>,
         pos: gpui::Point<Pixels>,
         allow_fallback_zero: bool,
-    ) -> Option<(usize, String, usize)> {
+    ) -> Option<PopupGlossHit> {
         let hit = self
             .popup_gloss
             .borrow()
@@ -379,9 +395,23 @@ impl ReaderModifierLookupTargets {
             idx -= 1;
         }
         if let Some((_, word)) = hit.links.iter().find(|(r, _)| r.contains(&idx)) {
-            return Some((hit.level, word.clone(), 0));
+            return Some(PopupGlossHit {
+                level: hit.level,
+                text: word.clone(),
+                byte_idx: 0,
+                dict_idx: hit.dict_idx,
+                is_explicit_link: true,
+                is_example: false,
+            });
         }
-        Some((hit.level, hit.text, idx))
+        Some(PopupGlossHit {
+            level: hit.level,
+            text: hit.text,
+            byte_idx: idx,
+            dict_idx: hit.dict_idx,
+            is_explicit_link: false,
+            is_example: hit.is_example,
+        })
     }
 
     /// Look up whichever character is currently under `window.mouse_position()` when the lookup
@@ -395,9 +425,18 @@ impl ReaderModifierLookupTargets {
         let mouse_pos = window.mouse_position();
 
         if app.active_lookup.is_some()
-            && let Some((level, text, idx)) = self.hit_popup_gloss(None, mouse_pos, false)
+            && let Some(hit) = self.hit_popup_gloss(None, mouse_pos, false)
         {
-            app.open_child_popup(level, &text, idx, mouse_pos, cx);
+            app.open_child_popup(
+                hit.level,
+                &hit.text,
+                hit.byte_idx,
+                hit.dict_idx,
+                hit.is_explicit_link,
+                hit.is_example,
+                mouse_pos,
+                cx,
+            );
             return;
         }
 
@@ -459,7 +498,11 @@ impl ReaderModifierLookupTargets {
                     font_size,
                     line_height,
                     margin_scale,
-                ) && let Some(byte_idx) = cell.byte_off
+                ) && !(cell.spoiler
+                    && !app
+                        .reader_revealed_spoilers
+                        .contains(&(chapter_idx, cell.para_idx)))
+                    && let Some(byte_idx) = cell.byte_off
                     && let Some(text) = app
                         .store
                         .open_book
@@ -514,6 +557,9 @@ struct VCellBase {
     /// Part of a Latin run set sideways (turned a quarter clockwise, JLREQ
     /// 3.2.3 / CLREQ): `adv` is the letter's own advance, not a cell.
     sideways: bool,
+    /// Part of a spoiler translation paragraph (e.g. DuChinese English): blurred
+    /// until clicked, then rendered in muted ink with zero layout shift.
+    spoiler: bool,
 }
 
 impl VCellBase {
@@ -528,6 +574,7 @@ impl VCellBase {
             shift: 0.0,
             tcy: None,
             sideways: false,
+            spoiler: false,
         }
     }
 
@@ -1055,9 +1102,9 @@ fn cached_vertical_columns(
     }
 
     let blank = |para_idx: usize| VCellBase::new(para_idx, None, '\u{3000}', None);
-    // One paragraph's cells, word marks included.
-    let para_cells = |p_idx: usize, para: &str| -> Vec<VCellBase> {
-        let marks = if let Some(k) = knowledge {
+    // One paragraph's cells, word marks included (skipped for spoiler translations).
+    let para_cells = |p_idx: usize, para: &str, is_spoiler: bool| -> Vec<VCellBase> {
+        let marks = if !is_spoiler && let Some(k) = knowledge {
             // Word marks follow the book's own text (the 简/繁 switch keeps byte offsets).
             compute_word_marks(
                 chapter.original_text(p_idx, 0, para),
@@ -1079,7 +1126,9 @@ fn cached_vertical_columns(
                 .get(mark_cursor)
                 .filter(|m| boff >= m.byte_range.start && boff < m.byte_range.end)
                 .map(|m| m.status);
-            out.push(VCellBase::new(p_idx, Some(boff), ch, mark));
+            let mut cell = VCellBase::new(p_idx, Some(boff), ch, mark);
+            cell.spoiler = is_spoiler;
+            out.push(cell);
         }
         out
     };
@@ -1146,25 +1195,36 @@ fn cached_vertical_columns(
                 all_columns.extend(h_cols);
                 all_columns.push(Vec::new());
             }
-            ChapterBlock::Paragraph { para_idx, .. } => {
+            ChapterBlock::Paragraph {
+                para_idx, spoiler, ..
+            } => {
                 let Some(para) = chapter.paragraphs.get(*para_idx) else {
                     continue;
                 };
                 let lay = chapter.layout_of(*para_idx);
-                let indent_f = match lang {
-                    Lang::Ja => chapter.ja_indent_em(*para_idx),
-                    Lang::Ko => chapter.ko_indent_em(*para_idx, typo.ko_indent),
-                    Lang::Zh => chapter.zh_indent_em(*para_idx),
-                    Lang::En | Lang::De | Lang::Fr | Lang::Es => lay.indent_em,
+                let indent_f = if *spoiler {
+                    0.0
+                } else {
+                    match lang {
+                        Lang::Ja => chapter.ja_indent_em(*para_idx),
+                        Lang::Ko => chapter.ko_indent_em(*para_idx, typo.ko_indent),
+                        Lang::Zh => chapter.zh_indent_em(*para_idx),
+                        Lang::En | Lang::De | Lang::Fr | Lang::Es => lay.indent_em,
+                    }
                 };
                 let indent = indent_f.round() as isize;
                 let start = lay.start_em.round().max(0.0) as usize;
                 let end = lay.end_em.round().max(0.0) as usize;
                 let cap = col_chars.saturating_sub(start + end).max(4) as f32;
-                let mut body: Vec<VCellBase> =
-                    (0..indent.max(0)).map(|_| blank(*para_idx)).collect();
+                let mut body: Vec<VCellBase> = (0..indent.max(0))
+                    .map(|_| {
+                        let mut b = blank(*para_idx);
+                        b.spoiler = *spoiler;
+                        b
+                    })
+                    .collect();
                 body.extend(upright_and_sideways(
-                    para_cells(*para_idx, para),
+                    para_cells(*para_idx, para, *spoiler),
                     para,
                     &lay.tcy,
                 ));
@@ -3083,7 +3143,7 @@ fn render_stage(
                         ch_idx,
                         p_idx,
                         rth,
-                        cx,
+                        cx.entity().clone(),
                     )
                     .into_any_element();
                 }
@@ -3291,46 +3351,21 @@ fn render_stage(
                                 .unwrap_or("");
                             if *spoiler {
                                 let revealed = revealed_spoilers_c.contains(&(ch_idx, p_idx));
-                                let ent_sp = entity_c.clone();
                                 let trans_size = (font_size * 0.80).clamp(13.5, 19.5);
-                                let mut box_d = div()
-                                    .id(("spoiler-sc", ix))
-                                    .w_full()
-                                    .mb(px(para_gap))
-                                    .px(px(12.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
-                                    .bg(with_alpha(
-                                        rth_c.muted(),
-                                        if rth_c.dark { 0.14 } else { 0.10 },
-                                    ))
-                                    .border_1()
-                                    .border_color(rth_c.border())
-                                    .cursor(CursorStyle::PointingHand)
-                                    .on_click(move |_, _, cx| {
-                                        ent_sp.update(cx, |this, cx| {
-                                            if !this
-                                                .reader_revealed_spoilers
-                                                .remove(&(ch_idx, p_idx))
-                                            {
-                                                this.reader_revealed_spoilers
-                                                    .insert((ch_idx, p_idx));
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .text_size(px(trans_size))
-                                    .text_color(if revealed {
-                                        rth_c.subtle()
-                                    } else {
-                                        rth_c.muted()
-                                    });
-                                box_d = box_d.child(if revealed {
-                                    text.to_owned()
-                                } else {
-                                    "Click to reveal translation".to_owned()
-                                });
-                                box_d.into_any_element()
+                                render_spoiler_translation(
+                                    ("spoiler-sc", ix),
+                                    text,
+                                    revealed,
+                                    trans_size,
+                                    scroll_lang,
+                                    false,
+                                    ch_idx,
+                                    p_idx,
+                                    &rth_c,
+                                    entity_c.clone(),
+                                )
+                                .mb(px(para_gap))
+                                .into_any_element()
                             } else {
                                 let rendered = SharedString::from(text.to_owned());
                                 let ja = scroll_lang.is_ja();
@@ -3824,13 +3859,22 @@ fn render_stage(
                 .is_none()
                 .then(|| app.tts.current_para())
                 .flatten();
+            let revealed_spoilers: Arc<std::collections::HashSet<usize>> = Arc::new(
+                app.reader_revealed_spoilers
+                    .iter()
+                    .filter(|&&(c, _)| c == ch_idx)
+                    .map(|&(_, p)| p)
+                    .collect(),
+            );
             let vert_el = VerticalPageElement {
                 ruby,
                 emphasis,
                 css_spans,
                 col_chars,
                 page_rgb: rth.page,
+                blur_rgb: rth.muted,
                 dark_theme: rth.dark,
+                revealed_spoilers,
                 entity: cx.entity().clone(),
                 chapter_idx: ch_idx,
                 all_columns,
@@ -4586,7 +4630,7 @@ fn render_stage(
                                     ch_idx,
                                     *sp_pi,
                                     rth,
-                                    cx,
+                                    cx.entity().clone(),
                                 ));
                             }
                             card_body = card_body.child(sp_box);
@@ -5229,7 +5273,10 @@ struct VerticalPageElement {
     /// Configured column capacity in cells (hanmen height for ruby clamping, JLREQ §3.3.8).
     col_chars: usize,
     page_rgb: u32,
+    blur_rgb: u32,
     dark_theme: bool,
+    /// Paragraph indices in `chapter_idx` whose spoiler translation is currently revealed.
+    revealed_spoilers: Arc<std::collections::HashSet<usize>>,
     ink: Hsla,
     secondary_ink: Hsla,
     hl_bg: Hsla,
@@ -5300,6 +5347,54 @@ impl VerticalPageElement {
         let h = cell.box_h(row_step, cell_h);
         let rect = Bounds::new(point(px(x), px(y)), size(px(cell_w), px(h)));
         Some((cell, rect))
+    }
+
+    /// Hit-test a spoiler paragraph in vertical mode, with slight padding around spaces and
+    /// blurred cloud edges so clicking anywhere along a spoiler column toggles it cleanly.
+    fn hit_test_spoiler_para(
+        all_columns: &[Vec<VCellBase>],
+        col_range: &Range<usize>,
+        bounds: Bounds<Pixels>,
+        pos: gpui::Point<Pixels>,
+        font_size: f32,
+        line_height: f32,
+        margin_scale: f32,
+    ) -> Option<usize> {
+        if let Some((cell, _)) = Self::hit_test(
+            all_columns,
+            col_range,
+            bounds,
+            pos,
+            font_size,
+            line_height,
+            margin_scale,
+        ) {
+            return cell.spoiler.then_some(cell.para_idx);
+        }
+        if col_range.start >= all_columns.len() {
+            return None;
+        }
+        let cols = &all_columns[col_range.start..col_range.end.min(all_columns.len())];
+        let (cell_w, _, row_step, col_gap) = Self::cell_metrics(font_size, line_height);
+        let (pad_x, pad_y) = Self::pads(margin_scale);
+        let col_step = cell_w + col_gap;
+        let right_edge = f32::from(bounds.right()) - pad_x;
+        let top_edge = f32::from(bounds.origin.y) + pad_y;
+        let dx = right_edge - f32::from(pos.x);
+        let dy = f32::from(pos.y) - top_edge;
+        if dx < -font_size * 0.45 || dy < -font_size * 0.45 {
+            return None;
+        }
+        let ci = ((dx + col_gap * 0.25).max(0.0) / col_step).floor() as usize;
+        let col = cols.get(ci)?;
+        let col_center_dx = (ci as f32) * col_step + cell_w * 0.5;
+        if (dx - col_center_dx).abs() > cell_w * 0.5 + font_size * 0.45 {
+            return None;
+        }
+        let at = dy / row_step;
+        col.iter()
+            .find(|c| c.spoiler && at >= c.pos - 0.45 && at <= c.pos + c.adv.max(0.5) + 0.45)
+            .map(|c| c.para_idx)
     }
 
     fn cell_byte_range(cell: &VCellBase) -> Option<Range<usize>> {
@@ -5519,7 +5614,13 @@ impl Element for VerticalPageElement {
                 }
                 // Paint merged per-column highlights (Read Aloud + search + looked-up word)
                 // before glyphs so multi-character runs form continuous rounded pills without cell gaps.
-                if let Some((tp, tr)) = &self.tts_sent_hl {
+                let is_hidden_para = |p: usize| -> bool {
+                    !self.revealed_spoilers.contains(&p)
+                        && col.iter().any(|c| c.para_idx == p && c.spoiler)
+                };
+                if let Some((tp, tr)) = &self.tts_sent_hl
+                    && !is_hidden_para(*tp)
+                {
                     hl_rects_buf.clear();
                     Self::column_range_rects(
                         col,
@@ -5537,7 +5638,9 @@ impl Element for VerticalPageElement {
                             window.paint_quad(fill(*rect, self.tts_sent_bg).corner_radii(px(4.0)));
                         }
                     }
-                } else if let Some(tp) = self.tts_para_hl {
+                } else if let Some(tp) = self.tts_para_hl
+                    && !is_hidden_para(tp)
+                {
                     hl_rects_buf.clear();
                     Self::column_para_rects(
                         col,
@@ -5558,6 +5661,9 @@ impl Element for VerticalPageElement {
                 if !self.search_hl.is_empty() {
                     col_paras.clear();
                     for cell in col.iter() {
+                        if cell.spoiler && !self.revealed_spoilers.contains(&cell.para_idx) {
+                            continue;
+                        }
                         if !col_paras.contains(&cell.para_idx) {
                             col_paras.push(cell.para_idx);
                         }
@@ -5597,7 +5703,9 @@ impl Element for VerticalPageElement {
                         }
                     }
                 }
-                if let Some((ap, ar)) = &self.search_active_hl {
+                if let Some((ap, ar)) = &self.search_active_hl
+                    && !is_hidden_para(*ap)
+                {
                     hl_rects_buf.clear();
                     Self::column_range_rects(
                         col,
@@ -5618,7 +5726,9 @@ impl Element for VerticalPageElement {
                         }
                     }
                 }
-                if let Some((hl_p, ranges)) = &self.active_hl {
+                if let Some((hl_p, ranges)) = &self.active_hl
+                    && !is_hidden_para(*hl_p)
+                {
                     for range in ranges {
                         hl_rects_buf.clear();
                         Self::column_range_rects(
@@ -5640,7 +5750,30 @@ impl Element for VerticalPageElement {
                         }
                     }
                 }
+                // Paint Gaussian cloud blur over any unrevealed spoiler words in this column.
+                for blob in spoiler_vertical_blobs(
+                    col,
+                    col_x,
+                    top_edge,
+                    cell_w,
+                    cell_h,
+                    row_step,
+                    fs,
+                    &self.revealed_spoilers,
+                ) {
+                    if blob.rect.origin.y <= bounds.bottom()
+                        && blob.rect.bottom() >= bounds.origin.y
+                    {
+                        let tex =
+                            spoiler_blur_image(self.blur_rgb, self.dark_theme, true, blob.bucket);
+                        let _ =
+                            window.paint_image(blob.rect, gpui::Corners::default(), tex, 0, false);
+                    }
+                }
                 for cell in col.iter() {
+                    if cell.spoiler && !self.revealed_spoilers.contains(&cell.para_idx) {
+                        continue;
+                    }
                     let y = top_edge + cell.pos * row_step;
                     if y > f32::from(bounds.bottom()) {
                         break;
@@ -5670,7 +5803,11 @@ impl Element for VerticalPageElement {
                         continue;
                     }
                     // Inline CSS overrides (color, opacity, background, left-side underline, strike).
-                    let mut cell_ink = self.ink;
+                    let mut cell_ink = if cell.spoiler {
+                        self.secondary_ink
+                    } else {
+                        self.ink
+                    };
                     let mut cell_ul: Option<(Hsla, bool, bool, bool)> = None;
                     let mut cell_strike: Option<Hsla> = None;
                     if let Some(b) = cell.byte_off
@@ -5914,6 +6051,9 @@ impl Element for VerticalPageElement {
                 // Runs of cells under one ruby span: (span, first row, last row).
                 let mut runs: Vec<(&RubySpan, usize, usize)> = Vec::new();
                 for (ri, cell) in col.iter().enumerate() {
+                    if cell.spoiler && !self.revealed_spoilers.contains(&cell.para_idx) {
+                        continue;
+                    }
                     let Some(b) = cell.byte_off else { continue };
                     let Some(span) = self.ruby.get(cell.para_idx).and_then(|spans| {
                         spans.iter().find(|r| b >= r.bytes.start && b < r.bytes.end)
@@ -6024,6 +6164,9 @@ impl Element for VerticalPageElement {
             for (ci, col) in cols.iter().enumerate() {
                 let col_x = right_edge - (ci as f32 + 1.0) * cell_w - (ci as f32) * col_gap;
                 for cell in col.iter() {
+                    if cell.spoiler && !self.revealed_spoilers.contains(&cell.para_idx) {
+                        continue;
+                    }
                     let Some(b) = cell.byte_off else { continue };
                     if !takes_emphasis(cell.ch) {
                         continue;
@@ -6099,6 +6242,7 @@ impl Element for VerticalPageElement {
         let ent_hover = self.entity.clone();
         let cols_hover = Arc::clone(&self.all_columns);
         let range_hover = self.col_range.clone();
+        let revealed_hover = Arc::clone(&self.revealed_spoilers);
         let ch_idx = self.chapter_idx;
         let modifier = self.modifier;
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
@@ -6117,6 +6261,9 @@ impl Element for VerticalPageElement {
             else {
                 return;
             };
+            if cell.spoiler && !revealed_hover.contains(&cell.para_idx) {
+                return;
+            }
             let Some(byte_idx) = cell.byte_off else {
                 return;
             };
@@ -6170,11 +6317,33 @@ impl Element for VerticalPageElement {
         let ent_rc = self.entity.clone();
         let cols_rc = Arc::clone(&self.all_columns);
         let range_rc = self.col_range.clone();
+        let revealed_rc = Arc::clone(&self.revealed_spoilers);
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Right {
+            if phase != gpui::DispatchPhase::Bubble || !hb_rc.is_hovered(window) {
                 return;
             }
-            if !hb_rc.is_hovered(window) {
+            if ev.button == MouseButton::Left {
+                if let Some(p_idx) = Self::hit_test_spoiler_para(
+                    &cols_rc,
+                    &range_rc,
+                    bounds,
+                    ev.position,
+                    fs,
+                    lh,
+                    ms,
+                ) {
+                    cx.stop_propagation();
+                    ent_rc.update(cx, |this, cx| {
+                        let key = (ch_idx, p_idx);
+                        if !this.reader_revealed_spoilers.remove(&key) {
+                            this.reader_revealed_spoilers.insert(key);
+                        }
+                        cx.notify();
+                    });
+                }
+                return;
+            }
+            if ev.button != MouseButton::Right {
                 return;
             }
             let Some((cell, _)) =
@@ -6182,6 +6351,9 @@ impl Element for VerticalPageElement {
             else {
                 return;
             };
+            if cell.spoiler && !revealed_rc.contains(&cell.para_idx) {
+                return;
+            }
             let p_idx = cell.para_idx;
             let boff = cell.byte_off;
             let pos = ev.position;
@@ -11726,6 +11898,8 @@ struct GlossTextElement {
     /// Yomitan `?query=` cross-references: byte range in the line → the
     /// word a click looks up in a child popup (as on Android).
     links: Vec<(Range<usize>, String)>,
+    dict_idx: Option<usize>,
+    is_example: bool,
     app_ent: gpui::Entity<YeduApp>,
 }
 
@@ -11776,6 +11950,8 @@ impl Element for GlossTextElement {
                 self.text.clone(),
                 self.styled.layout().clone(),
                 self.links.clone(),
+                self.dict_idx,
+                self.is_example,
             );
         }
         (!self.links.is_empty()).then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
@@ -11812,6 +11988,7 @@ impl Element for GlossTextElement {
         }
         let app_ent = self.app_ent.clone();
         let level = self.level;
+        let dict_idx = self.dict_idx;
         window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
             if !phase.bubble() || ev.button != gpui::MouseButton::Left || !hitbox.is_hovered(window)
             {
@@ -11820,7 +11997,7 @@ impl Element for GlossTextElement {
             if let Some(query) = link_at(&layout, ev.position) {
                 cx.stop_propagation();
                 app_ent.update(cx, |app, cx| {
-                    app.open_child_popup(level, &query, 0, ev.position, cx);
+                    app.open_child_popup(level, &query, 0, dict_idx, true, false, ev.position, cx);
                 });
             }
         });
@@ -12212,7 +12389,7 @@ fn render_popup_row(
             };
             let gi = *gi;
             let level_lists = app.store.known.level_lists();
-            let lang_for_word = app.popup_lang(pctx.lang);
+            let lang_for_word = pctx.lang;
             let lib_counts = app.lib_word_counts[lang_for_word].as_ref();
             let book_counts = app.book_word_counts.as_ref();
 
@@ -12476,12 +12653,7 @@ fn render_popup_row(
                                     let app_c = pctx.app_ent.clone();
                                     move |_, _, cx| {
                                         app_c.update(cx, |this, cx| {
-                                            let lang = this
-                                                .store
-                                                .open_book
-                                                .as_ref()
-                                                .map_or(lang_for_word, |b| b.lang);
-                                            this.force_word_name(&word_for_name, lang, cx);
+                                            this.force_word_name(&word_for_name, lang_for_word, cx);
                                             this.notify_dict_popup(cx);
                                         });
                                     }
@@ -13057,6 +13229,30 @@ fn render_popup_row(
                     }
                     if !label.is_empty() {
                         let (bg, fg) = gloss_pill_colors(first, rth, app_th);
+                        let is_lookupable_chip = level < 2
+                            && matches!(
+                                first.pill,
+                                GlossPill::Own
+                                    | GlossPill::Variant
+                                    | GlossPill::Simplified
+                                    | GlossPill::Traditional
+                            );
+                        let chip_content: AnyElement = if is_lookupable_chip {
+                            GlossTextElement {
+                                styled: StyledText::new(SharedString::from(label.clone())),
+                                targets: pctx.hover_targets.clone(),
+                                level,
+                                text: label,
+                                track_hover: true,
+                                links: Vec::new(),
+                                dict_idx: Some(entry.dict_idx),
+                                is_example: false,
+                                app_ent: pctx.app_ent.clone(),
+                            }
+                            .into_any_element()
+                        } else {
+                            label.into_any_element()
+                        };
                         chips = chips.child(
                             div()
                                 .px(px(5.5))
@@ -13067,7 +13263,7 @@ fn render_popup_row(
                                 .text_size(px(chip_fs))
                                 .line_height(px(chip_lh))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(label),
+                                .child(chip_content),
                         );
                     }
                     si = sj;
@@ -13229,6 +13425,8 @@ fn render_popup_row(
                 text: nested_text,
                 track_hover,
                 links,
+                dict_idx: Some(entry.dict_idx),
+                is_example: line.kind == GlossLineKind::Example,
                 app_ent: pctx.app_ent.clone(),
             };
 
@@ -13602,11 +13800,12 @@ fn render_lookup_popup(
         .iter()
         .map(|(_, t)| t.clone())
         .collect();
-    let popup_font = SharedString::from(crate::icons::popup_body_font(open.lang));
+    let popup_lang = lookup.lang;
+    let popup_font = SharedString::from(crate::icons::popup_body_font(popup_lang));
     let pctx = PopupRenderCtx {
         app_ent: app_ent.clone(),
         level,
-        lang: open.lang,
+        lang: popup_lang,
         book_title: open.title.clone(),
         para_excerpt,
         source_chapter_idx,
@@ -13717,7 +13916,7 @@ fn render_lookup_popup(
         .font_family(popup_font)
         .map(|mut el| {
             el.style().text.get_or_insert_default().font_fallbacks =
-                Some(crate::icons::popup_body_fallbacks(open.lang));
+                Some(crate::icons::popup_body_fallbacks(popup_lang));
             el
         })
         .flex()
@@ -13731,10 +13930,17 @@ fn render_lookup_popup(
                     {
                         return;
                     }
-                    if let Some((lv, text, idx)) =
-                        targets_move.hit_popup_gloss(Some(level), pos, false)
-                    {
-                        this.open_child_popup(lv, &text, idx, pos, cx);
+                    if let Some(hit) = targets_move.hit_popup_gloss(Some(level), pos, false) {
+                        this.open_child_popup(
+                            hit.level,
+                            &hit.text,
+                            hit.byte_idx,
+                            hit.dict_idx,
+                            hit.is_explicit_link,
+                            hit.is_example,
+                            pos,
+                            cx,
+                        );
                     }
                 });
             })
@@ -13745,10 +13951,18 @@ fn render_lookup_popup(
             app_dismiss.update(cx, |this, cx| {
                 if level < 2
                     && this.dict_engine.modifier.is_modifier_held(&mods)
-                    && let Some((lv, text, idx)) =
-                        targets_down.hit_popup_gloss(Some(level), pos, true)
+                    && let Some(hit) = targets_down.hit_popup_gloss(Some(level), pos, true)
                 {
-                    this.open_child_popup(lv, &text, idx, pos, cx);
+                    this.open_child_popup(
+                        hit.level,
+                        &hit.text,
+                        hit.byte_idx,
+                        hit.dict_idx,
+                        hit.is_explicit_link,
+                        hit.is_example,
+                        pos,
+                        cx,
+                    );
                     return;
                 }
                 // Clicking inside a parent popup dismisses any child popups stacked above it.
@@ -14368,46 +14582,84 @@ fn gaussian_box(t: f32, a: f32, sigma: f32) -> f32 {
     (raw * smooth_edge).max(0.0)
 }
 
-/// Cached 64×32 Gaussian-feathered blur cloud (`RenderImage` in BGRA byte order)
-/// tinted to the active reader theme's muted ink colour.
-fn spoiler_blur_image(rgb: u32, dark: bool) -> Arc<gpui::RenderImage> {
+const SPOILER_WEIGHT_LEVELS: [f32; 5] = [0.68, 0.76, 0.84, 0.92, 1.00];
+
+fn is_spoiler_space(ch: char) -> bool {
+    ch == ' ' || ch == '\u{3000}' || ch.is_whitespace()
+}
+
+/// Deterministic per-word visual density weight in `[0.68, 1.00]` (matches Android `SpoilerBlur.wordWeight`).
+fn spoiler_word_weight_chars(chars: impl IntoIterator<Item = char>) -> f32 {
+    let mut h = 0u32;
+    let mut dense = 0usize;
+    for ch in chars {
+        h = h.wrapping_mul(31).wrapping_add(ch as u32);
+        if ch.is_alphanumeric() {
+            dense += 1;
+        }
+    }
+    let len_bias = (dense.min(7) as f32 / 7.0) * 0.14;
+    let jitter = ((h % 11) as f32 / 10.0) * 0.18;
+    (0.68 + len_bias + jitter).min(1.0)
+}
+
+fn spoiler_weight_bucket_chars(chars: impl IntoIterator<Item = char>) -> u8 {
+    let w = spoiler_word_weight_chars(chars);
+    let t = ((w - 0.68) / 0.32).clamp(0.0, 1.0);
+    (t * (SPOILER_WEIGHT_LEVELS.len() - 1) as f32).round() as u8
+}
+
+/// Cached Gaussian-feathered blur cloud (`RenderImage` in BGRA byte order) tinted to the
+/// active reader theme's muted ink colour. Horizontal clouds are 64×32 (tighter vertical
+/// taper, wider horizontal core); vertical clouds are transposed 32×64.
+fn spoiler_blur_image(rgb: u32, dark: bool, vertical: bool, bucket: u8) -> Arc<gpui::RenderImage> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    type BlurMap = HashMap<(u32, bool), Arc<gpui::RenderImage>>;
+    let bucket = bucket.min((SPOILER_WEIGHT_LEVELS.len() - 1) as u8);
+    type BlurMap = HashMap<(u32, bool, bool, u8), Arc<gpui::RenderImage>>;
     static CACHE: OnceLock<Mutex<BlurMap>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(g) = cache.lock()
-        && let Some(hit) = g.get(&(rgb, dark))
+        && let Some(hit) = g.get(&(rgb, dark, vertical, bucket))
     {
         return hit.clone();
     }
 
-    const W: usize = 64;
-    const H: usize = 32;
-    let mut vals = vec![0.0f32; W * H];
+    let (w, h) = if vertical {
+        (32usize, 64usize)
+    } else {
+        (64usize, 32usize)
+    };
+    let (ax, sx, ay, sy) = if vertical {
+        (0.30, 0.145, 0.24, 0.11)
+    } else {
+        (0.24, 0.11, 0.30, 0.145)
+    };
+    let mut vals = vec![0.0f32; w * h];
     let mut peak = 0.0f32;
-    for y in 0..H {
-        let v = (y as f32 + 0.5) / H as f32;
-        let gy = gaussian_box(v, 0.30, 0.145);
-        for x in 0..W {
-            let u = (x as f32 + 0.5) / W as f32;
-            let gx = gaussian_box(u, 0.24, 0.11);
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        let gy = gaussian_box(v, ay, sy);
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let gx = gaussian_box(u, ax, sx);
             let val = gx * gy;
-            vals[y * W + x] = val;
+            vals[y * w + x] = val;
             peak = peak.max(val);
         }
     }
     let scale = if peak > 0.0 { 1.0 / peak } else { 1.0 };
-    let max_alpha = if dark { 0.52 } else { 0.44 };
+    let base_alpha = if dark { 0.44 } else { 0.38 };
+    let max_alpha = (base_alpha * SPOILER_WEIGHT_LEVELS[bucket as usize]).clamp(0.12, 0.72);
     let r = ((rgb >> 16) & 0xff) as u8;
     let g = ((rgb >> 8) & 0xff) as u8;
     let b = (rgb & 0xff) as u8;
 
-    let mut rgba = image::RgbaImage::new(W as u32, H as u32);
-    for y in 0..H {
-        for x in 0..W {
-            let a = (vals[y * W + x] * scale * max_alpha * 255.0)
+    let mut rgba = image::RgbaImage::new(w as u32, h as u32);
+    for y in 0..h {
+        for x in 0..w {
+            let a = (vals[y * w + x] * scale * max_alpha * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as u8;
             // GPUI RenderImage expects BGRA byte order
@@ -14416,58 +14668,380 @@ fn spoiler_blur_image(rgb: u32, dark: bool) -> Arc<gpui::RenderImage> {
     }
     let render_img = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(rgba)]));
     if let Ok(mut guard) = cache.lock() {
-        guard.insert((rgb, dark), render_img.clone());
+        guard.insert((rgb, dark, vertical, bucket), render_img.clone());
     }
     render_img
 }
 
-/// Group words in `text` into organic phrase-length runs (in estimated em units)
-/// so the blurred spoiler silhouette matches the revealed translation's length & lines.
-fn spoiler_blob_widths(text: &str, font_size: f32) -> Vec<(f32, f32)> {
-    let mut out = Vec::new();
-    let mut cur_em = 0.0f32;
-    let mut idx = 0usize;
-    let flush = |em: &mut f32, idx: &mut usize, out: &mut Vec<(f32, f32)>| {
-        if *em > 0.0 {
-            let w = (*em * font_size + font_size * 0.72).clamp(font_size * 1.5, font_size * 11.5);
-            let weight = match *idx % 4 {
-                0 => 0.96,
-                1 => 0.80,
-                2 => 0.90,
-                _ => 0.74,
-            };
-            out.push((w, weight));
-            *em = 0.0;
-            *idx += 1;
-        }
-    };
+#[derive(Clone, Copy, Debug)]
+struct SpoilerBlob {
+    rect: Bounds<Pixels>,
+    bucket: u8,
+}
 
-    for word in text.split_whitespace() {
-        let word_em: f32 = word
-            .chars()
-            .map(|c| if c.is_ascii() { 0.52 } else { 1.0 })
-            .sum();
-        if cur_em > 0.0 && cur_em + 0.35 + word_em > 6.8 {
-            flush(&mut cur_em, &mut idx, &mut out);
-        }
-        if cur_em > 0.0 {
-            cur_em += 0.35;
-        }
-        cur_em += word_em;
-        if cur_em >= 4.2 {
-            flush(&mut cur_em, &mut idx, &mut out);
-        }
+/// Compute exact word-aligned Gaussian cloud rectangles for one horizontal wrapped visual line,
+/// using the shaped line's actual glyph X positions so the blurred silhouette matches the
+/// revealed text's exact words, ascenders, descenders, and line lengths.
+fn spoiler_horizontal_blobs(
+    line_text: &str,
+    mut x_at: impl FnMut(usize) -> f32,
+    origin_x: f32,
+    max_x: f32,
+    baseline_y: f32,
+    font_size: f32,
+) -> Vec<SpoilerBlob> {
+    let mut out = Vec::new();
+    let len = line_text.len();
+    if len == 0 || font_size <= 0.5 {
+        return out;
     }
-    flush(&mut cur_em, &mut idx, &mut out);
-    if out.is_empty() {
-        out.push((font_size * 6.0, 0.88));
+    let pad_x = font_size * 0.45;
+    let pad_y = font_size * 0.42;
+    let mut i = 0usize;
+    while i < len {
+        while i < len {
+            let ch = line_text[i..].chars().next().unwrap();
+            if !is_spoiler_space(ch) {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        if i >= len {
+            break;
+        }
+        let word_start = i;
+        while i < len {
+            let ch = line_text[i..].chars().next().unwrap();
+            if is_spoiler_space(ch) {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        let word_end = i;
+
+        let mut s = word_start;
+        while s < word_end {
+            let first_ch = line_text[s..].chars().next().unwrap();
+            let mut e = s + first_ch.len_utf8();
+            let xs = x_at(s);
+            while e < word_end && (x_at(e) - xs) < font_size * 1.9 {
+                let next_ch = line_text[e..].chars().next().unwrap();
+                e += next_ch.len_utf8();
+            }
+            if e < word_end {
+                let tail_ch = line_text[e..].chars().next().unwrap();
+                if e + tail_ch.len_utf8() >= word_end {
+                    e = word_end;
+                }
+            }
+            let x0 = origin_x + xs;
+            let x1 = (origin_x + x_at(e)).min(max_x);
+            if x1 > x0 {
+                let chunk = &line_text[s..e];
+                let mut has_tall = false;
+                let mut has_desc = false;
+                for ch in chunk.chars() {
+                    if !has_tall
+                        && (ch.is_uppercase()
+                            || matches!(ch, 'b' | 'd' | 'f' | 'h' | 'k' | 'l' | 't'))
+                    {
+                        has_tall = true;
+                    }
+                    if !has_desc && matches!(ch, 'g' | 'j' | 'p' | 'q' | 'y') {
+                        has_desc = true;
+                    }
+                    if has_tall && has_desc {
+                        break;
+                    }
+                }
+                let y0 = baseline_y - font_size * if has_tall { 0.68 } else { 0.54 };
+                let y1 = baseline_y + font_size * if has_desc { 0.14 } else { 0.02 };
+                out.push(SpoilerBlob {
+                    rect: Bounds::new(
+                        point(px(x0 - pad_x), px(y0 - pad_y)),
+                        size(px((x1 - x0) + pad_x * 2.0), px((y1 - y0) + pad_y * 2.0)),
+                    ),
+                    bucket: spoiler_weight_bucket_chars(chunk.chars()),
+                });
+            }
+            s = e;
+        }
     }
     out
 }
 
+/// Compute exact word-aligned vertical Gaussian cloud rectangles for unrevealed spoiler runs
+/// inside a single vertical column.
+#[allow(clippy::too_many_arguments)]
+fn spoiler_vertical_blobs(
+    col: &[VCellBase],
+    col_x: f32,
+    top_edge: f32,
+    cell_w: f32,
+    cell_h: f32,
+    row_step: f32,
+    font_size: f32,
+    revealed: &std::collections::HashSet<usize>,
+) -> Vec<SpoilerBlob> {
+    let mut out = Vec::new();
+    if col.is_empty() || font_size <= 0.5 {
+        return out;
+    }
+    let is_hidden = |c: &VCellBase| c.spoiler && !revealed.contains(&c.para_idx);
+    let center_x = col_x + cell_w * 0.5;
+    let vertical_half = font_size * 0.30;
+    let pad_x = font_size * 0.42;
+    let pad_y = font_size * 0.45;
+    let n = col.len();
+    let mut i = 0usize;
+    while i < n {
+        while i < n && (!is_hidden(&col[i]) || is_spoiler_space(col[i].ch)) {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let para_idx = col[i].para_idx;
+        let word_start = i;
+        while i < n
+            && col[i].para_idx == para_idx
+            && is_hidden(&col[i])
+            && !is_spoiler_space(col[i].ch)
+        {
+            i += 1;
+        }
+        let word_end = i;
+
+        let mut s = word_start;
+        while s < word_end {
+            let y0 = top_edge + col[s].pos * row_step;
+            let mut e = s + 1;
+            while e < word_end {
+                let prev_bottom =
+                    top_edge + col[e - 1].pos * row_step + col[e - 1].box_h(row_step, cell_h);
+                if prev_bottom - y0 >= font_size * 1.9 {
+                    break;
+                }
+                e += 1;
+            }
+            if e + 1 == word_end {
+                e = word_end;
+            }
+            let y1 = top_edge + col[e - 1].pos * row_step + col[e - 1].box_h(row_step, cell_h);
+            if y1 > y0 {
+                out.push(SpoilerBlob {
+                    rect: Bounds::new(
+                        point(px(center_x - vertical_half - pad_x), px(y0 - pad_y)),
+                        size(
+                            px((vertical_half + pad_x) * 2.0),
+                            px((y1 - y0) + pad_y * 2.0),
+                        ),
+                    ),
+                    bucket: spoiler_weight_bucket_chars(col[s..e].iter().map(|c| c.ch)),
+                });
+            }
+            s = e;
+        }
+    }
+    out
+}
+
+/// Custom GPUI element for spoiler translation paragraphs (e.g. DuChinese English).
+/// Shapes and wraps the actual text once so the hidden Gaussian blur silhouette occupies
+/// the exact same height, line count, and word bounds as the revealed text (zero layout shift).
+struct SpoilerTranslationElement {
+    text: SharedString,
+    revealed: bool,
+    font_size: f32,
+    line_height: f32,
+    lang: Lang,
+    text_color: Hsla,
+    blur_rgb: u32,
+    dark: bool,
+}
+
+impl SpoilerTranslationElement {
+    fn shape_lines(
+        text: &SharedString,
+        font_size: f32,
+        lang: Lang,
+        color: Hsla,
+        wrap_width: Pixels,
+        window: &mut Window,
+    ) -> Vec<gpui::WrappedLine> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut f = font(SharedString::from(FONT_UI));
+        f.fallbacks = Some(crate::icons::cjk_fallbacks(lang));
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: f,
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_text(text.clone(), px(font_size), &[run], Some(wrap_width), None)
+            .map(|sv| sv.into_vec())
+            .unwrap_or_default()
+    }
+}
+
+impl IntoElement for SpoilerTranslationElement {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for SpoilerTranslationElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Vec<gpui::WrappedLine>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let text = self.text.clone();
+        let font_size = self.font_size;
+        let line_height = self.line_height;
+        let lang = self.lang;
+        let color = self.text_color;
+        let mut style = Style::default();
+        style.size.width = gpui::relative(1.0).into();
+        let layout_id =
+            window.request_measured_layout(style, move |known, available, window, _| {
+                let wrap_w = match known.width {
+                    Some(w) => w,
+                    None => match available.width {
+                        AvailableSpace::Definite(w) => w,
+                        AvailableSpace::MinContent => px(120.0),
+                        AvailableSpace::MaxContent => px(640.0),
+                    },
+                }
+                .max(px(40.0));
+                let lh = px(line_height);
+                let lines = Self::shape_lines(&text, font_size, lang, color, wrap_w, window);
+                let total_h = lines
+                    .iter()
+                    .fold(px(0.0), |acc, wl| acc + wl.size(lh).height)
+                    .max(lh);
+                size(wrap_w, total_h)
+            });
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _req: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        Self::shape_lines(
+            &self.text,
+            self.font_size,
+            self.lang,
+            self.text_color,
+            bounds.size.width.max(px(40.0)),
+            window,
+        )
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _req: &mut Self::RequestLayoutState,
+        lines: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let lh = px(self.line_height);
+        let mut y = bounds.origin.y;
+        for wl in lines.iter() {
+            if self.revealed {
+                let _ = wl.paint(
+                    point(bounds.origin.x, y),
+                    lh,
+                    gpui::TextAlign::Left,
+                    Some(bounds),
+                    window,
+                    cx,
+                );
+            } else {
+                let padding_top =
+                    (self.line_height - f32::from(wl.ascent()) - f32::from(wl.descent())) * 0.5;
+                let baseline_offset = padding_top + f32::from(wl.ascent());
+                let origin_x = f32::from(bounds.origin.x);
+                let max_x = f32::from(bounds.right());
+                let text = wl.text.as_ref();
+                let wrap_count = wl.wrap_boundaries.len();
+                for vi in 0..=wrap_count {
+                    let (seg_start, seg_start_x) = if vi == 0 {
+                        (0usize, 0.0f32)
+                    } else {
+                        let b = wl.wrap_boundaries[vi - 1];
+                        let g = &wl.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix];
+                        (g.index.min(text.len()), f32::from(g.position.x))
+                    };
+                    let seg_end = if vi < wrap_count {
+                        let b = wl.wrap_boundaries[vi];
+                        let g = &wl.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix];
+                        g.index.clamp(seg_start, text.len())
+                    } else {
+                        text.len()
+                    };
+                    if seg_end <= seg_start
+                        || !text.is_char_boundary(seg_start)
+                        || !text.is_char_boundary(seg_end)
+                    {
+                        continue;
+                    }
+                    let line_baseline_y =
+                        f32::from(y) + vi as f32 * self.line_height + baseline_offset;
+                    for blob in spoiler_horizontal_blobs(
+                        &text[seg_start..seg_end],
+                        |local_idx| {
+                            f32::from(wl.unwrapped_layout.x_for_index(seg_start + local_idx))
+                                - seg_start_x
+                        },
+                        origin_x,
+                        max_x,
+                        line_baseline_y,
+                        self.font_size,
+                    ) {
+                        let tex = spoiler_blur_image(self.blur_rgb, self.dark, false, blob.bucket);
+                        let _ =
+                            window.paint_image(blob.rect, gpui::Corners::default(), tex, 0, false);
+                    }
+                }
+            }
+            y += wl.size(lh).height;
+        }
+    }
+}
+
 /// Render a spoiler translation paragraph (e.g. DuChinese English translations):
-/// blurred soft Gaussian clouds when hidden, clean regular sans-serif when revealed,
-/// toggling cleanly on click.
+/// blurred soft Gaussian clouds matching the exact shaped text geometry when hidden,
+/// clean regular sans-serif when revealed, toggling cleanly on click with zero layout shift.
 #[allow(clippy::too_many_arguments)]
 fn render_spoiler_translation(
     id: impl Into<ElementId>,
@@ -14479,7 +15053,7 @@ fn render_spoiler_translation(
     ch_idx: usize,
     p_idx: usize,
     rth: &ReaderTheme,
-    cx: &Context<YeduApp>,
+    entity: Entity<YeduApp>,
 ) -> Stateful<Div> {
     let trans_lh = (trans_size * 1.52).round();
     let mut el = div()
@@ -14495,13 +15069,15 @@ fn render_spoiler_translation(
             },
             rth.dark,
         ))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let key = (ch_idx, p_idx);
-            if !this.reader_revealed_spoilers.remove(&key) {
-                this.reader_revealed_spoilers.insert(key);
-            }
-            cx.notify();
-        }));
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |this, cx| {
+                let key = (ch_idx, p_idx);
+                if !this.reader_revealed_spoilers.remove(&key) {
+                    this.reader_revealed_spoilers.insert(key);
+                }
+                cx.notify();
+            });
+        });
 
     if stop_prop {
         el = el
@@ -14509,41 +15085,27 @@ fn render_spoiler_translation(
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     }
 
+    let body = SpoilerTranslationElement {
+        text: SharedString::from(text.to_owned()),
+        revealed,
+        font_size: trans_size,
+        line_height: trans_lh,
+        lang,
+        text_color: rth.subtle(),
+        blur_rgb: rth.muted,
+        dark: rth.dark,
+    };
+
     if revealed {
-        el.font_family(SharedString::from(FONT_UI))
-            .map(|mut d| {
-                d.style().text.get_or_insert_default().font_fallbacks =
-                    Some(crate::icons::cjk_fallbacks(lang));
-                d
-            })
-            .text_size(px(trans_size))
-            .line_height(px(trans_lh))
-            .text_color(rth.subtle())
-            .child(text.to_owned())
+        el.child(body)
     } else {
-        let blur_tex = spoiler_blur_image(rth.muted, rth.dark);
-        let blob_h = (trans_lh * 0.94).max(16.0);
-        let blobs = spoiler_blob_widths(text, trans_size);
-        let mut row = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(1.5))
-            .gap_y(px(2.0))
-            .opacity(0.84)
-            .hover(|s| s.opacity(1.0));
-        for (bw, weight) in blobs {
-            row = row.child(
-                div().opacity(weight).child(
-                    img(blur_tex.clone())
-                        .w(px(bw))
-                        .h(px(blob_h))
-                        .object_fit(ObjectFit::Fill),
-                ),
-            );
-        }
-        el.child(row)
+        el.child(
+            div()
+                .w_full()
+                .opacity(0.92)
+                .hover(|s| s.opacity(1.0))
+                .child(body),
+        )
     }
 }
 
@@ -15250,5 +15812,203 @@ mod ruby_tests {
         assert_eq!(para_rects.len(), 1);
         assert!((f32::from(para_rects[0].origin.y) - (20.0 + 2.0 * row_step)).abs() < 0.01);
         assert!(f32::from(para_rects[0].size.height) > 7.0 * row_step);
+    }
+
+    #[test]
+    fn horizontal_spoiler_blobs_track_exact_word_bounds_and_ascenders() {
+        use super::spoiler_horizontal_blobs;
+        let line = "a play High";
+        let fs = 16.0f32;
+        let char_w = 8.0f32;
+        let baseline = 40.0f32;
+        let blobs = spoiler_horizontal_blobs(
+            line,
+            |idx| line[..idx].chars().count() as f32 * char_w,
+            10.0,
+            400.0,
+            baseline,
+            fs,
+        );
+        // Three short words ("a", "play", "High") -> three word-aligned blobs.
+        assert_eq!(blobs.len(), 3);
+        let pad_x = fs * 0.45;
+        let pad_y = fs * 0.42;
+        // "a" starts at x = 10.0 and ends at x = 18.0 (before pad_x).
+        assert!((f32::from(blobs[0].rect.origin.x) - (10.0 - pad_x)).abs() < 0.01);
+        assert!((f32::from(blobs[0].rect.right()) - (18.0 + pad_x)).abs() < 0.01);
+        // "play" has both ascender ('l') and descender ('p','y'), so it is taller than "a".
+        assert!(f32::from(blobs[1].rect.size.height) > f32::from(blobs[0].rect.size.height));
+        // "High" starts at index 7 (x = 10 + 56 = 66) and ends at 11 (x = 10 + 88 = 98).
+        assert!((f32::from(blobs[2].rect.origin.x) - (66.0 - pad_x)).abs() < 0.01);
+        assert!((f32::from(blobs[2].rect.right()) - (98.0 + pad_x)).abs() < 0.01);
+        // Top of "High" (tall) sits above top of "a" (x-height only).
+        assert!(
+            f32::from(blobs[2].rect.origin.y) < f32::from(blobs[0].rect.origin.y) - 0.1 * fs + 0.01
+        );
+        // Bottom of "a" (no descender) sits at baseline + 0.02*fs + pad_y.
+        assert!((f32::from(blobs[0].rect.bottom()) - (baseline + 0.02 * fs + pad_y)).abs() < 0.01);
+    }
+
+    #[test]
+    fn vertical_columns_mark_blur_and_hit_test_duchinese_spoilers() {
+        use super::{
+            VerticalPageElement, VerticalTypo, WordHighlightMode, cached_vertical_columns,
+            spoiler_vertical_blobs,
+        };
+        use crate::store::{ChapterBlock, ChapterView};
+        use std::collections::HashSet;
+
+        let ch = ChapterView {
+            spine_idx: 0,
+            spine_href: None,
+            label: "Test".into(),
+            page_header: None,
+            paragraphs: vec![
+                "几个孩子在树下玩儿。".into(),
+                "Several children were playing under a tree.".into(),
+            ],
+            blocks: vec![
+                ChapterBlock::Paragraph {
+                    para_idx: 0,
+                    uncounted: false,
+                    spoiler: false,
+                },
+                ChapterBlock::Paragraph {
+                    para_idx: 1,
+                    uncounted: true,
+                    spoiler: true,
+                },
+            ],
+            page_breaks: Vec::new(),
+            char_count: 10,
+            loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
+            original: None,
+            layout: Vec::new(),
+            has_indents: false,
+        };
+        let cols = cached_vertical_columns(
+            "test-vertical-spoiler",
+            0,
+            &ch,
+            18,
+            8,
+            None,
+            &HashSet::new(),
+            WordHighlightMode::Off,
+            hanstat_reading_core::lang::Lang::Zh,
+            VerticalTypo::default(),
+        );
+        let chinese_cols: Vec<_> = cols
+            .iter()
+            .filter(|c| c.iter().any(|cell| cell.para_idx == 0))
+            .collect();
+        let spoiler_cols: Vec<_> = cols
+            .iter()
+            .filter(|c| c.iter().any(|cell| cell.para_idx == 1))
+            .collect();
+        assert!(!chinese_cols.is_empty());
+        assert!(!spoiler_cols.is_empty());
+        assert!(
+            chinese_cols
+                .iter()
+                .all(|c| c.iter().all(|cell| !cell.spoiler))
+        );
+        assert!(
+            spoiler_cols
+                .iter()
+                .all(|c| c.iter().all(|cell| cell.spoiler))
+        );
+
+        let fs = 20.0f32;
+        let lh = 1.8f32;
+        let (cell_w, cell_h, row_step, col_gap) = VerticalPageElement::cell_metrics(fs, lh);
+        let hidden = HashSet::new();
+        let chinese_blobs = spoiler_vertical_blobs(
+            chinese_cols[0],
+            200.0,
+            20.0,
+            cell_w,
+            cell_h,
+            row_step,
+            fs,
+            &hidden,
+        );
+        assert!(chinese_blobs.is_empty(), "Chinese text must not be blurred");
+
+        let spoiler_blobs = spoiler_vertical_blobs(
+            spoiler_cols[0],
+            160.0,
+            20.0,
+            cell_w,
+            cell_h,
+            row_step,
+            fs,
+            &hidden,
+        );
+        assert!(
+            !spoiler_blobs.is_empty(),
+            "Unrevealed vertical spoiler must produce Gaussian blur blobs"
+        );
+        for b in &spoiler_blobs {
+            assert!(f32::from(b.rect.size.width) > 0.0 && f32::from(b.rect.size.height) > 0.0);
+        }
+
+        let mut revealed = HashSet::new();
+        revealed.insert(1usize);
+        let after_reveal = spoiler_vertical_blobs(
+            spoiler_cols[0],
+            160.0,
+            20.0,
+            cell_w,
+            cell_h,
+            row_step,
+            fs,
+            &revealed,
+        );
+        assert!(
+            after_reveal.is_empty(),
+            "Revealed vertical spoiler must not produce blur blobs"
+        );
+
+        // Hit-testing clicks on the Chinese column returns None; clicking on the spoiler column returns Some(1).
+        let bounds = gpui::Bounds::new(
+            gpui::point(gpui::px(0.0), gpui::px(0.0)),
+            gpui::size(gpui::px(600.0), gpui::px(600.0)),
+        );
+        let (pad_x, pad_y) = VerticalPageElement::pads(1.0);
+        let right_edge = 600.0 - pad_x;
+        let top_edge = pad_y;
+        let first_spoiler_ci = cols
+            .iter()
+            .position(|c| c.iter().any(|cell| cell.spoiler))
+            .unwrap();
+        let zh_x = right_edge - cell_w * 0.5;
+        assert_eq!(
+            VerticalPageElement::hit_test_spoiler_para(
+                &cols,
+                &(0..cols.len()),
+                bounds,
+                gpui::point(gpui::px(zh_x), gpui::px(top_edge + 3.0 * row_step)),
+                fs,
+                lh,
+                1.0,
+            ),
+            None
+        );
+        let sp_x = right_edge - (first_spoiler_ci as f32) * (cell_w + col_gap) - cell_w * 0.5;
+        assert_eq!(
+            VerticalPageElement::hit_test_spoiler_para(
+                &cols,
+                &(0..cols.len()),
+                bounds,
+                gpui::point(gpui::px(sp_x), gpui::px(top_edge + row_step)),
+                fs,
+                lh,
+                1.0,
+            ),
+            Some(1)
+        );
     }
 }

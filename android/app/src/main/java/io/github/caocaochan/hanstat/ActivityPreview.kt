@@ -12,7 +12,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -119,6 +118,7 @@ internal fun ActivityPreview(
     goal: Int,
     statsVersion: Int,
     loadDailyTotals: suspend (String, Long, Long) -> Map<Long, DailyReading>,
+    language: BookLanguage = BookLanguage.Simplified,
     onOpenBookById: ((String) -> Boolean)? = null,
     onOpenBookInReaderById: ((String) -> Boolean)? = null,
     readBooks: List<ReadBookRecord> = emptyList(),
@@ -134,7 +134,6 @@ internal fun ActivityPreview(
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
     val today = LocalDate.ofEpochDay(localReadingDayEpoch(dayStartHour))
-    var group by rememberSaveable { mutableStateOf("Chinese") }
     var period by rememberSaveable { mutableStateOf(ActivityPeriod.Week) }
     var metric by rememberSaveable { mutableStateOf(ActivityChartMetric.Time) }
     var selectedDay by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
@@ -161,7 +160,6 @@ internal fun ActivityPreview(
         }
         selectedDay = minOf(next, today).toEpochDay()
     }
-    val language = BookLanguage.languageGroups.firstOrNull { it.groupLabel == group } ?: BookLanguage.Simplified
     val langCode = language.dictCode
     val allTime by produceState(emptyMap<Long, DailyReading>(), langCode, statsVersion, today) {
         value = loadDailyTotals(langCode, 0L, today.toEpochDay())
@@ -210,25 +208,26 @@ internal fun ActivityPreview(
     val speedChars = totalReadChars + if (speedAudio) totalAudioChars else 0
     val periodSpeed = if (speedSeconds >= 60.0 && speedChars > 0) ((speedChars * 60.0) / speedSeconds).toInt() else null
     PreviewPanel {
-        // Language, metric, and period on tidy rows so nothing wraps awkwardly.
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BookLanguage.languageGroups.forEach { option ->
-                FilterChip(group == option.groupLabel, { group = option.groupLabel }, { Text(option.groupLabel) })
-            }
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Metric and period on tidy single-line scrollable rows (language lives in the Top App Bar).
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             ActivityChartMetric.entries.forEach { option ->
                 val label = if (option == ActivityChartMetric.Characters) {
                     language.countUnitPlural.replaceFirstChar { it.uppercase() }
                 } else {
                     option.label
                 }
-                FilterChip(metric == option, { metric = option }, { Text(label) })
+                FilterChip(metric == option, { metric = option }, { Text(label, maxLines = 1) })
             }
         }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             ActivityPeriod.entries.forEach { option ->
-                FilterChip(period == option, { period = option }, { Text(option.title) })
+                FilterChip(period == option, { period = option }, { Text(option.title, maxLines = 1) })
             }
         }
         if (period != ActivityPeriod.AllTime) {

@@ -100,6 +100,31 @@ private fun isGerman(design: Int) = io.github.caocaochan.hanstat.readerbridge.ma
 private fun isFrench(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFrench(design.toUByte())
 private fun isFemale(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFemale(design.toUByte())
 
+internal data class MascotLangTab(
+    val tag: String,
+    val name: String,
+    val nativeName: String,
+    val designs: IntRange,
+)
+
+internal fun mascotLangTabs(): List<MascotLangTab> =
+    io.github.caocaochan.hanstat.readerbridge.mascotLangGroups().map { g ->
+        MascotLangTab(
+            tag = g.tag,
+            name = g.name,
+            nativeName = g.nativeName,
+            designs = g.firstDesign.toInt()..g.lastDesign.toInt(),
+        )
+    }
+
+internal fun mascotDesignLangTag(design: Int): String =
+    io.github.caocaochan.hanstat.readerbridge.mascotDesignLangTag(design.toUByte())
+
+internal fun mascotDesignName(design: Int): String =
+    io.github.caocaochan.hanstat.readerbridge.mascotDesignName(design.toUByte())
+
+internal fun mascotPreviewGreeting(design: Int): String = lineText(design, 16)
+
 private fun lineText(design: Int, i: Int): String =
     io.github.caocaochan.hanstat.readerbridge.mascotLineText(design.toUByte(), i.coerceAtLeast(0).toUInt())
 
@@ -331,14 +356,23 @@ private fun loadMascotSheet(context: Context, design: Int, night: Boolean): andr
     return BitmapFactory.decodeResource(context.resources, resource)
 }
 
-/** Thumbnails of every design's day look, for the picker. */
-internal fun mascotThumbnails(context: Context): List<ImageBitmap?> =
-    (1..MASCOT_DESIGNS).map { d ->
-        val sheet = loadMascotSheet(context, d, false) ?: return@map null
-        val thumb = android.graphics.Bitmap.createBitmap(sheet, THUMB_X, THUMB_Y, THUMB_W, THUMB_H)
-        if (thumb !== sheet) sheet.recycle()
-        thumb.asImageBitmap()
-    }
+private val mascotThumbCache = java.util.concurrent.ConcurrentHashMap<Int, ImageBitmap>()
+
+/** Already-decoded day-look thumbnails for `designs`, for instant tab switching. */
+internal fun mascotCachedThumbnailsFor(designs: IntRange): Map<Int, ImageBitmap> =
+    designs.mapNotNull { d -> mascotThumbCache[d]?.let { d to it } }.toMap()
+
+/** Cached day-look thumbnails for `designs` (one language tab at a time). */
+internal fun mascotThumbnailsFor(context: Context, designs: IntRange): Map<Int, ImageBitmap> =
+    designs.mapNotNull { d ->
+        val bmp = mascotThumbCache[d] ?: run {
+            val sheet = loadMascotSheet(context, d, false) ?: return@mapNotNull null
+            val thumb = android.graphics.Bitmap.createBitmap(sheet, THUMB_X, THUMB_Y, THUMB_W, THUMB_H)
+            if (thumb !== sheet) sheet.recycle()
+            thumb.asImageBitmap().also { mascotThumbCache[d] = it }
+        }
+        d to bmp
+    }.toMap()
 
 /** Shared idle pose (`hanstat_reading_core::mascot::idle_at`). */
 private fun idleFrame(t: Double): Pair<Int, Int> {

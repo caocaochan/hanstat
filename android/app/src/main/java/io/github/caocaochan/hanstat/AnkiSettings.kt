@@ -1,5 +1,10 @@
 package io.github.caocaochan.hanstat
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,10 +13,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -20,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,16 +36,116 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
+@Composable
+internal fun AnkiIcon(
+    size: Dp,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Image(
+        painter = painterResource(R.drawable.anki_icon),
+        contentDescription = null,
+        colorFilter = ColorFilter.tint(tint),
+        contentScale = ContentScale.Fit,
+        modifier = modifier.size(size),
+    )
+}
+
+/** Settings → Anki: AnkiDroid connection, card status sync, counted decks/note types and card templates. */
+@Composable
+internal fun AnkiSettingsScreen(
+    offlineLibrary: OfflineLibraryModel,
+    activeLangCodes: Set<String> = emptySet(),
+) {
+    val p = LocalYedu.current
+    val anki = offlineLibrary.anki
+    val ankiPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        offlineLibrary.refreshAnkiConnection()
+    }
+    LaunchedEffect(Unit) {
+        offlineLibrary.refreshAnkiConnection()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        SectionHeading("AnkiDroid")
+        when (anki.connection) {
+            AnkiConnectionState.Unavailable -> {
+                OperationStatus("AnkiDroid not detected", failed = true)
+                Text(
+                    "Install AnkiDroid and open its collection once to sync card maturity and create cards while reading.",
+                    color = p.muted,
+                )
+                Button(onClick = offlineLibrary::refreshAnkiConnection) { Text("Check again") }
+            }
+            AnkiConnectionState.PermissionNeeded -> {
+                OperationStatus("Permission required", failed = false)
+                Text(
+                    "Allow 夜读 to access AnkiDroid decks, note types, and card review statuses.",
+                    color = p.muted,
+                )
+                Button(onClick = { ankiPermissionLauncher.launch(ANKI_READ_WRITE_PERMISSION) }) {
+                    Text("Grant AnkiDroid access")
+                }
+            }
+            AnkiConnectionState.Ready -> {
+                val cardShape = RoundedCornerShape(16.dp)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(p.mantle)
+                        .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OperationStatus("Connected to AnkiDroid", failed = false)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Metric(formatCount(anki.snapshot.matureWords.size), "Mature", Modifier.weight(1f), p.green)
+                        Metric(formatCount(anki.snapshot.youngWords.size), "Young", Modifier.weight(1f), p.tealText)
+                        Metric(formatCount(anki.snapshot.learningWords.size), "Learning", Modifier.weight(1f), p.yellow)
+                        Metric(formatCount(anki.snapshot.newWords.size), "New", Modifier.weight(1f), p.accentText)
+                    }
+                    anki.statusMessage?.let { Text(it, color = p.tealText, style = MaterialTheme.typography.bodySmall) }
+                    anki.error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            enabled = !anki.syncing,
+                            onClick = offlineLibrary::syncAnkiStatuses,
+                        ) {
+                            Text(if (anki.syncing) "Syncing…" else "Sync card statuses")
+                        }
+                        if (anki.snapshot.totalCount > 0) {
+                            TextButton(onClick = offlineLibrary::clearAnkiCache) { Text("Clear cache") }
+                        }
+                    }
+                }
+
+                AnkiSourcesAndDestination(anki, offlineLibrary, activeLangCodes)
+            }
+        }
+    }
+}
+
 /**
- * Vocabulary → Anki, once connected: which decks and note types count as vocabulary (desktop
- * `anki::Settings.decks` / `note_types`), and, separately, per-language (Chinese / Korean) card
+ * Settings → Anki, once connected: which decks and note types count as vocabulary (desktop
+ * `anki::Settings.decks` / `note_types`), and, separately, per-language card
  * destinations with Yomitan field templates (desktop `src/reader/anki.rs::CardSettings`).
  */
 @Composable
-internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: OfflineLibraryModel) {
+internal fun AnkiSourcesAndDestination(
+    anki: AnkiDroidState,
+    offlineLibrary: OfflineLibraryModel,
+    activeLangCodes: Set<String> = emptySet(),
+) {
     val p = LocalYedu.current
     var pickDecks by remember { mutableStateOf(false) }
     var pickTypes by remember { mutableStateOf(false) }
@@ -119,19 +228,16 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
 
     SectionHeading("New cards")
     Text(
-        "Tap + in the dictionary popup to add a card immediately, or long-press + to customize fields first. Chinese, Korean and Japanese have separate decks, note types and field templates.",
+        "Tap + in the dictionary popup to add a card immediately, or long-press + to customize fields first. Each language has its own deck, note type, and field templates.",
         color = p.muted,
         style = MaterialTheme.typography.bodySmall,
     )
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = editingLang == "zh", onClick = { editingLang = "zh" }, label = { Text("Chinese") })
-        FilterChip(selected = editingLang == "ko", onClick = { editingLang = "ko" }, label = { Text("Korean") })
-        FilterChip(selected = editingLang == "ja", onClick = { editingLang = "ja" }, label = { Text("Japanese") })
-        FilterChip(selected = editingLang == "en", onClick = { editingLang = "en" }, label = { Text("English") })
-        FilterChip(selected = editingLang == "de", onClick = { editingLang = "de" }, label = { Text("Deutsch") })
-        FilterChip(selected = editingLang == "fr", onClick = { editingLang = "fr" }, label = { Text("Français") })
-        FilterChip(selected = editingLang == "es", onClick = { editingLang = "es" }, label = { Text("Español") })
-    }
+    YeduLanguageDropdown(
+        label = "Language",
+        selected = editingBookLang,
+        onSelect = { editingLang = it.dictCode },
+        activeLangCodes = activeLangCodes,
+    )
 
     val profile = config.profile(editingBookLang)
     if (editingLang != "zh" && profile.isEmpty && !config.chinese.isEmpty) {

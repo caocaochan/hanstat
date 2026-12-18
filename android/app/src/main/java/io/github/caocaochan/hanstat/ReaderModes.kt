@@ -143,7 +143,8 @@ internal fun LiveReadAloudSheet(
 ) {
     val p = LocalYedu.current
     SectionHeading("Read aloud")
-    val usingNative = nativeAudioLabel != null && selectedProfileId == null &&
+    val isDeviceTts = state.sourceLabel.startsWith("TTS ·") || state.sourceLabel == "Device TTS"
+    val usingNative = nativeAudioLabel != null && selectedProfileId == null && !isDeviceTts &&
         (state.sourceLabel == nativeAudioLabel || state.sourceLabel.contains("audio", ignoreCase = true) || state.sourceLabel.contains("narration", ignoreCase = true))
     val activeSource = state.sourceLabel.ifBlank { nativeAudioLabel.orEmpty() }
     if (activeSource.isNotBlank()) {

@@ -187,6 +187,14 @@ pub struct DictLookupGroup {
     pub extra_spans_utf16: Vec<u32>,
 }
 
+/// Result of a nested/in-popup dictionary lookup, including the matched language tag
+/// (`"zh"`, `"ko"`, `"ja"`, `"en"`, `"de"`, `"fr"`, `"es"`) for bilingual gloss fallback.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct DictPopupLookupResult {
+    pub groups: Vec<DictLookupGroup>,
+    pub resolved_lang: String,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct JaPitchContour {
     pub downstep: u8,
@@ -538,6 +546,49 @@ impl DictionaryEngine {
             true,
         );
         convert_with_paragraph(&l, &found, Some(&paragraph))
+    }
+
+    /// Context-aware lookup for words tapped inside a dictionary popup (supports CJK, Korean,
+    /// and European languages with bilingual gloss language inference and installed-language fallback).
+    pub fn lookup_in_popup(
+        &self,
+        text: String,
+        utf16_offset: u32,
+        primary_lang_code: String,
+        source_dict_id: Option<String>,
+        is_explicit_link: bool,
+        is_example_line: bool,
+    ) -> DictPopupLookupResult {
+        let primary_lang = Lang::from_code(&primary_lang_code).unwrap_or(Lang::Zh);
+        if text.is_empty() {
+            return DictPopupLookupResult {
+                groups: Vec::new(),
+                resolved_lang: primary_lang.tag().to_owned(),
+            };
+        }
+        let byte_off = utf16_to_byte(&text, utf16_offset as usize);
+        let mut l = self.loaded.lock().unwrap();
+        let ctx = hanstat_dict::lookup::PopupLookupCtx {
+            primary_lang,
+            source_dict_idx: None,
+            source_dict_id: source_dict_id.as_deref(),
+            is_explicit_link,
+            is_example_line,
+        };
+        let (found, resolved_lang) = l.engine.lookup_in_popup_context(
+            &text,
+            byte_off,
+            ctx,
+            hanstat_analysis::european::pos_hint_at_byte,
+            crate::japanese::hint_at_start,
+            MAX_LOOKUP_GROUPS,
+            true,
+        );
+        let groups = convert_with_paragraph(&l, &found, Some(&text));
+        DictPopupLookupResult {
+            groups,
+            resolved_lang: resolved_lang.tag().to_owned(),
+        }
     }
 
     /// The styled lines of a sense the lookup left `deferred`.
@@ -1782,6 +1833,76 @@ mod tests {
         let after_reset = engine.set_language(info.id.clone(), None).unwrap();
         assert_eq!(after_reset[0].effective_language, "French");
         assert_eq!(after_reset[0].language_override, "");
+
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lookup_in_popup_resolves_bilingual_gloss_and_monolingual_examples() {
+        use zip::write::SimpleFileOptions;
+        let root =
+            std::env::temp_dir().join(format!("hanstat-android-popup-ctx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let engine = DictionaryEngine::open(root.to_string_lossy().into_owned()).unwrap();
+
+        let make_zip = |index_json: &str, bank_json: &str| -> Vec<u8> {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut z = zip::ZipWriter::new(&mut buf);
+                let opts = SimpleFileOptions::default();
+                z.start_file("index.json", opts).unwrap();
+                z.write_all(index_json.as_bytes()).unwrap();
+                z.start_file("term_bank_1.json", opts).unwrap();
+                z.write_all(bank_json.as_bytes()).unwrap();
+                z.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        let de_en = make_zip(
+            r#"{"title":"wty-de-en","revision":"1","format":3,"sourceLanguage":"de","targetLanguage":"en"}"#,
+            r#"[["Gift","","n n","n",0,["poison"],1,""],["anrufen","","v","v",0,["to call"],2,""]]"#,
+        );
+        let en_en = make_zip(
+            r#"{"title":"wty-en-en","revision":"1","format":3,"sourceLanguage":"en","targetLanguage":"en"}"#,
+            r#"[["gift","","n","n",0,["a present"],1,""],["poison","","n","n",0,["a toxin"],2,""]]"#,
+        );
+        let de_info = engine.install_bytes(&de_en, "de-en.zip", None).unwrap();
+        let _en_info = engine.install_bytes(&en_en, "en-en.zip", None).unwrap();
+        engine.set_book_language("de".into());
+
+        // Tapping "gift" inside a wty-de-en English gloss resolves as English.
+        let r_en = engine.lookup_in_popup(
+            "a gift or poison".into(),
+            2,
+            "de".into(),
+            Some(de_info.id.clone()),
+            false,
+            false,
+        );
+        assert_eq!(r_en.resolved_lang, "en");
+        assert_eq!(r_en.groups.len(), 1);
+        assert_eq!(r_en.groups[0].term, "gift");
+
+        // Tapping "ruft" inside a German example sentence resolves separable verb in German.
+        let sent = "Er ruft seine Mutter an.".to_owned();
+        let r_de = engine.lookup_in_popup(
+            sent.clone(),
+            sent.find("ruft").unwrap() as u32,
+            "de".into(),
+            Some(de_info.id.clone()),
+            false,
+            true,
+        );
+        assert_eq!(r_de.resolved_lang, "de");
+        assert_eq!(r_de.groups[0].term, "anrufen");
+
+        // Explicit link inside wty-de-en resolves in German.
+        let r_link =
+            engine.lookup_in_popup("Gift".into(), 0, "de".into(), Some(de_info.id), true, false);
+        assert_eq!(r_link.resolved_lang, "de");
+        assert_eq!(r_link.groups[0].term, "Gift");
 
         drop(engine);
         let _ = fs::remove_dir_all(&root);

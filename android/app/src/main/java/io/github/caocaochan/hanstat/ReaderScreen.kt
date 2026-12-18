@@ -440,6 +440,7 @@ internal fun ReaderScreen(
     cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
     lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
     lookupLatinContext: (suspend (String, Int) -> List<DictionaryLookupGroup>)? = null,
+    lookupInPopup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
     bookWordAt: (suspend (String, Int) -> io.github.caocaochan.hanstat.readerbridge.BookWord?)? = null,
     loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
     loadNativeChapterAudio: suspend (ImportedBook, Int) -> NativeChapterAudio? = { _, _ -> null },
@@ -2095,6 +2096,7 @@ internal fun ReaderScreen(
             onLookedUp = onLookedUp,
             cachedLookup = cachedLookup,
             lookupWord = lookupWord,
+            lookupInPopup = lookupInPopup,
             onLookupLoaded = syncViewportLookupOverlay,
             ankiState = ankiState,
             onQuickAddAnkiCard = onQuickAddAnkiCard,
@@ -3107,6 +3109,7 @@ private fun ReaderLookupOverlay(
     onLookedUp: (String, BookLanguage) -> Unit,
     cachedLookup: (String) -> List<DictionaryLookupGroup>?,
     lookupWord: suspend (String) -> List<DictionaryLookupGroup>,
+    lookupInPopup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
     onLookupLoaded: () -> Unit = {},
     ankiState: AnkiDroidState,
     onQuickAddAnkiCard: suspend (AnkiCardContext, BookLanguage) -> AnkiAddResult,
@@ -3191,17 +3194,17 @@ private fun ReaderLookupOverlay(
         quickAddAnki = ankiState.resolveCardDestination(book.language)?.profile?.quickAdd == true,
         allowAnkiDuplicates = (ankiState.resolveCardDestination(book.language)?.profile ?: ankiState.config.profile(book.language)).allowDuplicates,
         ankiDuplicateScope = (ankiState.resolveCardDestination(book.language)?.profile ?: ankiState.config.profile(book.language)).duplicateScope,
-        onQuickAddAnki = { grp, typedR, typedD ->
+        onQuickAddAnki = { grp, typedR, typedD, targetLang ->
             val matchLen = state.selectionPosition
-                ?.takeIf { book.language.isLatin && state.highlightRanges.isNotEmpty() && state.selectionEnd > it.offset }
+                ?.takeIf { targetLang.isLatin && state.highlightRanges.isNotEmpty() && state.selectionEnd > it.offset }
                 ?.let { state.selectionEnd - it.offset }
                 ?: (grp.matchedLength.takeIf { it > 0 } ?: grp.term.length)
             val entry = currentEntry()
-            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term, book.language) }
+            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term, targetLang) }
                 ?: AnkiSentenceCloze(body = grp.term)
             val ctx = AnkiCardContext(
                 word = grp.term,
-                language = book.language,
+                language = targetLang,
                 bookTitle = book.title,
                 cloze = cloze,
                 group = grp,
@@ -3211,22 +3214,22 @@ private fun ReaderLookupOverlay(
                 bookId = book.id,
                 chapterSpine = currentChapterIndex(),
             )
-            onQuickAddAnkiCard(ctx, book.language)
+            onQuickAddAnkiCard(ctx, targetLang)
         },
-        onQuickAddPlainAnki = { term ->
+        onQuickAddPlainAnki = { term, targetLang ->
             val entry = currentEntry()
-            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, term.length, term, book.language) }
+            val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, term.length, term, targetLang) }
                 ?: AnkiSentenceCloze(body = term)
             val ctx = AnkiCardContext(
                 word = term,
-                language = book.language,
+                language = targetLang,
                 bookTitle = book.title,
                 cloze = cloze,
                 frequencyDictTitles = freqDictTitles,
                 bookId = book.id,
                 chapterSpine = currentChapterIndex(),
             )
-            onQuickAddAnkiCard(ctx, book.language)
+            onQuickAddAnkiCard(ctx, targetLang)
         },
         checkAnkiDuplicate = onCheckAnkiDuplicate,
         ankiReady = ankiState.connection == AnkiConnectionState.Ready,
@@ -3239,7 +3242,9 @@ private fun ReaderLookupOverlay(
         popupSettings = popupSettings,
         dictionaries = dictionaries,
         appPalette = appPalette,
-        onNestedLookup = lookupWord,
+        onNestedLookup = lookupInPopup ?: { req, lang ->
+            PopupLookupResult(lookupWord(req.displayQuery), lang)
+        },
         onDismiss = onDismiss,
     )
 }

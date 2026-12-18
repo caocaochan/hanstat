@@ -21,12 +21,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -452,6 +456,257 @@ internal fun <T> YeduKeyedDropdown(
                         onSelect(key)
                     },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Languages the user already has data in (imported books, reading logs, word lists,
+ * curriculum levels, manual marks, or saved names), keyed by [BookLanguage.dictCode].
+ */
+internal fun activeLanguageCodes(
+    books: List<ImportedBook>,
+    vocab: VocabularyState,
+): Set<String> = buildSet {
+    books.forEach { add(it.language.dictCode) }
+    vocab.readBooks.forEach { add(it.lang) }
+    vocab.wordLists.forEach { add(it.lang) }
+    vocab.markedKnownByLang.forEach { (k, v) -> if (v.isNotEmpty()) add(k) }
+    vocab.markedUnknownByLang.forEach { (k, v) -> if (v.isNotEmpty()) add(k) }
+    vocab.namesByLang.forEach { (k, v) -> if (v.isNotEmpty()) add(k) }
+    vocab.acrossByLang.forEach { (k, v) -> if (v.isNotEmpty()) add(k) }
+    if (vocab.hsk2025Levels.isNotEmpty() || vocab.hsk2021Levels.isNotEmpty() ||
+        vocab.hsk2Levels.isNotEmpty() || vocab.tocflLevels.isNotEmpty()
+    ) add("zh")
+    if (vocab.koreanLevels.isNotEmpty()) add("ko")
+    if (vocab.jlptLevels.isNotEmpty()) add("ja")
+    if (vocab.cefrEnLevels.isNotEmpty()) add("en")
+    if (vocab.cefrDeLevels.isNotEmpty()) add("de")
+    if (vocab.cefrFrLevels.isNotEmpty()) add("fr")
+    if (vocab.cefrEsLevels.isNotEmpty()) add("es")
+}
+
+private fun partitionLanguages(
+    languages: List<BookLanguage>,
+    activeLangCodes: Set<String>,
+): Pair<List<BookLanguage>, List<BookLanguage>> {
+    if (activeLangCodes.isEmpty()) return languages to emptyList()
+    val active = languages.filter { it.dictCode in activeLangCodes }
+    val other = languages.filterNot { it.dictCode in activeLangCodes }
+    return if (active.isNotEmpty() && other.isNotEmpty()) active to other else languages to emptyList()
+}
+
+/**
+ * Compact Material 3 dropdown filter chip for selecting a reading language.
+ * Uses a single chip trigger plus a bounded scrollable [DropdownMenu] so the bar
+ * stays clean no matter how many languages are supported, with the user's active
+ * languages surfaced first above a divider.
+ */
+@Composable
+internal fun YeduLanguageChip(
+    selected: BookLanguage,
+    onSelect: (BookLanguage) -> Unit,
+    modifier: Modifier = Modifier,
+    languages: List<BookLanguage> = BookLanguage.languageGroups,
+    activeLangCodes: Set<String> = emptySet(),
+) {
+    val p = LocalYedu.current
+    val surface = LocalYeduSurface.current
+    var expanded by remember { mutableStateOf(false) }
+    val (primary, secondary) = remember(languages, activeLangCodes) {
+        partitionLanguages(languages, activeLangCodes)
+    }
+    Box(modifier) {
+        FilterChip(
+            selected = true,
+            onClick = { expanded = true },
+            label = {
+                Text(
+                    selected.groupLabel,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            trailingIcon = {
+                Symbol(
+                    if (expanded) Glyph.CaretUp else Glyph.CaretDown,
+                    if (surface.eink) p.onAccent else p.accentText,
+                    14,
+                )
+            },
+            shape = CircleShape,
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = if (surface.eink) p.text else p.mantle,
+                selectedLabelColor = if (surface.eink) p.onAccent else p.text,
+                selectedTrailingIconColor = if (surface.eink) p.onAccent else p.accentText,
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = true,
+                selectedBorderColor = if (surface.eink) p.text else p.border.copy(alpha = 0.75f),
+                selectedBorderWidth = if (surface.eink) 1.5.dp else 1.dp,
+            ),
+            modifier = Modifier.semantics {
+                contentDescription = "Language: ${selected.groupLabel}"
+                stateDescription = if (expanded) "Expanded" else "Collapsed"
+            },
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = p.mantle,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.heightIn(max = 360.dp),
+        ) {
+            primary.forEach { lang ->
+                val isSelected = lang.dictCode == selected.dictCode
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            lang.groupLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isSelected) p.accentText else p.text,
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        { Symbol(Glyph.Check, p.accentText, 18) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(lang)
+                    },
+                )
+            }
+            if (secondary.isNotEmpty()) {
+                HorizontalDivider(
+                    color = p.border.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                secondary.forEach { lang ->
+                    val isSelected = lang.dictCode == selected.dictCode
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                lang.groupLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isSelected) p.accentText else p.text,
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            { Symbol(Glyph.Check, p.accentText, 18) }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(lang)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full-width Material 3 exposed dropdown menu for choosing a reading language inside
+ * forms, bottom sheets, and tool panels (Reading Path, Anki card destination, etc.).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun YeduLanguageDropdown(
+    label: String,
+    selected: BookLanguage,
+    onSelect: (BookLanguage) -> Unit,
+    modifier: Modifier = Modifier,
+    languages: List<BookLanguage> = BookLanguage.languageGroups,
+    activeLangCodes: Set<String> = emptySet(),
+    enabled: Boolean = true,
+) {
+    val p = LocalYedu.current
+    var expanded by remember { mutableStateOf(false) }
+    val (primary, secondary) = remember(languages, activeLangCodes) {
+        partitionLanguages(languages, activeLangCodes)
+    }
+    ExposedDropdownMenuBox(
+        expanded = expanded && enabled,
+        onExpandedChange = { if (enabled) expanded = it },
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = selected.groupLabel,
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            singleLine = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+            containerColor = p.mantle,
+            modifier = Modifier.heightIn(max = 360.dp),
+        ) {
+            primary.forEach { lang ->
+                val isSelected = lang.dictCode == selected.dictCode
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            lang.groupLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isSelected) p.accentText else p.text,
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        { Symbol(Glyph.Check, p.accentText, 18) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(lang)
+                    },
+                )
+            }
+            if (secondary.isNotEmpty()) {
+                HorizontalDivider(
+                    color = p.border.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                secondary.forEach { lang ->
+                    val isSelected = lang.dictCode == selected.dictCode
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                lang.groupLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isSelected) p.accentText else p.text,
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            { Symbol(Glyph.Check, p.accentText, 18) }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(lang)
+                        },
+                    )
+                }
             }
         }
     }

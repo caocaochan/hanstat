@@ -79,6 +79,9 @@ pub struct Meta {
     /// its first headword is Hangul ([`super::store::Store::open`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_language: Option<String>,
+    /// `targetLanguage` of its `index.json` ("en" for English glosses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_language: Option<String>,
     /// Its frequency files hold pronunciations (Yomitan's `ipa` mode, the
     /// display string the transcription), not frequencies.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -139,6 +142,15 @@ impl Meta {
         self.declared_lang()
             .or(self.detected_lang)
             .unwrap_or_else(|| infer_lang_from_title(&self.title))
+    }
+
+    /// Best-guess gloss/definition language combining `targetLanguage` metadata
+    /// and bilingual title heuristics (`wty-de-en` → `En`, `wty-de-de` → `De`).
+    pub fn target_lang(&self) -> Option<Lang> {
+        self.target_language
+            .as_deref()
+            .and_then(Lang::from_code)
+            .or_else(|| super::lang_detect::infer_target_lang_from_title(&self.title))
     }
 
     /// Human-readable kind label for dictionary managers (Pronunciation, Pitch,

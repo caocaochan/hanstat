@@ -249,6 +249,10 @@ fn is_pair_separator(sep: &str) -> bool {
 }
 
 fn detect_title_pair(title: &str) -> Option<Lang> {
+    detect_title_pair_langs(title).map(|(src, _)| src)
+}
+
+fn detect_title_pair_langs(title: &str) -> Option<(Lang, Lang)> {
     let tokens = tokenize_title(title);
     for i in 0..tokens.len() {
         let Some(src) = token_to_lang(tokens[i].text) else {
@@ -257,16 +261,51 @@ fn detect_title_pair(title: &str) -> Option<Lang> {
         // Guard against lowercase `"de"` / `"en"` prepositions unless paired with an explicit pair separator.
         if i + 1 < tokens.len()
             && is_pair_separator(tokens[i].next_sep)
-            && token_to_lang(tokens[i + 1].text).is_some()
+            && let Some(tgt) = token_to_lang(tokens[i + 1].text)
         {
-            return Some(src);
+            return Some((src, tgt));
         }
         // `French to English`, `German to English`, etc.
         if i + 2 < tokens.len()
             && tokens[i + 1].text.eq_ignore_ascii_case("to")
-            && token_to_lang(tokens[i + 2].text).is_some()
+            && let Some(tgt) = token_to_lang(tokens[i + 2].text)
         {
-            return Some(src);
+            return Some((src, tgt));
+        }
+    }
+    None
+}
+
+/// Infer a dictionary's target (definition/gloss) language from its title,
+/// e.g. `wty-de-en` / `Kaikki FR→EN` / `CC-CEDICT` / `Jitendex` / `KRDICT EN` → `Some(Lang::En)`,
+/// `wty-de-de` → `Some(Lang::De)`. Returns `None` when the title does not name a gloss language.
+pub fn infer_target_lang_from_title(title: &str) -> Option<Lang> {
+    if let Some((_, tgt)) = detect_title_pair_langs(title) {
+        return Some(tgt);
+    }
+    let lower = title.to_lowercase();
+    if lower.contains("cedict")
+        || lower.contains("jitendex")
+        || lower.contains("jmdict")
+        || lower.contains("wordnet")
+        || lower.contains("oxford")
+        || lower.contains("cambridge")
+        || lower.contains("merriam")
+    {
+        return Some(Lang::En);
+    }
+    // Trailing `"EN"`/`"ENG"` token on bilingual dicts (`KRDICT EN`, `SomeDict_EN`).
+    let tokens = tokenize_title(title);
+    if tokens.len() >= 2
+        && let Some(last) = tokens.last()
+    {
+        let lt = last.text.to_lowercase();
+        if matches!(lt.as_str(), "en" | "eng" | "english")
+            && (lt != "en"
+                || last.text.chars().all(|c| c.is_ascii_uppercase())
+                || last.prev_sep_is_code())
+        {
+            return Some(Lang::En);
         }
     }
     None
@@ -839,5 +878,29 @@ mod tests {
             guess_lang_from_entries("MyDict EN", zh_entries, false),
             Lang::Zh
         );
+    }
+
+    #[test]
+    fn infers_target_gloss_language_from_bilingual_and_monolingual_titles() {
+        assert_eq!(infer_target_lang_from_title("wty-de-en"), Some(Lang::En));
+        assert_eq!(infer_target_lang_from_title("wty-de-de"), Some(Lang::De));
+        assert_eq!(infer_target_lang_from_title("Kaikki FR→EN"), Some(Lang::En));
+        assert_eq!(infer_target_lang_from_title("Kaikki ES→ES"), Some(Lang::Es));
+        assert_eq!(infer_target_lang_from_title("Vicon_FR-EN"), Some(Lang::En));
+        assert_eq!(infer_target_lang_from_title("KO-EN.KRDICT"), Some(Lang::En));
+        assert_eq!(infer_target_lang_from_title("KRDICT EN"), Some(Lang::En));
+        assert_eq!(
+            infer_target_lang_from_title("CC-CEDICT [2026-12-11]"),
+            Some(Lang::En)
+        );
+        assert_eq!(
+            infer_target_lang_from_title("Jitendex.org [2026-11-23]"),
+            Some(Lang::En)
+        );
+        assert_eq!(
+            infer_target_lang_from_title("German to French"),
+            Some(Lang::Fr)
+        );
+        assert_eq!(infer_target_lang_from_title("现代汉语词典"), None);
     }
 }

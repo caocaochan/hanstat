@@ -2556,7 +2556,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val effectiveLanguage = cardContext?.language ?: language
         val dest = state.resolveCardDestination(effectiveLanguage)
             ?: return AnkiAddResult.Failed(
-                "Set up your ${effectiveLanguage.groupLabel} deck and note type in Vocabulary → Anki → New cards first.",
+                "Set up your ${effectiveLanguage.groupLabel} deck and note type in Settings → Anki → New cards first.",
             )
         val finalFields = withContext(Dispatchers.IO) {
             attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, effectiveLanguage)
@@ -2596,7 +2596,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         val dest = state.resolveCardDestination(language)
             ?: return AnkiAddResult.Failed(
-                "Set up your ${language.groupLabel} deck and note type in Vocabulary → Anki → New cards first.",
+                "Set up your ${language.groupLabel} deck and note type in Settings → Anki → New cards first.",
             )
         val fields = buildAnkiFields(dest.profile, dest.model, cardContext)
         return addAnkiNoteFields(language, fields, cardContext.word, cardContext)
@@ -2655,7 +2655,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val state = anki
         val model = state.models.firstOrNull { it.id == state.config.modelId }
             ?: state.models.firstOrNull()
-            ?: return AnkiAddResult.Failed("Select an AnkiDroid note type in Vocabulary → Anki first.")
+            ?: return AnkiAddResult.Failed("Select an AnkiDroid note type in Settings → Anki first.")
         val result = withContext(Dispatchers.IO) {
             ankiStore.addNote(state.config, model, frontWord, meaning, sentence)
         }
@@ -3129,6 +3129,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         withContext(Dispatchers.IO) {
             dictStore.setBookLanguage(language.dictCode)
             dictStore.lookupLatinInContext(paragraph, utf16Offset, language)
+        }
+
+    suspend fun lookupInPopup(
+        request: NestedLookupRequest,
+        primaryLanguage: BookLanguage,
+    ): PopupLookupResult =
+        withContext(Dispatchers.IO) {
+            dictStore.lookupInPopup(request, primaryLanguage)
         }
 
     fun recordSession(session: ReadingSessionRecord, sync: Boolean = false) {

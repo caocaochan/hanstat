@@ -1357,15 +1357,12 @@ internal fun LibraryScreen(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Language", color = p.muted, style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(language == null, { language = null }, { Text("All") })
-                        BookLanguage.entries.forEach { option ->
-                            FilterChip(language == option, { language = option }, { Text(option.label.removeSuffix(" Chinese")) })
-                        }
-                    }
-                }
+                YeduKeyedDropdown(
+                    label = "Language",
+                    items = listOf(null to "All languages") + BookLanguage.entries.map { it to it.label },
+                    selectedKey = language,
+                    onSelect = { language = it },
+                )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Reading status", color = p.muted, style = MaterialTheme.typography.labelMedium)

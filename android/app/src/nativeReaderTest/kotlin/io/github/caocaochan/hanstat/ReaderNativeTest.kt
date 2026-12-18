@@ -2256,7 +2256,24 @@ class ReaderNativeTest {
         assertEquals("渡口出发", glossLookupQuery(text, text.indexOf('渡')))
         assertEquals("口出发", glossLookupQuery(text, text.indexOf('口')))
         assertNull(glossLookupQuery(text, text.indexOf('。')))
-        assertNull(glossLookupQuery("English gloss", 1))
+        assertNull(glossLookupQuery("English gloss", 1, allowLatin = false))
+        assertEquals("English", glossLookupQuery("English gloss", 1, allowLatin = true))
+        assertEquals("Médor", glossLookupQuery("Le chien Médor dort.", 11, allowLatin = true))
+        assertEquals("l'homme", glossLookupQuery("Voir l'homme ici", 7, allowLatin = true))
+        assertEquals("well-known", glossLookupQuery("a well-known fact", 6, allowLatin = true))
+        assertEquals("Straße", glossLookupQuery("Die Straße ist lang.", 6, allowLatin = true))
+        val tapReq = glossTapRequest(
+            text = "1. to call\nEr ruft seine Mutter an.",
+            offset = "1. to call\nEr ruft".length - 2,
+            sourceDictId = "dict-de",
+            isExampleLine = true,
+            allowLatin = true,
+        )
+        assertEquals("Er ruft seine Mutter an.", tapReq?.text)
+        assertEquals("ruft", tapReq?.displayQuery)
+        assertEquals(true, tapReq?.isLatinTap)
+        assertEquals(true, tapReq?.isExampleLine)
+        assertEquals("dict-de", tapReq?.sourceDictId)
         assertEquals("먹었어요", glossLookupQuery("• 먹었어요!", 4))
         assertEquals("𠀀山", glossLookupQuery("看𠀀山！", 1))
         assertEquals("渡口", glossLookupQuery("ferry", 4, listOf(GlossLinkRange(0, 5, "渡口"))))
@@ -3464,6 +3481,16 @@ class ReaderNativeTest {
         assertTrue("All blob alphas must be softly translucent", blobs.all { it.alpha in 0.14f..0.72f })
         assertTrue("All blob widths must be positive", blobs.all { it.right > it.left && it.bottom > it.top })
         assertTrue("Blank spoiler produces no blobs", computeVnSpoilerBlobs("   ", 400f, 28f, 42f, true).first.isEmpty())
+
+        // 1b. Horizontal (64x32) and transposed vertical (32x64) Gaussian cloud bitmaps
+        val hCloud = SpoilerBlur.cloudBitmap
+        val vCloud = SpoilerBlur.cloudBitmapVertical
+        assertEquals(64, hCloud.width)
+        assertEquals(32, hCloud.height)
+        assertEquals(32, vCloud.width)
+        assertEquals(64, vCloud.height)
+        assertTrue("Vertical cloud center must be opaque", android.graphics.Color.alpha(vCloud.getPixel(16, 32)) > 200)
+        assertEquals("Vertical cloud corner must fade to zero", 0, android.graphics.Color.alpha(vCloud.getPixel(0, 0)))
 
         // 2. Reader Aa direct numeric slider entry parsing, step snapping & clamping
         assertEquals(22f, parseNumericSliderValue("22", 16f, 35f, 1f)!!, 0.001f)
@@ -5650,6 +5677,61 @@ class ReaderNativeTest {
             }
         } finally {
             baseContext.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun deviceTtsEngineSelectionAndDiscovery() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefsName = "tts_engine_test_${UUID.randomUUID()}"
+        try {
+            val store = BookAudioStore(baseContext, prefsName)
+            assertEquals("", store.loadConfig().systemTtsEngine)
+
+            store.saveConfig(ReadAloudConfig(systemTtsEngine = "  com.k2fsa.sherpa.onnx.tts.engine  "))
+            assertEquals("com.k2fsa.sherpa.onnx.tts.engine", store.loadConfig().systemTtsEngine)
+
+            store.saveConfig(ReadAloudConfig(systemTtsEngine = ""))
+            assertEquals("", store.loadConfig().systemTtsEngine)
+
+            // Verify Android 11+ <queries> TTS_SERVICE visibility on device.
+            val installed = queryInstalledTtsEngines(baseContext)
+            assertTrue("Expected at least one installed Android TTS engine via TTS_SERVICE query", installed.isNotEmpty())
+            assertTrue("Every discovered engine must have a non-blank package and label", installed.all { it.packageName.isNotBlank() && it.label.isNotBlank() })
+
+            // Verify dropdown item formatting: default label, duplicate disambiguation, missing selected app.
+            val sampleEngines = listOf(
+                SystemTtsEngineInfo("com.example.tts.one", "SherpaTTS"),
+                SystemTtsEngineInfo("com.example.tts.two", "SherpaTTS"),
+                SystemTtsEngineInfo("com.google.android.tts", "Speech Recognition and Synthesis from Google"),
+            )
+            val items = buildTtsEngineDropdownItems(
+                installed = sampleEngines,
+                systemDefaultPkg = "com.example.tts.one",
+                selectedPkg = "com.example.removed.tts",
+            )
+            assertEquals("" to "System default (SherpaTTS)", items[0])
+            assertEquals("com.example.tts.one" to "SherpaTTS (com.example.tts.one)", items[1])
+            assertEquals("com.example.tts.two" to "SherpaTTS (com.example.tts.two)", items[2])
+            assertEquals("com.google.android.tts" to "Speech Recognition and Synthesis from Google", items[3])
+            assertEquals("com.example.removed.tts" to "com.example.removed.tts (not installed)", items[4])
+
+            val fallbackDefault = buildTtsEngineDropdownItems(
+                installed = sampleEngines,
+                systemDefaultPkg = "",
+                selectedPkg = "",
+            )
+            assertEquals("" to "System default", fallbackDefault[0])
+            assertEquals(4, fallbackDefault.size)
+
+            // Verify compact mini-bar source labels.
+            assertEquals("TTS · Google", compactTtsEngineSourceLabel("com.google.android.tts", "Speech Recognition and Synthesis from Google"))
+            assertEquals("TTS · Samsung", compactTtsEngineSourceLabel("com.samsung.SMT", "Samsung text-to-speech engine"))
+            assertEquals("TTS · SherpaTTS", compactTtsEngineSourceLabel("com.k2fsa.sherpa.onnx.tts.engine", "SherpaTTS"))
+            assertEquals("Device TTS", compactTtsEngineSourceLabel("", ""))
+            assertEquals("TTS · Very Long Offline…", compactTtsEngineSourceLabel("com.example.long", "Very Long Offline Neural Engine"))
+        } finally {
+            baseContext.deleteSharedPreferences(prefsName)
         }
     }
 

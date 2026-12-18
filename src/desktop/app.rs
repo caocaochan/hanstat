@@ -1227,6 +1227,7 @@ pub struct YeduApp {
 
     // Mascot & Goal Celebration state
     pub mascot_view: Entity<MascotOverlayView>,
+    pub mascot_picker_lang: Option<Lang>,
     pub mascot_custom_lines: Vec<CustomMascotLine>,
     pub mascot_line_input: Entity<TextInput>,
     pub mascot_line_synth: bool,
@@ -2508,6 +2509,7 @@ impl YeduApp {
             quote_preview_key: String::new(),
             report_dialog: None,
             mascot_view,
+            mascot_picker_lang: None,
             mascot_custom_lines,
             mascot_line_input,
             mascot_line_synth: true,
@@ -7154,16 +7156,24 @@ impl YeduApp {
         let Some(book) = &self.store.open_book else {
             return;
         };
-        let lookup = if level == 0 {
+        let Some(lookup) = (if level == 0 {
             self.active_lookup.as_ref()
         } else {
             self.popup_children.get(level - 1)
+        }) else {
+            return;
         };
-        let Some(group) = lookup.and_then(|l| l.groups.get(gi)) else {
+        let lookup_lang = lookup.lang;
+        let Some(group) = lookup.groups.get(gi) else {
             return;
         };
         let word = &group.book_word;
-        if self.dict_engine.config.anki.profile(book.lang).configured()
+        if self
+            .dict_engine
+            .config
+            .anki
+            .profile(lookup_lang)
+            .configured()
             || self.saved_words.contains(word)
             || self.saving_words.contains(word)
         {
@@ -8050,6 +8060,7 @@ impl YeduApp {
                         word_bounds,
                         anchor_origin,
                         vertical,
+                        lang: book_lang,
                         groups,
                         meta: Vec::new(),
                     },
@@ -8110,6 +8121,7 @@ impl YeduApp {
                                 word_bounds,
                                 anchor_origin,
                                 vertical,
+                                lang: book_lang,
                                 groups: (*groups_arc).clone(),
                                 meta: Vec::new(),
                             },
@@ -8186,6 +8198,7 @@ impl YeduApp {
                             word_bounds,
                             anchor_origin,
                             vertical,
+                            lang: book_lang,
                             groups: (*groups_arc).clone(),
                             meta: Vec::new(),
                         },
@@ -8266,13 +8279,17 @@ impl YeduApp {
 
     /// Open a real cascading child popup (level 1 or level 2, max 3 levels total) when
     /// Shift-hovering or Shift-clicking text inside popup `parent_level`.
-    /// Instant synchronous on cache hit; coalesced off-thread on cache miss so hovering
-    /// inside a popup never blocks the UI thread.
+    /// Uses shared multi-language `lookup_popup_context_coalesced` so European languages
+    /// and bilingual glosses (`DE→EN`, `FR→EN`, `ES→EN`, `CC-CEDICT`, etc.) resolve cleanly.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_child_popup(
         &mut self,
         parent_level: usize,
         source_text: &str,
         byte_start: usize,
+        source_dict_idx: Option<usize>,
+        is_explicit_link: bool,
+        is_example_line: bool,
         anchor_pos: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
@@ -8280,68 +8297,65 @@ impl YeduApp {
         if parent_level >= 2 || self.active_lookup.is_none() {
             return;
         }
+        let Some(slice) = source_text.get(byte_start..) else {
+            return;
+        };
+        let Some(first_ch) = slice.chars().next() else {
+            return;
+        };
+        if !is_explicit_link && first_ch.is_whitespace() {
+            return;
+        }
+        let is_latin_char = first_ch.is_alphabetic()
+            && !hanstat::chars::is_han(first_ch)
+            && !hanstat_reading_core::chars::is_kana(first_ch)
+            && !hanstat::korean::is_syllable(first_ch);
+        if is_latin_char && !self.dict_engine.has_latin_term_dicts {
+            return;
+        }
         let child_idx = parent_level; // level 0 -> popup_children[0], level 1 -> popup_children[1]
-        // Avoid redundant churn if the exact same child position is already open.
+        // Avoid redundant churn if the exact same child word/span is already open.
         if let Some(existing) = self.popup_children.get(child_idx)
-            && existing.byte_start == byte_start
             && existing.para_idx == source_text.len()
+            && (existing.byte_start == byte_start
+                || existing
+                    .highlight_byte_ranges
+                    .iter()
+                    .any(|r| r.contains(&byte_start)))
         {
             return;
         }
         let source_len = source_text.len();
-        let child_lang = self.popup_lang(Lang::Zh);
-        if child_lang.is_latin() {
-            let para_owned = source_text.to_owned();
-            let shared = self.dict_engine.shared_inner();
-            self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
-            let seq = self.popup_child_lookup_seq;
-            self.popup_child_lookup_latest
-                .store(seq, std::sync::atomic::Ordering::Release);
-            let latest = std::sync::Arc::clone(&self.popup_child_lookup_latest);
-            cx.spawn(async move |this, cx| {
-                let Some(abs_hit) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        crate::dict_popup::lookup_latin_context_coalesced(
-                            &shared,
-                            &para_owned,
-                            byte_start,
-                            child_lang,
-                            &latest,
-                            seq,
-                        )
-                    })
-                    .await
-                else {
-                    return;
-                };
-                let _ = this.update(cx, |app, cx| {
-                    if app.popup_child_lookup_seq != seq
-                        || app.active_lookup.is_none()
-                        || app.route != Route::Reader
-                    {
-                        return;
-                    }
-                    if let Some((ranges, groups_arc)) = abs_hit {
-                        let first_start = ranges.first().map_or(byte_start, |r| r.start);
-                        app.install_child_popup(
-                            parent_level,
-                            source_len,
-                            first_start,
-                            anchor_pos,
-                            ranges,
-                            (*groups_arc).clone(),
-                            cx,
-                        );
-                    }
-                });
-            })
-            .detach();
-            return;
-        }
-        if let Some(hit) = self
-            .dict_engine
-            .lookup_cache_get(source_text, byte_start, 0)
+        let parent_lang = if parent_level == 0 {
+            self.active_lookup
+                .as_ref()
+                .map(|r| r.lang)
+                .unwrap_or_else(|| self.popup_lang(Lang::Zh))
+        } else {
+            self.popup_children
+                .get(parent_level - 1)
+                .map(|c| c.lang)
+                .unwrap_or_else(|| self.popup_lang(Lang::Zh))
+        };
+
+        // Fast synchronous cache path for non-Latin CJK/Korean child lookups when the
+        // hovered character's script matches the open book's cache.
+        let book_lang = self.popup_lang(parent_lang);
+        let script_matches_book_cache = match book_lang {
+            Lang::Zh => hanstat::chars::is_han(first_ch),
+            Lang::Ja => {
+                hanstat::chars::is_han(first_ch) || hanstat_reading_core::chars::is_kana(first_ch)
+            }
+            Lang::Ko => hanstat::korean::is_syllable(first_ch),
+            _ => false,
+        };
+        if !is_latin_char
+            && !parent_lang.is_latin()
+            && parent_lang == book_lang
+            && script_matches_book_cache
+            && let Some(hit) = self
+                .dict_engine
+                .lookup_cache_get(source_text, byte_start, 0)
         {
             self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
             self.popup_child_lookup_latest.store(
@@ -8349,6 +8363,13 @@ impl YeduApp {
                 std::sync::atomic::Ordering::Release,
             );
             if let Some((ranges, groups)) = hit {
+                let resolved_lang = if hanstat::korean::is_syllable(first_ch) {
+                    Lang::Ko
+                } else if hanstat_reading_core::chars::is_kana(first_ch) {
+                    Lang::Ja
+                } else {
+                    parent_lang
+                };
                 self.install_child_popup(
                     parent_level,
                     source_len,
@@ -8356,17 +8377,14 @@ impl YeduApp {
                     anchor_pos,
                     ranges,
                     groups,
+                    resolved_lang,
                     cx,
                 );
             }
             return;
         }
 
-        let Some(slice) = source_text.get(byte_start..) else {
-            return;
-        };
-        let cache_prefix: String = slice.chars().take(16).collect();
-        let slice_owned: String = slice.chars().take(32).collect();
+        let para_owned = source_text.to_owned();
         let shared = self.dict_engine.shared_inner();
         self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
         let seq = self.popup_child_lookup_seq;
@@ -8374,17 +8392,19 @@ impl YeduApp {
             .store(seq, std::sync::atomic::Ordering::Release);
         let latest = std::sync::Arc::clone(&self.popup_child_lookup_latest);
         cx.spawn(async move |this, cx| {
-            let Some(rel) = cx
+            let Some(abs_hit) = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::dict_popup::lookup_slice_coalesced(
+                    crate::dict_popup::lookup_popup_context_coalesced(
                         &shared,
-                        &slice_owned,
-                        0,
+                        &para_owned,
+                        byte_start,
+                        parent_lang,
+                        source_dict_idx,
+                        is_explicit_link,
+                        is_example_line,
                         &latest,
                         seq,
-                        None,
-                        None,
                     )
                 })
                 .await
@@ -8392,26 +8412,22 @@ impl YeduApp {
                 return;
             };
             let _ = this.update(cx, |app, cx| {
-                app.dict_engine
-                    .lookup_cache_put((cache_prefix, 0), rel.clone());
                 if app.popup_child_lookup_seq != seq
                     || app.active_lookup.is_none()
                     || app.route != Route::Reader
                 {
                     return;
                 }
-                if let Some((rel_ranges, groups_arc)) = rel {
-                    let ranges: Vec<std::ops::Range<usize>> = rel_ranges
-                        .into_iter()
-                        .map(|r| (r.start + byte_start)..(r.end + byte_start))
-                        .collect();
+                if let Some((ranges, groups_arc, resolved_lang)) = abs_hit {
+                    let first_start = ranges.first().map_or(byte_start, |r| r.start);
                     app.install_child_popup(
                         parent_level,
                         source_len,
-                        byte_start,
+                        first_start,
                         anchor_pos,
                         ranges,
                         (*groups_arc).clone(),
+                        resolved_lang,
                         cx,
                     );
                 }
@@ -8429,6 +8445,7 @@ impl YeduApp {
         anchor_pos: gpui::Point<gpui::Pixels>,
         ranges: Vec<std::ops::Range<usize>>,
         mut groups: Vec<PopupGroup>,
+        child_lang: Lang,
         cx: &mut Context<Self>,
     ) {
         if groups.is_empty() || parent_level >= 2 || self.active_lookup.is_none() {
@@ -8446,7 +8463,6 @@ impl YeduApp {
             }
         }
         let child_idx = parent_level;
-        let child_lang = self.popup_lang(Lang::Zh);
         let dup_items: Vec<AnkiCardData> = groups
             .iter()
             .map(|g| anki_card_data_for_duplicate_check(g, child_lang))
@@ -8464,6 +8480,7 @@ impl YeduApp {
             word_bounds: child_bounds,
             anchor_origin: anchor_pos,
             vertical: false,
+            lang: child_lang,
             groups,
             meta,
         };
@@ -8478,7 +8495,12 @@ impl YeduApp {
     }
 
     pub fn lookup_book_word(&mut self, word: String, cx: &mut Context<Self>) {
-        let groups = self.dict_engine.lookup_word_standalone(&word);
+        let lang = self
+            .full_analysis
+            .as_ref()
+            .map(|a| a.report.lang)
+            .or_else(|| self.store.open_book.as_ref().map(|b| b.lang));
+        let groups = self.dict_engine.lookup_word_standalone(&word, lang);
         self.book_lookup = Some((word, groups));
         cx.notify();
     }
@@ -13657,6 +13679,7 @@ impl YeduApp {
 
     pub fn open_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.anki_picker = None;
+        self.mascot_picker_lang = None;
         self.settings_page = page;
         self.settings_scroll
             .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
@@ -16116,6 +16139,7 @@ impl YeduApp {
         let rev = (
             self.popup_lookup_rev[0],
             self.popup_lookup_seq,
+            self.popup_child_lookup_seq,
             self.popup_children.len(),
         );
         match self

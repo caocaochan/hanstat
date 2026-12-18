@@ -4,8 +4,12 @@
 //! families, completely preventing raw Private-Use-Area glyph leakage into
 //! prose strings.
 
-use gpui::{App, Div, Hsla, SharedString, div, prelude::*};
+use gpui::{App, Div, Hsla, ObjectFit, RenderImage, Rgba, SharedString, div, img, prelude::*, px};
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+static ANKI_ICON_PNG: &[u8] = include_bytes!("../../assets/anki.png");
 
 pub(crate) static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 pub(crate) static INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
@@ -364,4 +368,62 @@ pub fn icon(which: Icon, size_px: f32, filled: bool, color: Hsla) -> Div {
         .line_height(gpui::rems(size_px / 16.0))
         .text_color(color)
         .child(which.glyph())
+}
+
+/// Render the monochrome Anki two-star icon (Simple Icons, CC0) tinted to `tint`.
+pub fn anki_icon(size_px: f32, tint: Hsla) -> Div {
+    let render_img = tinted_anki_icon(tint);
+    div()
+        .flex_none()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            img(render_img)
+                .w(px(size_px))
+                .h(px(size_px))
+                .object_fit(ObjectFit::Contain),
+        )
+}
+
+fn tinted_anki_icon(tint: Hsla) -> Arc<RenderImage> {
+    static ALPHA_MASK: OnceLock<(u32, u32, Vec<u8>)> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<u32, Arc<RenderImage>>>> = OnceLock::new();
+
+    let rgba: Rgba = tint.into();
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a_scale = rgba.a.clamp(0.0, 1.0);
+    let a_key = (a_scale * 255.0).round() as u8;
+    let key = u32::from_be_bytes([r, g, b, a_key]);
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return hit.clone();
+    }
+
+    let (w, h, alphas) = ALPHA_MASK.get_or_init(|| {
+        let decoded = image::load_from_memory(ANKI_ICON_PNG)
+            .expect("bundled assets/anki.png must decode")
+            .to_rgba8();
+        let (w, h) = decoded.dimensions();
+        let alphas: Vec<u8> = decoded.pixels().map(|p| p.0[3]).collect();
+        (w, h, alphas)
+    });
+
+    let mut buf = image::RgbaImage::new(*w, *h);
+    for (px_out, &mask_a) in buf.pixels_mut().zip(alphas.iter()) {
+        let out_a = ((mask_a as f32) * a_scale).round().clamp(0.0, 255.0) as u8;
+        px_out.0 = [r, g, b, out_a];
+    }
+    let handle = crate::quote_export::rgba_to_render_image(buf);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() > 32 {
+        guard.clear();
+    }
+    guard.insert(key, handle.clone());
+    handle
 }

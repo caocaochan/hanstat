@@ -2,10 +2,13 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.annotation.OptIn
@@ -28,6 +31,7 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -81,20 +85,124 @@ internal data class ReadAloudState(
     val range: IntRange get() = utf16Start until utf16End
 }
 
-internal class SystemTtsSynthesizer(context: Context) {
+internal data class SystemTtsEngineInfo(
+    val packageName: String,
+    val label: String,
+)
+
+internal fun queryInstalledTtsEngines(context: Context): List<SystemTtsEngineInfo> {
+    val pm = context.packageManager
+    val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
+    val services = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentServices(intent, 0)
+        }
+    }.getOrDefault(emptyList())
+    val seen = LinkedHashSet<String>()
+    return services.mapNotNull { info ->
+        val si = info.serviceInfo ?: return@mapNotNull null
+        val pkg = si.packageName?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        if (!seen.add(pkg)) return@mapNotNull null
+        val label = si.loadLabel(pm).toString().trim()
+            .ifEmpty { si.applicationInfo?.loadLabel(pm)?.toString()?.trim().orEmpty() }
+            .ifEmpty { pkg }
+        SystemTtsEngineInfo(packageName = pkg, label = label)
+    }.sortedBy { it.label.lowercase(Locale.ROOT) }
+}
+
+internal fun readSystemDefaultTtsPackage(context: Context): String = runCatching {
+    Settings.Secure.getString(context.contentResolver, "tts_default_synth").orEmpty().trim()
+}.getOrDefault("")
+
+internal fun buildTtsEngineDropdownItems(
+    installed: List<SystemTtsEngineInfo>,
+    systemDefaultPkg: String,
+    selectedPkg: String,
+): List<Pair<String, String>> {
+    val cleanDefault = systemDefaultPkg.trim()
+    val cleanSelected = selectedPkg.trim()
+    val defaultInfo = installed.firstOrNull { it.packageName == cleanDefault }
+    val defaultLabel = if (defaultInfo != null) {
+        "System default (${defaultInfo.label})"
+    } else {
+        "System default"
+    }
+    val labelCounts = installed.groupingBy { it.label }.eachCount()
+    val out = ArrayList<Pair<String, String>>(installed.size + 2)
+    out += "" to defaultLabel
+    for (engine in installed) {
+        val display = if ((labelCounts[engine.label] ?: 0) > 1) {
+            "${engine.label} (${engine.packageName})"
+        } else {
+            engine.label
+        }
+        out += engine.packageName to display
+    }
+    if (cleanSelected.isNotEmpty() && installed.none { it.packageName == cleanSelected }) {
+        out += cleanSelected to "$cleanSelected (not installed)"
+    }
+    return out
+}
+
+internal fun compactTtsEngineSourceLabel(packageName: String, label: String): String {
+    val pkg = packageName.trim()
+    val clean = label.trim()
+    val shortName = when {
+        pkg == "com.google.android.tts" -> "Google"
+        pkg == "com.samsung.SMT" -> "Samsung"
+        clean.isEmpty() -> ""
+        clean.length <= 18 -> clean
+        else -> clean.take(17).trimEnd() + "…"
+    }
+    return if (shortName.isEmpty()) "Device TTS" else "TTS · $shortName"
+}
+
+internal class SystemTtsSynthesizer(
+    context: Context,
+    val requestedEngine: String = "",
+    val systemDefaultAtInit: String = "",
+) {
     private val appContext = context.applicationContext
     private val ready = CompletableDeferred<Boolean>()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val cacheDir = File(appContext.cacheDir, "sys_tts").apply { mkdirs() }
+    private val failed = AtomicBoolean(false)
+    private val released = AtomicBoolean(false)
     private var tts: TextToSpeech? = null
+    @Volatile private var boundEnginePackage: String = requestedEngine.trim()
+    @Volatile private var boundEngineLabel: String = ""
+
+    val isUsable: Boolean
+        get() = !released.get() && !failed.get()
+
+    val sourceLabel: String
+        get() = compactTtsEngineSourceLabel(boundEnginePackage, boundEngineLabel)
 
     init {
         Handler(Looper.getMainLooper()).post {
+            if (released.get()) {
+                ready.complete(false)
+                return@post
+            }
             try {
-                lateinit var instance: TextToSpeech
-                instance = TextToSpeech(appContext) { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        instance.setOnUtteranceProgressListener(
+                val installed = queryInstalledTtsEngines(appContext)
+                val cleanRequested = requestedEngine.trim()
+                val engineToBind = cleanRequested
+                    .takeIf { it.isNotEmpty() && installed.any { e -> e.packageName == it } }
+                    .orEmpty()
+                var instance: TextToSpeech? = null
+                val listener = TextToSpeech.OnInitListener { status ->
+                    val current = instance
+                    if (released.get()) {
+                        runCatching { current?.stop(); current?.shutdown() }
+                        ready.complete(false)
+                        return@OnInitListener
+                    }
+                    if (status == TextToSpeech.SUCCESS && current != null) {
+                        current.setOnUtteranceProgressListener(
                             object : UtteranceProgressListener() {
                                 override fun onStart(utteranceId: String?) = Unit
                                 override fun onDone(utteranceId: String?) {
@@ -109,13 +217,29 @@ internal class SystemTtsSynthesizer(context: Context) {
                                 }
                             },
                         )
-                        tts = instance
+                        val activePkg = engineToBind
+                            .ifEmpty { runCatching { current.defaultEngine.orEmpty().trim() }.getOrDefault("") }
+                            .ifEmpty { systemDefaultAtInit }
+                        boundEnginePackage = activePkg
+                        boundEngineLabel = installed.firstOrNull { it.packageName == activePkg }?.label.orEmpty()
+                        tts = current
                         ready.complete(true)
                     } else {
+                        failed.set(true)
+                        runCatching { current?.shutdown() }
                         ready.complete(false)
                     }
                 }
+                instance = if (engineToBind.isNotEmpty()) {
+                    TextToSpeech(appContext, listener, engineToBind)
+                } else {
+                    TextToSpeech(appContext, listener)
+                }
+                if (released.get()) {
+                    runCatching { instance.stop(); instance.shutdown() }
+                }
             } catch (_: Exception) {
+                failed.set(true)
                 ready.complete(false)
             }
         }
@@ -126,9 +250,15 @@ internal class SystemTtsSynthesizer(context: Context) {
         language: BookLanguage,
         spanishLocaleTag: String = "",
     ): File? {
-        val ok = withTimeoutOrNull(4_000L) { ready.await() } ?: false
+        val ok = withTimeoutOrNull(10_000L) { ready.await() }
+        if (ok != true) {
+            if (ok == null) {
+                failed.set(true)
+                release()
+            }
+            return null
+        }
         val engine = tts ?: return null
-        if (!ok) return null
         val locale = when (language) {
             BookLanguage.Simplified -> Locale.SIMPLIFIED_CHINESE
             BookLanguage.Traditional -> Locale.TRADITIONAL_CHINESE
@@ -170,7 +300,7 @@ internal class SystemTtsSynthesizer(context: Context) {
             outFile.delete()
             return null
         }
-        val succeeded = withTimeoutOrNull(15_000L) { done.await() } == true
+        val succeeded = withTimeoutOrNull(20_000L) { done.await() } == true
         pending.remove(utteranceId)
         if (!succeeded || !outFile.isFile || outFile.length() <= 44L) {
             outFile.delete()
@@ -187,6 +317,10 @@ internal class SystemTtsSynthesizer(context: Context) {
     }
 
     fun release() {
+        if (!released.compareAndSet(false, true)) return
+        ready.complete(false)
+        pending.values.forEach { it.complete(false) }
+        pending.clear()
         Handler(Looper.getMainLooper()).post {
             runCatching { tts?.stop(); tts?.shutdown() }
             tts = null
@@ -665,14 +799,32 @@ internal object ReadAloudEngine {
         }
         // 3. Built-in Android System TTS fallback (synthesized to temp WAV so Media3/lockscreen/speed all work!).
         val app = appContext ?: return null
-        val tts = systemTts ?: SystemTtsSynthesizer(app).also { systemTts = it }
+        val tts = acquireSystemTts(app, cfg.systemTtsEngine)
         tts.cleanupOldTemps()
         val wav = tts.synthesizeToTempWav(
             sentence.text,
             book.language,
-            activeConfig.systemTtsLocaleEs,
+            cfg.systemTtsLocaleEs,
         ) ?: return null
-        return wav to "Device TTS"
+        return wav to tts.sourceLabel
+    }
+
+    private suspend fun acquireSystemTts(
+        app: Context,
+        requestedEngine: String,
+    ): SystemTtsSynthesizer = withContext(Dispatchers.Main) {
+        val cleanRequested = requestedEngine.trim()
+        val sysDefault = if (cleanRequested.isEmpty()) readSystemDefaultTtsPackage(app) else ""
+        val current = systemTts
+        if (current != null &&
+            current.isUsable &&
+            current.requestedEngine == cleanRequested &&
+            (cleanRequested.isNotEmpty() || current.systemDefaultAtInit == sysDefault)
+        ) {
+            return@withContext current
+        }
+        current?.release()
+        SystemTtsSynthesizer(app, cleanRequested, sysDefault).also { systemTts = it }
     }
 
     private fun prefetchNextSentences(store: BookAudioStore, book: ImportedBook, startIdx: Int) {
@@ -850,7 +1002,12 @@ internal object ReadAloudEngine {
     }
 
     fun updateConfig(config: ReadAloudConfig) {
+        val previousEngine = activeConfig.systemTtsEngine.trim()
         activeConfig = config
+        if (config.systemTtsEngine.trim() != previousEngine) {
+            systemTts?.release()
+            systemTts = null
+        }
         if (_state.value.active) {
             val nextSpeed = currentBookSpeed()
             player?.playbackParameters = PlaybackParameters(nextSpeed)

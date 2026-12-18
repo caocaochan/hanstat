@@ -6,16 +6,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,7 +33,6 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,8 +61,6 @@ private enum class VocabularyTab(val label: String) {
     Levels("Levels"),
     Lists("Word lists"),
     Names("Names & terms"),
-    Matching("Matching rules"),
-    Anki("Anki"),
 }
 
 /** The top tabs; each holds one or more pages picked with chips, so nothing hides off-screen. */
@@ -71,7 +68,6 @@ private enum class VocabularySection(val label: String, val pages: List<Vocabula
     Words("Words", listOf(VocabularyTab.Known, VocabularyTab.Learned, VocabularyTab.LookedUp)),
     Levels("Levels", listOf(VocabularyTab.Levels, VocabularyTab.Lists)),
     Names("Names", listOf(VocabularyTab.Names)),
-    Anki("Anki", listOf(VocabularyTab.Anki, VocabularyTab.Matching)),
 }
 
 private enum class KnownFilter(val label: String) {
@@ -86,34 +82,32 @@ internal fun parseBatchNamesInput(raw: String): List<String> =
         .filter(String::isNotEmpty)
         .distinct()
 
-private enum class CurriculumChoice(val label: String, val kind: CurriculumKind) {
-    Hsk2025("HSK 3.0 (2025)", CurriculumKind.HSK2025),
-    Hsk2021("HSK 3.0 (2021)", CurriculumKind.HSK2021),
-    Hsk2("HSK 2.0 (2012)", CurriculumKind.HSK2),
-    Tocfl("TOCFL (2024)", CurriculumKind.TOCFL),
-    Korean("Korean curriculum", CurriculumKind.KOREAN),
-    Jlpt("JLPT (unofficial)", CurriculumKind.JLPT),
-    CefrEn("CEFR English", CurriculumKind.CEFR_EN),
-    CefrDe("CEFR German", CurriculumKind.CEFR_DE),
-    CefrFr("CEFR French", CurriculumKind.CEFR_FR),
-    CefrEs("CEFR Spanish", CurriculumKind.CEFR_ES),
+private enum class CurriculumChoice(val label: String, val kind: CurriculumKind, val langCode: String) {
+    Hsk2025("HSK 3.0 (2025)", CurriculumKind.HSK2025, "zh"),
+    Hsk2021("HSK 3.0 (2021)", CurriculumKind.HSK2021, "zh"),
+    Hsk2("HSK 2.0 (2012)", CurriculumKind.HSK2, "zh"),
+    Tocfl("TOCFL (2024)", CurriculumKind.TOCFL, "zh"),
+    Korean("Korean curriculum", CurriculumKind.KOREAN, "ko"),
+    Jlpt("JLPT (unofficial)", CurriculumKind.JLPT, "ja"),
+    CefrEn("CEFR English", CurriculumKind.CEFR_EN, "en"),
+    CefrDe("CEFR German", CurriculumKind.CEFR_DE, "de"),
+    CefrFr("CEFR French", CurriculumKind.CEFR_FR, "fr"),
+    CefrEs("CEFR Spanish", CurriculumKind.CEFR_ES, "es"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VocabularyScreen(
     offlineLibrary: OfflineLibraryModel,
+    selectedLang: BookLanguage = BookLanguage.Simplified,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = offlineLibrary.vocabulary
     val vocabVersion = offlineLibrary.vocabVersion
-    val anki = offlineLibrary.anki
 
     var tab by rememberSaveable { mutableStateOf(VocabularyTab.Known) }
-    var selectedLangName by rememberSaveable { mutableStateOf(BookLanguage.Simplified.name) }
-    val selectedLang = BookLanguage.entries.firstOrNull { it.name == selectedLangName } ?: BookLanguage.Simplified
     val selectedLangCode = selectedLang.dictCode
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(KnownFilter.AllKnown) }
@@ -148,14 +142,6 @@ internal fun VocabularyScreen(
             )
         }
     }
-    val ankiPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        offlineLibrary.refreshAnkiConnection()
-    }
-
-    LaunchedEffect(tab) {
-        if (tab == VocabularyTab.Anki) offlineLibrary.refreshAnkiConnection()
-    }
-
     Column(Modifier.fillMaxSize()) {
         val section = VocabularySection.entries.first { tab in it.pages }
         SecondaryTabRow(
@@ -175,8 +161,12 @@ internal fun VocabularyScreen(
             }
         }
         if (section.pages.size > 1) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 10.dp),
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp)
+                    .padding(top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 section.pages.forEach { page ->
@@ -260,21 +250,8 @@ internal fun VocabularyScreen(
                 VocabularyTab.Known -> {
                     item(key = "known-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            FlowRow(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                BookLanguage.languageGroups.forEach { lang ->
-                                    FilterChip(
-                                        selected = selectedLangCode == lang.dictCode,
-                                        onClick = { selectedLangName = lang.name },
-                                        label = { Text(lang.groupLabel, maxLines = 1) },
-                                    )
-                                }
-                            }
-                            FlowRow(
-                                Modifier.fillMaxWidth(),
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 KnownFilter.entries.forEach { option ->
@@ -380,15 +357,10 @@ internal fun VocabularyScreen(
                 VocabularyTab.Learned -> {
                     item(key = "learned-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                BookLanguage.languageGroups.forEach { lang ->
-                                    FilterChip(
-                                        selected = selectedLangCode == lang.dictCode,
-                                        onClick = { selectedLangName = lang.name },
-                                        label = { Text(lang.groupLabel, maxLines = 1) },
-                                    )
-                                }
-                                Spacer(Modifier.width(4.dp))
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 FilterChip(learnedTakenBackOnly, { learnedTakenBackOnly = !learnedTakenBackOnly }, { Text("Taken back", maxLines = 1) })
                             }
                             val totalLearned = remember(state, selectedLangCode, takenBackSet) {
@@ -481,15 +453,10 @@ internal fun VocabularyScreen(
                 VocabularyTab.LookedUp -> {
                     item(key = "lookedup-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                BookLanguage.languageGroups.forEach { lang ->
-                                    FilterChip(
-                                        selected = selectedLangCode == lang.dictCode,
-                                        onClick = { selectedLangName = lang.name },
-                                        label = { Text(lang.groupLabel, maxLines = 1) },
-                                    )
-                                }
-                                Spacer(Modifier.width(4.dp))
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 listOf(1, 2, 3, 5).forEach { threshold ->
                                     FilterChip(
                                         lookedUpMinCount == threshold,
@@ -550,8 +517,14 @@ internal fun VocabularyScreen(
                 }
 
                 VocabularyTab.Levels -> {
-                    val metas = curriculumLevelMetas(curriculum.kind)
-                    val activeLevels = state.levelsFor(curriculum.kind)
+                    val langCurricula = CurriculumChoice.entries.filter { it.langCode == selectedLangCode }
+                    val activeCurriculum = if (curriculum in langCurricula) {
+                        curriculum
+                    } else {
+                        langCurricula.firstOrNull() ?: CurriculumChoice.Hsk2025
+                    }
+                    val metas = curriculumLevelMetas(activeCurriculum.kind)
+                    val activeLevels = state.levelsFor(activeCurriculum.kind)
                     val allLevels = metas.mapTo(hashSetOf()) { it.level.toInt() }
                     val allSelected = allLevels.isNotEmpty() && allLevels.all { it in activeLevels }
 
@@ -562,22 +535,30 @@ internal fun VocabularyScreen(
                                 action = if (allSelected) "Clear all" else "Select all",
                                 onAction = {
                                     offlineLibrary.setCurriculumLevels(
-                                        curriculum.kind,
+                                        activeCurriculum.kind,
                                         if (allSelected) emptySet() else allLevels,
                                     )
                                 },
                             )
-                            YeduDropdown(
-                                label = "Curriculum",
-                                options = CurriculumChoice.entries.map { it.label },
-                                selected = curriculum.label,
-                                onSelect = { label ->
-                                    curriculum = CurriculumChoice.entries.first { it.label == label }
-                                },
-                            )
+                            if (langCurricula.size > 1) {
+                                YeduDropdown(
+                                    label = "Curriculum",
+                                    options = langCurricula.map { it.label },
+                                    selected = activeCurriculum.label,
+                                    onSelect = { label ->
+                                        curriculum = langCurricula.first { it.label == label }
+                                    },
+                                )
+                            } else {
+                                Text(
+                                    activeCurriculum.label,
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     }
-                    items(metas, key = { "${curriculum.name}/${it.level}" }) { meta ->
+                    items(metas, key = { "${activeCurriculum.name}/${it.level}" }) { meta ->
                         val lvl = meta.level.toInt()
                         val upToSet = metas.map { it.level.toInt() }.filter { it <= lvl }.toSet()
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -587,11 +568,11 @@ internal fun VocabularyScreen(
                                     detail = "${formatCount(meta.wordCount.toInt())} words",
                                     checked = lvl in activeLevels,
                                 ) { enabled ->
-                                    offlineLibrary.toggleCurriculumLevel(curriculum.kind, lvl, enabled)
+                                    offlineLibrary.toggleCurriculumLevel(activeCurriculum.kind, lvl, enabled)
                                 }
                             }
                             if (upToSet.size > 1) {
-                                TextButton(onClick = { offlineLibrary.setCurriculumLevels(curriculum.kind, upToSet) }) {
+                                TextButton(onClick = { offlineLibrary.setCurriculumLevels(activeCurriculum.kind, upToSet) }) {
                                     Text("Up to $lvl", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
@@ -605,15 +586,6 @@ internal fun VocabularyScreen(
                     item(key = "lists-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionHeading("Imported word lists")
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                BookLanguage.languageGroups.forEach { lang ->
-                                    FilterChip(
-                                        selected = selectedLangCode == lang.dictCode,
-                                        onClick = { selectedLangName = lang.name },
-                                        label = { Text(lang.groupLabel, maxLines = 1) },
-                                    )
-                                }
-                            }
                             pickerError?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
                             Button(onClick = {
                                 pickerError = null
@@ -666,15 +638,6 @@ internal fun VocabularyScreen(
                     item(key = "names-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionHeading("Names and terms")
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                BookLanguage.languageGroups.forEach { lang ->
-                                    FilterChip(
-                                        selected = selectedLangCode == lang.dictCode,
-                                        onClick = { selectedLangName = lang.name },
-                                        label = { Text(lang.groupLabel, maxLines = 1) },
-                                    )
-                                }
-                            }
                             AnalysisSearch("Name or terms (comma / newline separated)", termInput, { termInput = it })
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Button(
@@ -712,92 +675,6 @@ internal fun VocabularyScreen(
                                 TextButton(onClick = { offlineLibrary.removeName(name, selectedLang) }) { Text("Remove") }
                             }
                             HorizontalDivider(color = p.border)
-                        }
-                    }
-                }
-
-                VocabularyTab.Matching -> {
-                    item(key = "matching") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SectionHeading("Matching rules")
-                            AnalysisCheckRow(
-                                "Match Chinese script variants",
-                                "Treat Simplified and Traditional spellings as equivalent",
-                                state.matchScriptVariants,
-                            ) { enabled ->
-                                offlineLibrary.setMatchingRules(enabled, state.matchKoreanForms)
-                            }
-                            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-                            AnalysisCheckRow(
-                                "Match Korean dictionary forms",
-                                "Strip common particles and match base words",
-                                state.matchKoreanForms,
-                            ) { enabled ->
-                                offlineLibrary.setMatchingRules(state.matchScriptVariants, enabled)
-                            }
-                        }
-                    }
-                }
-
-                VocabularyTab.Anki -> {
-                    item(key = "anki-content") {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            SectionHeading("AnkiDroid")
-                            when (anki.connection) {
-                                AnkiConnectionState.Unavailable -> {
-                                    OperationStatus("AnkiDroid not detected", failed = true)
-                                    Text(
-                                        "Install AnkiDroid and open its collection once to sync card maturity and create cards while reading.",
-                                        color = p.muted,
-                                    )
-                                    Button(onClick = offlineLibrary::refreshAnkiConnection) { Text("Check again") }
-                                }
-                                AnkiConnectionState.PermissionNeeded -> {
-                                    OperationStatus("Permission required", failed = false)
-                                    Text(
-                                        "Allow 夜读 to access AnkiDroid decks, note types, and card review statuses.",
-                                        color = p.muted,
-                                    )
-                                    Button(onClick = { ankiPermissionLauncher.launch(ANKI_READ_WRITE_PERMISSION) }) {
-                                        Text("Grant AnkiDroid access")
-                                    }
-                                }
-                                AnkiConnectionState.Ready -> {
-                                    val cardShape = RoundedCornerShape(16.dp)
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(cardShape)
-                                            .background(p.mantle)
-                                            .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
-                                            .padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        OperationStatus("Connected to AnkiDroid", failed = false)
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Metric(formatCount(anki.snapshot.matureWords.size), "Mature", Modifier.weight(1f), p.green)
-                                            Metric(formatCount(anki.snapshot.youngWords.size), "Young", Modifier.weight(1f), p.tealText)
-                                            Metric(formatCount(anki.snapshot.learningWords.size), "Learning", Modifier.weight(1f), p.yellow)
-                                            Metric(formatCount(anki.snapshot.newWords.size), "New", Modifier.weight(1f), p.accentText)
-                                        }
-                                        anki.statusMessage?.let { Text(it, color = p.tealText, style = MaterialTheme.typography.bodySmall) }
-                                        anki.error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Button(
-                                                enabled = !anki.syncing,
-                                                onClick = offlineLibrary::syncAnkiStatuses,
-                                            ) {
-                                                Text(if (anki.syncing) "Syncing…" else "Sync card statuses")
-                                            }
-                                            if (anki.snapshot.totalCount > 0) {
-                                                TextButton(onClick = offlineLibrary::clearAnkiCache) { Text("Clear cache") }
-                                            }
-                                        }
-                                    }
-
-                                    AnkiSourcesAndDestination(anki, offlineLibrary)
-                                }
-                            }
                         }
                     }
                 }

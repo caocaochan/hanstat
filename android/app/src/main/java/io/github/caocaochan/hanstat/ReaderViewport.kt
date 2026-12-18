@@ -2996,32 +2996,48 @@ internal class NativePageView(context: Context) : View(context) {
  * until tapped.
  */
 internal object SpoilerBlur {
-    private const val WIDTH = 64
-    private const val HEIGHT = 32
+    private const val HORIZ_WIDTH = 64
+    private const val HORIZ_HEIGHT = 32
     private const val SQRT_2 = 1.41421356f
 
-    /** Shared 64×32 white Gaussian-feathered cloud bitmap, tinted at draw time for any theme. */
-    val cloudBitmap: Bitmap by lazy {
-        val vals = FloatArray(WIDTH * HEIGHT)
+    private fun buildCloudBitmap(
+        width: Int,
+        height: Int,
+        ax: Float,
+        sx: Float,
+        ay: Float,
+        sy: Float,
+    ): Bitmap {
+        val vals = FloatArray(width * height)
         var peak = 0f
-        for (y in 0 until HEIGHT) {
-            val v = (y + 0.5f) / HEIGHT
-            val gy = gaussianBox(v, 0.30f, 0.145f)
-            val row = y * WIDTH
-            for (x in 0 until WIDTH) {
-                val u = (x + 0.5f) / WIDTH
-                val gx = gaussianBox(u, 0.24f, 0.11f)
+        for (y in 0 until height) {
+            val v = (y + 0.5f) / height
+            val gy = gaussianBox(v, ay, sy)
+            val row = y * width
+            for (x in 0 until width) {
+                val u = (x + 0.5f) / width
+                val gx = gaussianBox(u, ax, sx)
                 val value = gx * gy
                 vals[row + x] = value
                 if (value > peak) peak = value
             }
         }
         val scale = if (peak > 0f) 1f / peak else 1f
-        val pixels = IntArray(WIDTH * HEIGHT) { i ->
+        val pixels = IntArray(width * height) { i ->
             val a = (vals[i] * scale * 255f).roundToInt().coerceIn(0, 255)
             Color.argb(a, 255, 255, 255)
         }
-        Bitmap.createBitmap(pixels, WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Shared 64×32 white Gaussian-feathered horizontal cloud bitmap, tinted at draw time. */
+    val cloudBitmap: Bitmap by lazy {
+        buildCloudBitmap(HORIZ_WIDTH, HORIZ_HEIGHT, 0.24f, 0.11f, 0.30f, 0.145f)
+    }
+
+    /** Shared 32×64 white Gaussian-feathered vertical cloud bitmap (transposed margins for vertical columns). */
+    val cloudBitmapVertical: Bitmap by lazy {
+        buildCloudBitmap(HORIZ_HEIGHT, HORIZ_WIDTH, 0.30f, 0.145f, 0.24f, 0.11f)
     }
 
     /** Abramowitz & Stegun 7.1.26 approximation of `erf(x)` (max error 1.5e-7). */
@@ -3082,9 +3098,9 @@ internal object SpoilerBlur {
 
         val fp = line.fontSize
         val baseAlpha = if (darkTheme) 0.42f else 0.38f
-        val bitmap = cloudBitmap
+        val bitmap = if (line.vertical) cloudBitmapVertical else cloudBitmap
         val padX = if (line.vertical) fp * 0.42f else fp * 0.45f
-        val padY = fp * 0.42f
+        val padY = if (line.vertical) fp * 0.45f else fp * 0.42f
         val verticalHalf = fp * 0.30f
 
         var i = rangeStart

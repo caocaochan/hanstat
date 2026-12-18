@@ -1,8 +1,13 @@
 package io.github.caocaochan.hanstat
 
 import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -93,7 +98,12 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
     Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
     Goals("Reading goal & speed", "Daily goals, reading speed, listening and timer"),
     Mascot("Mascot", "Design, switching at random and night look"),
-    Analysis("Analysis options", "Chinese segmenter (LTP), Korean morphology (Kiwi)"),
+    Analysis(
+        "Analysis options",
+        if (BuildConfig.EREADER_BUILD) "Coverage and word matching rules"
+        else "Coverage, matching rules, Chinese (LTP) and Korean (Kiwi)",
+    ),
+    Anki("Anki", "AnkiDroid status sync, decks and card templates"),
     Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
     Storage("Storage & models", "Manage models, disk usage and caches"),
     Shortcuts("Shortcuts", "Reader keyboard controls"),
@@ -104,6 +114,8 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
 @Composable
 internal fun SettingsDetail(
     group: SettingsGroup,
+    offlineLibrary: OfflineLibraryModel,
+    activeLangCodes: Set<String> = emptySet(),
     tapToToggle: Boolean,
     onTapToToggle: (Boolean) -> Unit,
     defaultVertical: Boolean,
@@ -242,6 +254,13 @@ internal fun SettingsDetail(
                 onSkipHapax = onSkipHapax,
                 preferJieba = preferJieba,
                 onPreferJieba = onPreferJieba,
+                matchScriptVariants = offlineLibrary.vocabulary.matchScriptVariants,
+                matchKoreanForms = offlineLibrary.vocabulary.matchKoreanForms,
+                onSetMatchingRules = offlineLibrary::setMatchingRules,
+            )
+            SettingsGroup.Anki -> AnkiSettingsScreen(
+                offlineLibrary = offlineLibrary,
+                activeLangCodes = activeLangCodes,
             )
             SettingsGroup.Voices -> VoiceSettingsScreen(
                 config = readAloudConfig,
@@ -1243,6 +1262,9 @@ private fun AnalysisSettings(
     onSkipHapax: (Boolean) -> Unit = {},
     preferJieba: Boolean = false,
     onPreferJieba: (Boolean) -> Unit = {},
+    matchScriptVariants: Boolean = true,
+    matchKoreanForms: Boolean = true,
+    onSetMatchingRules: (Boolean, Boolean) -> Unit = { _, _ -> },
 ) {
     SectionHeading("Coverage rules")
     AnalysisCheckRow(
@@ -1252,16 +1274,34 @@ private fun AnalysisSettings(
         onSkipHapax,
     )
     HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
-    SectionHeading("Chinese segmenter")
-    AnalysisChoices(
-        "Default Chinese segmenter",
-        listOf("Auto (LTP)", "Jieba"),
-        if (preferJieba) "Jieba" else "Auto (LTP)",
-    ) { chosen -> onPreferJieba(chosen == "Jieba") }
-    LtpModelPanel(state, sizeBytes, onDownload)
-    HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
-    SectionHeading("Korean morphology")
-    KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
+    SectionHeading("Matching rules")
+    AnalysisCheckRow(
+        "Match Chinese script variants",
+        "Treat Simplified and Traditional spellings as equivalent",
+        matchScriptVariants,
+    ) { enabled ->
+        onSetMatchingRules(enabled, matchKoreanForms)
+    }
+    AnalysisCheckRow(
+        "Match Korean dictionary forms",
+        "Strip common particles and match base words",
+        matchKoreanForms,
+    ) { enabled ->
+        onSetMatchingRules(matchScriptVariants, enabled)
+    }
+    if (!BuildConfig.EREADER_BUILD) {
+        HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
+        SectionHeading("Chinese segmenter")
+        AnalysisChoices(
+            "Default Chinese segmenter",
+            listOf("Auto (LTP)", "Jieba"),
+            if (preferJieba) "Jieba" else "Auto (LTP)",
+        ) { chosen -> onPreferJieba(chosen == "Jieba") }
+        LtpModelPanel(state, sizeBytes, onDownload)
+        HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
+        SectionHeading("Korean morphology")
+        KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
+    }
 }
 
 /** The Kiwi model's state and its download action (Settings and Book analysis). */
@@ -1333,7 +1373,21 @@ private fun VoiceSettingsScreen(
     onFetchVoices: suspend () -> Result<Int>,
 ) {
     val p = LocalYedu.current
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
+    var installedTtsEngines by remember(context) { mutableStateOf(queryInstalledTtsEngines(context)) }
+    var systemDefaultTtsPkg by remember(context) { mutableStateOf(readSystemDefaultTtsPackage(context)) }
+    DisposableEffect(lifecycle, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                installedTtsEngines = queryInstalledTtsEngines(context)
+                systemDefaultTtsPkg = readSystemDefaultTtsPackage(context)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     var regionDraft by rememberSaveable(config.azureRegion) { mutableStateOf(config.azureRegion) }
     val keyState = rememberTextFieldState(initialText = config.azureKey)
     LaunchedEffect(config.azureKey) {
@@ -1397,6 +1451,63 @@ private fun VoiceSettingsScreen(
         "Automatically resumes when you close the dictionary popup",
         config.pauseOnLookup,
     ) { enabled -> onUpdate { it.copy(pauseOnLookup = enabled) } }
+
+    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+    SectionHeading("Device TTS (offline)")
+    Text(
+        "Used offline when a chapter has no imported .hbook or native audio and Azure Speech is not configured.",
+        color = p.muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    val ttsEngineItems = remember(installedTtsEngines, systemDefaultTtsPkg, config.systemTtsEngine) {
+        buildTtsEngineDropdownItems(
+            installed = installedTtsEngines,
+            systemDefaultPkg = systemDefaultTtsPkg,
+            selectedPkg = config.systemTtsEngine,
+        )
+    }
+    YeduKeyedDropdown(
+        label = "TTS engine",
+        items = ttsEngineItems,
+        selectedKey = config.systemTtsEngine.trim(),
+        onSelect = { pkg -> onUpdate { it.copy(systemTtsEngine = pkg) } },
+    )
+    val esDeviceLocales = listOf(
+        "" to "Auto (device default)",
+        "es-ES" to "Spain (es-ES)",
+        "es-MX" to "Mexico (es-MX)",
+        "es-AR" to "Argentina (es-AR)",
+        "es-CO" to "Colombia (es-CO)",
+        "es-US" to "United States (es-US)",
+    )
+    YeduDropdown(
+        label = "Spanish device TTS accent",
+        options = esDeviceLocales.map { it.second },
+        selected = esDeviceLocales.firstOrNull { it.first == config.systemTtsLocaleEs }?.second
+            ?: "Auto (device default)",
+        onSelect = { label ->
+            esDeviceLocales.firstOrNull { it.second == label }?.let { (tag, _) ->
+                onUpdate { it.copy(systemTtsLocaleEs = tag) }
+            }
+        },
+    )
+    TextButton(
+        onClick = {
+            val opened = runCatching {
+                context.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+            if (!opened) {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+            }
+        },
+    ) { Text("Open Android TTS settings") }
 
     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
     SectionHeading("Azure Speech (optional)")
@@ -1569,25 +1680,6 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    val esDeviceLocales = listOf(
-        "" to "Auto (device default)",
-        "es-ES" to "Spain (es-ES)",
-        "es-MX" to "Mexico (es-MX)",
-        "es-AR" to "Argentina (es-AR)",
-        "es-CO" to "Colombia (es-CO)",
-        "es-US" to "United States (es-US)",
-    )
-    YeduDropdown(
-        label = "Spanish device TTS accent",
-        options = esDeviceLocales.map { it.second },
-        selected = esDeviceLocales.firstOrNull { it.first == config.systemTtsLocaleEs }?.second
-            ?: "Auto (device default)",
-        onSelect = { label ->
-            esDeviceLocales.firstOrNull { it.second == label }?.let { (tag, _) ->
-                onUpdate { it.copy(systemTtsLocaleEs = tag) }
-            }
-        },
-    )
     NumericSliderHeader(
         label = "Chinese Azure synthesis rate",
         displayValue = if (config.azureRate > 0) "+${config.azureRate}%" else "${config.azureRate}%",
@@ -1956,8 +2048,21 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
             .putFloat("mascot_offset_y", next.offsetYDp)
             .apply()
     }
-    val thumbs by androidx.compose.runtime.produceState<List<androidx.compose.ui.graphics.ImageBitmap?>?>(null) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mascotThumbnails(context) }
+    val langTabs = remember { mascotLangTabs() }
+    var selectedLangTag by remember { mutableStateOf(mascotDesignLangTag(m.design)) }
+    val activeTab = langTabs.firstOrNull { it.tag == selectedLangTag } ?: langTabs.first()
+    val selectedLangTab = langTabs.firstOrNull { it.tag == mascotDesignLangTag(m.design) }
+    val thumbs by androidx.compose.runtime.produceState(
+        mascotCachedThumbnailsFor(activeTab.designs),
+        activeTab.tag,
+    ) {
+        val cached = mascotCachedThumbnailsFor(activeTab.designs)
+        value = cached
+        if (cached.size < activeTab.designs.count()) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                mascotThumbnailsFor(context, activeTab.designs)
+            }
+        }
     }
     // Live pixel-crisp preview card so users can judge design & size without closing Settings.
     Column(
@@ -1970,7 +2075,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        MascotSpeechBubble("我们一起读书吧！")
+        MascotSpeechBubble(mascotPreviewGreeting(m.design))
         MascotLivePreview(m.design, isNight(m.nightStart, m.nightEnd), m.scaleStep)
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1981,32 +2086,70 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         state = rememberSyncedSliderState(m.scaleStep.toFloat(), MASCOT_SCALE_MIN.toFloat()..MASCOT_SCALE_MAX.toFloat(), steps = MASCOT_SCALE_MAX - MASCOT_SCALE_MIN - 1),
         onValueChange = { save(m.copy(scaleStep = it.roundToInt().coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX))) },
     )
-    Text("Design", style = MaterialTheme.typography.titleSmall)
-    androidx.compose.foundation.layout.FlowRow(
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Design", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text(
+            listOfNotNull(mascotDesignName(m.design), selectedLangTab?.nativeName).joinToString(" · "),
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        langTabs.forEach { tab ->
+            androidx.compose.material3.FilterChip(
+                selected = tab.tag == activeTab.tag,
+                onClick = { selectedLangTag = tab.tag },
+                label = { Text(tab.nativeName, maxLines = 1) },
+            )
+        }
+    }
+    FlowRow(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        thumbs?.forEachIndexed { i, thumb ->
-            if (thumb == null) return@forEachIndexed
-            val d = i + 1
+        activeTab.designs.forEach { d ->
+            val thumb = thumbs[d]
             val selected = d == m.design
-            androidx.compose.foundation.Image(
-                thumb,
-                contentDescription = "Design $d",
-                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+            val name = remember(d) { mascotDesignName(d) }
+            Column(
                 modifier = Modifier
-                    .size(56.dp, 64.dp)
+                    .size(86.dp, 90.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (selected) p.accent.copy(alpha = 0.22f) else p.surface)
                     .border(if (selected) 2.dp else 1.dp, if (selected) p.accent else p.border, RoundedCornerShape(10.dp))
                     .clickable {
                         // A hand pick restarts the shuffle's timer, as on desktop.
                         prefs.edit().putLong("mascot_shuffled_at", System.currentTimeMillis()).apply()
+                        selectedLangTag = activeTab.tag
                         save(m.copy(design = d))
                     }
-                    .padding(4.dp),
-            )
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            ) {
+                if (thumb != null) {
+                    androidx.compose.foundation.Image(
+                        thumb,
+                        contentDescription = name,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+                        modifier = Modifier.size(50.dp, 56.dp),
+                    )
+                } else {
+                    Box(Modifier.size(50.dp, 56.dp))
+                }
+                Text(
+                    name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) p.accentText else p.muted,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
         }
     }
     AnalysisCheckRow("Switch at random", "Another design now and then", m.shuffle) {
