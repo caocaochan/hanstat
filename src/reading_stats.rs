@@ -57,6 +57,14 @@ pub struct TrackerSettings {
     /// The voice and message the kept sound (`goal-sound.opus` in the
     /// app's folder) was made for: it plays only while they are chosen.
     pub goal_sound_made: String,
+    /// Show the reading session summary popup when stopping tracking or leaving
+    /// the reader after more than 5 minutes.
+    #[serde(default = "default_true")]
+    pub session_summary_popup: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for TrackerSettings {
@@ -73,6 +81,7 @@ impl Default for TrackerSettings {
             goal_sound_voice: None,
             goal_sound_text: String::new(),
             goal_sound_made: String::new(),
+            session_summary_popup: true,
         }
     }
 }
@@ -165,6 +174,12 @@ pub struct Session {
     pub end: u64,
     #[serde(flatten)]
     pub totals: Day,
+    /// Book progress fraction (`0.0..=1.0`) when this session started, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_progress: Option<f32>,
+    /// Book progress fraction (`0.0..=1.0`) when this session ended, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_progress: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1208,6 +1223,12 @@ pub fn export_sync_sessions_from(
                 page_turns: 0,
                 audio_secs_ms: clamp_session_audio_ms(sess.totals.audio_secs),
                 audio_chars: sess.totals.audio_chars.min(MAX_SYNC_SESSION_CHARS),
+                start_progress_bps: sess
+                    .start_progress
+                    .and_then(hanstat_reading_core::stats::progress_to_bps),
+                end_progress_bps: sess
+                    .end_progress
+                    .and_then(hanstat_reading_core::stats::progress_to_bps),
             });
         }
         if book_dirty {
@@ -1380,6 +1401,26 @@ pub fn merge_sessions_into_counted_with_tombstones(
             };
             let delta =
                 hanstat_reading_core::stats::merge_session_totals(&mut cur_totals, &inc_totals);
+            let inc_start_prog = s
+                .start_progress_bps
+                .and_then(hanstat_reading_core::stats::bps_to_progress);
+            let inc_end_prog = s
+                .end_progress_bps
+                .and_then(hanstat_reading_core::stats::bps_to_progress);
+            let mut progress_changed = false;
+            if existing.start_progress.is_none() && inc_start_prog.is_some() {
+                existing.start_progress = inc_start_prog;
+                progress_changed = true;
+            }
+            if let Some(ep) = inc_end_prog
+                && (existing.end_progress.is_none()
+                    || s.ended_secs > existing.end
+                    || (s.ended_secs == existing.end
+                        && existing.end_progress.is_some_and(|cur| ep > cur + 1e-4)))
+            {
+                existing.end_progress = Some(ep);
+                progress_changed = true;
+            }
             if delta.is_significant() {
                 existing.totals.read_secs = cur_totals.read_secs;
                 existing.totals.read_chars = cur_totals.read_chars;
@@ -1398,6 +1439,9 @@ pub fn merge_sessions_into_counted_with_tombstones(
                 });
                 changed_books.insert(effective_book_id.clone());
                 applied_sessions += 1;
+            } else if progress_changed {
+                changed_books.insert(effective_book_id.clone());
+                applied_sessions += 1;
             }
         } else {
             if s.started_secs > 0 {
@@ -1412,6 +1456,12 @@ pub fn merge_sessions_into_counted_with_tombstones(
                 start: s.started_secs,
                 end: s.ended_secs.max(s.started_secs),
                 totals: next_day,
+                start_progress: s
+                    .start_progress_bps
+                    .and_then(hanstat_reading_core::stats::bps_to_progress),
+                end_progress: s
+                    .end_progress_bps
+                    .and_then(hanstat_reading_core::stats::bps_to_progress),
             });
             global_index.insert(s.id.clone(), effective_book_id.clone());
             changed_books.insert(effective_book_id.clone());
@@ -1498,6 +1548,7 @@ pub fn export_tracker_sync_settings() -> hanstat_reading_core::lan::TrackerSyncS
         auto_start: s.stats.settings.auto_start,
         goal_listening: s.stats.settings.goal_listening,
         speed_audio: s.stats.settings.speed_audio,
+        session_summary_popup: s.stats.settings.session_summary_popup,
     }
 }
 
@@ -1515,6 +1566,7 @@ pub fn apply_tracker_sync_settings(
         set.auto_start = incoming.auto_start;
         set.goal_listening = incoming.goal_listening;
         set.speed_audio = incoming.speed_audio;
+        set.session_summary_popup = incoming.session_summary_popup;
         let today = local_day(now(), set.day_start_hour);
         s.stats.set_goal(
             today,
@@ -2361,6 +2413,19 @@ mod db {
             c.execute("ALTER TABLE sessions ADD COLUMN sync_id TEXT", [])
                 .map_err(|e| e.to_string())?;
         }
+        let has_start_progress = c
+            .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'start_progress'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(|e| e.to_string())?;
+        if !has_start_progress {
+            c.execute_batch(
+                "BEGIN;
+                 ALTER TABLE sessions ADD COLUMN start_progress REAL;
+                 ALTER TABLE sessions ADD COLUMN end_progress REAL;
+                 COMMIT;",
+            )
+            .map_err(|e| e.to_string())?;
+        }
         if v < VERSION {
             c.pragma_update(None, "user_version", VERSION)
                 .map_err(|e| e.to_string())?;
@@ -2478,7 +2543,7 @@ mod db {
         let mut q = c
             .prepare(
                 "SELECT book, start, end, read_secs, read_chars, listen_secs, listen_chars, sync_id,
-                        audio_secs, audio_chars
+                        audio_secs, audio_chars, start_progress, end_progress
                  FROM sessions ORDER BY book, seq",
             )
             .map_err(e)?;
@@ -2495,6 +2560,16 @@ mod db {
                             audio_chars: r.get::<_, i64>(9)?.max(0) as u64,
                             ..day_of_row(r, 3)?
                         },
+                        start_progress: r
+                            .get::<_, Option<f64>>(10)?
+                            .map(|v| v as f32)
+                            .filter(|v| v.is_finite())
+                            .map(|v| v.clamp(0.0, 1.0)),
+                        end_progress: r
+                            .get::<_, Option<f64>>(11)?
+                            .map(|v| v as f32)
+                            .filter(|v| v.is_finite())
+                            .map(|v| v.clamp(0.0, 1.0)),
                     },
                 ))
             })
@@ -2607,8 +2682,8 @@ mod db {
             }
             let mut q = t.prepare(
                 "INSERT INTO sessions (book, seq, start, end, read_secs, read_chars, listen_secs, listen_chars, sync_id,
-                                       audio_secs, audio_chars)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                       audio_secs, audio_chars, start_progress, end_progress)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             )?;
             for (i, s) in book.sessions.iter().enumerate() {
                 let v = &s.totals;
@@ -2623,7 +2698,9 @@ mod db {
                     v.listen_chars as i64,
                     s.id.as_deref(),
                     v.audio_secs,
-                    v.audio_chars as i64
+                    v.audio_chars as i64,
+                    s.start_progress.map(f64::from),
+                    s.end_progress.map(f64::from)
                 ])?;
             }
         }
@@ -2927,6 +3004,75 @@ pub fn local_secs(t: f64) -> f64 {
     (t + utc_offset(t as i64) as f64).rem_euclid(86_400.0)
 }
 
+/// Local `(hour, minute)` (`0..24`, `0..60`) for Unix timestamp `t` (seconds).
+pub fn local_hm(t: u64) -> (u32, u32) {
+    let s = local_secs(t as f64).floor() as u32;
+    ((s / 3600) % 24, (s % 3600) / 60)
+}
+
+/// Local calendar epoch day (midnight-based, independent of `day_start_hour`) for Unix timestamp `t`.
+pub fn local_calendar_day(t: u64) -> i32 {
+    let ti = t as i64;
+    (ti + utc_offset(ti)).div_euclid(86_400) as i32
+}
+
+/// Merge all recorded sessions for `book_id` whose gap is strictly less than 15 minutes
+/// (`SESSION_MERGE_GAP_SECS`), returning newest-first.
+pub fn merged_book_sessions(book_id: &str) -> Vec<hanstat_reading_core::stats::MergedBookSession> {
+    with(|st| {
+        let Some(book) = st.books.get(book_id) else {
+            return Vec::new();
+        };
+        merged_sessions_of_book(book)
+    })
+}
+
+/// Merge all sessions in `book` whose gap is strictly less than 15 minutes, newest-first.
+pub fn merged_sessions_of_book(
+    book: &BookStats,
+) -> Vec<hanstat_reading_core::stats::MergedBookSession> {
+    let raw: Vec<hanstat_reading_core::stats::RawBookSession> = book
+        .sessions
+        .iter()
+        .map(|s| hanstat_reading_core::stats::RawBookSession {
+            start_secs: s.start,
+            end_secs: s.end,
+            totals: hanstat_reading_core::stats::SessionTotals {
+                read_secs: s.totals.read_secs,
+                read_chars: s.totals.read_chars,
+                listen_secs: s.totals.listen_secs,
+                listen_chars: s.totals.listen_chars,
+                audio_secs: s.totals.audio_secs,
+                audio_chars: s.totals.audio_chars,
+            },
+            page_turns: 0,
+            start_progress: s.start_progress,
+            end_progress: s.end_progress,
+        })
+        .collect();
+    hanstat_reading_core::stats::merge_nearby_sessions(
+        &raw,
+        hanstat_reading_core::stats::SESSION_MERGE_GAP_SECS,
+    )
+}
+
+/// Historical day reading snapshot for `lang` on reading `day`:
+/// `(day_totals_for_lang, goal_active_on_day, goal_was_met)`.
+pub fn day_snapshot(day: i32, lang: Lang) -> (Day, Option<Goal>, bool) {
+    with(|st| {
+        let mut day_totals = Day::default();
+        for b in st.books.values().filter(|b| b.lang == lang) {
+            if let Some(d) = b.days.get(&day) {
+                day_totals.add(d);
+            }
+        }
+        let goal = st.goal_on(day);
+        let eff = st.settings.goal_day(&day_totals);
+        let met = goal.is_some_and(|g| g.met(&eff));
+        (day_totals, goal, met)
+    })
+}
+
 /// The reading day of Unix time `t`: local days that begin at `start_hour`.
 pub fn local_day(t: f64, start_hour: u32) -> i32 {
     day_with(t, start_hour, &utc_offset)
@@ -3223,6 +3369,7 @@ mod tests {
         assert!(!s.goal_listening);
         assert!(s.goal_glow);
         assert!(s.goal_sound);
+        assert!(s.session_summary_popup);
     }
 
     #[test]
@@ -3449,12 +3596,16 @@ mod tests {
                     audio_chars: 14,
                     ..day(1.0, 2)
                 },
+                start_progress: Some(0.12),
+                end_progress: Some(0.18),
             });
             b.sessions.push(Session {
                 id: None,
                 start: 3,
                 end: 4,
                 totals: day(2.0, 5),
+                start_progress: None,
+                end_progress: None,
             });
         }
         s.books.get_mut("lib-1").unwrap().finished = Some(1_790_100_000);
@@ -3761,6 +3912,8 @@ mod tests {
             start: 1,
             end: 2,
             totals: day(1.0, 2),
+            start_progress: None,
+            end_progress: None,
         });
         let json = serde_json::to_vec(&s).unwrap();
         let back: ReadingStats = serde_json::from_slice(&json).unwrap();
@@ -3850,11 +4003,15 @@ mod tests {
             page_turns: 4,
             audio_secs_ms: 0,
             audio_chars: 0,
+            start_progress_bps: Some(1_000),
+            end_progress_bps: Some(1_400),
         }];
         let first = merge_sessions_into(&mut stats, &incoming);
         assert_eq!(first.len(), 1);
         assert_eq!(stats.books[&book_id].days[&20_500].read_secs, 120.0);
         assert_eq!(stats.books[&book_id].days[&20_500].read_chars, 480);
+        assert_eq!(stats.books[&book_id].sessions[0].start_progress, Some(0.10));
+        assert_eq!(stats.books[&book_id].sessions[0].end_progress, Some(0.14));
 
         // Replaying the exact same sync must leave totals completely unchanged.
         let replay = merge_sessions_into(&mut stats, &incoming);
@@ -3879,6 +4036,35 @@ mod tests {
         let (again, changed_again) = merge_sessions_into_counted(&mut stats, &grown);
         assert!(again.is_empty());
         assert_eq!(changed_again, 0);
+
+        // Nearby session (< 15 min) merges in `merged_sessions_of_book` with preserved progress range.
+        let nearby = vec![hanstat_reading_core::lan::SyncSession {
+            id: "android-uuid-2".into(),
+            book_id: book_id.clone(),
+            book_title: "雾渡".into(),
+            korean: false,
+            lang: Some(Lang::Zh),
+            day_epoch: 20_500,
+            started_secs: 1_770_000_600, // 420s after grown ended (< 900s)
+            ended_secs: 1_770_000_900,
+            read_secs: 300,
+            read_chars: 1_100,
+            listen_secs: 0,
+            listen_chars: 0,
+            page_turns: 8,
+            audio_secs_ms: 0,
+            audio_chars: 0,
+            start_progress_bps: Some(1_400),
+            end_progress_bps: Some(2_100),
+        }];
+        assert_eq!(merge_sessions_into(&mut stats, &nearby).len(), 1);
+        let merged = merged_sessions_of_book(&stats.books[&book_id]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].segment_count, 2);
+        assert_eq!(merged[0].totals.read_secs, 480.0);
+        assert_eq!(merged[0].totals.read_chars, 1_800);
+        assert_eq!(merged[0].start_progress, Some(0.10));
+        assert_eq!(merged[0].end_progress, Some(0.21));
     }
 
     #[test]
@@ -3906,6 +4092,8 @@ mod tests {
                             audio_secs: 999_999.0,
                             audio_chars: 88_000_000,
                         },
+                        start_progress: None,
+                        end_progress: None,
                     },
                     // Same-second collision inside the same book:
                     Session {
@@ -3917,6 +4105,8 @@ mod tests {
                             read_chars: 200,
                             ..Day::default()
                         },
+                        start_progress: None,
+                        end_progress: None,
                     },
                     // Blank / control / >64-byte IDs:
                     Session {
@@ -3928,6 +4118,8 @@ mod tests {
                             read_chars: 300,
                             ..Day::default()
                         },
+                        start_progress: None,
+                        end_progress: None,
                     },
                     Session {
                         id: Some("x".repeat(80)),
@@ -3938,6 +4130,8 @@ mod tests {
                             read_chars: 300,
                             ..Day::default()
                         },
+                        start_progress: None,
+                        end_progress: None,
                     },
                     Session {
                         id: Some("bad\nid".into()),
@@ -3948,6 +4142,8 @@ mod tests {
                             read_chars: 10,
                             ..Day::default()
                         },
+                        start_progress: None,
+                        end_progress: None,
                     },
                 ],
                 ..BookStats::default()
@@ -3968,6 +4164,8 @@ mod tests {
                         read_chars: 400,
                         ..Day::default()
                     },
+                    start_progress: None,
+                    end_progress: None,
                 }],
                 ..BookStats::default()
             },
@@ -4071,6 +4269,8 @@ mod tests {
             page_turns: 4,
             audio_secs_ms: 0,
             audio_chars: 0,
+            start_progress_bps: None,
+            end_progress_bps: None,
         };
         let new_a = hanstat_reading_core::lan::SyncSession {
             id: "sess-new-a".into(),
@@ -4088,6 +4288,8 @@ mod tests {
             page_turns: 6,
             audio_secs_ms: 0,
             audio_chars: 0,
+            start_progress_bps: None,
+            end_progress_bps: None,
         };
         let old_b = hanstat_reading_core::lan::SyncSession {
             id: "sess-old-b".into(),
@@ -4105,6 +4307,8 @@ mod tests {
             page_turns: 3,
             audio_secs_ms: 0,
             audio_chars: 0,
+            start_progress_bps: None,
+            end_progress_bps: None,
         };
 
         let reset_ts_ms = 1_700_001_000_000u64;

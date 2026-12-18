@@ -1364,6 +1364,8 @@ mod tests {
             page_turns: 8,
             audio_secs_ms: 0,
             audio_chars: 0,
+            start_progress_bps: None,
+            end_progress_bps: None,
         }];
 
         let rev = hex(&Sha256::digest(b"rev-desktop-1"));
@@ -1573,6 +1575,8 @@ mod tests {
                     page_turns: 5,
                     audio_secs_ms: 0,
                     audio_chars: 0,
+                    start_progress_bps: None,
+                    end_progress_bps: None,
                 }],
                 tombstones: SyncTombstones::default(),
                 download_assets: Vec::new(),

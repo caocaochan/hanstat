@@ -153,6 +153,93 @@ pub fn stats_format_compact_count(value: f64) -> String {
     stats::format_compact_count(value)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct RawBookSessionRecord {
+    pub start_secs: u64,
+    pub end_secs: u64,
+    pub read_secs: f64,
+    pub read_chars: u64,
+    pub listen_secs: f64,
+    pub listen_chars: u64,
+    pub audio_secs: f64,
+    pub audio_chars: u64,
+    pub page_turns: u32,
+    pub start_progress: Option<f32>,
+    pub end_progress: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct MergedBookSessionRecord {
+    pub start_secs: u64,
+    pub end_secs: u64,
+    pub segment_count: u32,
+    pub read_secs: f64,
+    pub read_chars: u64,
+    pub listen_secs: f64,
+    pub listen_chars: u64,
+    pub audio_secs: f64,
+    pub audio_chars: u64,
+    pub page_turns: u32,
+    pub start_progress: Option<f32>,
+    pub end_progress: Option<f32>,
+}
+
+#[uniffi::export]
+pub fn stats_merge_book_sessions(
+    sessions: Vec<RawBookSessionRecord>,
+    max_gap_secs: u64,
+) -> Vec<MergedBookSessionRecord> {
+    let raw: Vec<stats::RawBookSession> = sessions
+        .into_iter()
+        .map(|s| stats::RawBookSession {
+            start_secs: s.start_secs,
+            end_secs: s.end_secs,
+            totals: stats::SessionTotals {
+                read_secs: s.read_secs,
+                read_chars: s.read_chars,
+                listen_secs: s.listen_secs,
+                listen_chars: s.listen_chars,
+                audio_secs: s.audio_secs,
+                audio_chars: s.audio_chars,
+            },
+            page_turns: s.page_turns,
+            start_progress: s.start_progress,
+            end_progress: s.end_progress,
+        })
+        .collect();
+    stats::merge_nearby_sessions(&raw, max_gap_secs)
+        .into_iter()
+        .map(|m| MergedBookSessionRecord {
+            start_secs: m.start_secs,
+            end_secs: m.end_secs,
+            segment_count: m.segment_count,
+            read_secs: m.totals.read_secs,
+            read_chars: m.totals.read_chars,
+            listen_secs: m.totals.listen_secs,
+            listen_chars: m.totals.listen_chars,
+            audio_secs: m.totals.audio_secs,
+            audio_chars: m.totals.audio_chars,
+            page_turns: m.page_turns,
+            start_progress: m.start_progress,
+            end_progress: m.end_progress,
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn stats_should_show_session_summary(
+    read_secs: f64,
+    listen_secs: f64,
+    goal_listening: bool,
+) -> bool {
+    let totals = stats::SessionTotals {
+        read_secs,
+        listen_secs,
+        ..Default::default()
+    };
+    stats::should_show_session_summary(&totals, goal_listening)
+}
+
 #[uniffi::export]
 pub fn stats_format_bytes(bytes: u64) -> String {
     stats::format_bytes(bytes)
@@ -263,5 +350,48 @@ mod tests {
                 longest: 3
             }
         );
+        assert!(!stats_should_show_session_summary(300.0, 0.0, false));
+        assert!(stats_should_show_session_summary(301.0, 0.0, false));
+        assert!(!stats_should_show_session_summary(180.0, 180.0, false));
+        assert!(stats_should_show_session_summary(180.0, 180.0, true));
+
+        let merged = stats_merge_book_sessions(
+            vec![
+                RawBookSessionRecord {
+                    start_secs: 1_000,
+                    end_secs: 1_400,
+                    read_secs: 360.0,
+                    read_chars: 1_200,
+                    listen_secs: 0.0,
+                    listen_chars: 0,
+                    audio_secs: 0.0,
+                    audio_chars: 0,
+                    page_turns: 5,
+                    start_progress: Some(0.1),
+                    end_progress: Some(0.15),
+                },
+                RawBookSessionRecord {
+                    start_secs: 2_000, // 600s gap (< 900s)
+                    end_secs: 2_400,
+                    read_secs: 380.0,
+                    read_chars: 1_400,
+                    listen_secs: 0.0,
+                    listen_chars: 0,
+                    audio_secs: 0.0,
+                    audio_chars: 0,
+                    page_turns: 6,
+                    start_progress: Some(0.15),
+                    end_progress: Some(0.22),
+                },
+            ],
+            stats::SESSION_MERGE_GAP_SECS,
+        );
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].segment_count, 2);
+        assert_eq!(merged[0].read_secs, 740.0);
+        assert_eq!(merged[0].read_chars, 2_600);
+        assert_eq!(merged[0].page_turns, 11);
+        assert_eq!(merged[0].start_progress, Some(0.1));
+        assert_eq!(merged[0].end_progress, Some(0.22));
     }
 }

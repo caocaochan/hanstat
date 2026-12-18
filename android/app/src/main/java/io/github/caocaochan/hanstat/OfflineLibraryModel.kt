@@ -21,7 +21,9 @@ import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
 import io.github.caocaochan.hanstat.readerbridge.KnownWordEntry
 import io.github.caocaochan.hanstat.readerbridge.MarkReadPreview
+import io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord
 import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
+import io.github.caocaochan.hanstat.readerbridge.RawBookSessionRecord
 import io.github.caocaochan.hanstat.readerbridge.ReaderException
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathBookInput
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathOptions
@@ -42,6 +44,7 @@ import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
 import io.github.caocaochan.hanstat.readerbridge.previewMarkRead
 import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsvV2
 import io.github.caocaochan.hanstat.readerbridge.setPreferJieba
+import io.github.caocaochan.hanstat.readerbridge.statsMergeBookSessions
 import io.github.caocaochan.hanstat.readerbridge.summarizeCachedProfiles
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCataloguesJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCustomThemesJson
@@ -3482,6 +3485,33 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     suspend fun loadBookTotals(bookId: String): BookReadingTotals =
         withContext(Dispatchers.IO) { stats.bookTotals(bookId) }
 
+    suspend fun loadMergedBookSessions(bookId: String): List<MergedBookSessionRecord> =
+        withContext(Dispatchers.IO) {
+            val raw = stats.bookSessions(bookId).map { rec ->
+                val startSecs = (rec.startedMs / 1000L).coerceAtLeast(0L).toULong()
+                val endSecs = (rec.endedMs / 1000L).coerceAtLeast(startSecs.toLong()).toULong()
+                RawBookSessionRecord(
+                    startSecs = startSecs,
+                    endSecs = endSecs,
+                    readSecs = rec.seconds.coerceAtLeast(0).toDouble(),
+                    readChars = rec.chars.coerceAtLeast(0).toULong(),
+                    listenSecs = rec.listenSeconds.coerceAtLeast(0).toDouble(),
+                    listenChars = rec.listenChars.coerceAtLeast(0).toULong(),
+                    audioSecs = rec.audioSeconds.coerceAtLeast(0.0),
+                    audioChars = rec.audioChars.coerceAtLeast(0).toULong(),
+                    pageTurns = rec.pageTurns.coerceAtLeast(0).toUInt(),
+                    startProgress = rec.startProgress,
+                    endProgress = rec.endProgress,
+                )
+            }
+            statsMergeBookSessions(raw, 900uL)
+        }
+
+    suspend fun loadDayEffectiveTotals(dayEpoch: Long, language: BookLanguage): Pair<Int, Int> =
+        withContext(Dispatchers.IO) {
+            stats.dayEffectiveTotalsForLang(dayEpoch, language.dictCode, trackerSettings.goalListening)
+        }
+
     suspend fun loadLanguageTotals(language: BookLanguage): LanguageReadingTotals =
         withContext(Dispatchers.IO) {
             val ts = trackerSettings
@@ -4035,6 +4065,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 autoStart = t.autoStartTimer,
                 goalListening = t.goalListening,
                 speedAudio = t.speedAudio,
+                sessionSummaryPopup = t.sessionSummaryPopup,
             )
         } else null
         val customColsCfg = if (choice.customColumns) {
@@ -4304,6 +4335,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 autoStartTimer = inc.autoStart,
                 goalListening = inc.goalListening,
                 speedAudio = inc.speedAudio,
+                sessionSummaryPopup = inc.sessionSummaryPopup,
             )
             if (updated != currentTracker) {
                 trackerStore.save(updated)
@@ -5299,6 +5331,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     audioSecsMs = audioMs,
                     audioChars = it.audioChars.toLong().coerceIn(0L, 50_000_000L),
                     lang = langCode,
+                    startProgressBps = it.startProgress?.takeIf { p -> p.isFinite() }?.let { p ->
+                        (p.coerceIn(0f, 1f) * 10_000f).roundToInt().coerceIn(0, 10_000)
+                    },
+                    endProgressBps = it.endProgress?.takeIf { p -> p.isFinite() }?.let { p ->
+                        (p.coerceIn(0f, 1f) * 10_000f).roundToInt().coerceIn(0, 10_000)
+                    },
                 )
             }
     }
@@ -5331,6 +5369,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 audioSeconds = (it.audioSecsMs / 1000.0).coerceAtLeast(0.0),
                 audioChars = it.audioChars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(0),
                 lang = langCode,
+                startProgress = it.startProgressBps?.takeIf { b -> b in 0..10_000 }?.let { b -> b / 10_000f },
+                endProgress = it.endProgressBps?.takeIf { b -> b in 0..10_000 }?.let { b -> b / 10_000f },
             )
         }
         val count = stats.mergeSessions(records)

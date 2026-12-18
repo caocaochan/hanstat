@@ -28,6 +28,8 @@ internal data class ReadingSessionRecord(
     val audioSeconds: Double = 0.0,
     val audioChars: Int = 0,
     val lang: String = if (korean) "ko" else "zh",
+    val startProgress: Float? = null,
+    val endProgress: Float? = null,
 )
 
 internal data class TodayReadingSummary(
@@ -166,7 +168,7 @@ internal fun lookupKey(word: String, language: BookLanguage): String =
 
 /** SQLite-backed reading session tracker with stable UUID session IDs for idempotent sync. */
 internal class ReadingStatsStore(context: Context, name: String = "reading_stats.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 6) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 7) {
 
     @Volatile private var lookupCountsLoaded = false
     private val lookupCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -216,7 +218,9 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                 listen_chars INTEGER NOT NULL DEFAULT 0,
                 audio_secs REAL NOT NULL DEFAULT 0.0,
                 audio_chars INTEGER NOT NULL DEFAULT 0,
-                lang TEXT NOT NULL DEFAULT ''
+                lang TEXT NOT NULL DEFAULT '',
+                start_progress REAL,
+                end_progress REAL
             )
             """.trimIndent(),
         )
@@ -233,6 +237,17 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         if (oldVersion < 4) addLangColumn(db)
         if (oldVersion < 5) upgradeToV5(db)
         if (oldVersion < 6) createLookupRemoved(db)
+        if (oldVersion < 7) addProgressColumns(db)
+    }
+
+    private fun addProgressColumns(db: SQLiteDatabase) {
+        val existing = HashSet<String>()
+        db.rawQuery("PRAGMA table_info(sessions)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) if (nameIdx >= 0) existing.add(c.getString(nameIdx))
+        }
+        if ("start_progress" !in existing) db.execSQL("ALTER TABLE sessions ADD COLUMN start_progress REAL")
+        if ("end_progress" !in existing) db.execSQL("ALTER TABLE sessions ADD COLUMN end_progress REAL")
     }
 
     private fun createLookupRemoved(db: SQLiteDatabase) {
@@ -512,6 +527,10 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             put("audio_secs", session.audioSeconds.coerceAtLeast(0.0))
             put("audio_chars", session.audioChars.coerceAtLeast(0))
             put("lang", session.lang.ifBlank { if (session.korean) "ko" else "zh" })
+            val sp = session.startProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+            val ep = session.endProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+            if (sp != null) put("start_progress", sp.toDouble()) else putNull("start_progress")
+            if (ep != null) put("end_progress", ep.toDouble()) else putNull("end_progress")
         }
         writableDatabase.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -637,17 +656,21 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             audioSecsMs = (s.audioSeconds.coerceAtLeast(0.0) * 1000.0).roundToLong(),
             audioChars = s.audioChars.coerceAtLeast(0).toLong(),
             lang = normalizeVocabLang(s.lang.ifBlank { if (s.korean) "ko" else "zh" }),
+            startProgressBps = s.startProgress?.takeIf { it.isFinite() }?.let { (it.coerceIn(0f, 1f) * 10_000f).roundToLong().toInt().coerceIn(0, 10_000) },
+            endProgressBps = s.endProgress?.takeIf { it.isFinite() }?.let { (it.coerceIn(0f, 1f) * 10_000f).roundToLong().toInt().coerceIn(0, 10_000) },
         ).json()
         for (session in sessions) {
             incomingWire.put(toWire(session))
             if (session.id in existingById) continue
             db.rawQuery(
-                "SELECT book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars, lang FROM sessions WHERE id = ?",
+                "SELECT book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars, lang, start_progress, end_progress FROM sessions WHERE id = ?",
                 arrayOf(session.id),
             ).use { c ->
                 if (c.moveToFirst()) {
                     val ko = c.getInt(2) != 0
                     val rowLang = c.getString(13).ifBlank { if (ko) "ko" else "zh" }
+                    val sp = if (c.isNull(14)) null else c.getDouble(14).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                    val ep = if (c.isNull(15)) null else c.getDouble(15).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f)
                     val rec = ReadingSessionRecord(
                         id = session.id,
                         bookId = c.getString(0),
@@ -664,6 +687,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                         audioSeconds = c.getDouble(11),
                         audioChars = c.getInt(12),
                         lang = rowLang,
+                        startProgress = sp,
+                        endProgress = ep,
                     )
                     existingById[session.id] = rec
                     existingWire.put(toWire(rec))
@@ -681,6 +706,12 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                 val id = o.getString("id")
                 val rawLang = if (o.isNull("lang") || !o.has("lang")) null else o.optString("lang").takeIf { it.isNotBlank() }
                 val mergedLang = normalizeVocabLang(rawLang ?: if (o.optBoolean("korean", false)) "ko" else "zh")
+                val sp = if (o.isNull("start_progress_bps") || !o.has("start_progress_bps")) null else {
+                    o.optInt("start_progress_bps", -1).takeIf { it in 0..10_000 }?.let { it / 10_000f }
+                }
+                val ep = if (o.isNull("end_progress_bps") || !o.has("end_progress_bps")) null else {
+                    o.optInt("end_progress_bps", -1).takeIf { it in 0..10_000 }?.let { it / 10_000f }
+                }
                 val next = ReadingSessionRecord(
                     id = id,
                     bookId = o.getString("book_id"),
@@ -697,6 +728,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                     audioSeconds = o.optLong("audio_secs_ms", 0L) / 1000.0,
                     audioChars = o.optLong("audio_chars", 0L).toInt(),
                     lang = mergedLang,
+                    startProgress = sp,
+                    endProgress = ep,
                 )
                 val prev = existingById[id]
                 val changed = prev == null ||
@@ -710,7 +743,9 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                     next.listenSeconds != prev.listenSeconds ||
                     next.listenChars != prev.listenChars ||
                     next.audioSeconds > prev.audioSeconds + 0.05 ||
-                    next.audioChars != prev.audioChars
+                    next.audioChars != prev.audioChars ||
+                    next.startProgress != prev.startProgress ||
+                    next.endProgress != prev.endProgress
                 if (!changed) continue
                 val values = ContentValues().apply {
                     put("id", next.id)
@@ -728,6 +763,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                     put("listen_chars", next.listenChars)
                     put("audio_secs", next.audioSeconds)
                     put("audio_chars", next.audioChars)
+                    if (next.startProgress != null) put("start_progress", next.startProgress.toDouble()) else putNull("start_progress")
+                    if (next.endProgress != null) put("end_progress", next.endProgress.toDouble()) else putNull("end_progress")
                 }
                 db.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
                 applied++
@@ -942,34 +979,68 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     fun allSessions(): List<ReadingSessionRecord> {
         val out = mutableListOf<ReadingSessionRecord>()
         readableDatabase.rawQuery(
-            "SELECT id, book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars, lang FROM sessions ORDER BY started_ms ASC",
+            "SELECT id, book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars, lang, start_progress, end_progress FROM sessions ORDER BY started_ms ASC",
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val isKo = cursor.getInt(3) != 0
-                val rawLang = cursor.getString(14).orEmpty()
-                out.add(
-                    ReadingSessionRecord(
-                        id = cursor.getString(0),
-                        bookId = cursor.getString(1),
-                        bookTitle = cursor.getString(2),
-                        korean = isKo,
-                        dayEpoch = cursor.getLong(4),
-                        startedMs = cursor.getLong(5),
-                        endedMs = cursor.getLong(6),
-                        seconds = cursor.getInt(7),
-                        chars = cursor.getInt(8),
-                        pageTurns = cursor.getInt(9),
-                        listenSeconds = cursor.getInt(10),
-                        listenChars = cursor.getInt(11),
-                        audioSeconds = cursor.getDouble(12),
-                        audioChars = cursor.getInt(13),
-                        lang = rawLang.ifBlank { if (isKo) "ko" else "zh" },
-                    ),
-                )
+                out.add(cursor.toSessionRecord())
             }
         }
         return out
+    }
+
+    /** Every recorded reading session for [bookId], ordered chronologically. */
+    fun bookSessions(bookId: String): List<ReadingSessionRecord> {
+        val out = mutableListOf<ReadingSessionRecord>()
+        readableDatabase.rawQuery(
+            "SELECT id, book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars, lang, start_progress, end_progress FROM sessions WHERE book_id = ? ORDER BY started_ms ASC",
+            arrayOf(bookId),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                out.add(cursor.toSessionRecord())
+            }
+        }
+        return out
+    }
+
+    /** Total `(effectiveSeconds, effectiveChars)` on [dayEpoch] for [langCode] (used by past session inspection). */
+    fun dayEffectiveTotalsForLang(dayEpoch: Long, langCode: String, goalListening: Boolean): Pair<Int, Int> {
+        val (langWhere, langArgs) = sessionLangClause(langCode)
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(listen_secs), 0), COALESCE(SUM(listen_chars), 0) FROM sessions WHERE $langWhere AND day_epoch = ?",
+            langArgs + dayEpoch.toString(),
+        ).use { c ->
+            if (!c.moveToFirst()) return 0 to 0
+            val secs = c.getInt(0) + if (goalListening) c.getInt(2) else 0
+            val chars = c.getInt(1) + if (goalListening) c.getInt(3) else 0
+            return secs to chars
+        }
+    }
+
+    private fun android.database.Cursor.toSessionRecord(): ReadingSessionRecord {
+        val isKo = getInt(3) != 0
+        val rawLang = getString(14).orEmpty()
+        val sp = if (columnCount > 15 && !isNull(15)) getDouble(15).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) else null
+        val ep = if (columnCount > 16 && !isNull(16)) getDouble(16).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) else null
+        return ReadingSessionRecord(
+            id = getString(0),
+            bookId = getString(1),
+            bookTitle = getString(2),
+            korean = isKo,
+            dayEpoch = getLong(4),
+            startedMs = getLong(5),
+            endedMs = getLong(6),
+            seconds = getInt(7),
+            chars = getInt(8),
+            pageTurns = getInt(9),
+            listenSeconds = getInt(10),
+            listenChars = getInt(11),
+            audioSeconds = getDouble(12),
+            audioChars = getInt(13),
+            lang = rawLang.ifBlank { if (isKo) "ko" else "zh" },
+            startProgress = sp,
+            endProgress = ep,
+        )
     }
 }
 
@@ -1041,6 +1112,8 @@ internal fun splitSessionAcrossDayBoundary(
             listenChars = listenCharsList[idx],
             audioSeconds = session.audioSeconds * frac,
             audioChars = audioCharsList[idx],
+            startProgress = if (idx == 0) session.startProgress else null,
+            endProgress = if (idx == slices.lastIndex) session.endProgress else null,
         )
     }
 }

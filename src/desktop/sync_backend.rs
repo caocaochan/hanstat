@@ -7081,6 +7081,8 @@ mod tests {
                 read_chars: 400,
                 ..Default::default()
             },
+            start_progress: None,
+            end_progress: None,
         };
         let mut book_a = hanstat::reading_stats::BookStats::default();
         book_a.days.insert(

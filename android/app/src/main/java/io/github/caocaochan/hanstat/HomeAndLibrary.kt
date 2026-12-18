@@ -1733,6 +1733,9 @@ internal fun BookScreen(
     lastingTalesSummary: String? = null,
     lastingTalesActive: Boolean = false,
     onLastingTales: (() -> Unit)? = null,
+    trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
+    mergedSessions: List<io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord> = emptyList(),
+    onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -1871,6 +1874,19 @@ internal fun BookScreen(
                     book.duration.takeIf(String::isNotBlank),
                 ).joinToString(" · ")
                 ActionRow("Book analysis", detail, onClick = onAnalysis)
+            }
+        }
+        if (mergedSessions.isNotEmpty() && onSelectSession != null) {
+            item {
+                BookReadingSessionsCard(
+                    sessions = mergedSessions,
+                    language = book.language,
+                    bookTotalChars = summary?.let { s ->
+                        if (book.language.isLatin) s.totalWords.toInt() else s.totalCharacters.toInt()
+                    } ?: 0,
+                    trackerSettings = trackerSettings,
+                    onSelectSession = onSelectSession,
+                )
             }
         }
         if (book.imported != null && onLastingTales != null) {

@@ -1,6 +1,7 @@
 package io.github.caocaochan.hanstat
 
 import io.github.caocaochan.hanstat.readerbridge.ScriptTarget
+import io.github.caocaochan.hanstat.readerbridge.statsShouldShowSessionSummary
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -460,6 +461,9 @@ internal fun ReaderScreen(
     onOpenLastingTales: ((Int) -> Unit)? = null,
     onChapterChanged: ((Int) -> Unit)? = null,
     onWarmLookupContext: (() -> Unit)? = null,
+    onSessionFinished: ((ReadingSessionRecord, Float?, Float, Boolean) -> Unit)? = null,
+    onRegisterExitHook: ((() -> Unit)?) -> Unit = {},
+    resumeTrackingNonce: Int = 0,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -588,6 +592,7 @@ internal fun ReaderScreen(
     var sessionId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var sessionStartMs by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
     var sessionDayEpoch by rememberSaveable { mutableLongStateOf(localReadingDayEpoch(trackerSettings.dayStartHour)) }
+    var sessionStartProgress by rememberSaveable { mutableFloatStateOf((book.progress / 100f).coerceIn(0f, 1f)) }
     val hud = rememberSaveable(book.id, saver = ReaderHudSaver) { ReaderHudState() }
     val timerEngine = remember(book.id) {
         ReadingTimerEngine(initialSeconds = hud.readingSeconds, nowMs = SystemClock.elapsedRealtime())
@@ -601,6 +606,7 @@ internal fun ReaderScreen(
     val liveAudioPlayingRef = remember { booleanArrayOf(false) }
     val lastFlushedCharsRef = remember { intArrayOf(hud.charsRead) }
     val sessionFlushedRef = remember { booleanArrayOf(hud.readingSeconds > 0 || hud.charsRead > 0) }
+    val exitFinalizedRef = remember { booleanArrayOf(false) }
     val countedPages = rememberSaveable(book.id, saver = IntPairSetSaver) { HashSet() }
     val countedVnSlides = rememberSaveable(book.id, saver = IntPairSetSaver) { HashSet() }
     val scrollHighWater = rememberSaveable(book.id, saver = IntMapSaver) { HashMap() }
@@ -740,6 +746,7 @@ internal fun ReaderScreen(
     ) {
         value = loadLanguageTotals(book.language)
     }
+    val currentProgressRef = remember(book.id) { floatArrayOf((book.progress / 100f).coerceIn(0f, 1f)) }
     val flushSession: (Boolean) -> Unit = { sync ->
         val curReadingSeconds = timerEngine.seconds
         if (curReadingSeconds != hud.readingSeconds) hud.readingSeconds = curReadingSeconds
@@ -765,6 +772,8 @@ internal fun ReaderScreen(
                     audioSeconds = audioSeconds,
                     audioChars = audioChars,
                     lang = book.language.dictCode,
+                    startProgress = sessionStartProgress,
+                    endProgress = currentProgressRef[0],
                 ),
                 sync,
             )
@@ -1439,11 +1448,108 @@ internal fun ReaderScreen(
         }
     }
 
+    val currentBookProgressFraction: () -> Float = {
+        val totalChapters = book.chapters.size.coerceAtLeast(1)
+        val chFrac = when {
+            layout.visualNovel && vnSlides.isNotEmpty() -> (vnSlideIndex + 1f) / vnSlides.size
+            layout.continuousScroll -> liveScroll.fraction.coerceIn(0f, 1f)
+            else -> hud.page?.let { (it.lastIndex + 1f) / it.count.coerceAtLeast(1) } ?: 0f
+        }.coerceIn(0f, 1f)
+        ((visible.chapter + chFrac) / totalChapters).coerceIn(0f, 1f)
+    }
+    currentProgressRef[0] = currentBookProgressFraction()
     val toggleControls = { onFullscreen(!fullscreen) }
+    val finishSession: (Boolean) -> Unit = { leavingReader ->
+        if (leavingReader) {
+            flushPendingProgress(true)
+            playing = false
+        }
+        val curReadingSeconds = timerEngine.seconds
+        val endMs = System.currentTimeMillis()
+        val endProg = currentBookProgressFraction()
+        val startProg = sessionStartProgress
+        val snapshot = ReadingSessionRecord(
+            id = sessionId,
+            bookId = book.id,
+            bookTitle = book.title,
+            korean = book.language == BookLanguage.Korean,
+            dayEpoch = sessionDayEpoch,
+            startedMs = sessionStartMs,
+            endedMs = endMs,
+            seconds = curReadingSeconds,
+            chars = hud.charsRead,
+            pageTurns = hud.pageTurns,
+            listenSeconds = listenSeconds,
+            listenChars = listenChars,
+            audioSeconds = audioSeconds,
+            audioChars = audioChars,
+            lang = book.language.dictCode,
+            startProgress = startProg,
+            endProgress = endProg,
+        )
+        // Stop tracking immediately and persist synchronously.
+        timerPaused = true
+        flushSession(true)
+
+        // Reset live session counters with a fresh session ID so resuming starts a new session
+        // and leaving the reader afterwards will never re-trigger the summary popup.
+        hud.readingSeconds = 0
+        timerEngine.reset(SystemClock.elapsedRealtime())
+        hud.charsRead = 0
+        hud.charDebt = 0
+        hud.pageTurns = 0
+        lastFlushedCharsRef[0] = 0
+        sessionFlushedRef[0] = false
+        creditedFinish = false
+        listenSeconds = 0
+        listenChars = 0
+        audioSeconds = 0.0
+        audioChars = 0
+        countedPages.clear()
+        countedVnSlides.clear()
+        scrollHighWater.clear()
+        sessionId = UUID.randomUUID().toString()
+        sessionStartMs = endMs
+        sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
+        sessionStartProgress = endProg
+
+        if (trackerSettings.sessionSummaryPopup &&
+            statsShouldShowSessionSummary(
+                snapshot.seconds.toDouble(),
+                snapshot.listenSeconds.toDouble(),
+                trackerSettings.goalListening,
+            )
+        ) {
+            onSessionFinished?.invoke(snapshot, startProg, endProg, !leavingReader)
+        }
+    }
     val toggleTracking = {
-        timerPaused = !timerPaused
         if (!timerPaused) {
+            if (panel == ReaderPanel.Session) panel = null
+            finishSession(false)
+        } else {
+            sessionStartMs = System.currentTimeMillis()
+            sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
+            sessionStartProgress = currentBookProgressFraction()
             timerEngine.resumeClock(SystemClock.elapsedRealtime())
+            timerPaused = false
+        }
+    }
+    LaunchedEffect(resumeTrackingNonce) {
+        if (resumeTrackingNonce > 0 && timerPaused) {
+            sessionStartMs = System.currentTimeMillis()
+            sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
+            sessionStartProgress = currentBookProgressFraction()
+            timerEngine.resumeClock(SystemClock.elapsedRealtime())
+            timerPaused = false
+        }
+    }
+    SideEffect {
+        onRegisterExitHook {
+            if (!exitFinalizedRef[0]) {
+                exitFinalizedRef[0] = true
+                finishSession(true)
+            }
         }
     }
     DisposableEffect(lifecycle) {
@@ -1458,8 +1564,13 @@ internal fun ReaderScreen(
     }
     DisposableEffect(keyInput) {
         onDispose {
-            flushPendingProgress(true)
-            flushSession(true)
+            onRegisterExitHook(null)
+            if (!exitFinalizedRef[0]) {
+                exitFinalizedRef[0] = true
+                timerPaused = true
+                flushPendingProgress(true)
+                flushSession(true)
+            }
             keyInput.handle = null
             performance.cancel()
         }
@@ -2773,6 +2884,7 @@ internal fun ReaderScreen(
                             sessionId = UUID.randomUUID().toString()
                             sessionStartMs = System.currentTimeMillis()
                             sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
+                            sessionStartProgress = currentBookProgressFraction()
                             onDiscardSession(oldId)
                         },
                         onUpdateTrackerSettings = onUpdateTrackerSettings,

@@ -900,6 +900,32 @@ fn render_full_overview(
             )),
     );
 
+    let book_title = a
+        .book
+        .title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| app.store.open_book.as_ref().map(|b| b.title.as_str()))
+        .or_else(|| a.report.title.as_deref())
+        .unwrap_or("");
+    let book_total_units =
+        if a.book.lang.spec().count_unit == hanstat_reading_core::lang::CountUnit::Words {
+            r.words_total
+        } else {
+            r.han_total
+        };
+    if let Some(sessions_card) = super::session_summary::render_book_sessions_card(
+        app,
+        &a.id,
+        book_title,
+        a.book.lang,
+        book_total_units,
+        th,
+        cx,
+    ) {
+        out = out.child(sessions_card);
+    }
+
     // Anki / Known breakdown stacked bar when coverage exists
     if let (Some(cov), Some([mature, young, listed, learning, new_c, unknown])) =
         (&r.anki, a.overview.status_counts)

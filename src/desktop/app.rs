@@ -294,8 +294,35 @@ pub enum ActiveModal {
     EditSeries,
     DeleteBooksConfirm,
     SetupWizard,
+    SessionSummary,
     #[cfg(feature = "lastingtales")]
     LastingTales,
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionSummaryDialogData {
+    pub book_id: String,
+    pub book_title: String,
+    pub lang: hanstat_reading_core::lang::Lang,
+    pub is_past_session: bool,
+    pub can_resume_reader: bool,
+    pub start_unix: u64,
+    pub end_unix: u64,
+    pub segment_count: u32,
+    pub totals: hanstat_reading_core::stats::SessionTotals,
+    pub goal_listening: bool,
+    pub speed_audio: bool,
+    pub avg_speed_cpm: Option<f64>,
+    pub book_total_chars: u64,
+    pub book_progress_start: Option<f32>,
+    pub book_progress_end: f32,
+    pub est_remaining_secs: Option<f64>,
+    pub day_total_secs: f64,
+    pub day_total_chars: u64,
+    pub day_goal: Option<hanstat::reading_stats::Goal>,
+    pub day_goal_met: bool,
+    pub streak_current: u32,
+    pub streak_longest: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -975,6 +1002,8 @@ pub struct YeduApp {
     pub bookmarks: BookmarksStore,
     pub bottom_bar: BottomBarConfig,
     pub reader_timer: ReaderSessionTimer,
+    pub session_summary_dialog: Option<SessionSummaryDialogData>,
+    pub book_sessions_expanded: bool,
     pub reader_pages_cache_key: Option<ReaderPagesKey>,
     pub reader_pages_cache: Arc<Vec<PageSlice>>,
     pub pending_layout_para: Option<usize>,
@@ -2049,6 +2078,16 @@ impl YeduApp {
                                 let prev_idle = app.reader_timer.idle_paused;
                                 let prev_paused =
                                     app.reader_timer.paused || app.reader_timer.idle_paused;
+                                if (!app.reader_timer.paused
+                                    && !app.reader_timer.idle_paused
+                                    && !menus
+                                    && app.reader_peek_return.is_none())
+                                    || app.reader_tts_playing
+                                {
+                                    let prog = app.current_open_book_progress();
+                                    app.reader_timer
+                                        .ensure_started(crate::store::now_unix(), prog);
+                                }
                                 app.reader_timer.tick(
                                     menus,
                                     app.reader_peek_return.is_some(),
@@ -2277,6 +2316,8 @@ impl YeduApp {
             bookmarks: BookmarksStore::default(),
             bottom_bar,
             reader_timer: ReaderSessionTimer::new(),
+            session_summary_dialog: None,
+            book_sessions_expanded: false,
             reader_pages_cache_key: None,
             reader_pages_cache: Arc::new(Vec::new()),
             pending_layout_para: None,
@@ -7754,6 +7795,9 @@ impl YeduApp {
         let now = crate::store::now_unix();
         let base_id = self.reader_timer.session_id.clone();
         let first_day = self.reader_timer.flushed_by_day.keys().next().copied();
+        let start_prog = self.reader_timer.start_book_progress;
+        let end_prog = self.current_open_book_progress();
+        let timer_started_unix = self.reader_timer.started_unix;
 
         let apply_i64 = |v: u64, d: i64| -> u64 {
             if d >= 0 {
@@ -7800,13 +7844,25 @@ impl YeduApp {
                     apply_i64(existing.totals.listen_chars, d_listen_chars);
                 existing.totals.audio_secs = (existing.totals.audio_secs + d_audio_secs).max(0.0);
                 existing.totals.audio_chars = apply_i64(existing.totals.audio_chars, d_audio_chars);
+                if existing.start_progress.is_none() {
+                    existing.start_progress = start_prog;
+                }
+                if end_prog.is_some() {
+                    existing.end_progress = end_prog;
+                }
                 if existing.totals.is_empty() {
                     b.sessions
                         .retain(|s| s.id.as_deref() != Some(sess_id.as_str()));
                 }
             } else {
                 let start_span = (d_read_secs.max(0.0) + d_listen_secs.max(0.0)).round() as u64;
-                let start = now.saturating_sub(start_span);
+                let start = if first_day.is_none() {
+                    timer_started_unix
+                        .filter(|&ts| ts > 0 && ts <= now)
+                        .unwrap_or_else(|| now.saturating_sub(start_span))
+                } else {
+                    now.saturating_sub(start_span)
+                };
                 if b.first_read.is_none() {
                     b.first_read = Some(start);
                 }
@@ -7824,6 +7880,12 @@ impl YeduApp {
                         start,
                         end: now,
                         totals,
+                        start_progress: if first_day.is_none() {
+                            start_prog
+                        } else {
+                            end_prog
+                        },
+                        end_progress: end_prog,
                     });
                 }
             }
@@ -7882,6 +7944,218 @@ impl YeduApp {
         self.push_toast("Session discarded", cx);
     }
 
+    pub fn current_open_book_progress(&self) -> Option<f32> {
+        let open = self.store.open_book.as_ref()?;
+        let from_place = rs::with(|st| st.places.get(&open.id).and_then(|p| p.progress));
+        from_place.or_else(|| {
+            self.store
+                .books
+                .iter()
+                .find(|r| r.id == open.id)
+                .map(|r| r.progress)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_session_summary_dialog(
+        &self,
+        book_id: String,
+        book_title: String,
+        lang: hanstat_reading_core::lang::Lang,
+        is_past_session: bool,
+        can_resume_reader: bool,
+        start_unix: u64,
+        end_unix: u64,
+        segment_count: u32,
+        totals: hanstat_reading_core::stats::SessionTotals,
+        book_total_chars: u64,
+        book_progress_start: Option<f32>,
+        book_progress_end: f32,
+    ) -> SessionSummaryDialogData {
+        let (goal_listening, speed_audio, day_start_hour) = rs::with(|st| {
+            (
+                st.settings.goal_listening,
+                st.settings.speed_audio,
+                st.settings.day_start_hour,
+            )
+        });
+        let today = rs::local_day(crate::store::now_unix() as f64, day_start_hour);
+        let avg_speed_cpm = rs::measured_now_of(lang);
+        let effective_cpm = self.store.settings.effective_cpm_of(lang, avg_speed_cpm);
+        let session_cpm = hanstat_reading_core::stats::session_speed_cpm(&totals, speed_audio);
+        let speed_for_est = session_cpm.unwrap_or(effective_cpm).max(30.0);
+        let clamped_end = book_progress_end.clamp(0.0, 1.0);
+        let est_remaining_secs = if book_total_chars > 0 && clamped_end < 0.995 {
+            let rem_chars = book_total_chars as f64 * (1.0 - f64::from(clamped_end));
+            Some((rem_chars / speed_for_est) * 60.0)
+        } else {
+            None
+        };
+
+        let (
+            day_total_secs,
+            day_total_chars,
+            day_goal,
+            day_goal_met,
+            streak_current,
+            streak_longest,
+        ) = if is_past_session {
+            let ref_ts = end_unix.max(start_unix);
+            let session_day = if ref_ts > 0 {
+                rs::local_day(ref_ts as f64, day_start_hour)
+            } else {
+                today
+            };
+            let (d_totals, goal, met) = rs::day_snapshot(session_day, lang);
+            let eff = rs::goal_day(&d_totals, goal_listening);
+            (eff.read_secs, eff.read_chars, goal, met, 0, 0)
+        } else {
+            let summary = rs::with(|st| st.summary_for(today, Some(lang)));
+            let today_day = summary.days.get(&today).copied().unwrap_or_default();
+            let eff = summary.goal_day(&today_day);
+            let met = summary.goal.is_some_and(|g| g.met(&eff));
+            (
+                eff.read_secs,
+                eff.read_chars,
+                summary.goal,
+                met,
+                summary.read_streak.0,
+                summary.read_streak.1,
+            )
+        };
+
+        SessionSummaryDialogData {
+            book_id,
+            book_title,
+            lang,
+            is_past_session,
+            can_resume_reader,
+            start_unix,
+            end_unix: end_unix.max(start_unix),
+            segment_count: segment_count.max(1),
+            totals,
+            goal_listening,
+            speed_audio,
+            avg_speed_cpm,
+            book_total_chars,
+            book_progress_start,
+            book_progress_end: clamped_end,
+            est_remaining_secs,
+            day_total_secs,
+            day_total_chars,
+            day_goal,
+            day_goal_met,
+            streak_current,
+            streak_longest,
+        }
+    }
+
+    /// Finalize the active reading session, flush to disk, reset the timer, and optionally
+    /// open the Reading Session Summary modal if the session exceeded 5 minutes and the setting is on.
+    /// Returns `true` if a summary popup was opened.
+    pub fn finish_reading_session(
+        &mut self,
+        keep_paused: bool,
+        allow_popup: bool,
+        can_resume_reader: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Always persist the exact reading place first (even if the user read
+        // for < 5 seconds or had the reading timer paused!).
+        self.save_reading_position();
+        for (chars, audio_secs) in self.tts.drain_completed_sentences() {
+            self.reader_timer.record_tts_sentence(chars, audio_secs);
+        }
+        if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
+            self.sync_continuous_scroll_chars(false);
+        }
+
+        let now = crate::store::now_unix();
+        let cur = self.reader_timer.current_day_totals();
+        let totals = hanstat_reading_core::stats::SessionTotals {
+            read_secs: cur.read_secs,
+            read_chars: cur.read_chars,
+            listen_secs: cur.listen_secs,
+            listen_chars: cur.listen_chars,
+            audio_secs: cur.audio_secs,
+            audio_chars: cur.audio_chars,
+        };
+        let span_secs = (cur.read_secs.max(0.0) + cur.listen_secs.max(0.0)).round() as u64;
+        let start_unix = self
+            .reader_timer
+            .started_unix
+            .filter(|&ts| ts > 0 && ts <= now)
+            .unwrap_or_else(|| now.saturating_sub(span_secs));
+        let start_prog = self.reader_timer.start_book_progress;
+        let end_prog = self.current_open_book_progress().unwrap_or(0.0);
+        let open_meta = self.store.open_book.as_ref().map(|b| {
+            let analysis_total = self
+                .full_analysis
+                .as_ref()
+                .filter(|a| a.id == b.id)
+                .map(|a| {
+                    if b.lang.spec().count_unit == hanstat_reading_core::lang::CountUnit::Words {
+                        a.report.words_total
+                    } else {
+                        a.report.han_total
+                    }
+                })
+                .unwrap_or(0);
+            let total_chars = b.book_total_chars().max(analysis_total);
+            (b.id.clone(), b.title.clone(), b.lang, total_chars)
+        });
+
+        let worthy = self.reader_timer.active_secs >= 5.0
+            || self.reader_timer.chars_read > 0
+            || self.reader_timer.listen_secs >= 5.0
+            || self.reader_timer.listen_chars > 0
+            || self.reader_timer.audio_chars > 0
+            || !self.reader_timer.flushed_by_day.is_empty();
+        if worthy {
+            self.sync_live_reading_session();
+        } else if self.store.open_book.is_some() {
+            self.store.refresh_reading_summary();
+        }
+
+        if keep_paused {
+            self.reader_timer.reset_paused();
+        } else {
+            self.reader_timer.reset();
+        }
+
+        if allow_popup && let Some((book_id, book_title, lang, book_total_chars)) = open_meta {
+            let (popup_on, goal_listening) = rs::with(|st| {
+                (
+                    st.settings.session_summary_popup,
+                    st.settings.goal_listening,
+                )
+            });
+            if popup_on
+                && hanstat_reading_core::stats::should_show_session_summary(&totals, goal_listening)
+            {
+                let data = self.build_session_summary_dialog(
+                    book_id,
+                    book_title,
+                    lang,
+                    false,
+                    can_resume_reader,
+                    start_unix,
+                    now,
+                    1,
+                    totals,
+                    book_total_chars,
+                    start_prog,
+                    end_prog,
+                );
+                self.session_summary_dialog = Some(data);
+                self.push_modal(ActiveModal::SessionSummary);
+                cx.notify();
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn flush_reading_session(&mut self) {
         // Always persist the exact reading place first (even if the user read
         // for < 5 seconds or had the reading timer paused!).
@@ -7905,6 +8179,103 @@ impl YeduApp {
             self.store.refresh_reading_summary();
         }
         self.reader_timer.reset();
+    }
+
+    /// Start or stop reading session tracking in the reader (toolbar toggle, Stats popover, or `P`).
+    /// Stopping ends & resets the session and shows the summary popup if > 5 min.
+    pub fn toggle_reader_tracking(&mut self, cx: &mut Context<Self>) {
+        if self.reader_timer.idle_paused && !self.reader_timer.paused {
+            self.reader_timer.note_activity();
+            self.push_toast("Reading timer running", cx);
+            cx.notify();
+            return;
+        }
+        if !self.reader_timer.paused {
+            self.reader_stats_open = false;
+            let had_data = self.reader_timer.has_session_data()
+                || !self.reader_timer.flushed_by_day.is_empty();
+            let opened = self.finish_reading_session(true, true, true, cx);
+            if had_data
+                && self.dropbox_config.auto_sync
+                && is_dropbox_connected()
+                && !self.dropbox_syncing
+            {
+                self.dropbox_startup_done = true;
+                self.dropbox_last_auto_sync = Instant::now();
+                self.sync_dropbox_internal(false, cx);
+            }
+            if !opened {
+                self.push_toast("Reading timer stopped (P to start)", cx);
+            }
+        } else {
+            self.reader_timer.paused = false;
+            let prog = self.current_open_book_progress();
+            self.reader_timer
+                .ensure_started(crate::store::now_unix(), prog);
+            self.reader_timer.note_activity();
+            self.push_toast("Reading timer running", cx);
+        }
+        cx.notify();
+    }
+
+    pub fn resume_reader_tracking_from_summary(&mut self, cx: &mut Context<Self>) {
+        self.close_active_modal(None, cx);
+        if self.route == Route::Reader && self.reader_timer.paused {
+            self.reader_timer.paused = false;
+            let prog = self.current_open_book_progress();
+            self.reader_timer
+                .ensure_started(crate::store::now_unix(), prog);
+            self.reader_timer.note_activity();
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_past_session_summary(
+        &mut self,
+        book_id: String,
+        book_title: String,
+        book_lang: hanstat_reading_core::lang::Lang,
+        book_total_chars: u64,
+        merged: hanstat_reading_core::stats::MergedBookSession,
+        cx: &mut Context<Self>,
+    ) {
+        let cur_prog = rs::with(|st| {
+            let place_p = st.places.get(&book_id).and_then(|p| p.progress);
+            let finished = st.books.get(&book_id).is_some_and(|b| b.finished.is_some());
+            let read_and_listen = st
+                .books
+                .get(&book_id)
+                .map(|b| {
+                    let t = b.totals();
+                    t.read_chars.saturating_add(t.listen_chars)
+                })
+                .unwrap_or(0);
+            crate::store::compute_book_progress(
+                finished,
+                place_p,
+                read_and_listen,
+                book_total_chars,
+            )
+        });
+        let end_prog = merged.end_progress.unwrap_or(cur_prog);
+        let data = self.build_session_summary_dialog(
+            book_id,
+            book_title,
+            book_lang,
+            true,
+            false,
+            merged.start_secs,
+            merged.end_secs,
+            merged.segment_count,
+            merged.totals,
+            book_total_chars,
+            merged.start_progress,
+            end_prog,
+        );
+        self.session_summary_dialog = Some(data);
+        self.push_modal(ActiveModal::SessionSummary);
+        cx.notify();
     }
 
     pub fn save_popup_word(&mut self, level: usize, gi: usize, cx: &mut Context<Self>) {
@@ -11740,6 +12111,20 @@ impl YeduApp {
         self.book_export_open = false;
         self.book_more_open = false;
         let leaving_reader = self.route == Route::Reader && route != Route::Reader;
+        if route == Route::Reader && self.route != Route::Reader {
+            self.reader_return_route = self.route;
+            self.reader_bar_hovered = false;
+            self.reader_timer.reset();
+            if !self.reader_timer.paused {
+                let prog = self.current_open_book_progress();
+                self.reader_timer
+                    .ensure_started(crate::store::now_unix(), prog);
+            }
+        }
+        if self.route != route {
+            self.route = route;
+            self.route_epoch += 1;
+        }
         if leaving_reader {
             if let Some(b) = &self.store.open_book {
                 let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
@@ -11752,17 +12137,10 @@ impl YeduApp {
             self.tts.stop();
             self.tts.clear_error();
             self.reader_tts_playing = false;
-            self.flush_reading_session();
+            self.close_reader_overlays();
+            // Leaving the reader always stops tracking and shows the session summary if > 5 min.
+            self.finish_reading_session(true, true, false, cx);
             self.trigger_library_recompute(cx);
-        }
-        if route == Route::Reader && self.route != Route::Reader {
-            self.reader_return_route = self.route;
-            self.reader_bar_hovered = false;
-            self.reader_timer.reset();
-        }
-        if self.route != route {
-            self.route = route;
-            self.route_epoch += 1;
         }
         if leaving_reader
             && self.dropbox_config.auto_sync
@@ -13220,10 +13598,17 @@ impl YeduApp {
     }
 
     pub fn open_book_in_reader(&mut self, id: &str, cx: &mut Context<Self>) {
+        let switching_book_in_reader = self.route == Route::Reader
+            && self.store.open_book.as_ref().is_some_and(|b| b.id != id);
         self.tts.stop();
         self.tts.clear_error();
         self.reader_tts_playing = false;
-        self.flush_reading_session();
+        self.book_sessions_expanded = false;
+        if switching_book_in_reader {
+            self.finish_reading_session(false, true, false, cx);
+        } else {
+            self.flush_reading_session();
+        }
         // Fast path: if this exact book is already open in memory, switch straight to Reader!
         if let Some((cur_ch, open_lang_slot)) = self
             .store
@@ -13334,6 +13719,9 @@ impl YeduApp {
     }
 
     pub fn open_book_in_analysis(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.store.open_book.as_ref().is_none_or(|b| b.id != id) {
+            self.book_sessions_expanded = false;
+        }
         if self.store.open_book.as_ref().is_some_and(|b| b.id == id) {
             self.book_tab = BookTab::Overview;
             self.navigate(Route::Book, cx);
@@ -14731,16 +15119,7 @@ impl YeduApp {
                     self.step_reader_page(if vertical { -1 } else { 1 }, cx);
                 }
             } else if matches_action(self, "pause-timing") {
-                self.reader_timer.paused = !self.reader_timer.paused;
-                self.reader_timer.note_activity();
-                self.push_toast(
-                    if self.reader_timer.paused {
-                        "Reading timer paused (P to resume)"
-                    } else {
-                        "Reading timer running"
-                    },
-                    cx,
-                );
+                self.toggle_reader_tracking(cx);
             } else if matches_action(self, "focus-mode") {
                 self.reader_prefs.autohide_bar = !self.reader_prefs.autohide_bar;
                 self.reader_bar_hovered = false;

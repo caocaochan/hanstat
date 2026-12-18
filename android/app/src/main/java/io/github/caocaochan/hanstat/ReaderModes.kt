@@ -482,6 +482,11 @@ internal fun ReaderSessionStats(
             "When off, start timing manually from this panel",
             trackerSettings.autoStartTimer,
         ) { on -> onUpdateTrackerSettings { it.copy(autoStartTimer = on) } }
+        AnalysisCheckRow(
+            "Reading session summary popup",
+            "Show a summary card when you stop tracking or leave the reader after more than 5 minutes",
+            trackerSettings.sessionSummaryPopup,
+        ) { on -> onUpdateTrackerSettings { it.copy(sessionSummaryPopup = on) } }
 
         SectionHeading("Bottom bar items")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

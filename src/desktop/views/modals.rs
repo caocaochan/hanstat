@@ -70,6 +70,9 @@ pub fn render_modal_overlay(
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
         ActiveModal::DeleteBooksConfirm => app.render_delete_books_confirm_dialog(cx),
         ActiveModal::SetupWizard => crate::views::wizard::render_wizard_modal(app, &th, cx),
+        ActiveModal::SessionSummary => {
+            crate::views::session_summary::render_session_summary_modal(app, &th, cx)
+        }
         #[cfg(feature = "lastingtales")]
         ActiveModal::LastingTales => {
             crate::lastingtales::render_lastingtales_modal(app, &th, window, cx)
@@ -1878,18 +1881,27 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         Some(g) if g.chars > 0 => format!("{} chars / day", fmt_int(g.chars)),
         _ => "Off".to_owned(),
     };
-    let (auto_start, idle_mins, day_start_hour, goal_listening, speed_audio, goal_glow, goal_sound) =
-        rs::with(|st| {
-            (
-                st.settings.auto_start,
-                st.settings.idle_mins,
-                st.settings.day_start_hour,
-                st.settings.goal_listening,
-                st.settings.speed_audio,
-                st.settings.goal_glow,
-                st.settings.goal_sound,
-            )
-        });
+    let (
+        auto_start,
+        idle_mins,
+        day_start_hour,
+        goal_listening,
+        speed_audio,
+        goal_glow,
+        goal_sound,
+        session_summary_popup,
+    ) = rs::with(|st| {
+        (
+            st.settings.auto_start,
+            st.settings.idle_mins,
+            st.settings.day_start_hour,
+            st.settings.goal_listening,
+            st.settings.speed_audio,
+            st.settings.goal_glow,
+            st.settings.goal_sound,
+            st.settings.session_summary_popup,
+        )
+    });
     let cpm = app.store.settings.cpm.round() as i32;
     let ko_cpm = app.store.settings.ko_cpm.round() as i32;
 
@@ -2112,6 +2124,22 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     }),
                                 )),
                         ),
+                    th,
+                ))
+                .child(setting_row(
+                    "Reading session summary popup",
+                    "Show a summary card when you stop tracking or leave the reader after more than 5 minutes",
+                    toggle_switch("set-session-summary-popup", session_summary_popup, th).on_click(
+                        cx.listener(|_, _, _, cx| {
+                            rs::update_meta(|st| {
+                                st.settings.session_summary_popup =
+                                    !st.settings.session_summary_popup;
+                            });
+                            let _ = rs::save();
+                            crate::sync_backend::touch_sync_settings(&["tracker"]);
+                            cx.notify();
+                        }),
+                    ),
                     th,
                 ))
                 .child(setting_row(

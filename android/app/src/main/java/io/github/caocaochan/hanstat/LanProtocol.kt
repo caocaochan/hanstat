@@ -418,6 +418,8 @@ internal data class LanSyncSession(
     val audioSecsMs: Long = 0L,
     val audioChars: Long = 0L,
     val lang: String? = null,
+    val startProgressBps: Int? = null,
+    val endProgressBps: Int? = null,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id)
@@ -434,7 +436,11 @@ internal data class LanSyncSession(
         .put("page_turns", pageTurns)
         .put("audio_secs_ms", audioSecsMs)
         .put("audio_chars", audioChars)
-        .apply { if (lang != null) put("lang", lang) }
+        .apply {
+            if (lang != null) put("lang", lang)
+            if (startProgressBps != null) put("start_progress_bps", startProgressBps.coerceIn(0, 10_000))
+            if (endProgressBps != null) put("end_progress_bps", endProgressBps.coerceIn(0, 10_000))
+        }
 }
 
 internal data class LanTrackerSettings(
@@ -445,6 +451,7 @@ internal data class LanTrackerSettings(
     val autoStart: Boolean = true,
     val goalListening: Boolean = false,
     val speedAudio: Boolean = false,
+    val sessionSummaryPopup: Boolean = true,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("daily_goal_minutes", dailyGoalMinutes)
@@ -454,6 +461,7 @@ internal data class LanTrackerSettings(
         .put("auto_start", autoStart)
         .put("goal_listening", goalListening)
         .put("speed_audio", speedAudio)
+        .put("session_summary_popup", sessionSummaryPopup)
 }
 
 internal data class LanCustomColumnDef(
@@ -1873,6 +1881,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
             autoStart = t.optBoolean("auto_start", true),
             goalListening = t.optBoolean("goal_listening", false),
             speedAudio = t.optBoolean("speed_audio", false),
+            sessionSummaryPopup = t.optBoolean("session_summary_popup", true),
         )
     }
     val customColumns = optJSONObject("custom_columns")?.readCustomColumnsSync(filterBookIds = true)?.takeIf { it.any }
@@ -2138,9 +2147,16 @@ internal fun JSONArray.readSyncSessions(): List<LanSyncSession> {
             throw IOException("The desktop sent a reading session with out-of-range totals.")
         }
         val lang = if (row.isNull("lang") || !row.has("lang")) null else row.optString("lang").takeIf { it.isNotBlank() }
+        val startProgressBps = if (row.isNull("start_progress_bps") || !row.has("start_progress_bps")) null else row.optInt("start_progress_bps", -1)
+        val endProgressBps = if (row.isNull("end_progress_bps") || !row.has("end_progress_bps")) null else row.optInt("end_progress_bps", -1)
+        if ((startProgressBps != null && startProgressBps !in 0..10_000) ||
+            (endProgressBps != null && endProgressBps !in 0..10_000)) {
+            throw IOException("The desktop sent a reading session with out-of-range totals.")
+        }
         LanSyncSession(
             id, bookId, bookTitle, korean, dayEpoch, startedSecs, endedSecs,
             readSecs, readChars, listenSecs, listenChars, pageTurns, audioSecsMs, audioChars, lang,
+            startProgressBps, endProgressBps,
         )
     }
 }

@@ -2221,6 +2221,28 @@ fn render_reader_bar(
                         cx.notify();
                     })),
                 )
+                .child({
+                    let tracking = !app.reader_timer.paused && !app.reader_timer.idle_paused;
+                    r_btn(
+                        "reader-track-toggle-btn",
+                        None,
+                        Some(if tracking { Icon::Pause } else { Icon::Play }),
+                        false,
+                    )
+                    .tooltip(tip(
+                        if tracking {
+                            "Stop reading tracking (P)"
+                        } else if app.reader_timer.idle_paused {
+                            "Resume reading tracking (P)"
+                        } else {
+                            "Start reading tracking (P)"
+                        },
+                        app_th.dark,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_reader_tracking(cx);
+                    }))
+                })
                 .child(
                     r_btn(
                         "reader-stats-btn",
@@ -8560,7 +8582,7 @@ fn render_stats_popover(
                                 } else if idle_paused {
                                     "Resume"
                                 } else {
-                                    "Pause (P)"
+                                    "Stop (P)"
                                 },
                                 Some(if paused || idle_paused {
                                     Icon::Play
@@ -8575,13 +8597,7 @@ fn render_stats_popover(
                             .px(app_th.sz(8.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.reader_timer.idle_paused && !this.reader_timer.paused {
-                                    this.reader_timer.note_activity();
-                                } else {
-                                    this.reader_timer.paused = !this.reader_timer.paused;
-                                    this.reader_timer.note_activity();
-                                }
-                                cx.notify();
+                                this.toggle_reader_tracking(cx);
                             })),
                         )
                         .child(

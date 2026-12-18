@@ -220,6 +220,10 @@ mod tests {
     #[test]
     #[ignore = "requires the pinned Kiwi CoNg model"]
     fn matching_spans_lemmas_sentences_and_curriculum() {
+        models::KIWI
+            .expect("Kiwi is unavailable on this platform")
+            .ensure(&|_, _| {})
+            .unwrap();
         let analyzer = Analyzer::shared(&[]).unwrap();
         let text = "민지가 책을 읽었다. 韓國에서 왔다. 같이 가고 싶어요.";
         let tokens = analyzer.analyze(text).unwrap();

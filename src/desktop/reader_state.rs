@@ -968,6 +968,10 @@ pub struct ReaderSessionTimer {
     pub flushed_by_day: std::collections::BTreeMap<i32, hanstat::reading_stats::Day>,
     pub flushed_totals: hanstat::reading_stats::Day,
     pub last_flush_at: Instant,
+    /// Unix timestamp (seconds) when active tracking began for this session.
+    pub started_unix: Option<u64>,
+    /// Book progress fraction (`0.0..=1.0`) captured when this session began.
+    pub start_book_progress: Option<f32>,
 }
 
 fn next_gpui_session_id() -> String {
@@ -1009,12 +1013,31 @@ impl ReaderSessionTimer {
             flushed_by_day: std::collections::BTreeMap::new(),
             flushed_totals: hanstat::reading_stats::Day::default(),
             last_flush_at: now,
+            started_unix: None,
+            start_book_progress: None,
         }
     }
 
     pub fn reset(&mut self) {
         let auto_start = hanstat::reading_stats::with(|st| st.settings.auto_start);
         *self = Self::new_at(Instant::now(), auto_start);
+    }
+
+    /// End the current session and reset all counters with a fresh session ID, leaving tracking stopped.
+    pub fn reset_paused(&mut self) {
+        *self = Self::new_at(Instant::now(), false);
+    }
+
+    /// Record the session's wall-clock start timestamp and initial book progress once.
+    pub fn ensure_started(&mut self, now_unix: u64, book_progress: Option<f32>) {
+        if self.started_unix.is_none() {
+            self.started_unix = Some(now_unix);
+        }
+        if self.start_book_progress.is_none() {
+            self.start_book_progress = book_progress
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0));
+        }
     }
 
     /// Clear current session counters while preserving the manual `paused` toggle.
@@ -2255,6 +2278,20 @@ mod tests {
         assert_eq!(timer.listen_chars, 40);
         assert_eq!(timer.audio_chars, 40);
         assert!((timer.audio_secs - 12.5).abs() < 0.01);
+
+        // Stopping tracking via reset_paused() ends the session with a new ID and leaves it paused.
+        let prev_id = timer.session_id.clone();
+        timer.ensure_started(1_770_000_000, Some(0.25));
+        assert_eq!(timer.started_unix, Some(1_770_000_000));
+        assert_eq!(timer.start_book_progress, Some(0.25));
+        timer.reset_paused();
+        assert!(timer.paused);
+        assert_ne!(timer.session_id, prev_id);
+        assert_eq!(timer.active_secs, 0.0);
+        assert_eq!(timer.chars_read, 0);
+        assert_eq!(timer.listen_secs, 0.0);
+        assert_eq!(timer.started_unix, None);
+        assert_eq!(timer.start_book_progress, None);
     }
 
     /// A Japanese chapter: kana count on every page, a page break starts a

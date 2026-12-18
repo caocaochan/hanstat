@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -91,6 +92,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.caocaochan.hanstat.jjwxc.JjwxcFlow
+import io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import java.time.LocalDate
 import java.time.LocalTime
@@ -457,11 +459,63 @@ private fun YeduApp(
         detail = DetailScreen.Book
         offlineLibrary.consumeAddedBook()
     }
+    val summaryScope = rememberCoroutineScope()
+    var readerVisitNonce by rememberSaveable { mutableIntStateOf(0) }
+    var activeSessionSummary by remember { mutableStateOf<SessionSummaryUiModel?>(null) }
+    var resumeTrackingNonce by remember { mutableIntStateOf(0) }
+    val readerExitHook = remember { arrayOf<(() -> Unit)?>(null) }
+    val openPastSessionSummary: (LibraryBook, MergedBookSessionRecord) -> Unit = { targetBook, merged ->
+        summaryScope.launch {
+            val ts = offlineLibrary.trackerSettings
+            val refSecs = maxOf(merged.endSecs.toLong(), merged.startSecs.toLong())
+            val dayEpoch = if (refSecs > 0L) {
+                localReadingDayEpoch(ts.dayStartHour, refSecs * 1000L)
+            } else {
+                localReadingDayEpoch(ts.dayStartHour)
+            }
+            val (daySecs, dayChars) = offlineLibrary.loadDayEffectiveTotals(dayEpoch, targetBook.language)
+            val (goalMins, goalChars) = ts.goalForDay(dayEpoch)
+            val totalChars = offlineLibrary.shelfSummaries[targetBook.id]?.let { s ->
+                if (targetBook.language.isLatin) s.totalWords.toInt() else s.totalCharacters.toInt()
+            } ?: 0
+            val curProg = if (targetBook.imported?.read == true) 1f else (targetBook.progress / 100f).coerceIn(0f, 1f)
+            activeSessionSummary = SessionSummaryUiModel(
+                bookId = targetBook.id,
+                bookTitle = targetBook.title,
+                language = targetBook.language,
+                isPastSession = true,
+                canResumeReader = false,
+                startSecs = merged.startSecs.toLong(),
+                endSecs = merged.endSecs.toLong(),
+                segmentCount = merged.segmentCount.toInt().coerceAtLeast(1),
+                readSeconds = merged.readSecs.toInt().coerceAtLeast(0),
+                readChars = merged.readChars.toInt().coerceAtLeast(0),
+                listenSeconds = merged.listenSecs.toInt().coerceAtLeast(0),
+                listenChars = merged.listenChars.toInt().coerceAtLeast(0),
+                audioSeconds = merged.audioSecs.coerceAtLeast(0.0),
+                audioChars = merged.audioChars.toInt().coerceAtLeast(0),
+                goalListening = ts.goalListening,
+                speedAudio = ts.speedAudio,
+                avgSpeedCpm = offlineLibrary.measuredCpm(targetBook.language),
+                fallbackSpeedCpm = ts.fallbackSpeed(targetBook.language),
+                bookTotalChars = totalChars,
+                bookProgressStart = merged.startProgress,
+                bookProgressEnd = merged.endProgress ?: curProg,
+                dayTotalSeconds = daySecs,
+                dayTotalChars = dayChars,
+                dayGoalMinutes = goalMins,
+                dayGoalChars = goalChars,
+                streakCurrent = 0,
+                streakLongest = 0,
+            )
+        }
+    }
     val openReader: (LibraryBook) -> Unit = {
         readerPerformance.begin("Yedu.reader.open")
         returnToBook = detail == DetailScreen.Book
         recentBooks = ArrayList((listOf(it.id) + recentBooks.filterNot { id -> id == it.id }).take(24))
         bookId = it.id
+        readerVisitNonce++
         detail = DetailScreen.Reader
     }
     val openBook: (LibraryBook) -> Unit = {
@@ -470,6 +524,14 @@ private fun YeduApp(
         detail = DetailScreen.Book
     }
     val back: () -> Unit = {
+        if (detail == DetailScreen.Reader) {
+            readerExitHook[0]?.invoke()
+            readerExitHook[0] = null
+            selectedBook?.let { leaving ->
+                val key = "reader/${leaving.imported?.positionKey ?: leaving.id}/$readerVisitNonce"
+                screenState.removeState(key)
+            }
+        }
         fullscreen = false
         val wasSyncOrDropbox = detail == DetailScreen.Sync || detail == DetailScreen.Dropbox
         if (detail == DetailScreen.Sync) offlineLibrary.lan.reset()
@@ -560,7 +622,7 @@ private fun YeduApp(
     if (detail == DetailScreen.Reader && selectedBook != null) {
         Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
             val imported = selectedBook.imported
-            screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}") {
+            screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}/$readerVisitNonce") {
                 val read: @Composable (
                     NativeBookSession?, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int, Boolean) -> Unit,
                     ReaderDisplay?, (ReaderDisplay) -> Unit,
@@ -678,6 +740,46 @@ private fun YeduApp(
                     onWarmLookupContext = {
                         offlineLibrary.warmReaderLookupContext(selectedBook.id)
                     },
+                    onSessionFinished = { snapshot, startProg, endProg, canResume ->
+                        val ts = offlineLibrary.trackerSettings
+                        val today = offlineLibrary.todayStats
+                        val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+                        val (goalMins, goalChars) = ts.goalForDay(todayEpoch)
+                        val totalChars = offlineLibrary.shelfSummaries[selectedBook.id]?.let { s ->
+                            if (selectedBook.language.isLatin) s.totalWords.toInt() else s.totalCharacters.toInt()
+                        } ?: 0
+                        activeSessionSummary = SessionSummaryUiModel(
+                            bookId = selectedBook.id,
+                            bookTitle = selectedBook.title,
+                            language = selectedBook.language,
+                            isPastSession = false,
+                            canResumeReader = canResume,
+                            startSecs = (snapshot.startedMs / 1000L).coerceAtLeast(0L),
+                            endSecs = (snapshot.endedMs / 1000L).coerceAtLeast(0L),
+                            segmentCount = 1,
+                            readSeconds = snapshot.seconds.coerceAtLeast(0),
+                            readChars = snapshot.chars.coerceAtLeast(0),
+                            listenSeconds = snapshot.listenSeconds.coerceAtLeast(0),
+                            listenChars = snapshot.listenChars.coerceAtLeast(0),
+                            audioSeconds = snapshot.audioSeconds.coerceAtLeast(0.0),
+                            audioChars = snapshot.audioChars.coerceAtLeast(0),
+                            goalListening = ts.goalListening,
+                            speedAudio = ts.speedAudio,
+                            avgSpeedCpm = offlineLibrary.measuredCpm(selectedBook.language),
+                            fallbackSpeedCpm = ts.fallbackSpeed(selectedBook.language),
+                            bookTotalChars = totalChars,
+                            bookProgressStart = startProg,
+                            bookProgressEnd = endProg,
+                            dayTotalSeconds = today.effectiveSeconds(ts.goalListening),
+                            dayTotalChars = today.effectiveChars(ts.goalListening),
+                            dayGoalMinutes = goalMins,
+                            dayGoalChars = goalChars,
+                            streakCurrent = today.streakDays,
+                            streakLongest = today.longestStreakDays,
+                        )
+                    },
+                    onRegisterExitHook = { hook -> readerExitHook[0] = hook },
+                    resumeTrackingNonce = resumeTrackingNonce,
                     )
                 }
                 if (imported == null) {
@@ -744,6 +846,13 @@ private fun YeduApp(
                             else -> null
                         }
                     }
+            }
+            val mergedBookSessions by produceState(
+                emptyList<MergedBookSessionRecord>(),
+                targetBook.id,
+                offlineLibrary.statsVersion,
+            ) {
+                value = if (imported != null) offlineLibrary.loadMergedBookSessions(imported.id) else emptyList()
             }
             BookScreen(
                 book = targetBook,
@@ -812,6 +921,9 @@ private fun YeduApp(
                         lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
                     }
                 },
+                trackerSettings = offlineLibrary.trackerSettings,
+                mergedSessions = mergedBookSessions,
+                onSelectSession = { merged -> openPastSessionSummary(targetBook, merged) },
             )
         }
 
@@ -1286,7 +1398,14 @@ private fun YeduApp(
                             DetailScreen.Book -> if (selectedBook != null) renderBookPane(selectedBook)
                             DetailScreen.Analysis -> if (selectedBook != null) {
                                 screenState.SaveableStateProvider("analysis/${selectedBook.id}") {
-                                    BookAnalysisScreen(selectedBook, offlineLibrary, wordIds, names, setKnown) { setNames(names + it) }
+                                    BookAnalysisScreen(
+                                        selectedBook,
+                                        offlineLibrary,
+                                        wordIds,
+                                        names,
+                                        setKnown,
+                                        onSelectSession = { merged -> openPastSessionSummary(selectedBook, merged) },
+                                    ) { setNames(names + it) }
                                 }
                             }
                             DetailScreen.Sync -> LanSyncScreen(
@@ -1529,6 +1648,20 @@ private fun YeduApp(
             editingBook = null
             offlineLibrary.update(book, options)
         }, { editingBook = null })
+    }
+    activeSessionSummary?.let { summary ->
+        val summaryBook = visibleLibrary.books.firstOrNull { it.id == summary.bookId }
+        ReadingSessionSummaryDialog(
+            model = summary,
+            book = summaryBook,
+            onDismiss = { activeSessionSummary = null },
+            onResumeReading = if (summary.canResumeReader && detail == DetailScreen.Reader) {
+                {
+                    activeSessionSummary = null
+                    resumeTrackingNonce++
+                }
+            } else null,
+        )
     }
 }
 

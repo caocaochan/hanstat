@@ -45,6 +45,8 @@ internal data class ReadingTrackerSettings(
     val goalListening: Boolean = false,
     /** Include completed Read Aloud sentences (chars & audio duration at playback speed) in reading speed. */
     val speedAudio: Boolean = false,
+    /** Show the reading session summary popup when stopping tracking or leaving the reader after > 5 min. */
+    val sessionSummaryPopup: Boolean = true,
     /** Optional manual Chinese reading speed in chars/min (0 = use 30-day measured speed). */
     val manualChineseCpm: Int = 0,
     /** Optional manual Korean reading speed in syllables/min (0 = use 30-day measured speed). */
@@ -152,6 +154,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             autoStartTimer = prefs.getBoolean("tracker_auto_start", true),
             goalListening = prefs.getBoolean("tracker_goal_listening", false),
             speedAudio = prefs.getBoolean("tracker_speed_audio", false),
+            sessionSummaryPopup = prefs.getBoolean("tracker_session_summary_popup", true),
             manualChineseCpm = prefs.getInt("manual_cpm_zh", 0).coerceIn(0, 5_000),
             manualKoreanCpm = prefs.getInt("manual_cpm_ko", 0).coerceIn(0, 5_000),
             manualJapaneseCpm = prefs.getInt("manual_cpm_ja", 0).coerceIn(0, 5_000),
@@ -182,6 +185,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             putBoolean("tracker_auto_start", settings.autoStartTimer)
             putBoolean("tracker_goal_listening", settings.goalListening)
             putBoolean("tracker_speed_audio", settings.speedAudio)
+            putBoolean("tracker_session_summary_popup", settings.sessionSummaryPopup)
             putInt("manual_cpm_zh", settings.manualChineseCpm.coerceIn(0, 5_000))
             putInt("manual_cpm_ko", settings.manualKoreanCpm.coerceIn(0, 5_000))
             putInt("manual_cpm_ja", settings.manualJapaneseCpm.coerceIn(0, 5_000))

@@ -21,6 +21,24 @@ pub const DEFAULT_CPM: u32 = 250;
 pub const HEATMAP_MINS: [u32; 3] = [15, 35, 75];
 /// Earliest valid epoch day accepted for manual dated-book ranges (`1900-01-01`).
 pub const MIN_VALID_EPOCH_DAY: i32 = -25_567;
+/// Minimum effective reading duration (strictly greater than 5 minutes) to auto-show the session summary popup.
+pub const SESSION_SUMMARY_MIN_SECS: f64 = 300.0;
+/// Maximum gap (strictly less than 15 minutes) between consecutive book sessions to merge them in Book Overview.
+pub const SESSION_MERGE_GAP_SECS: u64 = 15 * 60;
+/// Minimum active duration (seconds) before a single session's reading speed is shown.
+pub const SESSION_SPEED_MIN_SECS: f64 = 15.0;
+
+/// Encode a `0.0..=1.0` book progress fraction as basis points (`0..=10_000`).
+pub fn progress_to_bps(progress: f32) -> Option<u16> {
+    progress
+        .is_finite()
+        .then(|| (progress.clamp(0.0, 1.0) * 10_000.0).round() as u16)
+}
+
+/// Decode basis points (`0..=10_000`) to a `0.0..=1.0` book progress fraction.
+pub fn bps_to_progress(bps: u16) -> Option<f32> {
+    (bps <= 10_000).then(|| f32::from(bps) / 10_000.0)
+}
 
 /// Count the units `lang` counts in `text` (Han characters, Hangul syllables,
 /// Japanese kana + kanji, or English/German/French words), matching
@@ -253,6 +271,28 @@ pub fn merge_sync_sessions(
             let next_listen_chars = cur.listen_chars.max(s.listen_chars);
             let next_audio_ms = cur.audio_secs_ms.max(s.audio_secs_ms);
             let next_audio_chars = cur.audio_chars.max(s.audio_chars);
+            let next_start_bps = match (cur.start_progress_bps, s.start_progress_bps) {
+                (Some(a), Some(b)) => {
+                    if s.started_secs > 0
+                        && (cur.started_secs == 0 || s.started_secs < cur.started_secs)
+                    {
+                        Some(b)
+                    } else {
+                        Some(a)
+                    }
+                }
+                (a, b) => a.or(b),
+            };
+            let next_end_bps = match (cur.end_progress_bps, s.end_progress_bps) {
+                (Some(a), Some(b)) => {
+                    if s.ended_secs > cur.ended_secs || (s.ended_secs == cur.ended_secs && b > a) {
+                        Some(b)
+                    } else {
+                        Some(a)
+                    }
+                }
+                (a, b) => a.or(b),
+            };
             let changed = next_book_id != cur.book_id
                 || next_title != cur.book_title
                 || next_lang != cur.lang()
@@ -264,7 +304,9 @@ pub fn merge_sync_sessions(
                 || next_listen_secs != cur.listen_secs
                 || next_listen_chars != cur.listen_chars
                 || next_audio_ms > cur.audio_secs_ms.saturating_add(50)
-                || next_audio_chars != cur.audio_chars;
+                || next_audio_chars != cur.audio_chars
+                || next_start_bps != cur.start_progress_bps
+                || next_end_bps != cur.end_progress_bps;
             if changed {
                 cur.book_id = next_book_id;
                 cur.book_title = next_title;
@@ -278,6 +320,8 @@ pub fn merge_sync_sessions(
                 cur.listen_chars = next_listen_chars;
                 cur.audio_secs_ms = next_audio_ms;
                 cur.audio_chars = next_audio_chars;
+                cur.start_progress_bps = next_start_bps;
+                cur.end_progress_bps = next_end_bps;
                 applied += 1;
             }
         } else {
@@ -776,6 +820,134 @@ pub fn dated_book_through(start: i32, end: i32, extra: u64, exclusive: i32) -> u
     days * (extra / n) + days.min(extra % n)
 }
 
+// ---------------------------------------------------------------------------
+// Reading session summary & 15-minute proximity merging
+// ---------------------------------------------------------------------------
+
+/// Input record for [`merge_nearby_sessions`] (one raw stored session segment).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawBookSession {
+    pub start_secs: u64,
+    pub end_secs: u64,
+    pub totals: SessionTotals,
+    pub page_turns: u32,
+    pub start_progress: Option<f32>,
+    pub end_progress: Option<f32>,
+}
+
+/// One or more nearby sessions of the same book merged into a single reading sitting.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MergedBookSession {
+    pub start_secs: u64,
+    pub end_secs: u64,
+    pub segment_count: u32,
+    pub totals: SessionTotals,
+    pub page_turns: u32,
+    pub start_progress: Option<f32>,
+    pub end_progress: Option<f32>,
+}
+
+/// Effective reading duration for a session, folding listening time in when `goal_listening` is enabled.
+pub fn session_effective_secs(totals: &SessionTotals, goal_listening: bool) -> f64 {
+    if goal_listening {
+        totals.read_secs.max(0.0) + totals.listen_secs.max(0.0)
+    } else {
+        totals.read_secs.max(0.0)
+    }
+}
+
+/// Effective character/word count for a session, folding listening chars in when `goal_listening` is enabled.
+pub fn session_effective_chars(totals: &SessionTotals, goal_listening: bool) -> u64 {
+    if goal_listening {
+        totals.read_chars.saturating_add(totals.listen_chars)
+    } else {
+        totals.read_chars
+    }
+}
+
+/// Whether an ended session should automatically open the reading session summary popup
+/// (strictly more than 5 minutes of effective reading time).
+pub fn should_show_session_summary(totals: &SessionTotals, goal_listening: bool) -> bool {
+    session_effective_secs(totals, goal_listening) > SESSION_SUMMARY_MIN_SECS
+}
+
+/// Reading speed (characters/syllables/words per minute) for a single or merged session.
+pub fn session_speed_cpm(totals: &SessionTotals, speed_audio: bool) -> Option<f64> {
+    let (chars, secs) = if speed_audio {
+        (
+            totals.read_chars.saturating_add(totals.audio_chars),
+            totals.read_secs.max(0.0) + totals.audio_secs.max(0.0),
+        )
+    } else {
+        (totals.read_chars, totals.read_secs.max(0.0))
+    };
+    speed_cpm(chars, secs, SESSION_SPEED_MIN_SECS)
+}
+
+fn raw_session_empty(s: &RawBookSession) -> bool {
+    s.totals.read_secs < 1.0
+        && s.totals.read_chars == 0
+        && s.totals.listen_secs < 1.0
+        && s.totals.listen_chars == 0
+        && s.totals.audio_chars == 0
+}
+
+/// Merge consecutive sessions of the same book whose gap (`next.start - cur.end`) is
+/// strictly less than `max_gap_secs` (typically [`SESSION_MERGE_GAP_SECS`] = 15 minutes).
+/// Returns merged sessions sorted newest-first.
+pub fn merge_nearby_sessions(
+    sessions: &[RawBookSession],
+    max_gap_secs: u64,
+) -> Vec<MergedBookSession> {
+    let mut items: Vec<RawBookSession> = sessions
+        .iter()
+        .copied()
+        .filter(|s| !raw_session_empty(s))
+        .map(|mut s| {
+            s.end_secs = s.end_secs.max(s.start_secs);
+            s
+        })
+        .collect();
+    if items.is_empty() {
+        return Vec::new();
+    }
+    items.sort_by_key(|s| (s.start_secs, s.end_secs));
+
+    let mut merged: Vec<MergedBookSession> = Vec::with_capacity(items.len());
+    for s in items {
+        let should_merge = merged.last().is_some_and(|cur| {
+            cur.start_secs > 0
+                && s.start_secs > 0
+                && s.start_secs.saturating_sub(cur.end_secs) < max_gap_secs
+        });
+        if should_merge {
+            let cur = merged.last_mut().expect("checked above");
+            cur.end_secs = cur.end_secs.max(s.end_secs);
+            cur.segment_count = cur.segment_count.saturating_add(1);
+            cur.totals.add(&s.totals);
+            cur.page_turns = cur.page_turns.saturating_add(s.page_turns);
+            if cur.start_progress.is_none() {
+                cur.start_progress = s.start_progress;
+            }
+            if s.end_progress.is_some() {
+                cur.end_progress = s.end_progress;
+            }
+        } else {
+            merged.push(MergedBookSession {
+                start_secs: s.start_secs,
+                end_secs: s.end_secs,
+                segment_count: 1,
+                totals: s.totals,
+                page_turns: s.page_turns,
+                start_progress: s.start_progress,
+                end_progress: s.end_progress,
+            });
+        }
+    }
+    merged.reverse();
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -822,6 +994,8 @@ mod tests {
             page_turns: 3,
             audio_secs_ms: 0,
             audio_chars: 0,
+            start_progress_bps: Some(1_000),
+            end_progress_bps: Some(1_200),
         };
         let mut local = vec![s1.clone()];
         assert_eq!(
@@ -835,6 +1009,7 @@ mod tests {
             read_secs: 150,
             read_chars: 700,
             page_turns: 5,
+            end_progress_bps: Some(1_550),
             ..s1.clone()
         };
         assert_eq!(
@@ -844,6 +1019,8 @@ mod tests {
         assert_eq!(local[0].book_title, "雾渡");
         assert_eq!(local[0].read_secs, 150);
         assert_eq!(local[0].read_chars, 700);
+        assert_eq!(local[0].start_progress_bps, Some(1_000));
+        assert_eq!(local[0].end_progress_bps, Some(1_550));
         assert_eq!(merge_sync_sessions(&mut local, &[updated], None), 0);
 
         let mut tomb = SyncTombstones::default();
@@ -985,5 +1162,107 @@ mod tests {
         assert_eq!(format_duration_hm(3660.0), "1 h 1 min");
         assert_eq!(format_compact_count(12_400.0), "12k");
         assert_eq!(format_bytes(1536), "1.5 KB");
+    }
+
+    #[test]
+    fn session_summary_threshold_respects_five_mins_and_listening_setting() {
+        let exactly_five = SessionTotals {
+            read_secs: 300.0,
+            read_chars: 1_200,
+            ..Default::default()
+        };
+        assert!(!should_show_session_summary(&exactly_five, false));
+        assert!(!should_show_session_summary(&exactly_five, true));
+
+        let over_five = SessionTotals {
+            read_secs: 301.0,
+            read_chars: 1_200,
+            ..Default::default()
+        };
+        assert!(should_show_session_summary(&over_five, false));
+
+        let mixed = SessionTotals {
+            read_secs: 180.0,
+            listen_secs: 180.0,
+            ..Default::default()
+        };
+        assert!(!should_show_session_summary(&mixed, false));
+        assert!(should_show_session_summary(&mixed, true));
+    }
+
+    #[test]
+    fn merge_nearby_sessions_combines_under_15m_gaps_and_orders_newest_first() {
+        let mk = |start: u64, end: u64, secs: f64, chars: u64, sp: Option<f32>, ep: Option<f32>| {
+            RawBookSession {
+                start_secs: start,
+                end_secs: end,
+                totals: SessionTotals {
+                    read_secs: secs,
+                    read_chars: chars,
+                    ..Default::default()
+                },
+                page_turns: 4,
+                start_progress: sp,
+                end_progress: ep,
+            }
+        };
+        let input = vec![
+            // Out-of-order newer sitting (gap = 900s = exactly 15m after chain -> stays separate)
+            mk(
+                10_000 + 600 + 899 + 600 + 900,
+                10_000 + 600 + 899 + 600 + 900 + 400,
+                400.0,
+                1_500,
+                Some(0.40),
+                Some(0.45),
+            ),
+            // Earlier sitting, 2nd segment (gap = 899s < 900s -> merges with 1st)
+            mk(
+                10_000 + 600 + 899,
+                10_000 + 600 + 899 + 600,
+                500.0,
+                2_000,
+                Some(0.25),
+                Some(0.32),
+            ),
+            // Earlier sitting, 1st segment + day-boundary 0s split
+            mk(10_000, 10_000 + 300, 300.0, 1_000, Some(0.10), Some(0.16)),
+            mk(10_000 + 300, 10_000 + 600, 250.0, 900, None, Some(0.21)),
+            // Empty session ignored
+            mk(5_000, 5_000, 0.0, 0, None, None),
+        ];
+
+        let merged = merge_nearby_sessions(&input, SESSION_MERGE_GAP_SECS);
+        assert_eq!(merged.len(), 2);
+
+        // Newest first
+        assert_eq!(merged[0].segment_count, 1);
+        assert_eq!(merged[0].totals.read_secs, 400.0);
+        assert_eq!(merged[0].start_progress, Some(0.40));
+        assert_eq!(merged[0].end_progress, Some(0.45));
+
+        // 3 chained segments merged into one sitting
+        assert_eq!(merged[1].segment_count, 3);
+        assert_eq!(merged[1].start_secs, 10_000);
+        assert_eq!(merged[1].end_secs, 10_000 + 600 + 899 + 600);
+        assert_eq!(merged[1].totals.read_secs, 1_050.0);
+        assert_eq!(merged[1].totals.read_chars, 3_900);
+        assert_eq!(merged[1].page_turns, 12);
+        assert_eq!(merged[1].start_progress, Some(0.10));
+        assert_eq!(merged[1].end_progress, Some(0.32));
+    }
+
+    #[test]
+    fn tracker_sync_settings_defaults_summary_popup_true_for_legacy_json() {
+        let legacy: crate::lan::TrackerSyncSettings = serde_json::from_str(
+            r#"{"daily_goal_minutes":30,"daily_goal_chars":0,"idle_minutes":10,"day_start_hour":4,"auto_start":true,"goal_listening":false,"speed_audio":false}"#,
+        )
+        .unwrap();
+        assert!(legacy.session_summary_popup);
+
+        let disabled: crate::lan::TrackerSyncSettings =
+            serde_json::from_str(r#"{"daily_goal_minutes":30,"session_summary_popup":false}"#)
+                .unwrap();
+        assert!(!disabled.session_summary_popup);
     }
 }

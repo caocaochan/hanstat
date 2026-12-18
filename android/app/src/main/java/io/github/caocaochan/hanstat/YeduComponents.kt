@@ -93,6 +93,7 @@ internal enum class Glyph(val code: String) {
     Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
     Import("\ue256"), More("\ue1fe"), Layout("\ue546"), Export("\ueaf0"),
     Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"), Restart("\ue038"),
+    Fire("\ue242"), Hourglass("\ue2b2"),
 }
 
 private val Phosphor = FontFamily(Font(R.font.phosphor))

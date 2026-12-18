@@ -594,6 +594,12 @@ private fun ReadingGoalAndSpeedSettings(
         settings.autoStartTimer,
     ) { on -> onUpdate { it.copy(autoStartTimer = on) } }
 
+    AnalysisCheckRow(
+        "Reading session summary popup",
+        "Show a summary card when you stop tracking or leave the reader after more than 5 minutes",
+        settings.sessionSummaryPopup,
+    ) { on -> onUpdate { it.copy(sessionSummaryPopup = on) } }
+
     val idleOptions = listOf(1, 2, 3, 5, 10, 15)
     AnalysisChoices(
         "Pause after no input (minutes)",

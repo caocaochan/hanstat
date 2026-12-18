@@ -5,5 +5,6 @@ pub mod home;
 pub mod library;
 pub mod modals;
 pub mod reader;
+pub mod session_summary;
 pub mod vocab_modal;
 pub mod wizard;

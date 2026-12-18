@@ -209,6 +209,7 @@ fn chars_fold_across_scripts() {
 
 #[test]
 fn traditional_segmentation_keeps_original_chars() {
+    hanstat::models::LTP.ensure(&|_, _| {}).unwrap();
     let para = "我們學習漢字，這個問題很難。他們說話的時候總是很認真。\n";
     let text = format!("第一章 測試\n{}", para.repeat(10));
     let book = extract::txt::load(text.as_bytes(), EncodingChoice::Auto);
@@ -225,6 +226,7 @@ fn traditional_segmentation_keeps_original_chars() {
 
 #[test]
 fn discovers_invented_name() {
+    hanstat::models::LTP.ensure(&|_, _| {}).unwrap();
     // An invented name in many different contexts, mixed with ordinary text.
     let before = [
         "我看见",
@@ -304,6 +306,7 @@ fn discovers_invented_name() {
 
 #[test]
 fn user_dictionary_merges_names() {
+    hanstat::models::LTP.ensure(&|_, _| {}).unwrap();
     let text = "温简言看向不远处的黑方小队。温简言笑了。\n";
     let book = extract::txt::load(text.as_bytes(), EncodingChoice::Auto);
     for kind in SegmenterKind::ALL {

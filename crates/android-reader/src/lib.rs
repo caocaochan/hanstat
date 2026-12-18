@@ -58,8 +58,10 @@ pub use library::{
     reading_path_step_study_tsv_v2, summarize_cached_profiles,
 };
 pub use stats::{
-    StreakSummary, stats_compute_streaks, stats_count_chars_batch, stats_count_chars_lang,
-    stats_merge_sessions_json, stats_short_book_title, stats_speed_cpm, stats_split_proportional,
+    MergedBookSessionRecord, RawBookSessionRecord, StreakSummary, stats_compute_streaks,
+    stats_count_chars_batch, stats_count_chars_lang, stats_merge_book_sessions,
+    stats_merge_sessions_json, stats_short_book_title, stats_should_show_session_summary,
+    stats_speed_cpm, stats_split_proportional,
 };
 pub use sync::{
     SyncMergeJson, SyncPlaceChange, sync_canonical_column_key, sync_compare_places_json,

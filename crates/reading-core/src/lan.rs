@@ -1346,9 +1346,19 @@ pub struct SyncSession {
     /// Completed read-aloud sentence characters/syllables.
     #[serde(default)]
     pub audio_chars: u64,
+    /// Book progress in basis points (`0..=10_000`, i.e. `0.00%..=100.00%`) at session start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_progress_bps: Option<u16>,
+    /// Book progress in basis points (`0..=10_000`, i.e. `0.00%..=100.00%`) at session end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_progress_bps: Option<u16>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+fn default_session_summary_popup() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct TrackerSyncSettings {
     pub daily_goal_minutes: u32,
@@ -1358,6 +1368,23 @@ pub struct TrackerSyncSettings {
     pub auto_start: bool,
     pub goal_listening: bool,
     pub speed_audio: bool,
+    #[serde(default = "default_session_summary_popup")]
+    pub session_summary_popup: bool,
+}
+
+impl Default for TrackerSyncSettings {
+    fn default() -> Self {
+        Self {
+            daily_goal_minutes: 0,
+            daily_goal_chars: 0,
+            idle_minutes: 0,
+            day_start_hour: 0,
+            auto_start: false,
+            goal_listening: false,
+            speed_audio: false,
+            session_summary_popup: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -4240,6 +4267,8 @@ pub fn validate_sessions(sessions: &[SyncSession]) -> Result<(), &'static str> {
             || s.listen_chars > 50_000_000
             || s.audio_secs_ms > 86_400_000 * 7
             || s.audio_chars > 50_000_000
+            || s.start_progress_bps.is_some_and(|bps| bps > 10_000)
+            || s.end_progress_bps.is_some_and(|bps| bps > 10_000)
         {
             return Err("The peer sent a reading session with out-of-range totals.");
         }
@@ -5248,8 +5277,14 @@ mod tests {
             page_turns: 6,
             audio_secs_ms: 0,
             audio_chars: 0,
+            start_progress_bps: Some(1_250),
+            end_progress_bps: Some(1_600),
         };
         assert!(validate_sessions(std::slice::from_ref(&sess)).is_ok());
+        // Out-of-range progress basis points (>10_000) must be rejected.
+        let mut bad_prog = sess.clone();
+        bad_prog.end_progress_bps = Some(10_001);
+        assert!(validate_sessions(&[bad_prog]).is_err());
         // Duplicate session IDs must be rejected with a specific reason.
         let dup_err = validate_sessions(&[sess.clone(), sess.clone()]).unwrap_err();
         assert!(dup_err.contains("duplicate"), "unexpected err: {dup_err}");
@@ -5283,6 +5318,7 @@ mod tests {
                 auto_start: true,
                 goal_listening: true,
                 speed_audio: true,
+                session_summary_popup: false,
             }),
             custom_columns: Some(CustomColumnsSync {
                 columns: vec![CustomColumnDefSync {

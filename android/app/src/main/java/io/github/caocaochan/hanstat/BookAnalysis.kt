@@ -140,11 +140,12 @@ internal fun BookAnalysisScreen(
     known: Set<String>,
     names: Set<String>,
     onKnown: (PreviewWord, Boolean) -> Unit,
+    onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
     onAddNames: (Set<String>) -> Unit,
 ) {
     val imported = book.imported
     if (imported != null) {
-        RealBookAnalysisScreen(book, imported, offlineLibrary)
+        RealBookAnalysisScreen(book, imported, offlineLibrary, onSelectSession)
     } else {
         SampleBookAnalysisScreen(book, known, names, onKnown, onAddNames)
     }
@@ -156,6 +157,7 @@ private fun RealBookAnalysisScreen(
     book: LibraryBook,
     imported: ImportedBook,
     offlineLibrary: OfflineLibraryModel,
+    onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -271,6 +273,13 @@ private fun RealBookAnalysisScreen(
     }
     val bookTotals by produceState(BookReadingTotals(), imported.id, offlineLibrary.statsVersion) {
         value = offlineLibrary.loadBookTotals(imported.id)
+    }
+    val mergedSessions by produceState(
+        emptyList<io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord>(),
+        imported.id,
+        offlineLibrary.statsVersion,
+    ) {
+        value = offlineLibrary.loadMergedBookSessions(imported.id)
     }
     val duruCredit = remember(imported.id, offlineLibrary.catalogueEditions) {
         val entries = offlineLibrary.duruEntries()
@@ -580,6 +589,17 @@ private fun RealBookAnalysisScreen(
                         onCpmChange = { customSimCpm = it },
                         onResetCpm = { customSimCpm = null },
                     )
+                }
+                if (mergedSessions.isNotEmpty() && onSelectSession != null) {
+                    item {
+                        BookReadingSessionsCard(
+                            sessions = mergedSessions,
+                            language = reportLang,
+                            bookTotalChars = if (reportLang.isLatin) current.totalWords.toInt() else current.totalCharacters.toInt(),
+                            trackerSettings = offlineLibrary.trackerSettings,
+                            onSelectSession = onSelectSession,
+                        )
+                    }
                 }
                 if (current.coverageMilestones.isNotEmpty()) {
                     item { CoverageMilestonesCard(current.coverageMilestones) }

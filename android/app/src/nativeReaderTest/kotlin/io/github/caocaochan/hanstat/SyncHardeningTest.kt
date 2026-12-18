@@ -3,6 +3,9 @@ package io.github.caocaochan.hanstat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
+import io.github.caocaochan.hanstat.readerbridge.RawBookSessionRecord
+import io.github.caocaochan.hanstat.readerbridge.statsMergeBookSessions
+import io.github.caocaochan.hanstat.readerbridge.statsShouldShowSessionSummary
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCataloguesJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCustomThemesJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeGoalHistoryJson
@@ -204,5 +207,162 @@ class SyncHardeningTest {
 
         val legacyManifest = JSONObject().put("offers", JSONArray()).manifest()
         assertTrue(legacyManifest.assets.isEmpty())
+    }
+
+    @Test
+    fun sessionSummarySyncProgressMergeAndThresholds() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "test_session_summary_${System.nanoTime()}.db"
+        val store = ReadingStatsStore(ctx, name = dbName)
+        val bookId = "c".repeat(64)
+        try {
+            // 1. Threshold (> 5 minutes strictly) and goalListening setting.
+            assertFalse(statsShouldShowSessionSummary(300.0, 0.0, false))
+            assertTrue(statsShouldShowSessionSummary(301.0, 0.0, false))
+            assertFalse(statsShouldShowSessionSummary(180.0, 180.0, false))
+            assertTrue(statsShouldShowSessionSummary(180.0, 180.0, true))
+
+            // 2. Wire sync JSON round-trip for LanTrackerSettings (including legacy default = true).
+            val legacyTracker = JSONObject()
+                .put("tracker", JSONObject().put("daily_goal_minutes", 30).put("auto_start", true))
+                .readPortableSettings()
+            assertTrue(legacyTracker.tracker!!.sessionSummaryPopup)
+
+            val offTracker = JSONObject()
+                .put("tracker", LanTrackerSettings(sessionSummaryPopup = false).json())
+                .readPortableSettings()
+            assertFalse(offTracker.tracker!!.sessionSummaryPopup)
+
+            // 3. Wire sync JSON round-trip + SQLite merge preserving start/end progress bps.
+            val wireA = LanSyncSession(
+                id = "sync-sess-a",
+                bookId = bookId,
+                bookTitle = "雾渡",
+                korean = false,
+                dayEpoch = 20_500L,
+                startedSecs = 1_770_000_000L,
+                endedSecs = 1_770_000_600L,
+                readSecs = 500,
+                readChars = 2_000L,
+                lang = "zh",
+                startProgressBps = 1_000,
+                endProgressBps = 1_450,
+            )
+            val wireB = LanSyncSession(
+                id = "sync-sess-b",
+                bookId = bookId,
+                bookTitle = "雾渡",
+                korean = false,
+                dayEpoch = 20_500L,
+                startedSecs = 1_770_001_200L, // 600s (< 900s) after wireA -> merges!
+                endedSecs = 1_770_001_800L,
+                readSecs = 450,
+                readChars = 1_800L,
+                lang = "zh",
+                startProgressBps = 1_450,
+                endProgressBps = 1_900,
+            )
+            val parsed = JSONArray().put(wireA.json()).put(wireB.json()).readSyncSessions()
+            assertEquals(2, parsed.size)
+            assertEquals(1_000, parsed[0].startProgressBps)
+            assertEquals(1_900, parsed[1].endProgressBps)
+
+            val records = parsed.map {
+                ReadingSessionRecord(
+                    id = it.id,
+                    bookId = it.bookId,
+                    bookTitle = it.bookTitle,
+                    korean = it.korean,
+                    dayEpoch = it.dayEpoch,
+                    startedMs = it.startedSecs * 1000L,
+                    endedMs = it.endedSecs * 1000L,
+                    seconds = it.readSecs,
+                    chars = it.readChars.toInt(),
+                    pageTurns = it.pageTurns,
+                    lang = it.lang ?: "zh",
+                    startProgress = it.startProgressBps?.div(10_000f),
+                    endProgress = it.endProgressBps?.div(10_000f),
+                )
+            }
+            assertEquals(2, store.mergeSessions(records))
+            val saved = store.bookSessions(bookId)
+            assertEquals(2, saved.size)
+            assertEquals(0.10f, saved[0].startProgress!!, 0.001f)
+            assertEquals(0.19f, saved[1].endProgress!!, 0.001f)
+
+            // 4. Proximity merge (< 15 minutes) combines synced sessions into one sitting.
+            val merged = statsMergeBookSessions(
+                saved.map {
+                    RawBookSessionRecord(
+                        startSecs = (it.startedMs / 1000L).toULong(),
+                        endSecs = (it.endedMs / 1000L).toULong(),
+                        readSecs = it.seconds.toDouble(),
+                        readChars = it.chars.toULong(),
+                        listenSecs = it.listenSeconds.toDouble(),
+                        listenChars = it.listenChars.toULong(),
+                        audioSecs = it.audioSeconds,
+                        audioChars = it.audioChars.toULong(),
+                        pageTurns = it.pageTurns.toUInt(),
+                        startProgress = it.startProgress,
+                        endProgress = it.endProgress,
+                    )
+                },
+                900uL,
+            )
+            assertEquals(1, merged.size)
+            assertEquals(2u, merged[0].segmentCount)
+            assertEquals(950.0, merged[0].readSecs, 0.01)
+            assertEquals(3_800uL, merged[0].readChars)
+            assertEquals(0.10f, merged[0].startProgress!!, 0.001f)
+            assertEquals(0.19f, merged[0].endProgress!!, 0.001f)
+
+            // 5. SQLite v6 -> v7 schema migration preserves existing rows and adds progress columns.
+            val v6DbName = "test_session_v6_upgrade_${System.nanoTime()}.db"
+            try {
+                val rawDb = ctx.openOrCreateDatabase(v6DbName, android.content.Context.MODE_PRIVATE, null)
+                rawDb.execSQL(
+                    """
+                    CREATE TABLE sessions (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        book_id TEXT NOT NULL,
+                        book_title TEXT NOT NULL,
+                        korean INTEGER NOT NULL,
+                        day_epoch INTEGER NOT NULL,
+                        started_ms INTEGER NOT NULL,
+                        ended_ms INTEGER NOT NULL,
+                        seconds INTEGER NOT NULL,
+                        chars INTEGER NOT NULL,
+                        page_turns INTEGER NOT NULL,
+                        listen_secs INTEGER NOT NULL DEFAULT 0,
+                        listen_chars INTEGER NOT NULL DEFAULT 0,
+                        audio_secs REAL NOT NULL DEFAULT 0.0,
+                        audio_chars INTEGER NOT NULL DEFAULT 0,
+                        lang TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent(),
+                )
+                rawDb.execSQL(
+                    "INSERT INTO sessions VALUES ('legacy-1', '$bookId', '雾渡', 0, 20500, 1770000000000, 1770000400000, 360, 1200, 4, 0, 0, 0.0, 0, 'zh')",
+                )
+                rawDb.version = 6
+                rawDb.close()
+
+                val upgraded = ReadingStatsStore(ctx, name = v6DbName)
+                try {
+                    val migrated = upgraded.bookSessions(bookId)
+                    assertEquals(1, migrated.size)
+                    assertEquals("legacy-1", migrated[0].id)
+                    assertEquals(null, migrated[0].startProgress)
+                    assertEquals(null, migrated[0].endProgress)
+                } finally {
+                    upgraded.close()
+                }
+            } finally {
+                ctx.deleteDatabase(v6DbName)
+            }
+        } finally {
+            store.close()
+            ctx.deleteDatabase(dbName)
+        }
     }
 }

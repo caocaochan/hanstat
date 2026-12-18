@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Reading Session Summary popup & Book Overview session history (synced over LAN & Dropbox) across desktop and Android.**
+  - Shows a session summary card when you stop tracking in the reader (`P`, the one-click reader top-bar pause/play toggle, or the Stats sheet) or leave the reader — leaving the reader now always stops tracking and starts a fresh session on resume so it never double-triggers. Only appears for sessions longer than 5 minutes (respecting **Count listening as reading**) and is on by default with a synced toggle in **Settings → Reading** (and Android's in-reader Stats sheet).
+  - Displays book cover, title, date/time range (plus merged-session badge), duration with reading/listening split, characters/syllables/words read, speed with delta vs. your 30-day average, book progress delta (`+X%`) and estimated time remaining, and your daily goal ring, status, and streak (or historical day totals for past sessions).
+  - **Book Overview reading history:** Lists past sessions for each book (5 most recent + **View all** and average pace), merging consecutive sessions less than 15 minutes apart via shared `hanstat-reading-core` logic; clicking or tapping any session opens its full summary card.
+  - **Cross-device sync:** Syncs session start/end book progress (`start_progress_bps` / `end_progress_bps`, with Android SQLite v6 → v7 migration) and the **Session summary popup** preference over both LAN and Dropbox.
 - **First-Run & New-Language Setup Wizard across desktop and Android.**
   - Guides fresh installs (and manual re-runs from **Settings → System**, plus a compact mini-wizard when importing a book in a newly encountered language) through selecting studied languages, explicitly opting Yes/No into downloading analysis models (LTP, Kiwi, Sudachi), starter dictionaries, reader fonts, optional desktop AI/TTS models, vocabulary levels, Anki & Sync, and personalization (theme, daily goal, mascot).
   - Merges the Early Version notice into the Welcome step on brand-new installations.
