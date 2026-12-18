@@ -38,7 +38,7 @@ const HOLD_MOST: Duration = Duration::from_secs(24 * 3600);
 /// `.github/workflows/duchinese-catalogue.yml`.
 const PUBLISHED: &str =
     "https://raw.githubusercontent.com/caocaochan/hanstat/duchinese-catalogue/catalogue.json";
-const USER_AGENT: &str = concat!("hanstat/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("Yedu/", env!("CARGO_PKG_VERSION"));
 /// The catalogue's two kinds of series. (`article_collections` is a subset
 /// of `courses`.)
 pub const CATEGORIES: [&str; 2] = ["short_stories", "courses"];

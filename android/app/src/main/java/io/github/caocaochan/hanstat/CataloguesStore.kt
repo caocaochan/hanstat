@@ -1215,7 +1215,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     companion object {
         private const val DU_COOKIE_KEY_ALIAS = "yedu-duchinese-cookies"
         private const val DU_LESSONS_CACHE_SECS = 7L * 24L * 3600L
-        const val USER_AGENT = "hanstat-android/1.0"
+        const val USER_AGENT = "Yedu-Android/1.0"
         const val DU_BASE = "https://duchinese.net"
         const val DU_STATIC = "https://static.duchinese.net/"
         const val DU_PUBLISHED_URL =

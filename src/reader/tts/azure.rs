@@ -25,7 +25,7 @@ impl Azure {
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(60)))
             .http_status_as_error(false)
-            .user_agent(concat!("hanstat/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Yedu/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
         Azure {

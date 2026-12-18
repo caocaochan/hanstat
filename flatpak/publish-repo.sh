@@ -140,7 +140,7 @@ cat > "${PAGES_DIR}/hanstat.flatpakrepo" <<EOF
 Title=夜读
 Url=${FLATPAK_PAGES_URL}/repo
 Homepage=https://github.com/caocaochan/hanstat
-Comment=Read Chinese books and see how much of each you know
+Comment=Read books and see how much of each you know
 Icon=${FLATPAK_PAGES_URL}/icon.png
 GPGKey=${GPG_PUB_B64}
 EOF

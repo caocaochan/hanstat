@@ -83,7 +83,7 @@ internal fun checkDictionaryUpdate(dict: InstalledDictionary): DictionaryUpdateI
             connectTimeout = 10_000
             readTimeout = 15_000
             instanceFollowRedirects = false
-            setRequestProperty("User-Agent", "Hanstat-Android")
+            setRequestProperty("User-Agent", "Yedu-Android")
         }
         try {
             val code = conn.responseCode

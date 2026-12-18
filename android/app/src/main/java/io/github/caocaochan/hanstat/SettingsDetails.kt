@@ -1215,7 +1215,7 @@ private fun DictionarySettings(
             title = { Text("Remove dictionary?") },
             text = {
                 val sizeSuffix = if (target.bytes > 0L) " (${formatStorageBytes(target.bytes)})" else ""
-                Text("Remove \"${target.title}\"$sizeSuffix from Hanstat? You can import the Yomitan .zip file again later.")
+                Text("Remove \"${target.title}\"$sizeSuffix from 夜读? You can import the Yomitan .zip file again later.")
             },
             confirmButton = {
                 TextButton(onClick = {

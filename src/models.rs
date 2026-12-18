@@ -719,7 +719,7 @@ fn download(f: &ModelFile, dest: &std::path::Path, progress: &dyn Fn(u64)) -> Re
         return Err("no checksum known for this file".to_owned());
     }
     let mut resp = ureq::get(f.url)
-        .header("User-Agent", concat!("hanstat/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("Yedu/", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|e| e.to_string())?;
     // Per-process temp name so concurrent processes never share a partial file.

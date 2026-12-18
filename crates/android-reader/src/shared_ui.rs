@@ -229,6 +229,11 @@ pub fn update_latest_api_url() -> String {
 }
 
 #[uniffi::export]
+pub fn update_releases_page_url() -> String {
+    update::RELEASES_PAGE.to_owned()
+}
+
+#[uniffi::export]
 pub fn update_is_allowed_download_host(host: String) -> bool {
     update::is_allowed_download_host(&host)
 }

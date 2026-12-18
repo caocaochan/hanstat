@@ -13,7 +13,7 @@ use std::time::Duration;
 
 pub use hanstat_dict::revision::RemoteIndex as Remote;
 
-const USER_AGENT: &str = concat!("hanstat/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("Yedu/", env!("CARGO_PKG_VERSION"));
 const MAX_INDEX: u64 = hanstat_dict::revision::MAX_INDEX_BYTES;
 const MAX_ZIP: u64 = hanstat_dict::revision::MAX_ZIP_BYTES;
 /// Checks at once.

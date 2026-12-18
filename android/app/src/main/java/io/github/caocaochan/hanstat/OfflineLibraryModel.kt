@@ -2973,7 +2973,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                                 connectTimeout = 15_000
                                 readTimeout = 60_000
                                 instanceFollowRedirects = false
-                                setRequestProperty("User-Agent", "Hanstat-Android")
+                                setRequestProperty("User-Agent", "Yedu-Android")
                             }
                             val code = conn.responseCode
                             if (code in 301..308 && redirects < 6) {
@@ -3050,7 +3050,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                                 connectTimeout = 15_000
                                 readTimeout = 60_000
                                 instanceFollowRedirects = false
-                                setRequestProperty("User-Agent", "Hanstat-Android")
+                                setRequestProperty("User-Agent", "Yedu-Android")
                             }
                             val code = conn.responseCode
                             if (code in 301..308 && redirects < 6) {

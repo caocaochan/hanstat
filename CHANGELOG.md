@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.18.00] - 2026-12-18
+
+### Changed
+
+- **Prepared desktop and Android auto-updaters for `yedu-*` releases.** Windows, macOS, and Android updaters now prefer upcoming `yedu-*` download archives, `yedu.exe`, `Yedu.app`, and `yedu-android*.apk` packages while falling back seamlessly to `hanstat-*` releases, keeping existing shortcuts, bundles, and app data intact across the transition.
+- **Refreshed desktop, Android, and Flatpak branding metadata.** Standardized remaining HTTP `User-Agent` headers to `Yedu` / `Yedu-Android`, updated Flatpak and package descriptions for all 7 supported languages, and expanded branding guard tests to cover `crates/` and `android/` (Kotlin + XML).
+
+### Fixed
+
+- **Android dictionary removal dialog wording.** Updated the Yomitan dictionary removal confirmation prompt from "Hanstat" to "夜读", and wired the Android Updates screen's GitHub Releases link to the shared `reading-core` URL.
+
 ## [2026.12.17.05] - 2026-12-17
 
 ### Added

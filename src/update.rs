@@ -26,9 +26,11 @@ pub use hanstat_reading_core::update::{
     RELEASES_PAGE, REPO_ID, REPOS, Version, WEBSITE, format_version, parse_version,
 };
 
-const OLD_SUFFIX: &str = "hanstat-old";
-const NEW_SUFFIX: &str = "hanstat-new";
-const USER_AGENT: &str = concat!("hanstat/", env!("CARGO_PKG_VERSION"));
+const OLD_SUFFIX: &str = "yedu-old";
+const NEW_SUFFIX: &str = "yedu-new";
+const LEGACY_OLD_SUFFIX: &str = "hanstat-old";
+const LEGACY_NEW_SUFFIX: &str = "hanstat-new";
+const USER_AGENT: &str = concat!("Yedu/", env!("CARGO_PKG_VERSION"));
 
 fn from_cargo(s: &str) -> Option<Version> {
     core_update::from_cargo_version(s)
@@ -50,21 +52,30 @@ pub struct Release {
     pub tag: String,
     /// Release notes (the version's CHANGELOG.md section), as Markdown.
     pub notes: String,
+    /// Matched release zip asset name (used to look up its SHA-256 entry).
+    pub zip_name: String,
     pub zip_url: String,
     pub sha256_url: String,
     pub size: u64,
 }
 
-/// The release zip's asset name for this platform. It has no version in it,
-/// so `.../releases/latest/download/<this>` is a permanent link. Platforms
-/// without a release of their own never update (see [`disabled_reason`]).
-/// Linux is distributed through its own Flatpak repository, so Flatpak
-/// handles updates there; this name is never looked up on Linux.
+/// Candidate release zip asset names for this platform, in preference order.
+/// New releases publish `yedu-*`; older releases (and the Stage 2 transition
+/// window) use `hanstat-*`. Platforms without a release of their own never
+/// update (see [`disabled_reason`]). Linux is distributed through its own
+/// Flatpak repository, so Flatpak handles updates there; these names are never
+/// looked up on Linux.
 #[cfg(not(target_os = "macos"))]
-const ZIP_NAME: &str = "hanstat-x86_64-pc-windows-msvc.zip";
+const ZIP_NAMES: &[&str] = &[
+    "yedu-x86_64-pc-windows-msvc.zip",
+    "hanstat-x86_64-pc-windows-msvc.zip",
+];
 
 #[cfg(target_os = "macos")]
-const ZIP_NAME: &str = "hanstat-aarch64-apple-darwin.zip";
+const ZIP_NAMES: &[&str] = &[
+    "yedu-aarch64-apple-darwin.zip",
+    "hanstat-aarch64-apple-darwin.zip",
+];
 
 /// Whether this build's platform has a release to update to: Windows x64
 /// and Apple silicon. An Intel Mac must not install the arm64 app.
@@ -73,17 +84,31 @@ const HAS_RELEASE: bool = cfg!(any(
     all(target_os = "macos", target_arch = "aarch64")
 ));
 
-/// Parse the `releases/latest` API response via shared `hanstat_reading_core::update`.
+/// Parse the `releases/latest` API response via shared `hanstat_reading_core::update`,
+/// preferring `yedu-*` assets and falling back to legacy `hanstat-*` assets.
 fn parse_release(json: &str) -> Result<Release, String> {
-    let parsed = core_update::parse_github_release(json, ZIP_NAME, true)?;
-    Ok(Release {
-        version: parsed.version,
-        tag: parsed.tag,
-        notes: parsed.notes,
-        zip_url: parsed.download_url,
-        sha256_url: parsed.sha256_url.unwrap_or_default(),
-        size: parsed.size,
-    })
+    let mut first_err = None;
+    for &zip_name in ZIP_NAMES {
+        match core_update::parse_github_release(json, zip_name, true) {
+            Ok(parsed) => {
+                return Ok(Release {
+                    version: parsed.version,
+                    tag: parsed.tag,
+                    notes: parsed.notes,
+                    zip_name: parsed.asset_name,
+                    zip_url: parsed.download_url,
+                    sha256_url: parsed.sha256_url.unwrap_or_default(),
+                    size: parsed.size,
+                });
+            }
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    Err(first_err.unwrap_or_else(|| "Release has no matching archive".into()))
 }
 
 fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
@@ -118,7 +143,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Download the release zip and verify it against the release's `.sha256`.
 /// `progress(done_bytes, total_bytes)`.
 pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<Vec<u8>, String> {
-    let zip_name = ZIP_NAME;
+    let zip_name = rel.zip_name.as_str();
     let sha_text = get(&rel.sha256_url)?
         .body_mut()
         .read_to_string()
@@ -199,11 +224,11 @@ pub fn disabled_reason() -> Option<String> {
     }
     if cfg!(target_os = "macos") {
         if bundle_of(p).is_none() {
-            return Some("Not running from hanstat.app: updates are off.".into());
+            return Some("Not running from Yedu.app: updates are off.".into());
         }
         if is_translocated(p) {
             return Some(
-                "macOS is running 夜读 from a read-only copy. Move hanstat.app to Applications to get updates."
+                "macOS is running 夜读 from a read-only copy. Move Yedu.app to Applications to get updates."
                     .into(),
             );
         }
@@ -295,7 +320,16 @@ pub fn relaunch(args: &[&str]) -> Result<(), String> {
     }
     #[cfg(windows)]
     let target = strip_windows_verbatim(exe);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let target = bundle_of(exe)
+        .and_then(|bundle| {
+            ["Contents/MacOS/yedu", "Contents/MacOS/hanstat"]
+                .into_iter()
+                .map(|rel| bundle.join(rel))
+                .find(|p| p.is_file())
+        })
+        .unwrap_or_else(|| exe.to_path_buf());
+    #[cfg(not(any(windows, target_os = "macos")))]
     let target = exe.to_path_buf();
 
     std::process::Command::new(&target)
@@ -327,9 +361,14 @@ fn safe_file_name(name: &str) -> bool {
         && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0'])
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
+fn is_windows_gui_exe(name: &str) -> bool {
+    name.eq_ignore_ascii_case("yedu.exe") || name.eq_ignore_ascii_case("hanstat.exe")
+}
+
 /// The release's files: `(file name, contents)`. The zip holds one top-level
-/// folder (`hanstat/`; `hanstat-<tag>-<target>/` up to 0.3.1) with the files
-/// directly inside it. The folder's name doesn't matter here.
+/// folder (`yedu/` or legacy `hanstat/`; `hanstat-<tag>-<target>/` up to 0.3.1)
+/// with the files directly inside it. The folder's name doesn't matter here.
 #[cfg(any(not(target_os = "macos"), test))]
 fn release_files(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut ar =
@@ -360,11 +399,8 @@ fn release_files(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             .map_err(|e| format!("Bad release zip ({name}): {e}"))?;
         out.push((base.to_owned(), data));
     }
-    if !out
-        .iter()
-        .any(|(n, _)| n.eq_ignore_ascii_case("hanstat.exe"))
-    {
-        return Err("Release zip has no hanstat.exe".into());
+    if !out.iter().any(|(n, _)| is_windows_gui_exe(n)) {
+        return Err("Release zip has no yedu.exe".into());
     }
     Ok(out)
 }
@@ -416,7 +452,7 @@ fn install_with_old(
 ) -> Result<(), String> {
     let mut files = release_files(zip)?;
     for (name, _) in &mut files {
-        if name.eq_ignore_ascii_case("hanstat.exe") {
+        if is_windows_gui_exe(name) {
             *name = gui_name.to_owned();
         }
     }
@@ -484,21 +520,33 @@ fn install_with_old(
     result
 }
 
-/// The `hanstat.app` bundle's files in the release zip: `(path inside the
-/// bundle, contents, Unix mode)`. Anything outside `hanstat.app/` is ignored
-/// (`__MACOSX/` included); links and unsafe names are refused.
+/// The `Yedu.app` (or legacy `hanstat.app`) bundle's files in the release zip:
+/// `(path inside the bundle, contents, Unix mode)`. Anything outside the
+/// recognised `.app/` root is ignored (`__MACOSX/` included); links, unsafe
+/// names, and zips mixing two bundles are refused.
 #[cfg(any(target_os = "macos", test))]
 fn release_app_files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>, u32)>, String> {
     let bad = |e: zip::result::ZipError| format!("Bad release zip: {e}");
     let mut ar = zip::ZipArchive::new(Cursor::new(zip)).map_err(bad)?;
     let mut out = Vec::new();
+    let mut bundle_root: Option<String> = None;
     for i in 0..ar.len() {
         let mut f = ar.by_index(i).map_err(bad)?;
         let name = f.name().map_err(bad)?.into_owned();
         let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
-        let Some((&"hanstat.app", rest)) = parts.split_first() else {
+        let Some((&top, rest)) = parts.split_first() else {
             continue;
         };
+        if top != "Yedu.app" && top != "hanstat.app" {
+            continue;
+        }
+        if let Some(prev) = &bundle_root {
+            if prev != top {
+                return Err("Release zip contains multiple app bundles".into());
+            }
+        } else {
+            bundle_root = Some(top.to_owned());
+        }
         if f.is_dir() || rest.is_empty() {
             continue;
         }
@@ -522,10 +570,22 @@ fn release_app_files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>, u32)>, String>
         let mode = if executable { 0o755 } else { 0o644 };
         out.push((rest.iter().collect(), data, mode));
     }
-    for needed in ["Contents/Info.plist", "Contents/MacOS/hanstat"] {
-        if !out.iter().any(|(p, ..)| p == Path::new(needed)) {
-            return Err(format!("Release zip has no hanstat.app/{needed}"));
-        }
+    let root_label = bundle_root.as_deref().unwrap_or("Yedu.app");
+    if !out
+        .iter()
+        .any(|(p, ..)| p == Path::new("Contents/Info.plist"))
+    {
+        return Err(format!(
+            "Release zip has no {root_label}/Contents/Info.plist"
+        ));
+    }
+    let has_exe = out.iter().any(|(p, ..)| {
+        p == Path::new("Contents/MacOS/yedu") || p == Path::new("Contents/MacOS/hanstat")
+    });
+    if !has_exe {
+        return Err(format!(
+            "Release zip has no {root_label}/Contents/MacOS/yedu"
+        ));
     }
     Ok(out)
 }
@@ -600,9 +660,10 @@ fn clean_up(dir: &Path) {
         for e in entries.flatten() {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            if name.ends_with(&format!(".{OLD_SUFFIX}"))
-                || name.ends_with(&format!(".{NEW_SUFFIX}"))
-            {
+            let is_temp = [OLD_SUFFIX, NEW_SUFFIX, LEGACY_OLD_SUFFIX, LEGACY_NEW_SUFFIX]
+                .iter()
+                .any(|s| name.ends_with(&format!(".{s}")));
+            if is_temp {
                 // `file_type` doesn't follow links: a link is removed, never
                 // what it points to.
                 let removed = match e.file_type() {
@@ -696,25 +757,38 @@ mod tests {
         assert_eq!(parse_version(&version_string()), Some(current_version()));
     }
 
-    fn api_json(tag: &str, repo: &str) -> String {
-        let zip = ZIP_NAME;
+    fn api_json_with_assets(tag: &str, repo: &str, zips: &[&str]) -> String {
+        let mut assets = Vec::new();
+        for &zip in zips {
+            assets.push(serde_json::json!({
+                "name": zip,
+                "size": 123,
+                "browser_download_url": format!("https://github.com/{repo}/releases/download/{tag}/{zip}"),
+            }));
+            assets.push(serde_json::json!({
+                "name": format!("{zip}.sha256"),
+                "size": 99,
+                "browser_download_url": format!("https://github.com/{repo}/releases/download/{tag}/{zip}.sha256"),
+            }));
+        }
         serde_json::json!({
             "tag_name": tag,
             "body": "### Fixed\n- Things.\n",
             "draft": false,
             "prerelease": false,
-            "assets": [
-                {"name": zip, "size": 123,
-                 "browser_download_url": format!("https://github.com/{repo}/releases/download/{tag}/{zip}")},
-                {"name": format!("{zip}.sha256"), "size": 99,
-                 "browser_download_url": format!("https://github.com/{repo}/releases/download/{tag}/{zip}.sha256")},
-            ]
+            "assets": assets,
         })
         .to_string()
     }
 
+    fn api_json(tag: &str, repo: &str) -> String {
+        api_json_with_assets(tag, repo, &[ZIP_NAMES[0]])
+    }
+
     #[test]
     fn release_parsing() {
+        let primary = ZIP_NAMES[0];
+        let legacy = ZIP_NAMES[1];
         let r = parse_release(&api_json("v9.8.7", REPOS[0])).unwrap();
         assert_eq!(r.version, (9, 8, 7, 0));
         let r = parse_release(&api_json("2026.11.15.1", REPOS[0])).unwrap();
@@ -722,16 +796,38 @@ mod tests {
         let r = parse_release(&api_json("v9.8.7", REPOS[0])).unwrap();
         assert_eq!(r.size, 123);
         assert_eq!(r.notes, "### Fixed\n- Things.");
+        assert_eq!(r.zip_name, primary);
         assert!(
             r.zip_url
-                .ends_with(&format!("/releases/download/v9.8.7/{ZIP_NAME}"))
+                .ends_with(&format!("/releases/download/v9.8.7/{primary}"))
+        );
+        // Falls back to legacy hanstat-* zip when yedu-* is not yet published.
+        let r_legacy =
+            parse_release(&api_json_with_assets("2026.12.18.00", REPOS[0], &[legacy])).unwrap();
+        assert_eq!(r_legacy.zip_name, legacy);
+        assert!(
+            r_legacy
+                .zip_url
+                .ends_with(&format!("/releases/download/2026.12.18.00/{legacy}"))
+        );
+        // Prefers yedu-* when both yedu-* and legacy hanstat-* assets are present.
+        let r_both = parse_release(&api_json_with_assets(
+            "2026.12.19.00",
+            "caocaochan/yedu",
+            &[legacy, primary],
+        ))
+        .unwrap();
+        assert_eq!(r_both.zip_name, primary);
+        assert_eq!(
+            r_both.zip_url,
+            format!("https://github.com/caocaochan/yedu/releases/download/2026.12.19.00/{primary}")
         );
         // After the repository's rename, the API gives the new name's URLs.
         for repo in ["caocaochan/hanstat", "caocaochan/yedu"] {
             let r = parse_release(&api_json("2026.12.01.0", repo)).unwrap();
             assert_eq!(
                 r.zip_url,
-                format!("https://github.com/{repo}/releases/download/2026.12.01.0/{ZIP_NAME}")
+                format!("https://github.com/{repo}/releases/download/2026.12.01.0/{primary}")
             );
             assert_eq!(r.sha256_url, format!("{}.sha256", r.zip_url));
         }
@@ -767,7 +863,7 @@ mod tests {
             .body_mut()
             .read_to_string()
             .unwrap();
-        parse_sha256_file(&sha, ZIP_NAME).unwrap();
+        parse_sha256_file(&sha, &r.zip_name).unwrap();
     }
 
     #[test]
@@ -1130,6 +1226,95 @@ mod tests {
         assert_eq!(
             strip_windows_verbatim(Path::new(r"C:\Apps\hanstat\hanstat.exe")),
             Path::new(r"C:\Apps\hanstat\hanstat.exe")
+        );
+    }
+
+    #[test]
+    fn install_bridges_yedu_zip_onto_hanstat_and_yedu_exes() {
+        // Existing user running hanstat.exe updates from a yedu/yedu.exe zip.
+        let dir = temp_dir("bridge-win-legacy");
+        std::fs::write(dir.join("hanstat.exe"), b"old gui").unwrap();
+        let zip = make_zip(&[
+            ("yedu/yedu.exe", b"new yedu gui"),
+            ("yedu/yedu-cli.exe", b"new yedu cli"),
+            ("yedu/README.md", b"readme"),
+        ]);
+        install(&zip, &dir, "hanstat.exe").unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("hanstat.exe")).unwrap(),
+            b"new yedu gui"
+        );
+        assert!(!dir.join("yedu.exe").exists());
+        assert_eq!(
+            std::fs::read(dir.join("yedu-cli.exe")).unwrap(),
+            b"new yedu cli"
+        );
+        // Clean up removes both new .yedu-old and any leftover .hanstat-old/.hanstat-new.
+        std::fs::write(dir.join(format!("leftover.1.{LEGACY_OLD_SUFFIX}")), b"old").unwrap();
+        std::fs::write(dir.join(format!("leftover.{LEGACY_NEW_SUFFIX}")), b"new").unwrap();
+        clean_up(&dir);
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["README.md", "hanstat.exe", "yedu-cli.exe"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Fresh user running yedu.exe updates from a yedu/yedu.exe zip.
+        let dir2 = temp_dir("bridge-win-yedu");
+        std::fs::write(dir2.join("yedu.exe"), b"old yedu").unwrap();
+        install(&zip, &dir2, "yedu.exe").unwrap();
+        assert_eq!(
+            std::fs::read(dir2.join("yedu.exe")).unwrap(),
+            b"new yedu gui"
+        );
+        clean_up(&dir2);
+        std::fs::remove_dir_all(&dir2).unwrap();
+    }
+
+    #[test]
+    fn install_app_bridges_yedu_bundle_onto_hanstat_and_yedu_bundles() {
+        let yedu_zip = make_app_zip(&[
+            ("Yedu.app/Contents/Info.plist", b"yedu plist", 0o644),
+            ("Yedu.app/Contents/MacOS/yedu", b"yedu gui", 0o755),
+            ("Yedu.app/Contents/MacOS/yedu-cli", b"yedu cli", 0o755),
+        ]);
+        // Existing macOS user on hanstat.app receives Yedu.app zip in place.
+        let dir = temp_dir("bridge-mac-legacy");
+        let app = make_bundle(&dir, b"old gui");
+        install_app(&yedu_zip, &app).unwrap();
+        assert_eq!(
+            std::fs::read(app.join("Contents/MacOS/yedu")).unwrap(),
+            b"yedu gui"
+        );
+        assert!(!app.join("Contents/MacOS/hanstat").exists());
+        assert_eq!(
+            std::fs::read(app.join("Contents/Info.plist")).unwrap(),
+            b"yedu plist"
+        );
+        // Legacy leftover bundle dirs are also cleaned up.
+        let legacy_old = dir.join(format!("hanstat.app.99.{LEGACY_OLD_SUFFIX}"));
+        std::fs::create_dir_all(&legacy_old).unwrap();
+        clean_up(&dir);
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["hanstat.app"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Mixed-bundle zip is refused.
+        let mixed = make_app_zip(&[
+            ("Yedu.app/Contents/Info.plist", b"p", 0o644),
+            ("hanstat.app/Contents/MacOS/hanstat", b"x", 0o755),
+        ]);
+        assert!(release_app_files(&mixed).is_err());
+
+        // bundle_of accepts Yedu.app as well as hanstat.app.
+        assert_eq!(
+            bundle_of(Path::new("/Applications/Yedu.app/Contents/MacOS/yedu")),
+            Some(Path::new("/Applications/Yedu.app"))
         );
     }
 }

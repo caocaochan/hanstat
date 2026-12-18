@@ -61,19 +61,19 @@ import java.nio.file.StandardCopyOption
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 
-private const val REPO = "caocaochan/hanstat"
-private val APK = if (BuildConfig.EREADER_BUILD) "yedu-ereader.apk" else "hanstat-android.apk"
-// Releases carry one APK per ABI (see .github/workflows/ci.yml); arm64-v8a keeps the old single-APK name.
-private val apkForAbi = if (BuildConfig.EREADER_BUILD) {
+private val APK = if (BuildConfig.EREADER_BUILD) "yedu-ereader.apk" else "yedu-android.apk"
+// Releases carry one APK per ABI (see .github/workflows/ci.yml); prefer yedu-android*.apk
+// and fall back to legacy hanstat-android*.apk during the rename transition.
+private val apkCandidatesForAbi: Map<String, List<String>> = if (BuildConfig.EREADER_BUILD) {
     mapOf(
-        "arm64-v8a" to "yedu-ereader.apk",
-        "armeabi-v7a" to "yedu-ereader-armeabi-v7a.apk",
+        "arm64-v8a" to listOf("yedu-ereader.apk"),
+        "armeabi-v7a" to listOf("yedu-ereader-armeabi-v7a.apk"),
     )
 } else {
     mapOf(
-        "arm64-v8a" to "hanstat-android.apk",
-        "armeabi-v7a" to "hanstat-android-armeabi-v7a.apk",
-        "x86_64" to "hanstat-android-x86_64.apk",
+        "arm64-v8a" to listOf("yedu-android.apk", "hanstat-android.apk"),
+        "armeabi-v7a" to listOf("yedu-android-armeabi-v7a.apk", "hanstat-android-armeabi-v7a.apk"),
+        "x86_64" to listOf("yedu-android-x86_64.apk", "hanstat-android-x86_64.apk"),
     )
 }
 private const val MAX_APK = 256L * 1024 * 1024
@@ -229,7 +229,12 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
                 runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/$REPO/releases")))
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(io.github.caocaochan.hanstat.readerbridge.updateReleasesPageUrl()),
+                        ),
+                    )
                 }
             }) { Text("GitHub Releases") }
         }
@@ -485,7 +490,7 @@ private suspend fun latestRelease(): AndroidRelease? {
     }
     val rawJson = buffer.toString(Charsets.UTF_8.name())
     // The device's preferred ABI first (a 64-bit phone lists arm64-v8a before armeabi-v7a).
-    for (name in Build.SUPPORTED_ABIS.mapNotNull { apkForAbi[it] }.distinct()) {
+    for (name in Build.SUPPORTED_ABIS.flatMap { apkCandidatesForAbi[it].orEmpty() }.distinct()) {
         val parsed = runCatching {
             io.github.caocaochan.hanstat.readerbridge.updateParseGithubRelease(rawJson, name)
         }.getOrNull() ?: continue
