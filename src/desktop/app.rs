@@ -203,6 +203,7 @@ fn layout_from_name(s: &str) -> Option<ReaderLayoutMode> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMenu {
     AddBooks,
+    Theme,
     Help,
     Update,
 }
@@ -1307,7 +1308,7 @@ impl YeduApp {
             let _ = store.settings.save();
         }
         let plan_settings = store.plan_settings.clone();
-        let dark_mode = !matches!(store.settings.theme, SavedTheme::Light);
+        let dark_mode = store.settings.theme.is_dark(true);
         let init_reduce_motion = store.settings.reduce_motion;
         let init_default_segmenter = store.settings.segmenter_kind();
         let library_lang = store.settings.library_lang();
@@ -3105,19 +3106,8 @@ impl YeduApp {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
         self.system_dark = sys_dark;
-        if self.store.settings.theme == SavedTheme::System && self.dark_mode != sys_dark {
-            self.dark_mode = sys_dark;
-            let mut reader_changed = false;
-            if self.reader_theme_id == "catppuccin-mocha" && !self.dark_mode {
-                self.reader_theme_id = "catppuccin-latte".to_owned();
-                reader_changed = true;
-            } else if self.reader_theme_id == "catppuccin-latte" && self.dark_mode {
-                self.reader_theme_id = "catppuccin-mocha".to_owned();
-                reader_changed = true;
-            }
-            if reader_changed {
-                self.save_reader_prefs();
-            }
+        if self.dark_mode != self.store.settings.theme.is_dark(sys_dark) {
+            self.apply_appearance();
         }
     }
 
@@ -7696,7 +7686,8 @@ impl YeduApp {
     }
 
     pub fn theme(&self) -> YeduTheme {
-        YeduTheme::for_dark(self.dark_mode).with_scale(self.store.settings.text_scale())
+        YeduTheme::for_app(self.store.settings.theme, self.system_dark)
+            .with_scale(self.store.settings.text_scale())
     }
 
     /// Count newly scrolled blocks in Continuous Scroll mode (never double-counting).
@@ -11165,21 +11156,31 @@ impl YeduApp {
     }
 
     pub fn set_theme_mode(&mut self, mode: SavedTheme, cx: &mut Context<Self>) {
+        self.open_menu = None;
         self.store.settings.theme = mode;
         let _ = self.store.settings.save();
-        self.dark_mode = match mode {
-            SavedTheme::Light => false,
-            SavedTheme::Dark => true,
-            SavedTheme::System => self.system_dark,
-        };
-        if self.reader_theme_id == "catppuccin-mocha" && !self.dark_mode {
-            self.reader_theme_id = "catppuccin-latte".to_owned();
-            self.save_reader_prefs();
-        } else if self.reader_theme_id == "catppuccin-latte" && self.dark_mode {
-            self.reader_theme_id = "catppuccin-mocha".to_owned();
-            self.save_reader_prefs();
-        }
+        self.apply_appearance();
         cx.notify();
+    }
+
+    fn apply_appearance(&mut self) {
+        let mode = self.store.settings.theme;
+        self.dark_mode = mode.is_dark(self.system_dark);
+        // Keep the original Latte/Mocha pairing for existing users. The
+        // additional app palettes do not overwrite a separate reader choice.
+        if matches!(
+            mode,
+            SavedTheme::System | SavedTheme::Light | SavedTheme::Dark
+        ) && matches!(
+            self.reader_theme_id.as_str(),
+            "catppuccin-mocha" | "catppuccin-latte"
+        ) {
+            let id = mode.palette_id(self.system_dark);
+            if self.reader_theme_id != id {
+                self.reader_theme_id = id.to_owned();
+                self.save_reader_prefs();
+            }
+        }
     }
 
     /// Resolve and apply a user-supplied Anki `collection.anki2` path (or Anki profile/base folder).
@@ -12059,12 +12060,12 @@ impl YeduApp {
             weighted_known_pct: (w_den > 0.0).then(|| w_known / w_den),
             books: export_books,
         };
-        let theme_id = if self.dark_mode {
-            "catppuccin-mocha"
-        } else {
-            "catppuccin-latte"
-        }
-        .to_owned();
+        let theme_id = self
+            .store
+            .settings
+            .theme
+            .palette_id(self.system_dark)
+            .to_owned();
         let default_name = format!("Yedu {lang_label} library.png");
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
@@ -12150,19 +12151,6 @@ impl YeduApp {
             self.dropbox_startup_done = true;
             self.dropbox_last_auto_sync = Instant::now();
             self.sync_dropbox_internal(false, cx);
-        }
-        cx.notify();
-    }
-
-    pub fn set_dark_mode(&mut self, dark: bool, cx: &mut Context<Self>) {
-        self.dark_mode = dark;
-        self.store.save_theme(dark);
-        if self.reader_theme_id == "catppuccin-mocha" && !dark {
-            self.reader_theme_id = "catppuccin-latte".to_owned();
-            self.save_reader_prefs();
-        } else if self.reader_theme_id == "catppuccin-latte" && dark {
-            self.reader_theme_id = "catppuccin-mocha".to_owned();
-            self.save_reader_prefs();
         }
         cx.notify();
     }
@@ -15680,7 +15668,7 @@ impl YeduApp {
             )
         };
 
-        // Right utility buttons (Theme toggle + Settings gear + Windows caption controls)
+        // Right utility buttons and Windows caption controls
         let mut right = div()
             .flex()
             .items_center()
@@ -15709,26 +15697,20 @@ impl YeduApp {
             )
             .child(
                 icon_button(
-                    "btn-theme-toggle",
-                    if self.dark_mode {
-                        Icon::Sun
-                    } else {
-                        Icon::Moon
-                    },
-                    false,
+                    "btn-theme-menu",
+                    Icon::Palette,
+                    self.open_menu == Some(OpenMenu::Theme),
                     None,
                     &th,
                 )
                 .tooltip(tip(
-                    if self.dark_mode {
-                        "Switch to light theme"
-                    } else {
-                        "Switch to dark theme"
-                    },
+                    format!("Choose app theme · {}", self.store.settings.theme.title()),
                     th.dark,
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_dark_mode(!this.dark_mode, cx);
+                    this.open_menu =
+                        (this.open_menu != Some(OpenMenu::Theme)).then_some(OpenMenu::Theme);
+                    cx.notify();
                 })),
             )
             .child(
@@ -15910,8 +15892,24 @@ impl YeduApp {
         } else {
             12.0
         };
+        let vp_w: f32 = window.viewport_size().width.into();
         let (left_px, pop) = match menu {
             OpenMenu::Update => unreachable!(),
+            OpenMenu::Theme => {
+                let width = 266.0 * th.ui_scale;
+                let right = if cfg!(windows) { 147.0 } else { 12.0 };
+                let max_h = f32::from(window.viewport_size().height) - 44.0 * th.ui_scale - 28.0;
+                (
+                    (vp_w - width - right * th.ui_scale).max(12.0),
+                    popover_surface(&th).w(px(width)).child(
+                        div()
+                            .id("theme-menu-scroll")
+                            .max_h(px(max_h.max(80.0)))
+                            .overflow_y_scroll()
+                            .child(modals::appearance_picker(self, &th, true, cx)),
+                    ),
+                )
+            }
             OpenMenu::AddBooks => (
                 left_inset + 296.0 * th.ui_scale + 24.0,
                 popover_surface(&th)
@@ -16038,7 +16036,6 @@ impl YeduApp {
             ),
         };
 
-        let vp_w: f32 = window.viewport_size().width.into();
         let clamped_left = left_px.min((vp_w - 260.0 * th.ui_scale).max(12.0));
 
         Some(

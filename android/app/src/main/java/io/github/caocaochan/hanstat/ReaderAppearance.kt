@@ -189,6 +189,8 @@ internal enum class ReaderTheme(
     CatppuccinLatte("Catppuccin Latte", "catppuccin-latte", false),
     RosePineDawn("Rosé Pine Dawn", "rose-pine-dawn", false),
     GruvboxLight("Gruvbox Light", "gruvbox-light", false),
+    YeduDay("Yedu Day", "yedu-day", false),
+    YeduNight("Yedu Night", "yedu-night", true),
     DarkPaper("Paper (dark)", "paper-dark", true),
     SolarizedDark("Solarized Dark", "solarized-dark", true),
     CatppuccinFrappe("Catppuccin Frappé", "catppuccin-frappe", true),
@@ -693,11 +695,22 @@ internal fun ReaderTheme.palette(
     ink: String = "#302723",
     customColors: CustomReaderColors? = null,
 ): YeduPalette {
+    val palette = when (this) {
+        ReaderTheme.FollowApp -> app
+        ReaderTheme.YeduDay -> Wisteria
+        ReaderTheme.YeduNight -> HarvestMoon
+        else -> null
+    }
+    if (palette != null) {
+        return if (palette.family == ThemeFamily.Yedu) palette.copy(base = palette.mantle) else palette
+    }
+    // Independent reader themes must not inherit the app's primary ink or gradient.
+    val fallback = if (app.family != ThemeFamily.Yedu) app else if (app.dark) Mocha else Latte
     colors?.let { c ->
         // Desktop roles onto the reader's: secondary text (ruby, muted lines) is `subtle`,
         // rules and the chapter-end buttons `muted`, saved passages and the sentence read
         // aloud `cyan` (the desktop's read-aloud colour), word marks the theme's own.
-        return app.copy(
+        return fallback.copy(
             dark = dark, base = c.page, mantle = c.page, crust = c.desk, surface = c.bar,
             border = c.muted, text = c.text, ink = c.ink, muted = c.subtle, accent = c.accent,
             teal = c.cyan, mauve = c.cyan, red = c.red, peach = c.orange, yellow = c.yellow,
@@ -706,10 +719,10 @@ internal fun ReaderTheme.palette(
     }
     return when (this) {
         ReaderTheme.Custom -> {
-            if (customColors != null) return customColors.toPalette(app)
-            val paper = parsePageColor(custom) ?: app.base
-            val text = parsePageColor(ink) ?: app.text
-            app.copy(
+            if (customColors != null) return customColors.toPalette(fallback)
+            val paper = parsePageColor(custom) ?: fallback.base
+            val text = parsePageColor(ink) ?: fallback.text
+            fallback.copy(
                 dark = paper.luminance() < 0.4f, base = paper, mantle = paper,
                 text = text, muted = lerp(paper, text, .76f), border = lerp(paper, text, .22f),
                 crust = lerp(paper, text, .06f), surface = lerp(paper, text, .1f),

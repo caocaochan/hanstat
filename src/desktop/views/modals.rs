@@ -659,7 +659,7 @@ const SETTINGS_PAGES: &[(Option<&str>, SettingsPage, &str, Icon)] = &[
         Some("INTERFACE"),
         SettingsPage::Appearance,
         "Appearance",
-        Icon::Sun,
+        Icon::Palette,
     ),
     (None, SettingsPage::Shortcuts, "Shortcuts", Icon::Star),
     (
@@ -874,6 +874,71 @@ const APP_ICON_WHERE: &str = if cfg!(windows) {
     "Shown in the app grid, dock and window list. Some desktops update it only after you sign in again."
 };
 
+/// The toolbar menu, Settings and first run all save a single theme choice.
+pub(crate) fn appearance_picker(
+    app: &YeduApp,
+    th: &YeduTheme,
+    menu: bool,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let mut list = div().w_full().flex();
+    list = if menu {
+        list.flex_col()
+    } else {
+        list.flex_wrap()
+    };
+    for (i, choice) in SavedTheme::ALL.into_iter().enumerate() {
+        if menu && matches!(choice, SavedTheme::Light | SavedTheme::YeduSystem) {
+            list = list.child(div().py(th.sz(4.)).child(divider_h(th)));
+        }
+        let active = choice == app.store.settings.theme;
+        let light = YeduTheme::for_app(choice, false);
+        let dark = YeduTheme::for_app(choice, true);
+        let dots = div().flex().gap(th.sz(3.)).children(
+            [light.base, dark.mauve, dark.teal]
+                .into_iter()
+                .map(|color| {
+                    div()
+                        .size(th.sz(11.))
+                        .rounded_full()
+                        .bg(color)
+                        .border_1()
+                        .border_color(with_alpha(th.text, 0.18))
+                }),
+        );
+        let hover = th.hover_fill;
+        let row = div()
+            .id(("app-theme", i))
+            .w_full()
+            .min_h(th.sz(32.))
+            .flex()
+            .items_center()
+            .gap(th.sz(9.))
+            .px(th.sz(8.))
+            .rounded(px(7.))
+            .cursor(CursorStyle::PointingHand)
+            .text_size(th.sz(12.5))
+            .text_color(th.text)
+            .when(active, |row| {
+                row.bg(th.active_fill).text_color(th.mauve_ink)
+            })
+            .hover(move |el| el.bg(hover))
+            .child(dots)
+            .child(div().flex_1().child(choice.title()))
+            .when(active, |row| {
+                row.child(icon(Icon::Check, 14., false, th.mauve_ink))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.set_theme_mode(choice, cx)));
+        let cell = if menu {
+            div().w_full()
+        } else {
+            div().w(th.sz(240.)).max_w_full()
+        };
+        list = list.child(cell.flex_none().p(px(2.)).child(row));
+    }
+    list
+}
+
 fn render_settings_appearance(
     app: &YeduApp,
     th: &YeduTheme,
@@ -1009,7 +1074,6 @@ fn render_settings_appearance(
         );
     }
 
-    let cur_theme = app.store.settings.theme;
     let cur_scale = app.store.settings.text_scale();
     let cur_pct = (cur_scale * 100.0).round() as i32;
     let night_start = app.store.settings.night_start();
@@ -1023,43 +1087,10 @@ fn render_settings_appearance(
             card(th)
                 .flex()
                 .flex_col()
-                .child(setting_row(
-                    "Catppuccin theme",
-                    "Matches the mobile app's Mocha (dark) and Latte (light) palettes",
-                    segmented_track(th)
-                        .child(
-                            segmented_item(
-                                "set-th-sys",
-                                "System",
-                                cur_theme == SavedTheme::System,
-                                th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_theme_mode(SavedTheme::System, cx);
-                            })),
-                        )
-                        .child(
-                            segmented_item(
-                                "set-th-dark",
-                                "Mocha",
-                                cur_theme == SavedTheme::Dark,
-                                th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_theme_mode(SavedTheme::Dark, cx);
-                            })),
-                        )
-                        .child(
-                            segmented_item(
-                                "set-th-light",
-                                "Latte",
-                                cur_theme == SavedTheme::Light,
-                                th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_theme_mode(SavedTheme::Light, cx);
-                            })),
-                        ),
+                .child(setting_block(
+                    "App theme",
+                    "System follows your device using Yedu Day and Night or Catppuccin Latte and Mocha.",
+                    appearance_picker(app, th, false, cx),
                     th,
                 ))
                 .child(setting_row(

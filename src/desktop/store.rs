@@ -10,7 +10,7 @@ use hanstat::extract::{Book, InputOptions};
 use hanstat::history::{Entry, History};
 use hanstat::known;
 use hanstat::reading_stats::{self as rs, Summary};
-use hanstat::settings::{self, Settings};
+use hanstat::settings::Settings;
 use hanstat_reading_core::epub::{Epub, TocEntry};
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
 use hanstat_reading_core::lang::Lang;
@@ -1223,15 +1223,6 @@ impl YeduStore {
         self.known_words_total = estimate_known_total(&self.known);
         self.refresh_reading_summary();
         Ok(())
-    }
-
-    pub fn save_theme(&mut self, dark: bool) {
-        self.settings.theme = if dark {
-            settings::Theme::Dark
-        } else {
-            settings::Theme::Light
-        };
-        let _ = self.settings.save();
     }
 
     pub fn cover_for(&self, id: &str) -> Option<&CoverAsset> {

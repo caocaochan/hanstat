@@ -1,7 +1,7 @@
 //! Both desktop (`src/desktop/theme.rs`) and Android (`ReaderAppearance.kt`)
-//! read the 17 built-in reader themes from `hanstat_reading_core::theme::READER_THEMES`.
+//! read the built-in reader themes from `hanstat_reading_core::theme::READER_THEMES`.
 //! This test verifies the shared table and confirms Android's enum lists the
-//! exact same 17 ids in the same order.
+//! exact same ids in the same order.
 
 use hanstat_reading_core::theme::READER_THEMES;
 use std::path::Path;
@@ -13,7 +13,7 @@ fn read(rel: &str) -> String {
 
 #[test]
 fn android_reader_themes_match_desktop() {
-    assert_eq!(READER_THEMES.len(), 17, "shared theme count");
+    assert_eq!(READER_THEMES.len(), 19, "shared theme count");
     let text = read("android/app/src/main/java/io/github/caocaochan/hanstat/ReaderAppearance.kt");
     let start = text
         .find("internal enum class ReaderTheme(")

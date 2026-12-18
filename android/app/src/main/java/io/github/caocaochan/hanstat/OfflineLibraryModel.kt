@@ -4022,21 +4022,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             )
         } else null
         val theme = if (!BuildConfig.EREADER_BUILD && choice.theme) {
-            val builtIn = current.theme.colors
+            val selected = if (current.theme == ReaderTheme.FollowApp) {
+                val prefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+                Appearance.saved(prefs.getString("app_appearance", null)).readerTheme(appDark)
+            } else current.theme
+            val builtIn = selected.colors
             if (builtIn != null) {
-                LanThemeSettings(current.theme.id!!, current.theme.dark, builtIn.page.toHex(), builtIn.ink.toHex())
-            } else when (current.theme) {
-                ReaderTheme.FollowApp -> if (appDark) {
-                    LanThemeSettings("catppuccin-mocha", true, "#1e1e2e", "#cdd6f4")
-                } else {
-                    LanThemeSettings("catppuccin-latte", false, "#eff1f5", "#4c4f69")
-                }
-                else -> {
-                    val paper = normalizeHex(current.paper, "#f6eee3")
-                    val ink = normalizeHex(current.ink, "#302723")
-                    val dark = hexIsDark(paper)
-                    LanThemeSettings(defaults.desktopThemeId() ?: "custom-android-sync", dark, paper, ink)
-                }
+                LanThemeSettings(selected.id!!, selected.dark, builtIn.page.toHex(), builtIn.ink.toHex())
+            } else {
+                val paper = normalizeHex(current.paper, "#f6eee3")
+                val ink = normalizeHex(current.ink, "#302723")
+                val dark = hexIsDark(paper)
+                LanThemeSettings(defaults.desktopThemeId() ?: "custom-android-sync", dark, paper, ink)
             }
         } else null
         val dictionaries = if (choice.dictOrder || choice.dictEnabled) {

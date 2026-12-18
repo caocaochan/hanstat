@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.Font
@@ -93,7 +94,7 @@ internal enum class Glyph(val code: String) {
     Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
     Import("\ue256"), More("\ue1fe"), Layout("\ue546"), Export("\ueaf0"),
     Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"), Restart("\ue038"),
-    Fire("\ue242"), Hourglass("\ue2b2"),
+    Fire("\ue242"), Hourglass("\ue2b2"), Palette("\ue6c8"),
 }
 
 private val Phosphor = FontFamily(Font(R.font.phosphor))
@@ -298,7 +299,15 @@ internal fun ProgressLine(value: Float, color: Color, modifier: Modifier = Modif
     Box(modifier.height(4.dp).clip(CircleShape).background(p.border).semantics {
         progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
     }) {
-        Box(Modifier.fillMaxWidth(progress).height(4.dp).background(color, CircleShape))
+        val fill = Modifier.fillMaxWidth(progress).height(4.dp)
+        val end = p.gradientEnd
+        Box(
+            if (end != null && color == p.accent) {
+                fill.background(Brush.horizontalGradient(listOf(color, end)), CircleShape)
+            } else {
+                fill.background(color, CircleShape)
+            },
+        )
     }
 }
 
@@ -336,6 +345,61 @@ internal fun ActionRow(
             if (detail != null) Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
         if (showChevron && onClick != null) Symbol(Glyph.Next, p.muted, if (compact) 15 else 17)
+    }
+}
+
+@Composable
+internal fun AppearancePicker(appearance: Appearance, onSelect: (Appearance) -> Unit) {
+    val p = LocalYedu.current
+    val shape = RoundedCornerShape(12.dp)
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clip(shape).background(p.mantle).border(1.dp, p.border, shape)
+                .clickable(role = Role.Button) { expanded = true }
+                .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Symbol(Glyph.Palette, p.accentText, 20)
+            Text("App theme", color = p.text, style = MaterialTheme.typography.titleSmall)
+            Text(appearance.title, Modifier.weight(1f), color = p.accentText, style = MaterialTheme.typography.labelLarge)
+            Symbol(Glyph.CaretDown, p.muted, 16)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = p.mantle,
+            shape = shape,
+        ) {
+            for (option in Appearance.entries) {
+                if (option == Appearance.Light || option == Appearance.YeduSystem) {
+                    HorizontalDivider(color = p.border)
+                }
+                val active = option == appearance
+                DropdownMenuItem(
+                    modifier = Modifier.semantics { selected = active },
+                    text = { Text(option.title, color = if (active) p.accentText else p.text) },
+                    leadingIcon = {
+                        val light = option.palette(false)
+                        val dark = option.palette(true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            for (color in listOf(light.base, dark.accent, dark.teal)) {
+                                Box(Modifier.size(12.dp).background(color, CircleShape)
+                                    .border(1.dp, p.text.copy(alpha = 0.18f), CircleShape))
+                            }
+                        }
+                    },
+                    trailingIcon = {
+                        if (active) Symbol(Glyph.Check, p.accentText, 18) else Spacer(Modifier.size(18.dp))
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
     }
 }
 

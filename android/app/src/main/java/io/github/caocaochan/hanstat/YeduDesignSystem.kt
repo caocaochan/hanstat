@@ -230,7 +230,7 @@ internal fun YeduCard(
     val shape = RoundedCornerShape(radius)
     val borderColor = if (surface.eink) p.border else p.border.copy(alpha = if (p.dark) 0.55f else 0.72f)
     val topLight = if (!surface.eink) {
-        if (p.dark) Color(0xFFCDD6F4).copy(alpha = 0.05f) else Color.White.copy(alpha = 0.65f)
+        if (p.dark) p.text.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.65f)
     } else {
         Color.Transparent
     }

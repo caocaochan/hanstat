@@ -888,16 +888,7 @@ private fun WizardWelcomeBody(
     }
 
     if (!BuildConfig.EREADER_BUILD && !surface.eink) {
-        YeduCard(Modifier.fillMaxWidth()) {
-            Text("APPEARANCE", style = kickerStyle(), color = p.muted)
-            Spacer(Modifier.height(8.dp))
-            YeduSegmentedControl(
-                options = Appearance.entries,
-                selectedOption = appearance,
-                onSelect = onAppearance,
-                label = { it.title },
-            )
-        }
+        AppearancePicker(appearance, onAppearance)
     }
 
     YeduCard(Modifier.fillMaxWidth()) {
@@ -1519,23 +1510,18 @@ private fun WizardPersonalizeBody(
     )
 
     if (!BuildConfig.EREADER_BUILD && !surface.eink) {
-        YeduCard(Modifier.fillMaxWidth()) {
-            Text("APP THEME", style = kickerStyle(), color = p.muted)
-            Spacer(Modifier.height(8.dp))
-            YeduSegmentedControl(
-                options = Appearance.entries,
-                selectedOption = appearance,
-                onSelect = onAppearance,
-                label = { it.title },
-            )
-        }
+        AppearancePicker(appearance, onAppearance)
 
         val featuredThemes = listOf(
             ReaderTheme.FollowApp,
+            ReaderTheme.YeduDay,
+            ReaderTheme.YeduNight,
             ReaderTheme.Paper,
             ReaderTheme.Ecru,
             ReaderTheme.SolarizedLight,
             ReaderTheme.CatppuccinLatte,
+            ReaderTheme.CatppuccinFrappe,
+            ReaderTheme.CatppuccinMacchiato,
             ReaderTheme.CatppuccinMocha,
             ReaderTheme.RosePine,
             ReaderTheme.Nord,

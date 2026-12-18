@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026.12.18.02] - 2026-12-18
+
+### Added
+
+- **Yedu Day (Wisteria)** pairs a pale lilac background with violet accents. **Yedu Night (Harvest Moon)** pairs deep indigo with warm gold. Both are available for the app and reader on desktop and Android.
+- **Catppuccin Frappé and Macchiato** join Latte and Mocha as app themes.
+
+### Changed
+
+- The desktop toolbar’s **palette button** replaces the sun and moon toggle. Choose a theme directly from the menu, with colour swatches and a checkmark beside the current choice. The setup wizard and Settings offer the same choices on desktop and Android.
+- **System · Yedu** is the default for new installations. It follows your device with Day and Night. **System · Catppuccin** uses Latte and Mocha. Existing light, dark and system preferences are preserved.
+
 ## [2026.12.18.01] - 2026-12-18
 
 ### Added

@@ -5,7 +5,7 @@
 //! Palette colours (Solarized, Catppuccin, Rosé Pine, Ecru, Gruvbox, Nord,
 //! Tokyo Night…) are stored as published and never altered for contrast.
 
-/// One of the 17 built-in reader themes (or a resolved custom theme).
+/// One of the built-in reader themes (or a resolved custom theme).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReaderTheme {
     pub id: &'static str,
@@ -53,9 +53,85 @@ const fn make_theme(
     }
 }
 
+/// Wisteria and Harvest Moon share their paper, typography and semantic colours
+/// with the reader. Both front ends consume these same sRGB values.
+pub struct YeduPalette {
+    pub reader: ReaderTheme,
+    pub surface: u32,
+    pub border: u32,
+    pub accent_ink: u32,
+    pub on_accent: u32,
+    pub gradient_end: u32,
+    pub teal_ink: u32,
+    pub peach_ink: u32,
+    pub yellow_ink: u32,
+}
+
+pub const YEDU_DAY: YeduPalette = YeduPalette {
+    reader: ReaderTheme {
+        id: "yedu-day",
+        name: "Yedu Day",
+        dark: false,
+        page: 0xfcfbff,
+        desk: 0xe5e1f2,
+        bar: 0xf1eff9,
+        ink: 0x292540,
+        text: 0x292540,
+        subtle: 0x4a4560,
+        muted: 0x68617f,
+        accent: 0x6843ab,
+        yellow: 0xd59829,
+        cyan: 0x258880,
+        red: 0xb63859,
+        orange: 0xe38347,
+        words: [0xb63859, 0x3e61ab, 0xd59829, 0x258880, 0x3c7151],
+    },
+    surface: 0xe8e4f4,
+    border: 0xd6d0e6,
+    accent_ink: 0x52328a,
+    on_accent: 0xfffbff,
+    gradient_end: 0xa48ddd,
+    teal_ink: 0x11625d,
+    peach_ink: 0x914019,
+    yellow_ink: 0x805611,
+};
+
+pub const YEDU_NIGHT: YeduPalette = YeduPalette {
+    reader: ReaderTheme {
+        id: "yedu-night",
+        name: "Yedu Night",
+        dark: true,
+        page: 0x1d2540,
+        desk: 0x0c1020,
+        bar: 0x13192e,
+        ink: 0xf4eedd,
+        text: 0xf4eedd,
+        subtle: 0xd2d4ec,
+        muted: 0xa6aecf,
+        accent: 0xfadc95,
+        yellow: 0xfadc95,
+        cyan: 0x80ddcf,
+        red: 0xff91a6,
+        orange: 0xf3a39c,
+        words: [0xff91a6, 0xa1c6ff, 0xfadc95, 0x80ddcf, 0xaddfa1],
+    },
+    surface: 0x303958,
+    border: 0x354063,
+    accent_ink: 0xfadc95,
+    on_accent: 0x231b30,
+    gradient_end: 0xd59fd7,
+    teal_ink: 0x80ddcf,
+    peach_ink: 0xf3a39c,
+    yellow_ink: 0xfadc95,
+};
+
+pub fn yedu_palette(dark: bool) -> &'static YeduPalette {
+    if dark { &YEDU_NIGHT } else { &YEDU_DAY }
+}
+
 #[rustfmt::skip]
 pub const READER_THEMES: &[ReaderTheme] = &[
-    // Light themes (6)
+    // Light themes
     make_theme("solarized-light", "Solarized Light", false, [
         0xfdf6e3, 0xeee8d5, 0xeee8d5, 0x657b83, 0x586e75, 0x657b83,
         0x93a1a1, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16,
@@ -80,7 +156,9 @@ pub const READER_THEMES: &[ReaderTheme] = &[
         0xfbf1c7, 0xebdbb2, 0xf2e5bc, 0x3c3836, 0x3c3836, 0x665c54,
         0x928374, 0x076678, 0xd79921, 0x689d6a, 0x9d0006, 0xaf3a03,
     ], [0x9d0006, 0x076678, 0xd79921, 0x689d6a, 0x79740e]),
-    // Dark themes (11)
+    YEDU_DAY.reader,
+    // Dark themes
+    YEDU_NIGHT.reader,
     make_theme("paper-dark", "Paper (dark)", true, [
         0x2c1f1b, 0x211713, 0x3d3324, 0xede6d3, 0xede6d3, 0xc4b8a5,
         0xae9d87, 0xd4ad75, 0xc19753, 0xa9b5a0, 0xd78a80, 0xd3956d,
@@ -132,6 +210,91 @@ pub const READER_THEMES: &[ReaderTheme] = &[
 pub fn reader_theme_by_id_opt(id: &str) -> Option<&'static ReaderTheme> {
     let lookup = if id == "oled-black" { "black" } else { id };
     READER_THEMES.iter().find(|t| t.id == lookup)
+}
+
+/// Dark flavour used by both the fixed and system-controlled Catppuccin modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatppuccinDark {
+    Frappe,
+    Macchiato,
+    Mocha,
+}
+
+/// App-only roles from https://catppuccin.com/palette/. The reader already
+/// supplies the base surfaces, text, blue, teal, green, yellow, peach and red.
+pub struct CatppuccinPalette {
+    pub reader: &'static ReaderTheme,
+    pub surface0: u32,
+    pub surface1: u32,
+    pub surface2: u32,
+    pub overlay0: u32,
+    pub muted: u32,
+    pub mauve: u32,
+    pub lavender: u32,
+    pub sapphire: u32,
+    pub maroon: u32,
+    pub pink: u32,
+    pub flamingo: u32,
+}
+
+impl CatppuccinDark {
+    pub const ALL: [Self; 3] = [Self::Frappe, Self::Macchiato, Self::Mocha];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Frappe => "catppuccin-frappe",
+            Self::Macchiato => "catppuccin-macchiato",
+            Self::Mocha => "catppuccin-mocha",
+        }
+    }
+
+    pub fn palette(self) -> CatppuccinPalette {
+        let reader = reader_theme_by_id(self.id());
+        match self {
+            Self::Frappe => CatppuccinPalette {
+                reader,
+                surface0: 0x414559,
+                surface1: 0x51576d,
+                surface2: 0x626880,
+                overlay0: 0x737994,
+                muted: 0xa5adce,
+                mauve: 0xca9ee6,
+                lavender: 0xbabbf1,
+                sapphire: 0x85c1dc,
+                maroon: 0xea999c,
+                pink: 0xf4b8e4,
+                flamingo: 0xeebebe,
+            },
+            Self::Macchiato => CatppuccinPalette {
+                reader,
+                surface0: 0x363a4f,
+                surface1: 0x494d64,
+                surface2: 0x5b6078,
+                overlay0: 0x6e738d,
+                muted: 0xa5adcb,
+                mauve: 0xc6a0f6,
+                lavender: 0xb7bdf8,
+                sapphire: 0x7dc4e4,
+                maroon: 0xee99a0,
+                pink: 0xf5bde6,
+                flamingo: 0xf0c6c6,
+            },
+            Self::Mocha => CatppuccinPalette {
+                reader,
+                surface0: 0x313244,
+                surface1: 0x45475a,
+                surface2: 0x585b70,
+                overlay0: 0x6c7086,
+                muted: 0x898ea7,
+                mauve: 0xcba6f7,
+                lavender: 0xb4befe,
+                sapphire: 0x74c7ec,
+                maroon: 0xeba0ac,
+                pink: 0xf5c2e7,
+                flamingo: 0xf2cdcd,
+            },
+        }
+    }
 }
 
 /// Look up a built-in reader theme by id, defaulting to Catppuccin Mocha.
@@ -472,7 +635,7 @@ mod tests {
 
     #[test]
     fn built_in_themes_match_dark_classification_and_alias() {
-        assert_eq!(READER_THEMES.len(), 17);
+        assert_eq!(READER_THEMES.len(), 19);
         for t in READER_THEMES {
             assert_eq!(
                 is_dark_surface(t.page),
@@ -482,6 +645,48 @@ mod tests {
             );
         }
         assert_eq!(reader_theme_by_id("oled-black").id, "black");
+    }
+
+    #[test]
+    fn catppuccin_dark_flavours_match_their_reader_palettes() {
+        for flavour in CatppuccinDark::ALL {
+            let p = flavour.palette();
+            assert_eq!(p.reader.id, flavour.id());
+            assert!(p.reader.dark);
+            assert!(contrast_ratio(p.reader.desk, p.mauve) >= 4.5);
+            assert!(contrast_ratio(p.reader.page, p.muted) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn yedu_ui_contrast_and_reader_identity() {
+        for dark in [false, true] {
+            let p = yedu_palette(dark);
+            let r = p.reader;
+            assert_eq!(reader_theme_by_id_opt(r.id), Some(&r));
+            assert_eq!(r.dark, dark);
+            assert!(contrast_ratio(r.accent, p.on_accent) >= 4.5);
+            for bg in [r.page, r.bar] {
+                for fg in [
+                    r.text,
+                    r.subtle,
+                    r.muted,
+                    p.accent_ink,
+                    r.words[1],
+                    p.teal_ink,
+                    p.peach_ink,
+                    p.yellow_ink,
+                    r.red,
+                    r.words[4],
+                ] {
+                    assert!(
+                        contrast_ratio(fg, bg) >= 4.5,
+                        "{} {fg:06x} on {bg:06x}",
+                        r.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]

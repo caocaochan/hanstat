@@ -1,10 +1,10 @@
 #![allow(dead_code)]
-//! Catppuccin Mocha & Latte design tokens (v1.8.0), matched 1:1 with mobile's
-//! `YeduTheme.kt` and desktop's WCAG AA 4.5:1 Latte ink adjustments, plus the
-//! 17 built-in `ReaderChrome` themes.
+//! Desktop app colours and reader chrome. The Yedu palettes come from reading-core.
 
 use gpui::{BoxShadow, Hsla, Pixels, Rgba, hsla, point, px, rgb, rgba};
 use hanstat::anki::Difficulty;
+use hanstat::settings::Theme;
+use hanstat_reading_core::theme::{CatppuccinDark, yedu_palette};
 
 /// Convert a 24-bit hex literal (`0xRRGGBB`) to GPUI `Hsla`.
 pub fn hex(v: u32) -> Hsla {
@@ -38,7 +38,8 @@ pub fn with_alpha(mut c: Hsla, alpha: f32) -> Hsla {
     c
 }
 
-/// Full Catppuccin palette + semantic UI tokens for desktop 夜读.
+/// App palette and semantic UI tokens. The original Catppuccin field names
+/// denote roles in both families (mauve is the primary action colour).
 #[derive(Clone, Copy, Debug)]
 pub struct YeduTheme {
     pub dark: bool,
@@ -99,29 +100,34 @@ pub struct YeduTheme {
 
 impl YeduTheme {
     pub fn mocha() -> Self {
-        let crust = hex(0x11111b);
-        let mantle = hex(0x181825);
-        let base = hex(0x1e1e2e);
-        let surface0 = hex(0x313244);
-        let surface1 = hex(0x45475a);
-        let surface2 = hex(0x585b70);
-        let overlay0 = hex(0x6c7086);
-        let text = hex(0xcdd6f4);
-        let subtext1 = hex(0xbac2de);
-        let muted = hex(0x898ea7);
+        Self::catppuccin_dark(CatppuccinDark::Mocha)
+    }
 
-        let blue = hex(0x89b4fa);
-        let mauve = hex(0xcba6f7);
-        let lavender = hex(0xb4befe);
-        let teal = hex(0x94e2d5);
-        let sapphire = hex(0x74c7ec);
-        let green = hex(0xa6e3a1);
-        let yellow = hex(0xf9e2af);
-        let peach = hex(0xfab387);
-        let red = hex(0xf38ba8);
-        let maroon = hex(0xeba0ac);
-        let pink = hex(0xf5c2e7);
-        let flamingo = hex(0xf2cdcd);
+    fn catppuccin_dark(variant: CatppuccinDark) -> Self {
+        let p = variant.palette();
+        let r = p.reader;
+        let crust = hex(r.desk);
+        let mantle = hex(r.bar);
+        let base = hex(r.page);
+        let surface0 = hex(p.surface0);
+        let surface1 = hex(p.surface1);
+        let surface2 = hex(p.surface2);
+        let overlay0 = hex(p.overlay0);
+        let text = hex(r.text);
+        let subtext1 = hex(r.subtle);
+        let muted = hex(p.muted);
+        let blue = hex(r.accent);
+        let mauve = hex(p.mauve);
+        let lavender = hex(p.lavender);
+        let teal = hex(r.cyan);
+        let sapphire = hex(p.sapphire);
+        let green = hex(r.words[4]);
+        let yellow = hex(r.yellow);
+        let peach = hex(r.orange);
+        let red = hex(r.red);
+        let maroon = hex(p.maroon);
+        let pink = hex(p.pink);
+        let flamingo = hex(p.flamingo);
 
         Self {
             dark: true,
@@ -158,7 +164,7 @@ impl YeduTheme {
             on_accent: crust,
             card_bg: base,
             card_border: with_alpha(surface0, 0.85),
-            card_top_highlight: rgba(0xcdd6f40e).into(),
+            card_top_highlight: with_alpha(text, 14.0 / 255.0),
             popover_bg: mix(surface0, base, 0.22),
             popover_border: with_alpha(surface1, 0.90),
             hairline: with_alpha(surface0, 0.70),
@@ -244,6 +250,83 @@ impl YeduTheme {
         if dark { Self::mocha() } else { Self::latte() }
     }
 
+    pub fn for_app(mode: Theme, system_dark: bool) -> Self {
+        match mode.resolve(system_dark) {
+            Theme::Light => Self::latte(),
+            Theme::Dark => Self::mocha(),
+            Theme::Frappe => Self::catppuccin_dark(CatppuccinDark::Frappe),
+            Theme::Macchiato => Self::catppuccin_dark(CatppuccinDark::Macchiato),
+            Theme::YeduDay => Self::yedu(false),
+            Theme::YeduNight => Self::yedu(true),
+            Theme::System | Theme::YeduSystem => unreachable!(),
+        }
+    }
+
+    fn yedu(dark: bool) -> Self {
+        let p = yedu_palette(dark);
+        let r = p.reader;
+        let crust = hex(r.desk);
+        let base = hex(r.page);
+        let surface0 = hex(p.surface);
+        let surface1 = hex(p.border);
+        let text = hex(r.text);
+        let muted = hex(r.muted);
+        let overlay0 = mix(muted, surface1, 0.6);
+        let blue = hex(r.words[1]);
+        let green = hex(r.words[4]);
+        let red = hex(r.red);
+        let teal = hex(r.cyan);
+        let lavender = hex(p.gradient_end);
+        Self {
+            dark,
+            crust,
+            mantle: hex(r.bar),
+            base,
+            surface0,
+            surface1,
+            surface2: mix(muted, surface1, 0.28),
+            overlay0,
+            text,
+            subtext1: hex(r.subtle),
+            muted,
+            disabled: overlay0,
+            blue,
+            mauve: hex(r.accent),
+            lavender,
+            teal,
+            sapphire: mix(blue, teal, 0.55),
+            green,
+            yellow: hex(r.yellow),
+            peach: hex(r.orange),
+            red,
+            maroon: mix(red, text, 0.8),
+            pink: mix(red, lavender, 0.42),
+            flamingo: mix(red, hex(r.orange), 0.5),
+            blue_ink: blue,
+            mauve_ink: hex(p.accent_ink),
+            teal_ink: hex(p.teal_ink),
+            green_ink: green,
+            yellow_ink: hex(p.yellow_ink),
+            peach_ink: hex(p.peach_ink),
+            red_ink: red,
+            on_accent: hex(p.on_accent),
+            card_bg: base,
+            card_border: surface1,
+            card_top_highlight: with_alpha(hex(0xffffff), if dark { 0.06 } else { 0.7 }),
+            popover_bg: mix(surface0, base, 0.18),
+            popover_border: surface1,
+            hairline: with_alpha(surface1, 0.8),
+            scrim: if dark {
+                with_alpha(crust, 0.62)
+            } else {
+                with_alpha(text, 0.3)
+            },
+            hover_fill: with_alpha(surface0, 0.75),
+            active_fill: with_alpha(surface1, 0.85),
+            ui_scale: 1.0,
+        }
+    }
+
     pub fn with_scale(mut self, scale: f32) -> Self {
         self.ui_scale = scale.clamp(0.75, 1.50);
         self
@@ -254,6 +337,9 @@ impl YeduTheme {
     /// drawers, and popovers) automatically follows light/dark Reader themes
     /// like Ecru, Paper, Solarized Light, Nord, Tokyo Night, and Gruvbox Dark.
     pub fn for_reader_theme(rth: &ReaderTheme, ui_scale: f32) -> Self {
+        if rth.id == yedu_palette(rth.dark).reader.id {
+            return Self::yedu(rth.dark).with_scale(ui_scale);
+        }
         let mut t = Self::for_dark(rth.dark).with_scale(ui_scale);
         let desk = rth.desk();
         let page = rth.page();
@@ -640,8 +726,10 @@ mod tests {
     }
 
     #[test]
-    fn mocha_and_latte_inks_meet_wcag_aa() {
-        for th in [YeduTheme::mocha(), YeduTheme::latte()] {
+    fn app_theme_inks_meet_wcag_aa() {
+        for mode in Theme::ALL {
+            let th = YeduTheme::for_app(mode, false);
+            assert_eq!(th.dark, mode.is_dark(false));
             for bg in [th.base, th.mantle, th.card_bg] {
                 for fg in [
                     th.text,

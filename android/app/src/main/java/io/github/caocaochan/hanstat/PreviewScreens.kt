@@ -144,12 +144,7 @@ internal fun SettingsPreview(
 
     PreviewPanel {
         if (!BuildConfig.EREADER_BUILD) {
-            YeduSegmentedControl(
-                options = Appearance.entries,
-                selectedOption = appearance,
-                label = { it.title },
-                onSelect = onAppearance,
-            )
+            AppearancePicker(appearance, onAppearance)
         }
 
         // 1. Appearance

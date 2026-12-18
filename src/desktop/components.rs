@@ -1020,7 +1020,7 @@ pub fn dropzone_card(th: &YeduTheme, content: AnyElement) -> Div {
         .child(content)
 }
 
-/// Native GPUI Catppuccin tooltip view (floats cleanly above all modals, scroll areas, and window edges).
+/// Native GPUI tooltip view (floats above modals, scroll areas, and window edges).
 pub struct YeduTooltip {
     title: String,
     lines: Vec<String>,
@@ -1029,14 +1029,15 @@ pub struct YeduTooltip {
 }
 
 impl gpui::Render for YeduTooltip {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = (f32::from(window.rem_size()) / 16.0).clamp(0.75, 1.50);
-        let th = if self.dark {
-            YeduTheme::mocha()
-        } else {
-            YeduTheme::latte()
-        }
-        .with_scale(scale);
+        let th = window
+            .root::<crate::app::YeduApp>()
+            .flatten()
+            .map(|app| app.read(cx).theme())
+            .filter(|t| t.dark == self.dark)
+            .unwrap_or_else(|| YeduTheme::for_dark(self.dark))
+            .with_scale(scale);
         let est_px = |s: &str, ch_px: f32| -> f32 {
             s.chars()
                 .map(|c| {

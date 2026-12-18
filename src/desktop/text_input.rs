@@ -1031,7 +1031,12 @@ impl Focusable for TextInput {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = (f32::from(window.rem_size()) / 16.0).clamp(0.75, 1.50);
-        let th = YeduTheme::mocha().with_scale(scale);
+        let th = window
+            .root::<crate::app::YeduApp>()
+            .flatten()
+            .map(|app| app.read(cx).theme())
+            .unwrap_or_else(YeduTheme::mocha)
+            .with_scale(scale);
         self.render_with_theme(&th, window, cx).into_any_element()
     }
 }

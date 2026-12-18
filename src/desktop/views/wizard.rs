@@ -20,7 +20,7 @@ use gpui::{
     prelude::*, px,
 };
 use hanstat::known;
-use hanstat::settings::{MascotDesign, Theme as SavedTheme};
+use hanstat::settings::MascotDesign;
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::models::{
     FONT_DOWNLOADS, FontDownloadSpec, LITERATA, LXGW_WENKAI_SCREEN, NANUM_MYEONGJO, SHIPPORI_MINCHO,
@@ -983,7 +983,6 @@ fn step_header(
 }
 
 fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let cur_theme = app.store.settings.theme;
     let preview = mascot::preview_image(app.store.settings.mascot_design, th.dark);
 
     let mut hero = card(th)
@@ -1053,13 +1052,10 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
         .min_w_0()
         .p(px(16.0))
         .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
+        .flex_col()
         .gap(px(12.0))
         .child(
             div()
-                .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -1075,31 +1071,10 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
                     div()
                         .text_size(th.sz(12.0))
                         .text_color(th.muted)
-                        .child("Catppuccin Mocha (dark) and Latte (light)"),
+                        .child("System follows your device’s light or dark mode."),
                 ),
         )
-        .child(
-            segmented_track(th)
-                .flex_none()
-                .child(
-                    segmented_item("wiz-th-sys", "System", cur_theme == SavedTheme::System, th)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_theme_mode(SavedTheme::System, cx);
-                        })),
-                )
-                .child(
-                    segmented_item("wiz-th-dark", "Mocha", cur_theme == SavedTheme::Dark, th)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_theme_mode(SavedTheme::Dark, cx);
-                        })),
-                )
-                .child(
-                    segmented_item("wiz-th-light", "Latte", cur_theme == SavedTheme::Light, th)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_theme_mode(SavedTheme::Light, cx);
-                        })),
-                ),
-        );
+        .child(super::modals::appearance_picker(app, th, false, cx));
 
     let db_conn = is_dropbox_connected();
     let sync_card = card(th)
@@ -2861,10 +2836,14 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
 
     // Curated reader theme swatches (published palettes untouched)
     let featured_ids = [
+        "yedu-day",
+        "yedu-night",
         "paper",
         "ecru",
         "solarized-light",
         "catppuccin-latte",
+        "catppuccin-frappe",
+        "catppuccin-macchiato",
         "catppuccin-mocha",
         "rose-pine",
         "nord",

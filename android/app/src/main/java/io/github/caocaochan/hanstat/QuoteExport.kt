@@ -292,7 +292,7 @@ internal fun QuoteExportPanel(
         }
 
         if (!BuildConfig.EREADER_BUILD) {
-            // All 17 built-in themes + saved custom themes + Reader page
+            // All built-in themes + saved custom themes + Reader page
             val themeEntries: List<Pair<String, String?>> = buildList {
                 add("Reader page" to null)
                 for (t in ReaderTheme.builtIn) add(t.title to t.id)

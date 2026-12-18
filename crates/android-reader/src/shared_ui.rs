@@ -37,9 +37,60 @@ pub fn theme_built_in_list() -> Vec<SharedReaderTheme> {
     theme::READER_THEMES.iter().map(to_shared_theme).collect()
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SharedYeduPalette {
+    pub reader: SharedReaderTheme,
+    pub surface: u32,
+    pub border: u32,
+    pub accent_ink: u32,
+    pub on_accent: u32,
+    pub gradient_end: u32,
+    pub teal_ink: u32,
+    pub peach_ink: u32,
+    pub yellow_ink: u32,
+}
+
+#[uniffi::export]
+pub fn theme_yedu_palette(dark: bool) -> SharedYeduPalette {
+    let p = theme::yedu_palette(dark);
+    SharedYeduPalette {
+        reader: to_shared_theme(&p.reader),
+        surface: p.surface,
+        border: p.border,
+        accent_ink: p.accent_ink,
+        on_accent: p.on_accent,
+        gradient_end: p.gradient_end,
+        teal_ink: p.teal_ink,
+        peach_ink: p.peach_ink,
+        yellow_ink: p.yellow_ink,
+    }
+}
+
 #[uniffi::export]
 pub fn theme_by_id(id: String) -> Option<SharedReaderTheme> {
     theme::reader_theme_by_id_opt(&id).map(to_shared_theme)
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SharedCatppuccinPalette {
+    pub reader: SharedReaderTheme,
+    pub surface: u32,
+    pub border: u32,
+    pub mauve: u32,
+}
+
+#[uniffi::export]
+pub fn theme_catppuccin_dark(id: String) -> Option<SharedCatppuccinPalette> {
+    let p = theme::CatppuccinDark::ALL
+        .into_iter()
+        .find(|f| f.id() == id)?
+        .palette();
+    Some(SharedCatppuccinPalette {
+        reader: to_shared_theme(p.reader),
+        surface: p.surface0,
+        border: p.surface1,
+        mauve: p.mauve,
+    })
 }
 
 #[uniffi::export]

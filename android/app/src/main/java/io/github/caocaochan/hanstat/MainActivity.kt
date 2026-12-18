@@ -148,9 +148,16 @@ internal class MainActivity : ComponentActivity() {
         val readerPreferences = getSharedPreferences("reader", MODE_PRIVATE)
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         val wizardDone = firstRunWizardCompleted(readerPreferences)
+        // Older installs could follow Catppuccin without ever saving a choice.
+        // Persist the initial pair before completing setup changes wizardDone.
+        if (!readerPreferences.contains("app_appearance")) {
+            readerPreferences.edit {
+                putString("app_appearance", Appearance.saved(null, existingInstall = wizardDone).name)
+            }
+        }
         setContent {
             var showFirstRunWizard by rememberSaveable { mutableStateOf(!wizardDone) }
-            var appearance by rememberSaveable { mutableStateOf(Appearance.System) }
+            var appearance by rememberSaveable { mutableStateOf(Appearance.YeduSystem) }
             var uiScale by rememberSaveable {
                 mutableFloatStateOf(readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 1.50f))
             }
@@ -165,7 +172,7 @@ internal class MainActivity : ComponentActivity() {
                     Triple(
                         readerPreferences.getBoolean("tap_to_toggle_controls", false),
                         loadReaderKeymap(readerPreferences),
-                        Appearance.entries.firstOrNull { it.name == theme } ?: Appearance.System,
+                        Appearance.saved(theme),
                     )
                 }
                 tapToToggle = savedToggle

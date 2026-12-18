@@ -3,6 +3,7 @@
 
 use crate::extract::InputOptions;
 use hanstat_reading_core::lang::Lang;
+use hanstat_reading_core::theme::CatppuccinDark;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -83,6 +84,7 @@ pub struct Settings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub speeds: BTreeMap<String, LangSpeed>,
     /// The window's colours (the reader has its own themes).
+    #[serde(default = "Theme::legacy_default")]
     pub theme: Theme,
     /// Size of the interface's text, as a factor of the default
     /// ([`Settings::text_scale`] keeps it in range).
@@ -178,15 +180,77 @@ impl ReadFilter {
     }
 }
 
-/// The window's colours.
+/// Fixed palettes plus two automatic pairs. Keep the legacy Catppuccin
+/// "system", "light" and "dark" values readable and writable.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Theme {
-    /// As the system's.
-    #[default]
     System,
     Light,
     Dark,
+    Frappe,
+    Macchiato,
+    YeduDay,
+    YeduNight,
+    #[default]
+    YeduSystem,
+}
+
+impl Theme {
+    // A settings file predating the theme field used the Catppuccin pair.
+    fn legacy_default() -> Self {
+        Self::System
+    }
+
+    pub const ALL: [Self; 8] = [
+        Self::YeduDay,
+        Self::YeduNight,
+        Self::Light,
+        Self::Frappe,
+        Self::Macchiato,
+        Self::Dark,
+        Self::YeduSystem,
+        Self::System,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::YeduDay => "Yedu Day",
+            Self::YeduNight => "Yedu Night",
+            Self::Light => "Catppuccin Latte",
+            Self::Frappe => "Catppuccin Frappé",
+            Self::Macchiato => "Catppuccin Macchiato",
+            Self::Dark => "Catppuccin Mocha",
+            Self::YeduSystem => "System · Yedu",
+            Self::System => "System · Catppuccin",
+        }
+    }
+
+    pub fn resolve(self, system_dark: bool) -> Self {
+        match self {
+            Self::System if system_dark => Self::Dark,
+            Self::System => Self::Light,
+            Self::YeduSystem if system_dark => Self::YeduNight,
+            Self::YeduSystem => Self::YeduDay,
+            fixed => fixed,
+        }
+    }
+
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        !matches!(self.resolve(system_dark), Self::Light | Self::YeduDay)
+    }
+
+    pub fn palette_id(self, system_dark: bool) -> &'static str {
+        match self.resolve(system_dark) {
+            Self::Light => "catppuccin-latte",
+            Self::Dark => CatppuccinDark::Mocha.id(),
+            Self::Macchiato => CatppuccinDark::Macchiato.id(),
+            Self::Frappe => CatppuccinDark::Frappe.id(),
+            Self::YeduDay => "yedu-day",
+            Self::YeduNight => "yedu-night",
+            Self::System | Self::YeduSystem => unreachable!(),
+        }
+    }
 }
 
 /// The app's icon: one of the designs in `assets/icons/<folder>`.
@@ -512,7 +576,7 @@ impl Default for Settings {
             ko_cpm: 300.0,
             ko_cpm_by_hand: false,
             speeds: BTreeMap::new(),
-            theme: Theme::System,
+            theme: Theme::default(),
             ui_text: 1.0,
             chinese_ui_font: None,
             app_icon: AppIcon::Default,
@@ -847,7 +911,35 @@ mod tests {
     }
 
     #[test]
+    fn app_theme_choices_and_fixed_system_pairs() {
+        for theme in Theme::ALL {
+            let s = Settings {
+                theme,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&s).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Settings>(&saved).unwrap().theme,
+                theme
+            );
+            for dark in [false, true] {
+                let id = theme.palette_id(dark);
+                let r = hanstat_reading_core::theme::reader_theme_by_id_opt(id).unwrap();
+                assert_eq!(theme.is_dark(dark), r.dark);
+                if !matches!(theme, Theme::System | Theme::YeduSystem) {
+                    assert_eq!(theme.resolve(dark), theme);
+                }
+            }
+        }
+        assert_eq!(Theme::System.resolve(false), Theme::Light);
+        assert_eq!(Theme::System.resolve(true), Theme::Dark);
+        assert_eq!(Theme::YeduSystem.resolve(false), Theme::YeduDay);
+        assert_eq!(Theme::YeduSystem.resolve(true), Theme::YeduNight);
+    }
+
+    #[test]
     fn theme_and_night_default_and_are_kept() {
+        assert_eq!(Settings::default().theme, Theme::YeduSystem);
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(
             (

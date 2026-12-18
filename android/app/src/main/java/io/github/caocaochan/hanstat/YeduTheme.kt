@@ -5,6 +5,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -29,7 +30,39 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 
-internal enum class Appearance(val title: String) { System("System"), Light("Light"), Dark("Dark") }
+internal enum class ThemeFamily { Yedu, Catppuccin }
+
+/** Persisted names preserve the original System, Light (Latte) and Dark (Mocha) choices. */
+internal enum class Appearance(val title: String, val fixed: ReaderTheme?) {
+    YeduDay("Yedu Day", ReaderTheme.YeduDay),
+    YeduNight("Yedu Night", ReaderTheme.YeduNight),
+    Light("Catppuccin Latte", ReaderTheme.CatppuccinLatte),
+    Frappe("Catppuccin Frappé", ReaderTheme.CatppuccinFrappe),
+    Macchiato("Catppuccin Macchiato", ReaderTheme.CatppuccinMacchiato),
+    Dark("Catppuccin Mocha", ReaderTheme.CatppuccinMocha),
+    YeduSystem("System · Yedu", null),
+    System("System · Catppuccin", null);
+
+    fun readerTheme(systemDark: Boolean): ReaderTheme = fixed ?: when (this) {
+        YeduSystem -> if (systemDark) ReaderTheme.YeduNight else ReaderTheme.YeduDay
+        else -> if (systemDark) ReaderTheme.CatppuccinMocha else ReaderTheme.CatppuccinLatte
+    }
+
+    fun palette(systemDark: Boolean): YeduPalette = when (readerTheme(systemDark)) {
+        ReaderTheme.YeduDay -> Wisteria
+        ReaderTheme.YeduNight -> HarvestMoon
+        ReaderTheme.CatppuccinLatte -> Latte
+        ReaderTheme.CatppuccinFrappe -> FrappePalette
+        ReaderTheme.CatppuccinMacchiato -> MacchiatoPalette
+        ReaderTheme.CatppuccinMocha -> Mocha
+        else -> error("Unknown app theme $name")
+    }
+
+    companion object {
+        fun saved(name: String?, existingInstall: Boolean = false) =
+            entries.firstOrNull { it.name == name } ?: if (existingInstall) System else YeduSystem
+    }
+}
 
 internal data class YeduPalette(
     val dark: Boolean,
@@ -60,6 +93,8 @@ internal data class YeduPalette(
     val words: List<Color>? = null,
     /** Body text ink colour in the reader viewport when distinct from UI [text]. */
     val ink: Color? = null,
+    val gradientEnd: Color? = null,
+    val family: ThemeFamily = ThemeFamily.Catppuccin,
 ) {
     val bodyInk: Color get() = ink ?: text
     val wordColors: List<Color> get() = words ?: listOf(red, blue, yellow, teal, green)
@@ -92,27 +127,29 @@ internal fun YeduPalette.frequencyBadgeColors(slot: Int?): Pair<Color, Color> {
 }
 
 // Color tokens from https://catppuccin.com/palette/, harmonized with desktop GPUI (Mauve primary, Blue secondary).
-internal val Mocha = YeduPalette(
-    dark = true,
-    base = Color(0xFF1E1E2E),
-    mantle = Color(0xFF181825),
-    crust = Color(0xFF11111B),
-    surface = Color(0xFF313244),
-    border = Color(0xFF45475A),
-    text = Color(0xFFCDD6F4),
-    muted = Color(0xFFBAC2DE),
-    accent = Color(0xFFCBA6F7),
-    onAccent = Color(0xFF11111B),
-    teal = Color(0xFF94E2D5),
-    mauve = Color(0xFFCBA6F7),
-    red = Color(0xFFF38BA8),
-    blue = Color(0xFF89B4FA),
-    accentInk = Color(0xFFCBA6F7),
-    blueInk = Color(0xFF89B4FA),
-    tealInk = Color(0xFF94E2D5),
-    words = listOf(Color(0xFFF38BA8), Color(0xFF89B4FA), Color(0xFFF9E2AF), Color(0xFF94E2D5), Color(0xFFA6E3A1)),
-)
-private val Latte = YeduPalette(
+private fun rgb(value: UInt) = Color(0xFF000000.toInt() or value.toInt())
+
+private fun io.github.caocaochan.hanstat.readerbridge.SharedReaderTheme.asColors() =
+    ReaderColors(colors.map { it.toInt() }.toIntArray(), words.map { it.toInt() }.toIntArray())
+
+private fun darkCatppuccin(theme: ReaderTheme): YeduPalette {
+    val p = checkNotNull(io.github.caocaochan.hanstat.readerbridge.themeCatppuccinDark(checkNotNull(theme.id)))
+    val c = p.reader.asColors()
+    val mauve = rgb(p.mauve)
+    return YeduPalette(
+        dark = true, base = c.page, mantle = c.bar, crust = c.desk,
+        surface = rgb(p.surface), border = rgb(p.border), text = c.text, muted = c.subtle,
+        accent = mauve, mauve = mauve, onAccent = c.desk, accentInk = mauve,
+        teal = c.cyan, tealInk = c.cyan, blue = c.accent, blueInk = c.accent,
+        red = c.red, yellow = c.yellow, peach = c.orange, green = c.words[4], words = c.words,
+    )
+}
+
+internal val Mocha by lazy { darkCatppuccin(ReaderTheme.CatppuccinMocha) }
+private val FrappePalette by lazy { darkCatppuccin(ReaderTheme.CatppuccinFrappe) }
+private val MacchiatoPalette by lazy { darkCatppuccin(ReaderTheme.CatppuccinMacchiato) }
+
+internal val Latte = YeduPalette(
     dark = false,
     base = Color(0xFFEFF1F5),
     mantle = Color(0xFFE6E9EF),
@@ -133,6 +170,23 @@ private val Latte = YeduPalette(
     words = listOf(Color(0xFFD20F39), Color(0xFF1E66F5), Color(0xFFDF8E1D), Color(0xFF179299), Color(0xFF327526)),
 )
 
+private fun yeduPalette(dark: Boolean): YeduPalette {
+    val p = io.github.caocaochan.hanstat.readerbridge.themeYeduPalette(dark)
+    val c = p.reader.asColors()
+    // Compose paints the window with base and raised cards with mantle.
+    return YeduPalette(
+        family = ThemeFamily.Yedu, dark = dark, base = c.bar, mantle = c.page, crust = c.desk,
+        surface = rgb(p.surface), border = rgb(p.border), text = c.text, muted = c.muted,
+        accent = c.accent, onAccent = rgb(p.onAccent), accentInk = rgb(p.accentInk),
+        mauve = c.accent, gradientEnd = rgb(p.gradientEnd),
+        red = c.red, blue = c.words[1], blueInk = c.words[1], green = c.words[4],
+        teal = c.cyan, tealInk = rgb(p.tealInk), peach = rgb(p.peachInk), yellow = rgb(p.yellowInk),
+        words = c.words,
+    )
+}
+
+internal val Wisteria by lazy { yeduPalette(false) }
+internal val HarvestMoon by lazy { yeduPalette(true) }
 internal val LocalYedu = staticCompositionLocalOf { Mocha }
 internal val LocalBaseDensity = staticCompositionLocalOf { Density(1f, 1f) }
 internal val LocalChineseUiFont = staticCompositionLocalOf<FontFamily?> { null }
@@ -159,10 +213,6 @@ private val YeduType = Typography(
     labelSmall = textStyle(11, 16, FontWeight.SemiBold),
 )
 
-private val MochaScheme by lazy { colorScheme(Mocha) }
-private val LatteScheme by lazy { colorScheme(Latte) }
-private val EInkLightScheme by lazy { colorScheme(EInkLight) }
-private val EInkDarkScheme by lazy { colorScheme(EInkDark) }
 
 /**
  * The reader's own colours for its bars, sheets and popup, as the desktop reader's theme colours
@@ -212,8 +262,14 @@ internal fun ReaderChrome(palette: YeduPalette, content: @Composable () -> Unit)
     }
 }
 
-private fun colorScheme(p: YeduPalette) =
-    (if (p.dark) darkColorScheme() else lightColorScheme()).copy(
+private fun colorScheme(p: YeduPalette): ColorScheme {
+    val fixed = when {
+        BuildConfig.EREADER_BUILD -> p
+        p.family == ThemeFamily.Yedu -> HarvestMoon
+        p.dark -> p
+        else -> Mocha
+    }
+    return (if (p.dark) darkColorScheme() else lightColorScheme()).copy(
         primary = p.accent,
         onPrimary = p.onAccent,
         primaryContainer = p.surface,
@@ -249,48 +305,30 @@ private fun colorScheme(p: YeduPalette) =
         onError = p.onAccent,
         errorContainer = p.surface,
         onErrorContainer = p.text,
-        scrim = if (BuildConfig.EREADER_BUILD) Color.Transparent else Mocha.crust,
-        primaryFixed = if (BuildConfig.EREADER_BUILD) p.accent else Mocha.accent,
-        primaryFixedDim = if (BuildConfig.EREADER_BUILD) p.accent else Mocha.accent,
-        onPrimaryFixed = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.crust,
-        onPrimaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.base,
-        secondaryFixed = if (BuildConfig.EREADER_BUILD) p.teal else Mocha.teal,
-        secondaryFixedDim = if (BuildConfig.EREADER_BUILD) p.teal else Mocha.teal,
-        onSecondaryFixed = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.crust,
-        onSecondaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.base,
-        tertiaryFixed = if (BuildConfig.EREADER_BUILD) p.mauve else Mocha.mauve,
-        tertiaryFixedDim = if (BuildConfig.EREADER_BUILD) p.mauve else Mocha.mauve,
-        onTertiaryFixed = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.crust,
-        onTertiaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.base,
+        scrim = if (BuildConfig.EREADER_BUILD) Color.Transparent else fixed.crust,
+        primaryFixed = fixed.accent, primaryFixedDim = fixed.accent,
+        onPrimaryFixed = fixed.onAccent, onPrimaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else fixed.base,
+        secondaryFixed = fixed.teal, secondaryFixedDim = fixed.teal,
+        onSecondaryFixed = fixed.onAccent, onSecondaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else fixed.base,
+        tertiaryFixed = fixed.mauve, tertiaryFixedDim = fixed.mauve,
+        onTertiaryFixed = fixed.onAccent, onTertiaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else fixed.base,
     )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun YeduTheme(
-    appearance: Appearance = Appearance.System,
+    appearance: Appearance = Appearance.YeduSystem,
     einkSettings: EInkSettings = EInkSettings(),
     uiScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
-    val dark = if (BuildConfig.EREADER_BUILD) {
-        einkSettings.invertNight
+    val p = if (BuildConfig.EREADER_BUILD) {
+        if (einkSettings.invertNight) EInkDark else EInkLight
     } else {
-        when (appearance) {
-            Appearance.System -> isSystemInDarkTheme()
-            Appearance.Light -> false
-            Appearance.Dark -> true
-        }
+        appearance.palette(isSystemInDarkTheme())
     }
-    val p = when {
-        BuildConfig.EREADER_BUILD -> if (dark) EInkDark else EInkLight
-        dark -> Mocha
-        else -> Latte
-    }
-    val scheme = when {
-        BuildConfig.EREADER_BUILD -> if (dark) EInkDarkScheme else EInkLightScheme
-        dark -> MochaScheme
-        else -> LatteScheme
-    }
+    val scheme = remember(p) { colorScheme(p) }
     val baseDensity = LocalDensity.current
     val clampedScale = uiScale.coerceIn(0.75f, 1.50f)
     val scaledDensity = remember(baseDensity, clampedScale) {
