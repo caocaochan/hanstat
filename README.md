@@ -11,11 +11,12 @@
 
 ## What it does
 
-- **Know how hard a book is:** Measure your vocabulary coverage, readability, and estimated reading time using your Anki decks, HSK/TOCFL/NIKL/JLPT/CEFR levels, or custom word lists, and get a personalised reading path ordered from easiest to hardest.
-- **Read comfortably:** Read horizontally, vertically, or in Visual Novel mode with print-grade East Asian and Latin typesetting (Knuth–Plass justification, hyphenation, optical margins), Yomitan pop-up dictionaries (including pitch accent, kanji entries, German separable verbs & compounds, and noun gender), generated furigana, unknown-word highlighting, one-click Anki cards, offline sentence translation, Simplified/Traditional switching, and optional read-aloud audio.
-- **Track your progress:** Automatically time your reading, set daily goals and streaks, save passages and bookmarks, and export shareable book reports.
-- **Built-in catalogues:** Browse and download graded readers and web novels from DuChinese, Slow Chinese, JJWXC, and 두루책방 (Duru).
-- **Sync across devices:** Keep your library, progress, known words, and dictionaries in sync between desktop, Android, and E-Ink devices over your local network or Dropbox.
+- **Know how hard a book is:** Measure your vocabulary coverage, readability, and estimated reading time offline using your Anki decks, HSK/TOCFL/NIKL/JLPT/CEFR levels, or custom word lists, and get a personalised reading path ordered from easiest to hardest. A guided first-run setup lets you choose your languages and opt in to optional segmentation models, starter dictionaries, and fonts.
+- **Read comfortably:** Read horizontally, vertically, in Visual Novel mode, or in distraction-free Focus mode with print-grade East Asian and Latin typesetting, downloadable reader fonts, and built-in or custom themes — including Yedu Day & Night and all four Catppuccin palettes.
+- **Look up, learn, and listen:** Use Yomitan pop-up dictionaries (with starter packs, nested lookups, pitch accent, kanji entries, German separable verbs & compounds, Spanish enclitics, and noun gender), generated furigana, unknown-word highlighting, lemma-aware search, one-click Anki cards, offline sentence translation, Simplified/Traditional switching, read-aloud audio, and `.mp3`/`.opus` audiobook export with subtitles.
+- **Track your progress:** Automatically time your reading, review session summaries and per-book session history, set daily goals and streaks with optional reading companions across all seven languages, save words, passages, and bookmarks, and export shareable book and library reports.
+- **Built-in catalogues:** Browse and download graded readers and web novels from DuChinese (with reading-fit estimates and chapter audio), Slow Chinese, JJWXC, and 두루책방 (Duru).
+- **Sync across devices:** Keep your library, reading progress, sessions, known and saved words, themes, settings, and dictionaries in sync between desktop, Android (phones, tablets, and foldables), and E-Ink devices over your local network or Dropbox.
 
 ## Download
 
@@ -34,6 +35,6 @@ Windows, macOS, and Android update automatically; Linux updates through Flatpak.
 
 ## Licence
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), except the mascot artwork (`assets/mascot/`, `docs/mascot/`), which is unofficial fan art of 魏无羡 from 墨香铜臭's *《魔道祖师》*.
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), except the mascot artwork (`assets/mascot/`, `docs/mascot/`), which includes unofficial fan art of 魏无羡 from 墨香铜臭's *《魔道祖师》* and 王林 from 耳根's *《仙逆》*.
 
 Third-party word lists, fonts, and notices are documented in [`data/`](data/) and [`assets/fonts/`](assets/fonts/).
